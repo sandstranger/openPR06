@@ -43,6 +43,11 @@ struct Bucket
 	Bucket *next;
 };
 
+// openPR06: the items start this far into a bucket, a multiple of 16: with the bare pointer-sized header every item
+// on a 32-bit CPU sat 4 bytes off the 8 byte alignment of its doubles (TESSvertex), undefined behaviour and on
+// ARMv7 a fault for any aligned (NEON, LDRD) access the compiler makes to them.
+#define BUCKET_HEADER_SIZE ((sizeof(Bucket) + 15) & ~(size_t)15)
+
 struct BucketAlloc
 {
 	void *freelist;
@@ -62,7 +67,7 @@ static int CreateBucket( struct BucketAlloc* ba )
 	unsigned char* it;
 
 	// Allocate memory for the bucket
-	size = sizeof(Bucket) + ba->itemSize * ba->bucketSize;
+	size = BUCKET_HEADER_SIZE + ba->itemSize * ba->bucketSize;
 	bucket = (Bucket*)ba->alloc->memalloc( ba->alloc->userData, size );
 	if ( !bucket )
 		return 0;
@@ -74,7 +79,7 @@ static int CreateBucket( struct BucketAlloc* ba )
 
 	// Add new items to the free list.
 	freelist = ba->freelist;
-	head = (unsigned char*)bucket + sizeof(Bucket);
+	head = (unsigned char*)bucket + BUCKET_HEADER_SIZE;
 	it = head + ba->itemSize * ba->bucketSize;
 	do
 	{
@@ -147,8 +152,8 @@ void bucketFree( struct BucketAlloc *ba, void *ptr )
 	bucket = ba->buckets;
 	while ( bucket )
 	{
-		void *bucketMin = (void*)((unsigned char*)bucket + sizeof(Bucket));
-		void *bucketMax = (void*)((unsigned char*)bucket + sizeof(Bucket) + ba->itemSize * ba->bucketSize);
+		void *bucketMin = (void*)((unsigned char*)bucket + BUCKET_HEADER_SIZE);
+		void *bucketMax = (void*)((unsigned char*)bucket + BUCKET_HEADER_SIZE + ba->itemSize * ba->bucketSize);
 		if ( ptr >= bucketMin && ptr < bucketMax )
 		{
 			inBounds = 1;

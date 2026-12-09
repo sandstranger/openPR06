@@ -35,7 +35,14 @@ SSE2_StoreVec3
 ============
 */
 ID_INLINE static void SSE2_StoreVec3( float *dst, __m128 v ) {
+#if defined( ID_SSE2NEON )
+	// openPR06: _mm_storel_pi stores through an __m64 *, which promises 8 byte alignment; dst only has a float's.
+	// x86's movlps does not mind, but sse2neon's store is an aligned NEON store, a SIGBUS on ARMv7 (a vertex
+	// in an idDrawVert is 4 byte aligned). vst1_f32 needs a float's alignment only.
+	vst1_f32( dst, vget_low_f32( v ) );
+#else
 	_mm_storel_pi( reinterpret_cast<__m64 *>( dst ), v );
+#endif
 	_mm_store_ss( dst + 2, _mm_movehl_ps( v, v ) );
 }
 
