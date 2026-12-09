@@ -6,6 +6,14 @@
 
 #define DAMAGE_INDICATOR_TIME		1100		// Update this in hud_damageindicator.guifragment too
 
+// openPR06: whether weaponFlags allows weapon <weaponNum>, its bit weaponNum - 1. The code shifted by
+// weaponNum - 1 for weapon 0 (no weapon) and -1 (scripts) too, which is undefined: x86 masks the count to
+// five bits (weapon 0 tested bit 31, set when every weapon is allowed), ARM uses its low byte (always
+// clear). This answers as the original x86 game did, on every CPU.
+static bool hhPlayer_WeaponFlagSet( int weaponFlags, int weaponNum ) {
+	return ( (unsigned int)weaponFlags & ( 1u << ( (unsigned int)( weaponNum - 1 ) & 31u ) ) ) != 0;
+}
+
 const idEventDef EV_PlayWeaponAnim( "playWeaponAnim", "sd" );
 const idEventDef EV_RechargeHealth( "<rechargehealth>", NULL );
 const idEventDef EV_RechargeRifleAmmo( "<rechargeRifleAmmo>", NULL );
@@ -134,6 +142,8 @@ hhPlayer::hhPlayer( void ) :
 	thirdPersonCameraClipBounds( idTraceModel(idBounds(idVec3(-4, -8, -8), idVec3(8, 8, 8))) ) {
 
 	hand				= NULL;	// nla
+	// openPR06: read by GetPhysicsToVisualTransform before Spawn sets it
+	bClampYaw			= false;
 	spiritProxy			= NULL;
 	possessedTommy		= NULL;
 	talon				= NULL;
@@ -249,10 +259,10 @@ void hhPlayer::Spawn( void ) {
 	} 
 
 	//HUMANHEAD PCF mdl 04/26/06 - Made this a separate if block from above so we can disallow locked weapons
-	if ( ! ( weaponFlags & ( 1 << ( idealWeapon - 1 ) ) ) ) {
+	if ( ! hhPlayer_WeaponFlagSet( weaponFlags, idealWeapon ) ) {
 		// If the current weapon is invalid now, try the next weapon
 		NextWeapon();
-		if ( ! ( weaponFlags & ( 1 << ( idealWeapon - 1 ) ) ) ) {
+		if ( ! hhPlayer_WeaponFlagSet( weaponFlags, idealWeapon ) ) {
 			// No weapons available
 			if ( weapon.GetEntity() ) {
 				weapon.GetEntity()->PutAway();
@@ -1242,7 +1252,7 @@ hhPlayer::SelectWeapon
 ===============
 */
 void hhPlayer::SelectWeapon( int num, bool force ) {	
-	if ( ! ( weaponFlags & ( 1 << ( num - 1 ) ) ) ) {
+	if ( ! hhPlayer_WeaponFlagSet( weaponFlags, num ) ) {
 		return;
 	}
 	if ( bFrozen || ActiveGui() || ( SkipWeapon(num) || IsSpiritOrDeathwalking() ) ) {
@@ -1293,7 +1303,7 @@ void hhPlayer::NextWeapon( void ) {
 		}
 		// Keep us from an infinite loop if no weapons are valid
 		if ( w == start ) {
-			if ( ! ( weaponFlags & ( 1 << ( w - 1 ) ) ) ) {
+			if ( ! hhPlayer_WeaponFlagSet( weaponFlags, w ) ) {
 				idealWeapon = 0;
 				currentWeapon = 0;
 			}
@@ -1310,7 +1320,7 @@ void hhPlayer::NextWeapon( void ) {
 			continue;
 		}
 		// Make sure the weapon is valid for this level
-		if ( ! ( weaponFlags & ( 1 << ( w - 1 ) ) ) ) {
+		if ( ! hhPlayer_WeaponFlagSet( weaponFlags, w ) ) {
 			continue;
 		}
 		if ( inventory.HasAmmo( weap ) || inventory.HasAltAmmo( weap ) || spawnArgs.GetBool( va( "weapon%d_allowempty", w ) ) ) {
@@ -1368,7 +1378,7 @@ void hhPlayer::PrevWeapon( void ) {
 		}
 		// Keep us from an infinite loop if no weapons are valid
 		if ( w == start ) {
-			if ( ! ( weaponFlags & ( 1 << ( w - 1 ) ) ) ) {
+			if ( ! hhPlayer_WeaponFlagSet( weaponFlags, w ) ) {
 				idealWeapon = 0;
 				currentWeapon = 0;
 			}
@@ -1385,7 +1395,7 @@ void hhPlayer::PrevWeapon( void ) {
 			continue;
 		}
 		// Make sure the weapon is valid for this level
-		if ( ! ( weaponFlags & ( 1 << ( w - 1 ) ) ) ) {
+		if ( ! hhPlayer_WeaponFlagSet( weaponFlags, w ) ) {
 			continue;
 		}
 		if ( inventory.HasAmmo( weap ) || inventory.HasAltAmmo( weap ) || spawnArgs.GetBool( va( "weapon%d_allowempty", w ) ) ) {
@@ -7727,7 +7737,7 @@ bool hhPlayer::IsLocked(int weaponNum) {
 	if (weaponNum < 1) {
 		return true; // CJR: if the player has no weapons, then consider all weapons locked
 	}
-	return !(weaponFlags & (1 << (weaponNum-1)));
+	return !hhPlayer_WeaponFlagSet( weaponFlags, weaponNum );
 }
 
 void hhPlayer::Event_LockWeapon( int weaponNum ) {
@@ -8255,7 +8265,7 @@ void hhArtificialPlayer::UpdateBotWeapon( float enemyDistance ) {
 	float bestScore = -1.0f;
 	int firstUsable = 0;
 	for ( int weaponNum = 1; weaponNum < MAX_WEAPONS; ++weaponNum ) {
-		if ( !( weaponFlags & ( 1 << ( weaponNum - 1 ) ) ) ||
+		if ( !hhPlayer_WeaponFlagSet( weaponFlags, weaponNum ) ||
 			!( inventory.weapons & ( 1 << weaponNum ) ) || SkipWeapon( weaponNum ) ) {
 			continue;
 		}

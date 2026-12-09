@@ -41,6 +41,7 @@ hhProjectileCrawlerGrenade::Spawn
 =================
 */
 void hhProjectileCrawlerGrenade::Spawn() {
+	state = StateAlive;	// openPR06: the ticker read it before anything set it
 	modelScale.Init( gameLocal.time, 0, 1.0f, 1.0f );
 	modelProxy = NULL;
 

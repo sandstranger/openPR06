@@ -279,7 +279,11 @@ const int idEntityFx::Duration( void ) {
 	}
 	for( int i = 0; i < fxEffect->events.Num(); i++ ) {
 		const idFXSingleAction& fxaction = fxEffect->events[i];
-		int d = ( fxaction.delay + fxaction.duration ) * 1000.0f;
+		// openPR06: a length that does not fit in an int (some effects run "forever", 1e7 s) counts as
+		// it did on x86, where the conversion gave INT_MIN and never the maximum; ARM saturates to INT_MAX,
+		// which made such an effect's whole entity last forever
+		const float ms = ( fxaction.delay + fxaction.duration ) * 1000.0f;
+		const int d = ( ms > -2147483648.0f && ms < 2147483648.0f ) ? (int)ms : ( -2147483647 - 1 );
 		if ( d > max ) {
 			max = d;
 		}

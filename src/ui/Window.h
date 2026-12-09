@@ -36,6 +36,13 @@ If you have questions concerning this license or the applicable additional terms
 #include "GuiScript.h"
 #include "SimpleWindow.h"
 #include <deque>
+#include <stddef.h>
+
+// openPR06: the byte offset of a window member, used to save and transition window variables. The code took
+// the address of the member of a null pointer, which is undefined behaviour (UBSan: member access within null
+// pointer); offsetof gives the same number. The windows have virtual functions, where offsetof is conditionally
+// supported: clang, gcc and msvc compute it (the files using it silence -Winvalid-offsetof).
+#define ID_WIN_MEMBER_OFFSET( type, member ) ( (intptr_t)offsetof( type, member ) )
 
 const int WIN_CHILD			= 0x00000001;
 const int WIN_CAPTION		= 0x00000002;

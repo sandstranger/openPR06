@@ -224,6 +224,10 @@ void hhTalon::Restore( idRestoreGame *savefile ) {
 //=============================================================================
 
 hhTalon::hhTalon() {
+	// openPR06: read (and saved) before anything set them; bForcedTarget is only ever set by SetForcedTarget
+	bReturnToTommy = false;
+	bForcedTarget = false;
+	bClawingAtEnemy = false;
 	owner = NULL;
 	talonTarget = NULL;
 	enemy.Clear();

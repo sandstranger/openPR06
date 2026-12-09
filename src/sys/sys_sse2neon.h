@@ -28,7 +28,10 @@
 ===============================================================================
 */
 
-#if defined( OPR06_APP_LAUNCHER ) && ( defined( __aarch64__ ) || defined( __ARM_NEON ) || defined( __ARM_NEON__ ) )
+// OPR06_SSE2NEON: the same on an ARM Linux build of the engine (the ARMv7 sanitizer runs under qemu run the
+// phone's SIMD code); the sse2neon directory then goes on the include path by hand
+#if ( defined( OPR06_APP_LAUNCHER ) || defined( OPR06_SSE2NEON ) ) && \
+	( defined( __aarch64__ ) || defined( __ARM_NEON ) || defined( __ARM_NEON__ ) )
 
 #define ID_SSE2NEON 1
 

@@ -646,7 +646,8 @@ long ogg_sync_pageseek(ogg_sync_state *oy,ogg_page *og){
 
   if(ogg_sync_check(oy))return 0;
 
-  page=oy->data+oy->returned;
+  /* openPR06: no buffer yet (NULL): offsetting it was undefined */
+  page=oy->data?oy->data+oy->returned:NULL;
   bytes=oy->fill-oy->returned;
 
   if(oy->headerbytes==0){

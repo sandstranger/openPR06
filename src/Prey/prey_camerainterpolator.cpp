@@ -82,6 +82,8 @@ hhCameraInterpolator::hhCameraInterpolator
 hhCameraInterpolator::hhCameraInterpolator() : 
 	clipBounds( idBounds(idVec3(-1, -1, 10), idVec3(1, 1, 12)) ) {
 
+	// openPR06: Setup below returns the previous type, which was read uninitialized
+	interpType = IT_None;
 	ClearFuncList();
 	RegisterFunc( NoInterpEvaluate, IT_None );
 	RegisterFunc( VariableMidPointSinusoidalEvaluate, IT_VariableMidPointSinusoidal );

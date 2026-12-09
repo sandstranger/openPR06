@@ -448,6 +448,9 @@ void hhTrigger::Spawn(void) {
 
 	nextTriggerTime = 0;
 
+	// openPR06: the state the event below sets, so the handlers that act on a change (the gravity switch's
+	// sounds) do not read it uninitialized
+	bEnabled = initiallyEnabled;
 	PostEventMS( (initiallyEnabled) ? &EV_Enable : &EV_Disable, 0);
 
 	PostEventMS( &EV_PostSpawn, 0 );

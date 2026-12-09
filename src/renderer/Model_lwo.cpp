@@ -41,6 +41,16 @@ If you have questions concerning this license or the applicable additional terms
 
 static int lwIndicesInRange( const lwPointList *point, const lwPolygonList *polygon, const lwVMap *vmap );
 
+// openPR06: lwListFree's node functions. The typed free functions were cast to void (*)( void * ) and called
+// through it, which is undefined behaviour (UBSan: function); these take the node as it is passed.
+static void lwFreePluginNode( void *node ) { lwFreePlugin( (lwPlugin *)node ); }
+static void lwFreeVMapNode( void *node ) { lwFreeVMap( (lwVMap *)node ); }
+static void lwFreeLayerNode( void *node ) { lwFreeLayer( (lwLayer *)node ); }
+static void lwFreeEnvelopeNode( void *node ) { lwFreeEnvelope( (lwEnvelope *)node ); }
+static void lwFreeClipNode( void *node ) { lwFreeClip( (lwClip *)node ); }
+static void lwFreeSurfaceNode( void *node ) { lwFreeSurface( (lwSurface *)node ); }
+static void lwFreeTextureNode( void *node ) { lwFreeTexture( (lwTexture *)node ); }
+
 /*
 ======================================================================
 lwFreeClip()
@@ -51,8 +61,8 @@ Free memory used by an lwClip.
 void lwFreeClip( lwClip *clip )
 {
    if ( clip ) {
-      lwListFree( clip->ifilter, (void (__cdecl *)(void *))lwFreePlugin );
-      lwListFree( clip->pfilter, (void (__cdecl *)(void *))lwFreePlugin );
+      lwListFree( clip->ifilter, lwFreePluginNode );
+      lwListFree( clip->pfilter, lwFreePluginNode );
 	  switch( clip->type ) {
 		case ID_STIL: {
 	      if ( clip->source.still.name ) Mem_Free( clip->source.still.name );
@@ -319,7 +329,7 @@ void lwFreeEnvelope( lwEnvelope *env )
    if ( env ) {
       if ( env->name ) Mem_Free( env->name );
       lwListFree( env->key, lwFree );
-      lwListFree( env->cfilter, (void (__cdecl *)(void *))lwFreePlugin );
+      lwListFree( env->cfilter, lwFreePluginNode );
       Mem_Free( env );
    }
 }
@@ -1446,7 +1456,7 @@ void lwFreeLayer( lwLayer *layer )
       if ( layer->name ) Mem_Free( layer->name );
       lwFreePoints( &layer->point );
       lwFreePolygons( &layer->polygon );
-      lwListFree( layer->vmap, (void (__cdecl *)(void *))lwFreeVMap );
+      lwListFree( layer->vmap, lwFreeVMapNode );
       Mem_Free( layer );
    }
 }
@@ -1462,10 +1472,10 @@ Free memory used by an lwObject.
 void lwFreeObject( lwObject *object )
 {
    if ( object ) {
-      lwListFree( object->layer, (void (__cdecl *)(void *))lwFreeLayer );
-      lwListFree( object->env, (void (__cdecl *)(void *))lwFreeEnvelope );
-      lwListFree( object->clip, (void (__cdecl *)(void *))lwFreeClip );
-      lwListFree( object->surf, (void (__cdecl *)(void *))lwFreeSurface );
+      lwListFree( object->layer, lwFreeLayerNode );
+      lwListFree( object->env, lwFreeEnvelopeNode );
+      lwListFree( object->clip, lwFreeClipNode );
+      lwListFree( object->surf, lwFreeSurfaceNode );
       lwFreeTags( &object->taglist );
       Mem_Free( object );
    }
@@ -3150,18 +3160,18 @@ void lwFreeSurface( lwSurface *surf )
 		if ( surf->name ) Mem_Free( surf->name );
 		if ( surf->srcname ) Mem_Free( surf->srcname );
 
-		lwListFree( surf->shader, (void (__cdecl *)(void *))lwFreePlugin );
+		lwListFree( surf->shader, lwFreePluginNode );
 
-		lwListFree( surf->color.tex, (void (__cdecl *)(void *))lwFreeTexture );
-		lwListFree( surf->luminosity.tex, (void (__cdecl *)(void *))lwFreeTexture );
-		lwListFree( surf->diffuse.tex, (void (__cdecl *)(void *))lwFreeTexture );
-		lwListFree( surf->specularity.tex, (void (__cdecl *)(void *))lwFreeTexture );
-		lwListFree( surf->glossiness.tex, (void (__cdecl *)(void *))lwFreeTexture );
-		lwListFree( surf->reflection.val.tex, (void (__cdecl *)(void *))lwFreeTexture );
-		lwListFree( surf->transparency.val.tex, (void (__cdecl *)(void *))lwFreeTexture );
-		lwListFree( surf->eta.tex, (void (__cdecl *)(void *))lwFreeTexture );
-		lwListFree( surf->translucency.tex, (void (__cdecl *)(void *))lwFreeTexture );
-		lwListFree( surf->bump.tex, (void (__cdecl *)(void *))lwFreeTexture );
+		lwListFree( surf->color.tex, lwFreeTextureNode );
+		lwListFree( surf->luminosity.tex, lwFreeTextureNode );
+		lwListFree( surf->diffuse.tex, lwFreeTextureNode );
+		lwListFree( surf->specularity.tex, lwFreeTextureNode );
+		lwListFree( surf->glossiness.tex, lwFreeTextureNode );
+		lwListFree( surf->reflection.val.tex, lwFreeTextureNode );
+		lwListFree( surf->transparency.val.tex, lwFreeTextureNode );
+		lwListFree( surf->eta.tex, lwFreeTextureNode );
+		lwListFree( surf->translucency.tex, lwFreeTextureNode );
+		lwListFree( surf->bump.tex, lwFreeTextureNode );
 
 		Mem_Free( surf );
 	}

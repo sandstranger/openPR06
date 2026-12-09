@@ -40,6 +40,9 @@ void hhAINode::Restore( idRestoreGame *savefile ) {
 idList<idAI*> hhMonsterAI::allSimpleMonsters;
 
 hhMonsterAI::hhMonsterAI() {
+	// openPR06: read by the model transform while the base classes spawn, before Spawn sets them
+	bBindAxis = false;
+	bBindOrient = false;
 	lookOffset = ang_zero;
 	shootTarget = NULL;
 	bBossBar = false;

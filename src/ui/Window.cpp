@@ -54,6 +54,11 @@ If you have questions concerning this license or the applicable additional terms
 #include "GameBearShootWindow.h"
 #include "GameBustOutWindow.h"
 
+#if defined( __GNUC__ )
+// openPR06: ID_WIN_MEMBER_OFFSET takes offsetof on the windows, which have virtual functions
+#pragma GCC diagnostic ignored "-Winvalid-offsetof"
+#endif
+
 // 
 //  gui editor is more integrated into the window now
 #include "../tools/guied/GEWindowWrapper.h"
@@ -3726,98 +3731,98 @@ intptr_t idWindow::GetWinVarOffset( idWinVar *wv, drawWin_t* owner) {
 	intptr_t ret = -1;
 
 	if ( wv == &rect ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->rect;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, rect );
 	}
 
 	if ( wv == &backColor ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->backColor;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, backColor );
 	}
 	if ( wv == &backColor_r ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->backColor_r;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, backColor_r );
 	}
 	if ( wv == &backColor_g ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->backColor_g;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, backColor_g );
 	}
 	if ( wv == &backColor_b ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->backColor_b;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, backColor_b );
 	}
 	if ( wv == &backColor_w ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->backColor_w;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, backColor_w );
 	}
 
 	if ( wv == &matColor ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->matColor;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, matColor );
 	}
 	if ( wv == &matColor_r ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->matColor_r;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, matColor_r );
 	}
 	if ( wv == &matColor_g ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->matColor_g;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, matColor_g );
 	}
 	if ( wv == &matColor_b ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->matColor_b;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, matColor_b );
 	}
 	if ( wv == &matColor_w ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->matColor_w;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, matColor_w );
 	}
 
 	if ( wv == &foreColor ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->foreColor;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, foreColor );
 	}
 	if ( wv == &foreColor_r ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->foreColor_r;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, foreColor_r );
 	}
 	if ( wv == &foreColor_g ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->foreColor_g;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, foreColor_g );
 	}
 	if ( wv == &foreColor_b ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->foreColor_b;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, foreColor_b );
 	}
 	if ( wv == &foreColor_w ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->foreColor_w;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, foreColor_w );
 	}
 
 	if ( wv == &hoverColor ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->hoverColor;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, hoverColor );
 	}
 	if ( wv == &hoverColor_r ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->hoverColor_r;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, hoverColor_r );
 	}
 	if ( wv == &hoverColor_g ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->hoverColor_g;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, hoverColor_g );
 	}
 	if ( wv == &hoverColor_b ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->hoverColor_b;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, hoverColor_b );
 	}
 	if ( wv == &hoverColor_w ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->hoverColor_w;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, hoverColor_w );
 	}
 
 	if ( wv == &borderColor ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->borderColor;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, borderColor );
 	}
 	if ( wv == &borderColor_r ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->borderColor_r;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, borderColor_r );
 	}
 	if ( wv == &borderColor_g ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->borderColor_g;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, borderColor_g );
 	}
 	if ( wv == &borderColor_b ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->borderColor_b;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, borderColor_b );
 	}
 	if ( wv == &borderColor_w ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->borderColor_w;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, borderColor_w );
 	}
 
 	if ( wv == &textScale ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->textScale;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, textScale );
 	}
 
 	if ( wv == &rotate ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->rotate;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, rotate );
 	}
 	if ( wv == &shear ) {
-		ret = (intptr_t)&( ( idWindow * ) 0 )->shear;
+		ret = ID_WIN_MEMBER_OFFSET( idWindow, shear );
 	}
 
 	if ( ret != -1 ) {
@@ -6261,45 +6266,45 @@ layout of that class, so it only resolved on the ABI that wrote it.
 intptr_t idWindow::TransitionFieldOffset( bool simple, int index ) {
 	if ( simple ) {
 		switch ( index ) {
-			case 0: return (intptr_t)&( ( idSimpleWindow * ) 0 )->rect;
-			case 1: return (intptr_t)&( ( idSimpleWindow * ) 0 )->backColor;
-			case 2: return (intptr_t)&( ( idSimpleWindow * ) 0 )->matColor;
-			case 3: return (intptr_t)&( ( idSimpleWindow * ) 0 )->foreColor;
-			case 4: return (intptr_t)&( ( idSimpleWindow * ) 0 )->borderColor;
-			case 5: return (intptr_t)&( ( idSimpleWindow * ) 0 )->textScale;
-			case 6: return (intptr_t)&( ( idSimpleWindow * ) 0 )->rotate;
+			case 0: return ID_WIN_MEMBER_OFFSET( idSimpleWindow, rect );
+			case 1: return ID_WIN_MEMBER_OFFSET( idSimpleWindow, backColor );
+			case 2: return ID_WIN_MEMBER_OFFSET( idSimpleWindow, matColor );
+			case 3: return ID_WIN_MEMBER_OFFSET( idSimpleWindow, foreColor );
+			case 4: return ID_WIN_MEMBER_OFFSET( idSimpleWindow, borderColor );
+			case 5: return ID_WIN_MEMBER_OFFSET( idSimpleWindow, textScale );
+			case 6: return ID_WIN_MEMBER_OFFSET( idSimpleWindow, rotate );
 			default: return -1;
 		}
 	}
 	switch ( index ) {
-		case 0: return (intptr_t)&( ( idWindow * ) 0 )->rect;
-		case 1: return (intptr_t)&( ( idWindow * ) 0 )->backColor;
-		case 2: return (intptr_t)&( ( idWindow * ) 0 )->backColor_r;
-		case 3: return (intptr_t)&( ( idWindow * ) 0 )->backColor_g;
-		case 4: return (intptr_t)&( ( idWindow * ) 0 )->backColor_b;
-		case 5: return (intptr_t)&( ( idWindow * ) 0 )->backColor_w;
-		case 6: return (intptr_t)&( ( idWindow * ) 0 )->matColor;
-		case 7: return (intptr_t)&( ( idWindow * ) 0 )->matColor_r;
-		case 8: return (intptr_t)&( ( idWindow * ) 0 )->matColor_g;
-		case 9: return (intptr_t)&( ( idWindow * ) 0 )->matColor_b;
-		case 10: return (intptr_t)&( ( idWindow * ) 0 )->matColor_w;
-		case 11: return (intptr_t)&( ( idWindow * ) 0 )->foreColor;
-		case 12: return (intptr_t)&( ( idWindow * ) 0 )->foreColor_r;
-		case 13: return (intptr_t)&( ( idWindow * ) 0 )->foreColor_g;
-		case 14: return (intptr_t)&( ( idWindow * ) 0 )->foreColor_b;
-		case 15: return (intptr_t)&( ( idWindow * ) 0 )->foreColor_w;
-		case 16: return (intptr_t)&( ( idWindow * ) 0 )->hoverColor;
-		case 17: return (intptr_t)&( ( idWindow * ) 0 )->hoverColor_r;
-		case 18: return (intptr_t)&( ( idWindow * ) 0 )->hoverColor_g;
-		case 19: return (intptr_t)&( ( idWindow * ) 0 )->hoverColor_b;
-		case 20: return (intptr_t)&( ( idWindow * ) 0 )->hoverColor_w;
-		case 21: return (intptr_t)&( ( idWindow * ) 0 )->borderColor;
-		case 22: return (intptr_t)&( ( idWindow * ) 0 )->borderColor_r;
-		case 23: return (intptr_t)&( ( idWindow * ) 0 )->borderColor_g;
-		case 24: return (intptr_t)&( ( idWindow * ) 0 )->borderColor_b;
-		case 25: return (intptr_t)&( ( idWindow * ) 0 )->borderColor_w;
-		case 26: return (intptr_t)&( ( idWindow * ) 0 )->textScale;
-		case 27: return (intptr_t)&( ( idWindow * ) 0 )->rotate;
+		case 0: return ID_WIN_MEMBER_OFFSET( idWindow, rect );
+		case 1: return ID_WIN_MEMBER_OFFSET( idWindow, backColor );
+		case 2: return ID_WIN_MEMBER_OFFSET( idWindow, backColor_r );
+		case 3: return ID_WIN_MEMBER_OFFSET( idWindow, backColor_g );
+		case 4: return ID_WIN_MEMBER_OFFSET( idWindow, backColor_b );
+		case 5: return ID_WIN_MEMBER_OFFSET( idWindow, backColor_w );
+		case 6: return ID_WIN_MEMBER_OFFSET( idWindow, matColor );
+		case 7: return ID_WIN_MEMBER_OFFSET( idWindow, matColor_r );
+		case 8: return ID_WIN_MEMBER_OFFSET( idWindow, matColor_g );
+		case 9: return ID_WIN_MEMBER_OFFSET( idWindow, matColor_b );
+		case 10: return ID_WIN_MEMBER_OFFSET( idWindow, matColor_w );
+		case 11: return ID_WIN_MEMBER_OFFSET( idWindow, foreColor );
+		case 12: return ID_WIN_MEMBER_OFFSET( idWindow, foreColor_r );
+		case 13: return ID_WIN_MEMBER_OFFSET( idWindow, foreColor_g );
+		case 14: return ID_WIN_MEMBER_OFFSET( idWindow, foreColor_b );
+		case 15: return ID_WIN_MEMBER_OFFSET( idWindow, foreColor_w );
+		case 16: return ID_WIN_MEMBER_OFFSET( idWindow, hoverColor );
+		case 17: return ID_WIN_MEMBER_OFFSET( idWindow, hoverColor_r );
+		case 18: return ID_WIN_MEMBER_OFFSET( idWindow, hoverColor_g );
+		case 19: return ID_WIN_MEMBER_OFFSET( idWindow, hoverColor_b );
+		case 20: return ID_WIN_MEMBER_OFFSET( idWindow, hoverColor_w );
+		case 21: return ID_WIN_MEMBER_OFFSET( idWindow, borderColor );
+		case 22: return ID_WIN_MEMBER_OFFSET( idWindow, borderColor_r );
+		case 23: return ID_WIN_MEMBER_OFFSET( idWindow, borderColor_g );
+		case 24: return ID_WIN_MEMBER_OFFSET( idWindow, borderColor_b );
+		case 25: return ID_WIN_MEMBER_OFFSET( idWindow, borderColor_w );
+		case 26: return ID_WIN_MEMBER_OFFSET( idWindow, textScale );
+		case 27: return ID_WIN_MEMBER_OFFSET( idWindow, rotate );
 		default: return -1;
 	}
 }
@@ -7243,77 +7248,77 @@ bool idWindow::FixupTransitions( bool fieldIndexes ) {
 			const intptr_t transitionOffset = fieldIndexes ?
 				TransitionFieldOffset( dw->simp != NULL, transitions[i].offset ) : (intptr_t)transitions[i].offset;
 			if ( dw->win ) {
-				if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->rect ) {
+				if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, rect ) ) {
 					transitions[i].data = &dw->win->rect;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->backColor ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, backColor ) ) {
 					transitions[i].data = &dw->win->backColor;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->backColor_r ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, backColor_r ) ) {
 					transitions[i].data = &dw->win->backColor_r;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->backColor_g ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, backColor_g ) ) {
 					transitions[i].data = &dw->win->backColor_g;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->backColor_b ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, backColor_b ) ) {
 					transitions[i].data = &dw->win->backColor_b;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->backColor_w ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, backColor_w ) ) {
 					transitions[i].data = &dw->win->backColor_w;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->matColor ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, matColor ) ) {
 					transitions[i].data = &dw->win->matColor;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->matColor_r ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, matColor_r ) ) {
 					transitions[i].data = &dw->win->matColor_r;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->matColor_g ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, matColor_g ) ) {
 					transitions[i].data = &dw->win->matColor_g;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->matColor_b ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, matColor_b ) ) {
 					transitions[i].data = &dw->win->matColor_b;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->matColor_w ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, matColor_w ) ) {
 					transitions[i].data = &dw->win->matColor_w;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->foreColor ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, foreColor ) ) {
 					transitions[i].data = &dw->win->foreColor;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->foreColor_r ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, foreColor_r ) ) {
 					transitions[i].data = &dw->win->foreColor_r;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->foreColor_g ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, foreColor_g ) ) {
 					transitions[i].data = &dw->win->foreColor_g;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->foreColor_b ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, foreColor_b ) ) {
 					transitions[i].data = &dw->win->foreColor_b;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->foreColor_w ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, foreColor_w ) ) {
 					transitions[i].data = &dw->win->foreColor_w;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->hoverColor ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, hoverColor ) ) {
 					transitions[i].data = &dw->win->hoverColor;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->hoverColor_r ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, hoverColor_r ) ) {
 					transitions[i].data = &dw->win->hoverColor_r;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->hoverColor_g ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, hoverColor_g ) ) {
 					transitions[i].data = &dw->win->hoverColor_g;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->hoverColor_b ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, hoverColor_b ) ) {
 					transitions[i].data = &dw->win->hoverColor_b;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->hoverColor_w ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, hoverColor_w ) ) {
 					transitions[i].data = &dw->win->hoverColor_w;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->borderColor ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, borderColor ) ) {
 					transitions[i].data = &dw->win->borderColor;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->borderColor_r ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, borderColor_r ) ) {
 					transitions[i].data = &dw->win->borderColor_r;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->borderColor_g ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, borderColor_g ) ) {
 					transitions[i].data = &dw->win->borderColor_g;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->borderColor_b ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, borderColor_b ) ) {
 					transitions[i].data = &dw->win->borderColor_b;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->borderColor_w ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, borderColor_w ) ) {
 					transitions[i].data = &dw->win->borderColor_w;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->textScale ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, textScale ) ) {
 					transitions[i].data = &dw->win->textScale;
-				} else if ( transitionOffset == (intptr_t)&( ( idWindow * ) 0 )->rotate ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idWindow, rotate ) ) {
 					transitions[i].data = &dw->win->rotate;
 				}
 			} else {
-				if ( transitionOffset == (intptr_t)&( ( idSimpleWindow * ) 0 )->rect ) {
+				if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idSimpleWindow, rect ) ) {
 					transitions[i].data = &dw->simp->rect;
-				} else if ( transitionOffset == (intptr_t)&( ( idSimpleWindow * ) 0 )->backColor ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idSimpleWindow, backColor ) ) {
 					transitions[i].data = &dw->simp->backColor;
-				} else if ( transitionOffset == (intptr_t)&( ( idSimpleWindow * ) 0 )->matColor ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idSimpleWindow, matColor ) ) {
 					transitions[i].data = &dw->simp->matColor;
-				} else if ( transitionOffset == (intptr_t)&( ( idSimpleWindow * ) 0 )->foreColor ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idSimpleWindow, foreColor ) ) {
 					transitions[i].data = &dw->simp->foreColor;
-				} else if ( transitionOffset == (intptr_t)&( ( idSimpleWindow * ) 0 )->borderColor ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idSimpleWindow, borderColor ) ) {
 					transitions[i].data = &dw->simp->borderColor;
-				} else if ( transitionOffset == (intptr_t)&( ( idSimpleWindow * ) 0 )->textScale ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idSimpleWindow, textScale ) ) {
 					transitions[i].data = &dw->simp->textScale;
-				} else if ( transitionOffset == (intptr_t)&( ( idSimpleWindow * ) 0 )->rotate ) {
+				} else if ( transitionOffset == ID_WIN_MEMBER_OFFSET( idSimpleWindow, rotate ) ) {
 					transitions[i].data = &dw->simp->rotate;
 				}
 			}

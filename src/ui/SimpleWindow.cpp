@@ -37,6 +37,11 @@ If you have questions concerning this license or the applicable additional terms
 #include "AudioGraph.h"
 #include "SimpleWindow.h"
 
+#if defined( __GNUC__ )
+// openPR06: ID_WIN_MEMBER_OFFSET takes offsetof on the windows, which have virtual functions
+#pragma GCC diagnostic ignored "-Winvalid-offsetof"
+#endif
+
 namespace {
 static bool IsFullscreenBackdropRect( const idRectangle &drawRect ) {
 	const float epsilon = 0.01f;
@@ -579,31 +584,31 @@ intptr_t idSimpleWindow::GetWinVarOffset( idWinVar *wv, drawWin_t* owner) {
 	intptr_t ret = -1;
 
 	if ( wv == &rect ) {
-		ret = (intptr_t)&( ( idSimpleWindow * ) 0 )->rect;
+		ret = ID_WIN_MEMBER_OFFSET( idSimpleWindow, rect );
 	}
 
 	if ( wv == &backColor ) {
-		ret = (intptr_t)&( ( idSimpleWindow * ) 0 )->backColor;
+		ret = ID_WIN_MEMBER_OFFSET( idSimpleWindow, backColor );
 	}
 
 	if ( wv == &matColor ) {
-		ret = (intptr_t)&( ( idSimpleWindow * ) 0 )->matColor;
+		ret = ID_WIN_MEMBER_OFFSET( idSimpleWindow, matColor );
 	}
 
 	if ( wv == &foreColor ) {
-		ret = (intptr_t)&( ( idSimpleWindow * ) 0 )->foreColor;
+		ret = ID_WIN_MEMBER_OFFSET( idSimpleWindow, foreColor );
 	}
 
 	if ( wv == &borderColor ) {
-		ret = (intptr_t)&( ( idSimpleWindow * ) 0 )->borderColor;
+		ret = ID_WIN_MEMBER_OFFSET( idSimpleWindow, borderColor );
 	}
 
 	if ( wv == &textScale ) {
-		ret = (intptr_t)&( ( idSimpleWindow * ) 0 )->textScale;
+		ret = ID_WIN_MEMBER_OFFSET( idSimpleWindow, textScale );
 	}
 
 	if ( wv == &rotate ) {
-		ret = (intptr_t)&( ( idSimpleWindow * ) 0 )->rotate;
+		ret = ID_WIN_MEMBER_OFFSET( idSimpleWindow, rotate );
 	}
 
 	if ( ret != -1 && owner != NULL ) {

@@ -12,6 +12,7 @@ ABSTRACT_DECLARATION( idEntity, hhProxDoorSection )
 END_CLASS
 
 void hhProxDoorSection::Spawn( void ) {
+	sectionType = PROXSECTION_None;	// openPR06: the sections below set their own
 	fl.networkSync = true;
 	proximity = 0.0f;
 	hasNetData = false;
@@ -1022,6 +1023,7 @@ END_CLASS
 // hhProxDoorRotMaster::Spawn
 //--------------------------------
 void hhProxDoorRotMaster::Spawn( void ) {
+	sectionType = PROXSECTION_RotatorMaster;	// openPR06: was never set (saved uninitialized)
 	idVec3	rot_vector;
 	spawnArgs.GetVector("rot_vector", "0 0 1", rot_vector);
 	baseAxis = GetAxis();

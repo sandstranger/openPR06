@@ -60,7 +60,8 @@ int openPR06_GetSpawnIdForEntity( const idEntity *ent ) {
 	if ( ent == NULL ) {
 		return 0;
 	}
-	return ( openPR06_GetSpawnId( ent->entityNumber ) << GENTITYNUM_BITS_PLUSCENT ) | ent->entityNumber;
+	// (unsigned: a negative spawn id shifted left was undefined; the bits are the same)
+	return (int)( ( (unsigned int)openPR06_GetSpawnId( ent->entityNumber ) << GENTITYNUM_BITS_PLUSCENT ) | (unsigned int)ent->entityNumber );
 }
 
 #ifdef HUMANHEAD

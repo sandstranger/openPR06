@@ -7,7 +7,8 @@ class hhAnim : public idAnim {
 public:	
 
 					hhAnim() : idAnim() { exactMatch = false; }
-					hhAnim( const idDeclModelDef *modelDef, const idAnim *anim ) : idAnim( modelDef, anim ) { }
+					// openPR06: the copy an inheriting model def makes did not set exactMatch (read uninitialized after a load)
+					hhAnim( const idDeclModelDef *modelDef, const idAnim *anim ) : idAnim( modelDef, anim ) { exactMatch = false; }
 
 	virtual bool	AddFrameCommandExtra( idToken &token, frameCommand_t &fc, idLexer &src, idStr &errorText );
 	virtual bool	CallFrameCommandsExtra( const frameCommand_t &command, idEntity *ent ) const;	

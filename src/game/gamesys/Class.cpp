@@ -502,52 +502,53 @@ idClass::new
 #undef new
 #endif
 
-void * idClass::operator new( size_t s ) {
-	int *p;
+/*
+================
+idClass_AllocObject / idClass_FreeObject
 
-	s += sizeof( int );
-	p = (int *)Mem_Alloc( s );
-	*p = s;
-	memused += s;
-	numobjects++;
+The object's size is kept in a header in front of it, for memused. The header is ID_CLASS_HEADER_BYTES long, as
+much as malloc aligns to (16 on x86-64 and AArch64, 8 on ARMv7), so the object keeps malloc's alignment. With an
+int header alone every entity sat 4 bytes off an 8 byte boundary: its pointers (on 64 bit), doubles and 64 bit
+integers were misaligned, which is undefined behaviour and, on ARMv7, a fault for the NEON and LDRD/STRD accesses
+the compiler may emit for them.
+================
+*/
+static const int ID_CLASS_HEADER_BYTES = 16;
+
+// s: the object's size with the header
+static void *idClass_AllocObject( size_t s ) {
+	byte *block = (byte *)Mem_Alloc( s );
+	*(int *)block = (int)s;
 
 #ifdef ID_DEBUG_UNINITIALIZED_MEMORY
-	unsigned long *ptr = (unsigned long *)p;
-	int size = s;
-	assert( ( size & 3 ) == 0 );
-	// HUMANHEAD tmj: bugfix - shifting by 2 gives the number of DWORDs to fill.
-	// Shifting by 3 is incorrect as it only fills the memory half way.
-	size >>= 2;
-	for ( int i = 1; i < size; i++ ) {
-		ptr[i] = 0xcdcdcdcd;
-	}
+	// HUMANHEAD tmj: the whole object, not half of it
+	memset( block + ID_CLASS_HEADER_BYTES, 0xcd, s - ID_CLASS_HEADER_BYTES );
 #endif
 
-	return p + 1;
+	return block + ID_CLASS_HEADER_BYTES;
+}
+
+// the size the object was allocated with, header included
+static int idClass_ObjectBlockSize( void *ptr ) {
+	return *(int *)( (byte *)ptr - ID_CLASS_HEADER_BYTES );
+}
+
+static void idClass_FreeObject( void *ptr ) {
+	Mem_Free( (byte *)ptr - ID_CLASS_HEADER_BYTES );
+}
+
+void * idClass::operator new( size_t s ) {
+	s += ID_CLASS_HEADER_BYTES;
+	memused += s;
+	numobjects++;
+	return idClass_AllocObject( s );
 }
 
 void * idClass::operator new( size_t s, int, int, char *, int ) {
-	int *p;
-
-	s += sizeof( int );
-	p = (int *)Mem_Alloc( s );
-	*p = s;
+	s += ID_CLASS_HEADER_BYTES;
 	memused += s;
 	numobjects++;
-
-#ifdef ID_DEBUG_UNINITIALIZED_MEMORY
-	unsigned long *ptr = (unsigned long *)p;
-	int size = s;
-	assert( ( size & 3 ) == 0 );
-	// HUMANHEAD tmj: bugfix - shifting by 2 gives the number of DWORDs to fill.
-	// Shifting by 3 is incorrect as it only fills the memory half way.
-	size >>= 2;
-	for ( int i = 1; i < size; i++ ) {
-		ptr[i] = 0xcdcdcdcd;
-	}
-#endif
-
-	return p + 1;
+	return idClass_AllocObject( s );
 }
 
 #ifdef ID_DEBUG_MEMORY
@@ -560,24 +561,18 @@ idClass::delete
 ================
 */
 void idClass::operator delete( void *ptr ) {
-	int *p;
-
 	if ( ptr ) {
-		p = ( ( int * )ptr ) - 1;
-		memused -= *p;
+		memused -= idClass_ObjectBlockSize( ptr );
 		numobjects--;
-        Mem_Free( p );
+		idClass_FreeObject( ptr );
 	}
 }
 
 void idClass::operator delete( void *ptr, int, int, char *, int ) {
-	int *p;
-
 	if ( ptr ) {
-		p = ( ( int * )ptr ) - 1;
-		memused -= *p;
+		memused -= idClass_ObjectBlockSize( ptr );
 		numobjects--;
-        Mem_Free( p );
+		idClass_FreeObject( ptr );
 	}
 }
 

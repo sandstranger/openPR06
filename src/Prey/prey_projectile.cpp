@@ -100,9 +100,8 @@ void hhProjectile::Spawn() {
 	bProjCollide = spawnArgs.GetBool( "proj_collision", "0" );
 	flyBySoundDistSq = spawnArgs.GetFloat( "flyby_dist", "0" );
 	flyBySoundDistSq *= flyBySoundDistSq;
-	if ( flyBySoundDistSq > 0 ) {
-		bPlayFlyBySound = true;
-	}
+	// openPR06: set both ways (only true was set; a projectile without a flyby distance read it uninitialized)
+	bPlayFlyBySound = flyBySoundDistSq > 0;
 	BecomeActive( TH_TICKER );
 }
 

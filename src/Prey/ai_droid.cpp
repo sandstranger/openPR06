@@ -31,6 +31,7 @@ END_CLASS
 
 #ifndef ID_DEMO_BUILD //HUMANHEAD jsh PCF 5/26/06: code removed for demo build
 hhDroid::hhDroid() {
+	bHealer = false;	// openPR06: read by Present while the base classes spawn, before Spawn sets it
 	burstLength = 0.0;
 	burstSpread = 0.0;
 	burstDuration = 0.0;

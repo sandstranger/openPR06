@@ -1726,6 +1726,11 @@ void idRestoreGame::ReadRenderLight( renderLight_t &renderLight ) {
 	int index;
 	int i;
 
+	// openPR06: the save does not hold every field (detailLevel, noDynamicShadows, globalLight,
+	// referenceSoundHandle): they start as in a spawned light, which ParseSpawnArgsToRenderLight clears,
+	// instead of keeping what the memory held (an effect's restored action list is uninitialized)
+	memset( &renderLight, 0, sizeof( renderLight ) );
+
 	ReadMat3( renderLight.axis );
 	ReadVec3( renderLight.origin );
 
