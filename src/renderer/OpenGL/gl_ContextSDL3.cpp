@@ -64,6 +64,8 @@ PFNWGLSETPBUFFERATTRIBARBPROC wglSetPbufferAttribARB = NULL;
 #if defined(OPR06_ANDROID_GLAD)
 #include "AngleShaderCache.h"
 #include "SwappyController.h"
+// android/etc2: DXT transcoded to ETC2 for the GPUs without S3TC
+#include "opr06_etc2.h"
 #endif
 
 // opaque handles into the engine's video instance; every operation on them
@@ -604,6 +606,8 @@ bool GLimp_Init(glimpParms_t parms) {
 #if defined(OPR06_ANDROID_GLAD)
 				// ANGLE keeps its compiled programs on disk (does nothing without ANGLE)
 				angle_blobcache_install("openpr06");
+				// the GPU's own DXT and ETC2 support (gl4es reports S3TC whatever it is): DXT as it is, or ETC2
+				common->Printf("%s\n", opr06etc2::DetectGpu());
 #endif
 				SDL3_RecordGLContextCandidate(candidate);
 				selectedMultiSamples = candidateMultiSamples;
@@ -742,6 +746,10 @@ bool GLimp_SetScreenParms(glimpParms_t parms) {
 
 void GLimp_Shutdown(void) {
 	s_strictSwapIntervalActive = false;
+#if defined(OPR06_ANDROID_GLAD)
+	// the ETC2 cache's writer done and stopped: the module may be unloaded after this
+	opr06etc2::Shutdown();
+#endif
 	R_DisplayPresentationShutdown();
 	const renderWindowServices_t *windowServices = s_glWindowServices != NULL ? s_glWindowServices : Sys_GetRenderWindowServices();
 

@@ -10,6 +10,11 @@ What differs from upstream's Android build:
   portals, spirit walk, glow and beams need) instead of the GLES module, on gl4es (OpenGL ES 2.0) or NG-GL4ES
   (OpenGL ES 3.x) through glad (`android/glad`, GLEW's names mapped by `opr06_glew.h`), ANGLE's program cache and
   Swappy frame pacing from the app's AndroidGraphicsLayer (`src/renderer/OpenGL/gl_ContextSDL3.cpp`).
+- **Textures** (`android/etc2`, from the app's Doom 3 BFG port): gl4es reports S3TC whatever the GPU does, so the
+  GPU's own support is asked of the GLES library gl4es drives (ANGLE's or the system's). DXT in hardware: DXT goes
+  to the GPU as it is. No DXT but ETC2 (always with NG-GL4ES, OpenGL ES 3; with gl4es when the context has it):
+  every DXT level is decoded and encoded again as ETC2 with the app's etcpak (NEON), kept in a RAM cache and a disk
+  cache (`SDL_GetAndroidCachePath()/openpr06_etc2`). Neither: DXT to gl4es, which decodes it.
 - **Host**: the launcher draws the on-screen controls (the built-in touch controls are the SigmaTouch stubs) and gives
   the paths through JNA (`android/src/opr06_launcher.cpp`); `android/src/opr06_engine.cpp` prepares the start, binds
   the on-screen buttons' keys once and answers the launcher's per-frame queries. Controllers

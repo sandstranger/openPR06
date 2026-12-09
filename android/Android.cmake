@@ -122,6 +122,15 @@ target_link_libraries(openpr06 PRIVATE
     ${OPENAL_LIBRARY} ${SDL3_LIBRARY} android log dl m)
 target_link_options(openpr06 PRIVATE "LINKER:-z,relro" "LINKER:-z,now" "LINKER:-z,noexecstack")
 
+# --- DXT to ETC2 for the GPUs without S3TC (android/etc2): plain C++, no idlib, etcpak (NEON on ARM) -------------
+if(NOT TARGET etcpak OR NOT DEFINED ETC_PAK_INCLUDE_DIR)
+    message(FATAL_ERROR "openPR06: the app's etcpak target and ETC_PAK_INCLUDE_DIR (app/src/main/jni/etcpaksources)")
+endif()
+add_library(opr06_etc2 STATIC "${OPR06_ANDROID}/etc2/opr06_etc2.cpp" "${OPR06_ANDROID}/etc2/opr06_texture_cache.cpp")
+target_include_directories(opr06_etc2 PUBLIC "${OPR06_ANDROID}/etc2" PRIVATE "${ETC_PAK_INCLUDE_DIR}" "${SDL3_INCLUDE_DIR}")
+set_target_properties(opr06_etc2 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(opr06_etc2 PRIVATE etcpak AndroidGraphicsLayer ${SDL3_LIBRARY} log dl)
+
 # --- librenderer-gl_<arch>.so: the OpenGL renderer module on gl4es / NG-GL4ES ------------------------------------
 add_library(opr06_renderer_gl SHARED ${OPR06_RENDERER_GL_SOURCES} "${OPR06_ANDROID}/glad/glad.c"
     "${OPR06_ANDROID}/glad/opr06_glew.c")
@@ -133,7 +142,7 @@ target_include_directories(opr06_renderer_gl PRIVATE "${OPR06_ANDROID}/glad" "${
 set_target_properties(opr06_renderer_gl PROPERTIES OUTPUT_NAME "renderer-gl_${OPR06_MODULE_ARCH}")
 target_link_libraries(opr06_renderer_gl PRIVATE
     "$<LINK_GROUP:RESCAN,opr06_renderer_idlib,opr06_imagetools,opr06_render_geo>"
-    ${SDL3_LIBRARY} AndroidGraphicsLayer log dl m)
+    opr06_etc2 ${SDL3_LIBRARY} AndroidGraphicsLayer log dl m)
 target_link_options(opr06_renderer_gl PRIVATE "LINKER:-z,relro" "LINKER:-z,now" "LINKER:-z,noexecstack"
     "LINKER:--version-script=${OPR06_ROOT}/tools/build/linux_renderer_module.map")
 

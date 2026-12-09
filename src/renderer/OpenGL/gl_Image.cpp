@@ -56,6 +56,11 @@ GLES module through the same branches rather than duplicating them.
 #endif
 #include "../GLPixelTransferScope.h"
 #include "FramebufferSamples.h"
+#if defined( OPR06_ANDROID_GLAD )
+// the com.mobilerpgpack.phone build: DXT transcoded to ETC2 for the GPUs without S3TC (android/etc2)
+#include "opr06_etc2.h"
+#include "../../imagetools/DXT/DXTCodec.h"
+#endif
 
 static bool R_GLUseSwizzledLegacyFormats( void ) {
 #if defined( OPENQ4_GL_SWIZZLED_LEGACY_FORMATS )
@@ -245,6 +250,46 @@ static GLenum R_GLTextureTarget( textureType_t type ) {
 	}
 }
 
+#if defined( OPR06_ANDROID_GLAD )
+/*
+========================
+R_TranscodeDxtToEtc2 / R_IsTranscodedEtc2
+
+The com.mobilerpgpack.phone build on a GPU with no DXT and with ETC2 (opr06etc2::DetectGpu): a DXT image is
+stored as ETC2 (AllocImage) and every level it uploads is transcoded (SubImageUpload), from the caches once made.
+Everything before the upload -- the DDS files, the generated image cache, image_useCompression -- keeps its DXT.
+2D and cube images; the layered ones keep their DXT. With DXT in hardware, or no ETC2 either, nothing changes.
+========================
+*/
+static bool R_TranscodeDxtToEtc2( const idImageOpts &opts ) {
+	return ( opts.format == FMT_DXT1 || opts.format == FMT_DXT5 ) &&
+		( opts.textureType == TT_2D || opts.textureType == TT_CUBIC ) && opr06etc2::TranscodeDxt();
+}
+
+// what AllocImage made of a DXT image
+static bool R_IsTranscodedEtc2( const idImageOpts &opts, unsigned int internalFormat ) {
+	return ( opts.format == FMT_DXT1 || opts.format == FMT_DXT5 ) &&
+		( internalFormat == GL_COMPRESSED_RGB8_ETC2 || internalFormat == GL_COMPRESSED_RGBA8_ETC2_EAC );
+}
+
+struct dxtDecodeContext_t {
+	const byte *		dxt;
+	textureFormat_t		format;
+};
+
+// The level's DXT blocks as they are -- no renormalised normals, no YCoCg conversion: the shaders read the ETC2
+// as they read the DXT (RXGB bump maps, CoCg_Y). DXT1's one bit alpha comes out in the alpha.
+static void R_DecodeDxtForEtc2( void *context, uint8_t *rgba, int paddedWidth, int paddedHeight ) {
+	const dxtDecodeContext_t *decode = static_cast<const dxtDecodeContext_t *>( context );
+	idDxtDecoder decoder;
+	if ( decode->format == FMT_DXT1 ) {
+		decoder.DecompressImageDXT1( decode->dxt, rgba, paddedWidth, paddedHeight );
+	} else {
+		decoder.DecompressImageDXT5( decode->dxt, rgba, paddedWidth, paddedHeight );
+	}
+}
+#endif
+
 /*
 ========================
 idImage::SubImageUpload
@@ -348,6 +393,19 @@ void idImage::SubImageUpload( int mipLevel, int x, int y, int z, int width, int 
 		if ( layered ) {
 			glCompressedTexSubImage3D( uploadTarget, mipLevel, x, y, z, width, height, 1, internalFormat, compressedSize, pic );
 		} else {
+#if defined( OPR06_ANDROID_GLAD )
+			if ( R_IsTranscodedEtc2( opts, internalFormat ) ) {
+				// the DXT level transcoded to the ETC2 the texture holds (from the caches once made)
+				if ( pic != NULL ) {
+					dxtDecodeContext_t decodeContext = { static_cast<const byte *>( pic ), opts.format };
+					size_t etc2Size = 0;
+					const uint8_t *etc2 = opr06etc2::Transcode( pic, static_cast<size_t>( compressedSize ), width, height,
+						internalFormat, R_DecodeDxtForEtc2, &decodeContext, &etc2Size );
+					glCompressedTexSubImage2DARB( uploadTarget, mipLevel, x, y, width, height, internalFormat,
+						static_cast<GLsizei>( etc2Size ), etc2 );
+				}
+			} else
+#endif
 			glCompressedTexSubImage2DARB( uploadTarget, mipLevel, x, y, width, height, internalFormat, compressedSize, pic );
 		}
 	} else {
@@ -712,11 +770,22 @@ void idImage::AllocImage() {
 		break;
 	case FMT_DXT1:
 		internalFormat = GL_COMPRESSED_RGBA_S3TC_DXT1_EXT;
+#if defined( OPR06_ANDROID_GLAD )
+		if ( R_TranscodeDxtToEtc2( opts ) ) {
+			// RGB8 where the alpha is not read: the specular maps, the images whose alpha is their green channel
+			internalFormat = opr06etc2::FormatForDxt( usage == TD_SPECULAR || opts.colorFormat == CFM_GREEN_ALPHA );
+		}
+#endif
 		dataFormat = GL_RGBA;
 		dataType = GL_UNSIGNED_BYTE;
 		break;
 	case FMT_DXT5:
 		internalFormat = GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
+#if defined( OPR06_ANDROID_GLAD )
+		if ( R_TranscodeDxtToEtc2( opts ) ) {
+			internalFormat = opr06etc2::FormatForDxt( false );
+		}
+#endif
 		dataFormat = GL_RGBA;
 		dataType = GL_UNSIGNED_BYTE;
 		break;
@@ -945,7 +1014,14 @@ void idImage::AllocImage() {
 		imageOperation.Succeeded();
 		return;
 	}
-	const bool immutableStorage = IsCompressed() && glConfig.backendCaps.hasTextureStorage
+#if defined( OPR06_ANDROID_GLAD )
+	// gl4es makes glTexStorage of a format it does not know RGBA levels: the transcoded ETC2 gets its levels one
+	// by one, gl4es passes those to the GPU
+	const bool transcodedEtc2 = R_IsTranscodedEtc2( opts, internalFormat );
+#else
+	const bool transcodedEtc2 = false;
+#endif
+	const bool immutableStorage = !transcodedEtc2 && IsCompressed() && glConfig.backendCaps.hasTextureStorage
 		&& opts.numLevels >= 1 && opts.numLevels <= fullChainLevels
 		&& ( opts.textureType != TT_CUBIC || opts.width == opts.height );
 	if ( immutableStorage ) {
@@ -961,7 +1037,13 @@ void idImage::AllocImage() {
 		}
 		for ( int level = 0; level < opts.numLevels; level++ ) {
 			if ( IsCompressed() ) {
-				const int compressedSize = R_CompressedTextureSizeInBytes( opts.format, w, h );
+				int compressedSize = R_CompressedTextureSizeInBytes( opts.format, w, h );
+#if defined( OPR06_ANDROID_GLAD )
+				if ( transcodedEtc2 ) {
+					// (DXT1 as RGBA8 EAC takes twice its DXT)
+					compressedSize = static_cast<int>( opr06etc2::LevelSize( internalFormat, w, h ) );
+				}
+#endif
 
 				// Even though the OpenGL specification allows the 'data' pointer to be NULL, for some
 				// drivers we actually need to upload data to get it to allocate the texture.
