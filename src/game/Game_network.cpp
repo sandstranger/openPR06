@@ -803,7 +803,7 @@ void idGameLocal::NetworkEventWarning( const entityNetEvent_t *event, const char
 #ifdef _HH_NET_DEBUGGING //HUMANHEAD rww
 	common->Warning( buf );
 #else
-	common->DWarning( buf );
+	common->DWarning( "%s", buf );	// openPR06: the text, not a format
 #endif
 }
 

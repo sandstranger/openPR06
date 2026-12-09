@@ -961,8 +961,10 @@ void hhPlayer::UpdateHudAmmo(idUserInterface *_hud) {
 
 		_hud->SetStateFloat( "player_ammopercent", ammoPct );
 		_hud->SetStateFloat( "player_altammopercent", altPct );
-		_hud->SetStateString( "player_ammoamounttext", ammo<0 ? "" : va("%d", ammo) );
-		_hud->SetStateString( "player_altammoamounttext", altAmmo<0 ? "" : va("%d", altAmmo) );
+		// openPR06: ammo and altAmmo are floats; %d took them as ints (undefined: the HUD showed a register's
+		// contents, whatever the CPU left there)
+		_hud->SetStateString( "player_ammoamounttext", ammo<0 ? "" : va("%d", (int)ammo) );
+		_hud->SetStateString( "player_altammoamounttext", altAmmo<0 ? "" : va("%d", (int)altAmmo) );
 		_hud->SetStateBool( "player_ammolow", ammoLow );
 		_hud->SetStateBool( "player_altammolow", altAmmoLow );
 	}
@@ -6817,7 +6819,7 @@ void hhPlayer::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 				AI_PAIN = Pain( NULL, NULL, oldHealth - health, lastDamageDir, lastDamageLocation );
 				lastDmgTime = gameLocal.time;
 			} else {
-				common->Warning( "NET: no damage def for damage feedback '%s'\n", lastDamageDef );
+				common->Warning( "NET: no damage def for damage feedback %d\n", lastDamageDef );	// (an index: %s crashed)
 			}
 		}
 	}

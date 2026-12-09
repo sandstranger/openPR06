@@ -328,7 +328,7 @@ void hhDDAManager::DDA_AddSurvivalHealth( int ddaIndex, int health ) {
 
 void hhDDAManager::DDA_AddDeath( hhPlayer *player, idEntity *attacker ) {
 	hhMonsterAI		*monster;
-	int				ddaIndex;
+	int				ddaIndex = 0;
 
 	if ( g_trackDDA.GetBool() && !gameLocal.isMultiplayer ) {
 		ddaDeath_t death;

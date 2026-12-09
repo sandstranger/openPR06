@@ -567,7 +567,7 @@ void hhHand::Reraise( ) {
 		thePlayer = ( hhPlayer * ) owner.GetEntity();
 	}
 	else {
-		gameLocal.Printf( "hhHand::Reraise: Warning tried to reraise when not on an hhPlayer (%p)\n", owner );
+		gameLocal.Printf( "hhHand::Reraise: Warning tried to reraise when not on an hhPlayer (%p)\n", owner.GetEntity() );
 		return;
 	}
 
@@ -606,7 +606,7 @@ hhHand *hhHand::GetPreviousHand( hhPlayer *player ) {
 	// Else we are neither, throw a warning.  How are we here?
 	else {
 		gameLocal.Warning( "ERROR GetPreviousHand: ERROR: Tried to get a previous hand when we (%p) are not on the player (%p/%p)",
-							this, player->handNext, player->hand );
+							this, player->handNext.GetEntity(), player->hand.GetEntity() );
 	}
 
 	return( prevHand );
@@ -895,7 +895,7 @@ bool hhHand::CheckHandRemove( hhPlayer *player ) {
 	// We aren't here!
 	if ( IsAttached() && ( player->hand != this ) ) {
 		gameLocal.Warning( "ERROR: DoHandRemove: Tried to detach from an player we are not assigned to %d %p %p",
-							(int) IsAttached(), player->hand, this );
+							(int) IsAttached(), player->hand.GetEntity(), this );
 		return( false );
 	}
 
@@ -953,7 +953,7 @@ bool hhHand::DoHandAttach( idEntity *owner ) {
 	// Sanity check, we should be the top dogh
 	if ( player->handNext != this && !gameLocal.isClient ) { //rww - don't care on client, because we cannot rely on handNext
 		gameLocal.Warning( "ERROR: We (%p) should be the next hand (%p) but aren't", 
-							this, player->handNext );
+							this, player->handNext.GetEntity() );
 	}
 
 	// Make sure nothing has changed
@@ -1110,7 +1110,7 @@ void hhHand::PrintHandInfo( idPlayer *player ) {
 
 	orphaned = gameLocal.hands;
 
-  	gameLocal.Printf( "Weapon: %p Class: %s  State: %d\n", player->weapon,
+  	gameLocal.Printf( "Weapon: %p Class: %s  State: %d\n", player->weapon.GetEntity(),
   			(const char *) player->weapon->GetDict()->GetString("classname"), 
   			(int) player->weapon->GetStatus() );
 

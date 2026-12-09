@@ -582,7 +582,7 @@ idTypeDefFloat::idTypeDefFloat( etype_t etype, idVarDef *edef, const char *ename
 
 void idTypeDefFloat::PushOntoStack( const char* parm, hhThread* thread ) const {
 	float f = 0.0f;
-	sscanf( parm, "%.2f", &f );
+	sscanf( parm, "%f", &f );	// openPR06: was "%.2f", which scanf does not take (nothing was read)
 	thread->PushFloat( f );
 }
 	

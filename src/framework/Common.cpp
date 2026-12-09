@@ -3758,7 +3758,7 @@ static void Com_Crash_f( const idCmdArgs &args ) {
 		return;
 	}
 
-	* ( int * ) 0 = 0x12345678;
+	* ( volatile int * ) 0 = 0x12345678;	// openPR06: volatile, or the optimizer deletes it
 }
 
 /*

@@ -866,10 +866,10 @@ void idThread::Error( const char *fmt, ... ) const {
 	char	text[ 1024 ];
 
 	va_start( argptr, fmt );
-	vsprintf( text, fmt, argptr );
+	idStr::vsnPrintf( text, sizeof( text ), fmt, argptr );	// openPR06: bounded
 	va_end( argptr );
 
-	interpreter.Error( text );
+	interpreter.Error( "%s", text );	// openPR06: the text, not a format (a % in it was undefined)
 }
 
 /*
@@ -882,10 +882,10 @@ void idThread::Warning( const char *fmt, ... ) const {
 	char	text[ 1024 ];
 
 	va_start( argptr, fmt );
-	vsprintf( text, fmt, argptr );
+	idStr::vsnPrintf( text, sizeof( text ), fmt, argptr );	// openPR06: bounded
 	va_end( argptr );
 
-	interpreter.Warning( text );
+	interpreter.Warning( "%s", text );	// openPR06: the text, not a format
 }
 
 /*
@@ -1191,7 +1191,8 @@ idThread::Event_GetCVarVector
 void idThread::Event_GetCVarVector( const char* name ) {
 	idVec3 v;
 	
-	sscanf( cvarSystem->GetCVarString(name), "'%.2f %.2f %.2f'", &v.x, &v.y, &v.z );
+	// openPR06: was "'%.2f %.2f %.2f'": scanf takes no precision (nothing was read)
+	sscanf( cvarSystem->GetCVarString(name), "'%f %f %f'", &v.x, &v.y, &v.z );
 	ReturnVector( v );
 }
 
