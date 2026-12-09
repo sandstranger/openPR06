@@ -23,9 +23,13 @@
 ===============================================================================
 */
 
-#if defined( _M_X64 ) || defined( __x86_64__ )
+#include "../sys/sys_sse2neon.h"	// ID_SSE2NEON: the SSE2 code on ARM through sse2neon (NEON)
 
+#if defined( _M_X64 ) || defined( __x86_64__ ) || defined( ID_SSE2NEON )
+
+#if !defined( ID_SSE2NEON )
 #include <emmintrin.h>
+#endif
 #include <string.h>
 
 #define OPENQ4_CULLBITS_ONE_PASS 1

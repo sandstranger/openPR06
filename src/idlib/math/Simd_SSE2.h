@@ -19,8 +19,10 @@
 */
 
 #include "Simd_generic.h"
+#include "../../sys/sys_sse2neon.h"	// ID_SSE2NEON: the SSE2 code on ARM through sse2neon (NEON)
 
-#if !defined( _XENON ) && ( defined( _M_X64 ) || defined( __x86_64__ ) || defined( _M_IX86 ) || defined( __i386__ ) )
+#if !defined( _XENON ) && ( defined( _M_X64 ) || defined( __x86_64__ ) || defined( _M_IX86 ) || defined( __i386__ ) \
+	|| defined( ID_SSE2NEON ) )
 
 #define ID_SIMD_SSE2_AVAILABLE 1
 

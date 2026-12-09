@@ -7,9 +7,14 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if !defined( PNG_FILTERS_NO_SIMD ) && ( defined( __SSE2__ ) || defined( _M_X64 ) || ( defined( _M_IX86_FP ) && _M_IX86_FP >= 2 ) )
+#include "../../sys/sys_sse2neon.h"	// ID_SSE2NEON: the SSE2 code on ARM through sse2neon (NEON)
+
+#if !defined( PNG_FILTERS_NO_SIMD ) && ( defined( __SSE2__ ) || defined( _M_X64 ) || ( defined( _M_IX86_FP ) && _M_IX86_FP >= 2 ) \
+	|| defined( ID_SSE2NEON ) )
 #define PNG_FILTERS_SSE2 1
+#if !defined( ID_SSE2NEON )
 #include <emmintrin.h>
+#endif
 #endif
 
 /*

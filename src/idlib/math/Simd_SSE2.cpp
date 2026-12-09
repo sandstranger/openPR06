@@ -3,7 +3,9 @@
 
 #ifdef ID_SIMD_SSE2_AVAILABLE
 
+#if !defined( ID_SSE2NEON )	// (on ARM sys_sse2neon.h declared them, Simd_SSE2.h)
 #include <emmintrin.h>
+#endif
 
 //===============================================================
 //
@@ -17,7 +19,11 @@ idSIMD_SSE2::GetName
 ============
 */
 const char * VPCALL idSIMD_SSE2::GetName( void ) const {
+#if defined( ID_SSE2NEON )
+	return "SSE2 (NEON through sse2neon)";
+#else
 	return "SSE2";
+#endif
 }
 
 /*

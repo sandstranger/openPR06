@@ -10,8 +10,12 @@
 #include <cstddef>
 #include <cstring>
 
-#if ( defined( _MSC_VER ) && ( defined( _M_X64 ) || defined( _M_IX86 ) ) ) || defined( __SSE__ )
+#include "../sys/sys_sse2neon.h"	// ID_SSE2NEON: the SSE code on ARM through sse2neon (NEON)
+
+#if ( defined( _MSC_VER ) && ( defined( _M_X64 ) || defined( _M_IX86 ) ) ) || defined( __SSE__ ) || defined( ID_SSE2NEON )
+#if !defined( ID_SSE2NEON )
 #include <xmmintrin.h>
+#endif
 #define OPENQ4_BSE_SSE 1
 #endif
 

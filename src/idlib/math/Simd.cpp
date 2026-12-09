@@ -49,8 +49,8 @@ void idSIMD::InitProcessor( const char *module, bool forceGeneric ) {
 		newProcessor = generic;
 	} else {
 		if ( processor == NULL ) {
-#if defined( ID_SIMD_SSE2_AVAILABLE ) && ( defined( _M_X64 ) || defined( __x86_64__ ) )
-			// SSE2 is architecturally guaranteed on x86-64
+#if defined( ID_SIMD_SSE2_AVAILABLE ) && ( defined( _M_X64 ) || defined( __x86_64__ ) || defined( ID_SSE2NEON ) )
+			// SSE2 is architecturally guaranteed on x86-64; on ARM it is NEON through sse2neon (sys_sse2neon.h)
 			processor = new idSIMD_SSE2;
 #elif defined( ID_SIMD_SSE2_AVAILABLE )
 			if ( ( cpuid & CPUID_SSE2 ) != 0 ) {

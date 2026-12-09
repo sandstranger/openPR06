@@ -20,6 +20,10 @@ What differs from upstream's Android build:
   bump maps, cube maps, the 2D/HUD/menu images and nopicmip materials keep RGBA8), encoded by the same etcpak and
   kept in the engine's generated image cache. ETC2 levels are allocated one by one: gl4es turns `glTexStorage` of
   a format it does not know into RGBA.
+- **SIMD on ARM** (`src/sys/sys_sse2neon.h`): arm64-v8a and armeabi-v7a compile the engine's SSE / SSE2 code
+  through the app's sse2neon (`third_party/sse2neon`, NEON), as its Doom 3 BFG port does: idSIMD_SSE2 (client,
+  game and renderer modules), the particle math, the interaction cull bits and the PNG filters, which upstream builds
+  for x86 only. Min/max keep x86's NaN results; ARMv7 takes sse2neon's precise division and square root.
 - **Host**: the launcher draws the on-screen controls (the built-in touch controls are the SigmaTouch stubs) and gives
   the paths through JNA (`android/src/opr06_launcher.cpp`); `android/src/opr06_engine.cpp` prepares the start, binds
   the on-screen buttons' keys once and answers the launcher's per-frame queries. Controllers
