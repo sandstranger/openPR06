@@ -1050,6 +1050,62 @@ with the Vulkan back end); the renderer's own scene target starts from it too
 (draw_common.cpp).
 =============
 */
+#if defined( OPR06_ANDROID_GLAD )
+/*
+====================
+RB_TBDR_ClearFrame / RB_TBDR_DiscardDepthStencil
+
+The com.mobilerpgpack.phone build runs on tile GPUs (Mali, Adreno, PowerVR): a render pass loads each attachment
+from memory at its start unless a clear says not to, and writes each back at its end unless it is invalidated.
+The frame's window pass therefore starts with one clear of colour, depth and stencil -- unscissored and unmasked,
+so the driver takes it for the pass' clear rather than a quad -- whatever r_clear says (nothing of a frame survives
+its swap), and ends with depth and stencil invalidated: nothing reads them after the frame, so they are never
+written back. The views still clear depth and stencil within their scissors (RB_BeginDrawingView), which the tile
+does in place.
+====================
+*/
+static bool RB_TBDR_ClearFrame( const GLenum drawBuffer ) {
+	if ( drawBuffer != GL_BACK || r_frontBuffer.GetBool() ) {
+		return false;
+	}
+	GLint framebuffer = 0;
+	glGetIntegerv( GL_FRAMEBUFFER_BINDING, &framebuffer );
+	if ( framebuffer != 0 ) {
+		return false;	// a render texture left bound: not the window's pass
+	}
+	float color[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+	(void)RB_FrameClearColor( color );
+	const bool scissor = glIsEnabled( GL_SCISSOR_TEST ) == GL_TRUE;
+	glDisable( GL_SCISSOR_TEST );
+	glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+	glDepthMask( GL_TRUE );
+	glStencilMask( 0xff );
+	glClearColor( color[0], color[1], color[2], color[3] );
+	glClearDepth( 1.0f );
+	glClearStencil( R_SafeStencilClearValue() );
+	glClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT );
+	if ( scissor ) {
+		glEnable( GL_SCISSOR_TEST );
+	}
+	// the masks were set behind GL_State's back: the next GL_State issues everything again
+	backEnd.glState.forceGlState = true;
+	return true;
+}
+
+static void RB_TBDR_DiscardDepthStencil( void ) {
+	if ( glInvalidateFramebuffer == NULL ) {
+		return;
+	}
+	GLint framebuffer = 0;
+	glGetIntegerv( GL_FRAMEBUFFER_BINDING, &framebuffer );
+	if ( framebuffer != 0 ) {
+		return;	// the window's attachments only
+	}
+	static const GLenum attachments[2] = { GL_DEPTH, GL_STENCIL };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 2, attachments );
+}
+#endif
+
 static void	RB_SetBuffer( const void *data ) {
 	const setBufferCommand_t	*cmd;
 
@@ -1061,6 +1117,11 @@ static void	RB_SetBuffer( const void *data ) {
 
 	glDrawBuffer( cmd->buffer );
 
+#if defined( OPR06_ANDROID_GLAD )
+	if ( RB_TBDR_ClearFrame( (GLenum)cmd->buffer ) ) {
+		return;
+	}
+#endif
 	float c[4];
 	if ( RB_FrameClearColor( c ) ) {
 		glClearColor( c[0], c[1], c[2], c[3] );
@@ -1222,6 +1283,10 @@ const void	RB_SwapBuffers( const void *data ) {
 	RB_QueueVideoFrame();
 
 	if ( !r_frontBuffer.GetBool() && !tr.takingScreenshot ) {
+#if defined( OPR06_ANDROID_GLAD )
+		// (after the save preview and video captures above, which read the colour only)
+		RB_TBDR_DiscardDepthStencil();
+#endif
 	    R_SwapBuffersWithInputTiming();
 	}
 }

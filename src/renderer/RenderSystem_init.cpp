@@ -573,7 +573,18 @@ idCVar r_useShadowVertexProgram( "r_useShadowVertexProgram", "1", CVAR_RENDERER 
 idCVar r_useTrueTypeFonts( "r_useTrueTypeFonts", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "render GUI text from the shipped .ttf faces, rasterised at the display's own resolution, instead of scaling up the fixed 12/24/48 point bitmap atlases" );
 idCVar r_ttfFontResolution( "r_ttfFontResolution", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "multiplier on the resolution the TrueType glyph atlases are rasterised at; raise for sharper text at the cost of atlas memory", 0.25f, 4.0f );
 idCVar r_ttfFontDebug( "r_ttfFontDebug", "0", CVAR_RENDERER | CVAR_BOOL, "dump each TrueType glyph atlas to fs_savepath/ttfatlas and log its layout" );
-idCVar r_useShadowMap( "r_useShadowMap", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use shadow maps for projected, parallel and point lights when supported; 0 draws the stencil shadow volumes retail used" );
+// The com.mobilerpgpack.phone build (tile GPUs): stencil shadows, as retail, unless a player picks shadow maps.
+// A shadow map renders into its own framebuffer between a light's draws into the window, and a tile GPU writes
+// the whole screen back and loads it again for each; the stencil volumes stay in the window's pass. The presets
+// say the same there (PerformancePreset.cpp).
+#if defined( OPR06_ANDROID_GLAD )
+#define R_USE_SHADOW_MAP_DEFAULT "0"
+#define R_USE_LIGHT_GRID_DEFAULT "0"
+#else
+#define R_USE_SHADOW_MAP_DEFAULT "1"
+#define R_USE_LIGHT_GRID_DEFAULT "1"
+#endif
+idCVar r_useShadowMap( "r_useShadowMap", R_USE_SHADOW_MAP_DEFAULT, CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use shadow maps for projected, parallel and point lights when supported; 0 draws the stencil shadow volumes retail used" );
 idCVar r_shadowMapCSM( "r_shadowMapCSM", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use projected-light cascaded shadow maps when shadow maps are enabled" );
 idCVar r_shadowMapHashedAlpha( "r_shadowMapHashedAlpha", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use hashed alpha testing for perforated shadow-map casters when supported" );
 idCVar r_shadowMapCharacterSelfShadow( "r_shadowMapCharacterSelfShadow", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "under shadow-mapped lights, animated characters shadow themselves, each other and props although their materials say noSelfShadow; 0 keeps the original rule" );
@@ -685,12 +696,30 @@ static bool R_BottomPresetTier( void ) {
 	return machineSpec != NULL && machineSpec->GetInteger() == 0;
 }
 
+/*
+================
+R_AutomaticDepthCopies
+
+Whether the automatic settings (-1) of the features that read a copy of the scene depth -- soft particles, the
+heat haze depth test -- make that copy. Not on the bottom presets; not in the com.mobilerpgpack.phone build at
+all: on a tile GPU the copy ends the window's render pass, depth and colour written back and loaded again. Set
+by hand (1), they copy there too.
+================
+*/
+static bool R_AutomaticDepthCopies( void ) {
+#if defined( OPR06_ANDROID_GLAD )
+	return false;
+#else
+	return !R_BottomPresetTier();
+#endif
+}
+
 bool R_SoftParticlesEnabled( void ) {
 	const int mode = r_softParticles.GetInteger();
 	if ( mode >= 0 ) {
 		return mode != 0;
 	}
-	return !R_BottomPresetTier();
+	return R_AutomaticDepthCopies();
 }
 
 /*
@@ -715,7 +744,7 @@ bool R_HeatHazeDepthRejectCaptures( void ) {
 	if ( mode >= 0 ) {
 		return mode != 0;
 	}
-	return !R_BottomPresetTier();
+	return R_AutomaticDepthCopies();
 }
 
 idCVar r_softParticleFadeDistance( "r_softParticleFadeDistance", "64", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "world-unit distance over which r_softParticles fades particle intersections", 1.0f, 512.0f );
@@ -934,7 +963,8 @@ idCVar r_skipAmbient( "r_skipAmbient", "0", CVAR_RENDERER | CVAR_BOOL, "bypasses
 idCVar r_skipNewAmbient( "r_skipNewAmbient", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE, "bypasses all vertex/fragment program ambient drawing" );
 idCVar r_shaderLevel( "r_shaderLevel", "3", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "Prey material shader detail: 0 = low, 1 = medium, 2 = high, 3 = highest; selects shaderLevelN/shaderFallbackN stages and reparses the affected materials when changed", 0, 3, idCmdSystem::ArgCompletion_Integer<0,3> );
 idCVar r_forceAmbient( "r_forceAmbient", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "force a single ambient light throughout the level if > 0 (intensity 0..1)", 0.0f, 1.0f );
-idCVar r_useLightGrid( "r_useLightGrid", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use precomputed irradiance-volume atlases when present" );
+// (tile GPUs: off by default, R_USE_LIGHT_GRID_DEFAULT: the pass copies the depth out of the window's pass)
+idCVar r_useLightGrid( "r_useLightGrid", R_USE_LIGHT_GRID_DEFAULT, CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "use precomputed irradiance-volume atlases when present" );
 idCVar r_lightGridIntensity( "r_lightGridIntensity", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "scales baked light-grid indirect diffuse contribution", 0.0f, 16.0f );
 idCVar r_lightGridVisibilityFloor( "r_lightGridVisibilityFloor", "0.10", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "minimum baked light-grid probe visibility after visibility falloff", 0.0f, 1.0f );
 idCVar r_lightGridIrradianceGamma( "r_lightGridIrradianceGamma", "1.0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT, "decodes baked LDR light-grid atlas samples before scene-referred blending", 0.25f, 4.0f );

@@ -24,6 +24,13 @@ GLenum glewInit(void) {
     opr06_glFramebufferTexture = (PFNOPR06GLFRAMEBUFFERTEXTUREPROC)SDL_GL_GetProcAddress("glFramebufferTexture");
     opr06_glUniform1ui = (PFNOPR06GLUNIFORM1UIPROC)SDL_GL_GetProcAddress("glUniform1ui");
     opr06_glUniform4ui = (PFNOPR06GLUNIFORM4UIPROC)SDL_GL_GetProcAddress("glUniform4ui");
+    /* gl4es and NG-GL4ES export glInvalidateFramebuffer (they name the attachments of the framebuffer they draw
+       the window into themselves, and hand it to the GPU) without listing GL_ARB_invalidate_subdata, which glad
+       loads it under */
+    if (glad_glInvalidateFramebuffer == NULL) {
+        glad_glInvalidateFramebuffer =
+            (PFNGLINVALIDATEFRAMEBUFFERPROC)SDL_GL_GetProcAddress("glInvalidateFramebuffer");
+    }
     return GLEW_OK;
 }
 

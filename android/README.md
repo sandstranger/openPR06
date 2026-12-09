@@ -20,6 +20,17 @@ What differs from upstream's Android build:
   bump maps, cube maps, the 2D/HUD/menu images and nopicmip materials keep RGBA8), encoded by the same etcpak and
   kept in the engine's generated image cache. ETC2 levels are allocated one by one: gl4es turns `glTexStorage` of
   a format it does not know into RGBA.
+- **Tile GPUs** (Mali, Adreno, PowerVR), the classic ARB2 path kept as it is, gl4es / NG-GL4ES underneath:
+  - the window's render pass starts with one unscissored, unmasked clear of colour, depth and stencil
+    (`RB_SetBuffer`, whatever `r_clear` says) and ends with depth and stencil invalidated before the swap
+    (`RB_SwapBuffers`, `glInvalidateFramebuffer`, which both gl4es export), so neither the last frame nor depth and
+    stencil travel through memory;
+  - no `glFinish` / `glFlush` from the engine (`android/glad/opr06_glew.h`);
+  - every 3D view stays in one render pass by default: stencil shadows as retail (`r_useShadowMap` 0: a shadow map's
+    framebuffer between a light's draws writes the whole screen back and loads it again), no light grid, and the
+    automatic soft particles and heat-haze depth test take no depth copy. Every performance preset says the same
+    (`PerformancePreset.cpp`: shadow maps, light grid, bloom, SSAO, tone mapping, HDR target, motion blur, depth of
+    field, CRT, post AA off); what the player sets by hand still applies.
 - **SIMD on ARM** (`src/sys/sys_sse2neon.h`): arm64-v8a and armeabi-v7a compile the engine's SSE / SSE2 code
   through the app's sse2neon (`third_party/sse2neon`, NEON), as its Doom 3 BFG port does: idSIMD_SSE2 (client,
   game and renderer modules), the particle math, the interaction cull bits and the PNG filters, which upstream builds

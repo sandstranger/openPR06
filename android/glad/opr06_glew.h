@@ -110,6 +110,18 @@ extern PFNOPR06GLUNIFORM4UIPROC opr06_glUniform4ui;
 #define glUniform1ui opr06_glUniform1ui
 #define glUniform4ui opr06_glUniform4ui
 
+/*
+ * Tile GPUs (the com.mobilerpgpack.phone build): no glFinish and no glFlush from the engine. A tile GPU ends the
+ * render pass for either -- every attachment written back to memory and loaded again after it -- and glFinish
+ * waits for the whole pipeline on top. Nothing here needs them: eglSwapBuffers and eglMakeCurrent flush what they
+ * need, the GPU frees what the engine deletes only once it is done with it, and the diagnostics that time GPU work
+ * with them (r_finish, r_glSerializeDraws, r_shadowMapGpuSyncTimings) mean nothing on a phone.
+ */
+#undef glFinish
+#define glFinish() ((void)0)
+#undef glFlush
+#define glFlush() ((void)0)
+
 #ifdef __cplusplus
 }
 #endif

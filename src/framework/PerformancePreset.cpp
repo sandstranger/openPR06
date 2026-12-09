@@ -213,6 +213,23 @@ bool BoundedName(const char* text) noexcept {
 }
 }
 const std::array<ShadowQuality,ShadowQualityCount>& ShadowQualities() noexcept{return ShadowLevels;}
+#if defined( OPR06_APP_LAUNCHER )
+// The com.mobilerpgpack.phone build runs on tile GPUs (Mali, Adreno, PowerVR). Every preset there keeps each 3D
+// view in one render pass: stencil shadows (retail's) instead of shadow maps, whose framebuffer switches between a
+// light's draws make the GPU write the whole screen back and load it again, and none of the passes that copy the
+// depth or the scene out of the window's pass (the light grid, bloom, SSAO, tone mapping and its HDR target,
+// motion blur, depth of field, CRT, post AA). Applying, the system check and the menu all expand presets here,
+// so they agree; what the player sets by hand afterwards still applies. (The performancePresetSelfTest console
+// command, which checks the desktop tables, reports these as differences.)
+static void TileGpuPresetOverrides(PerformancePresetAssignments& assignments) noexcept {
+ static const char* const off[]={"r_useShadowMap","r_useLightGrid","r_bloom","r_ssao","r_hdrToneMap",
+  "r_hdrSceneTarget","r_motionBlur","r_depthOfField","r_crt","r_postAA"};
+ for(auto& assignment:assignments){
+  if(assignment.key==nullptr)continue;
+  for(const char* key:off)if(EqualAscii(assignment.key,key)){assignment.value=0;break;}
+ }
+}
+#endif
 int ShadowQualityFor(const ShadowQuality& values) noexcept{
  if(!values.shadows)return ShadowQualityOff;
  if(!values.useShadowMap)return ShadowQualityOriginal;
@@ -297,6 +314,9 @@ bool ExpandPerformancePreset(const PerformancePreset& preset,PerformancePresetAs
   {"r_depthOfField",preset.depthOfField},
   {"com_performancePreset",std::string(preset.name)}
   }};
+#if defined( OPR06_APP_LAUNCHER )
+  TileGpuPresetOverrides(candidate);
+#endif
   static_assert(std::is_nothrow_move_assignable_v<PerformancePresetAssignments>);
   output=std::move(candidate);error.clear();return true;
  }catch(const std::exception&){error="Cannot allocate performance profile expansion";return false;}

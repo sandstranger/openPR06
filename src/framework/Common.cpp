@@ -536,11 +536,13 @@ static void Common_MigratePreyRendererDefaults( void ) {
 			common->Printf( "Migrating legacy renderer config: r_useTrueTypeFonts 0 -> 1 (scalable GUI text)\n" );
 			cvarSystem->SetCVarBool( "r_useTrueTypeFonts", true, CVAR_ARCHIVE );
 		}
+#if !defined( OPR06_APP_LAUNCHER )	// the com.mobilerpgpack.phone build keeps stencil shadows (tile GPUs, r_useShadowMap)
 		const bool drawsShadows = cvarSystem->GetCVarString( "r_shadows" )[0] == '\0' || cvarSystem->GetCVarBool( "r_shadows" );
 		if ( drawsShadows && cvarSystem->GetCVarString( "r_useShadowMap" )[0] != '\0' && !cvarSystem->GetCVarBool( "r_useShadowMap" ) ) {
 			common->Printf( "Migrating legacy renderer config: r_useShadowMap 0 -> 1 (shadow maps are the default shadow technique)\n" );
 			cvarSystem->SetCVarBool( "r_useShadowMap", true, CVAR_ARCHIVE );
 		}
+#endif
 	}
 	r_preyDefaultsMigrated.SetInteger( OPENPR06_RENDERER_DEFAULTS_MIGRATION_STEPS );
 }
