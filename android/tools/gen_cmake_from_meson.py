@@ -1,0 +1,193 @@
+#!/usr/bin/env python3
+"""Generate the Android CMake source lists of openPR06 from a configured Meson build.
+
+The app that embeds openPR06 builds every engine with CMake (externalNativeBuild). openPR06's own build is
+Meson: this reads `meson introspect --targets` of an Android arm64 configuration (tools/build/android_cross.py,
+-Dandroid_deps_root=<prefix with SDL3/OpenAL headers>, -Dbuild_renderer_gl=true with the GL module allowed on
+Android) and writes, for every target the app builds:
+
+  android/cmake/openpr06_targets.cmake   OPR06_<target>_{SOURCES,CXX_OPTIONS,C_OPTIONS,...} lists
+  android/third_party/<dependency>/      the wrap dependencies' sources and headers (no network at build time)
+  android/generated/                     the headers the Meson build generates (version, save compatibility,
+                                         content pack table)
+
+Usage (in the build machine, e.g. WSL):
+  gen_cmake_from_meson.py --source <meson source dir> --build <meson build dir> --deps <android_deps_root>
+                          --out <openPR06 checkout>
+"""
+import argparse
+import json
+import shutil
+from pathlib import Path
+
+# The app builds the client, the GL renderer module and the game module with everything they link.
+TARGETS = [
+    "rmlui-core", "jsoncpp", "tess2", "stb_vorbis", "ogg", "armv8", "neon", "z-ng", "vorbis", "vorbisfile",
+    "openq4-retained-ui", "openq4-text-ingress", "openq4-native-queue", "openpr06_bse", "openq4_imagetools",
+    "openq4_render_geo", "openpr06_game_idlib", "openq4_renderer_idlib", "openpr06", "renderer-gl_arm64",
+    "game_arm64",
+]
+HEADER_SUFFIXES = {".h", ".hh", ".hpp", ".hxx", ".inl", ".inc", ".ipp", ".tcc"}
+# Dropped flags: Meson's diagnostics and PCH plumbing (the PCH becomes a plain -include), the libc++ selection
+# (the NDK's default), the optimisation level and NDEBUG (the app's build type) and the warning switches.
+DROP_EXACT = {"-fdiagnostics-color=always", "-fpch-instantiate-templates", "-Winvalid-pch", "-stdlib=libc++",
+              "-DNDEBUG", "-fPIC", "-pipe"}
+DROP_PREFIX = ("-O", "-W", "-g")
+
+
+def cmake_quote(value: str) -> str:
+    return '"' + value.replace("\\", "/").replace('"', '\\"') + '"'
+
+
+class PathMap:
+    def __init__(self, source: Path, build: Path, deps: Path, out: Path):
+        self.source = source.resolve()
+        self.build = build.resolve()
+        self.deps = deps.resolve()
+        self.out = out
+        self.copies: dict[Path, Path] = {}       # file to copy -> destination
+        self.dep_roots: set[tuple[Path, Path]] = set()
+
+    def dep_dir(self, path: Path, base: Path):
+        """(dependency root, path relative to it) for a path under <base>/subprojects/<name>, else None."""
+        try:
+            rel = path.relative_to(base / "subprojects")
+        except ValueError:
+            return None
+        parts = rel.parts
+        if not parts:
+            return None
+        return base / "subprojects" / parts[0], Path(*parts[1:]) if len(parts) > 1 else Path()
+
+    def map(self, path_str: str, is_include: bool = False):
+        """The CMake form of an absolute path from the introspection, None to drop it."""
+        path = Path(path_str)
+        if not path.is_absolute():
+            path = (self.build / path).resolve()
+        # the dependencies' prefix: SDL3 / OpenAL headers come from the app
+        try:
+            path.relative_to(self.deps)
+            return "${OPR06_APP_DEP_INCLUDES}" if is_include else None
+        except ValueError:
+            pass
+        dep = self.dep_dir(path, self.source)
+        if dep is not None:
+            root, rel = dep
+            self.dep_roots.add((root, self.out / "android" / "third_party" / root.name))
+            return "${OPR06_ROOT}/android/third_party/" + "/".join((root.name,) + rel.parts)
+        dep = self.dep_dir(path, self.build)
+        if dep is not None:
+            root, rel = dep
+            dest_root = self.out / "android" / "third_party" / root.name / "meson-generated"
+            self.dep_roots.add((root, dest_root))
+            return "${OPR06_ROOT}/android/third_party/" + "/".join((root.name, "meson-generated") + rel.parts)
+        try:
+            rel = path.relative_to(self.build)
+            if rel.parts and rel.parts[0].endswith(".p"):
+                return None              # Meson's per-target private directory (the PCH)
+            return "${OPR06_ROOT}/android/generated" + ("/" + "/".join(rel.parts) if rel.parts else "")
+        except ValueError:
+            pass
+        try:
+            rel = path.relative_to(self.source)
+            return "${OPR06_ROOT}" + ("/" + "/".join(rel.parts) if rel.parts else "")
+        except ValueError:
+            return None                  # the NDK's sysroot and other toolchain paths
+
+
+def split_parameters(params, pmap: PathMap):
+    defines, includes, options = [], [], []
+    it = iter(params)
+    for arg in it:
+        if arg == "-include-pch":
+            next(it, None)
+            options += ["-include", "${OPR06_ROOT}/src/idlib/precompiled.h"]
+        elif arg.startswith("-D"):
+            if arg not in DROP_EXACT:
+                defines.append(arg[2:])
+        elif arg.startswith("-I") or arg.startswith("-isystem"):
+            value = arg[2:] if arg.startswith("-I") else arg[len("-isystem"):]
+            mapped = pmap.map(value, is_include=True)
+            if mapped and mapped not in includes:
+                includes.append(mapped)
+        elif arg in DROP_EXACT or arg.startswith(DROP_PREFIX):
+            continue
+        elif arg == "-include":
+            header = next(it, None)
+            mapped = pmap.map(header) if header else None
+            if mapped:
+                options += ["-include", mapped]
+        else:
+            options.append(arg)
+    return defines, includes, options
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--build", type=Path, required=True)
+    parser.add_argument("--deps", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+
+    pmap = PathMap(args.source, args.build, args.deps, args.out)
+    targets = {t["name"]: t for t in json.load(open(args.build / "meson-info" / "intro-targets.json"))}
+
+    lines = ["# Generated by android/tools/gen_cmake_from_meson.py from openPR06's Meson build (Android arm64).",
+             "# Do not edit: regenerate after the Meson source lists change.", ""]
+    for name in TARGETS:
+        target = targets[name]
+        var = "OPR06_" + name.replace("-", "_").replace(".", "_").upper()
+        sources = []
+        per_lang = {}
+        for group in target["target_sources"]:
+            if "language" not in group:
+                continue
+            lang = {"cpp": "CXX", "c": "C"}[group["language"]]
+            for src in group["sources"] + group.get("generated_sources", []):
+                mapped = pmap.map(src)
+                if mapped is None:
+                    raise SystemExit(f"{name}: source outside the tree: {src}")
+                sources.append(mapped)
+                srcpath = Path(src) if Path(src).is_absolute() else (pmap.build / src)
+                if mapped.startswith("${OPR06_ROOT}/android/"):
+                    pmap.copies[srcpath.resolve()] = args.out / mapped[len("${OPR06_ROOT}/"):]
+            per_lang[lang] = split_parameters(group["parameters"], pmap)
+        lines.append(f"set({var}_SOURCES")
+        lines += ["    " + cmake_quote(s) for s in sources]
+        lines.append(")")
+        for lang, (defines, includes, options) in sorted(per_lang.items()):
+            for suffix, values in (("DEFINES", defines), ("INCLUDES", includes), ("OPTIONS", options)):
+                lines.append(f"set({var}_{lang}_{suffix}")
+                lines += ["    " + cmake_quote(v) for v in values]
+                lines.append(")")
+        lines.append("")
+
+    # the dependencies: every header under their roots (and the build's generated ones), plus the sources used
+    for root, dest_root in sorted(pmap.dep_roots):
+        for path in root.rglob("*"):
+            if path.is_file() and path.suffix.lower() in HEADER_SUFFIXES:
+                pmap.copies[path] = dest_root / path.relative_to(root)
+    # the headers Meson generates at the top of the build directory
+    for path in pmap.build.glob("*.h"):
+        pmap.copies[path] = args.out / "android" / "generated" / path.name
+
+    for src, dest in sorted(pmap.copies.items()):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, dest)
+    # the dependencies' licences travel with them
+    for root, dest_root in sorted(pmap.dep_roots):
+        if dest_root.name == "meson-generated":
+            continue
+        for path in root.iterdir():
+            if path.is_file() and path.name.upper().startswith(("LICENSE", "COPYING", "LICENCE", "NOTICE", "AUTHORS")):
+                shutil.copyfile(path, dest_root / path.name)
+
+    out_cmake = args.out / "android" / "cmake" / "openpr06_targets.cmake"
+    out_cmake.parent.mkdir(parents=True, exist_ok=True)
+    out_cmake.write_text("\n".join(lines) + "\n", newline="\n")
+    print(f"wrote {out_cmake} ({len(TARGETS)} targets), copied {len(pmap.copies)} files")
+
+
+if __name__ == "__main__":
+    main()

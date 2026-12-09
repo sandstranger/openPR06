@@ -1,0 +1,124 @@
+/*
+ * The com.mobilerpgpack.phone launcher's side of libopenpr06.so: the JNA entry points it calls (EngineInfo,
+ * PreyEngineInfo) and the settings it gives before SDL_main runs.
+ *
+ * Setters (called once, before the start): setPathToResources (the PREY folder, the one holding "base"),
+ * setPathToUserFolder (saves, config, logs), setPathToNativeLibs (where the game and renderer modules are),
+ * setPathToSDLControllerDB, setUseGLES2_0State (gl4es for OpenGL ES 2.0, NG-GL4ES for 3.x), and
+ * updateOnScreenControlsState.
+ *
+ * Queries (read on the launcher's thread every frame): the answers are worked out on the engine's thread after
+ * every frame (OPR06_Android_UpdateLauncherQueries) and only read here. They are ints: JNA reads a java 'boolean'
+ * result as a 32 bit int, of a C 'bool' only the low byte is defined on arm64.
+ */
+#include "opr06_launcher.h"
+
+#include <atomic>
+#include <mutex>
+#include <stdlib.h>
+#include <string>
+
+#define OPR06_JNA extern "C" __attribute__((used)) __attribute__((visibility("default")))
+
+static std::atomic<int> g_useGLES2{0};
+static std::atomic<int> g_onScreenControlsEnabled{0};
+static std::atomic<int> g_showScreenControls{0};
+static std::atomic<int> g_invokeMouseButtonsEvents{1};
+static std::atomic<int> g_mouseCursorCanBeDrawn{0};
+static std::atomic<int> g_attackButtonIsEnter{0};
+
+static std::mutex &g_settingsMutex = *new std::mutex;      // never destroyed: read by threads still running at exit
+static std::string &g_gameDataPath = *new std::string;
+static std::string &g_userFolderPath = *new std::string;
+static std::string &g_nativeLibsPath = *new std::string;
+static std::string &g_controllerDBPath = *new std::string;
+
+// ---------------------------------------------------------------------------------------------------------------
+// setters
+// ---------------------------------------------------------------------------------------------------------------
+OPR06_JNA void setUseGLES2_0State(const int useGLES2_0) {
+    g_useGLES2.store(useGLES2_0 != 0, std::memory_order_relaxed);
+    // the renderer module is a library of its own: it reads the choice from the environment
+    setenv(OPR06_ANDROID_GLES2_ENV, useGLES2_0 != 0 ? "1" : "0", 1);
+}
+
+OPR06_JNA void setPathToResources(const char *pathToGameData) {
+    std::lock_guard<std::mutex> lock(g_settingsMutex);
+    g_gameDataPath = pathToGameData != nullptr ? pathToGameData : "";
+}
+
+OPR06_JNA void setPathToUserFolder(const char *pathToUserFolder) {
+    std::lock_guard<std::mutex> lock(g_settingsMutex);
+    g_userFolderPath = pathToUserFolder != nullptr ? pathToUserFolder : "";
+}
+
+OPR06_JNA void setPathToNativeLibs(const char *pathToNativeLibs) {
+    std::lock_guard<std::mutex> lock(g_settingsMutex);
+    g_nativeLibsPath = pathToNativeLibs != nullptr ? pathToNativeLibs : "";
+}
+
+OPR06_JNA void setPathToSDLControllerDB(const char *pathToSDLControllerDB) {
+    std::lock_guard<std::mutex> lock(g_settingsMutex);
+    g_controllerDBPath = pathToSDLControllerDB != nullptr ? pathToSDLControllerDB : "";
+}
+
+// whether the launcher draws its on-screen controls: the game reads only their virtual gamepad then, the real
+// pads otherwise
+OPR06_JNA void updateOnScreenControlsState(const int enabled) {
+    g_onScreenControlsEnabled.store(enabled != 0, std::memory_order_relaxed);
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// queries
+// ---------------------------------------------------------------------------------------------------------------
+OPR06_JNA int needToShowScreenControls(void) {
+    return g_showScreenControls.load(std::memory_order_relaxed);
+}
+
+OPR06_JNA int needToInvokeMouseButtonsEvents(void) {
+    return g_invokeMouseButtonsEvents.load(std::memory_order_relaxed);
+}
+
+OPR06_JNA int MouseCursorCanBeDrawn(void) {
+    return g_mouseCursorCanBeDrawn.load(std::memory_order_relaxed);
+}
+
+OPR06_JNA int AttackButtonIsEnter(void) {
+    return g_attackButtonIsEnter.load(std::memory_order_relaxed);
+}
+
+// SDL3 re-reads its game controller list itself when one is connected
+OPR06_JNA int needToReInitGameControllers(void) {
+    return 0;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the engine's side
+// ---------------------------------------------------------------------------------------------------------------
+void OPR06_Android_UpdateLauncherQueries(const bool inGame, const bool inMenu, const bool typingText) {
+    // the on-screen controls in a level whenever no menu is up; the menus are driven by the mouse: the launcher
+    // turns taps into clicks there and draws its cursor over them
+    g_showScreenControls.store(inGame ? 1 : 0, std::memory_order_relaxed);
+    g_invokeMouseButtonsEvents.store(inGame ? 0 : 1, std::memory_order_relaxed);
+    g_mouseCursorCanBeDrawn.store(inMenu ? 1 : 0, std::memory_order_relaxed);
+    // the fire button sends the line while text is typed (the console, a text field)
+    g_attackButtonIsEnter.store(typingText ? 1 : 0, std::memory_order_relaxed);
+}
+
+bool OPR06_Android_UseGLES2(void) {
+    return g_useGLES2.load(std::memory_order_relaxed) != 0;
+}
+
+bool OPR06_Android_OnScreenControlsEnabled(void) {
+    return g_onScreenControlsEnabled.load(std::memory_order_relaxed) != 0;
+}
+
+static std::string CopySetting(const std::string &value) {
+    std::lock_guard<std::mutex> lock(g_settingsMutex);
+    return value;
+}
+
+std::string OPR06_Android_GameDataPath(void) { return CopySetting(g_gameDataPath); }
+std::string OPR06_Android_UserFolderPath(void) { return CopySetting(g_userFolderPath); }
+std::string OPR06_Android_NativeLibsPath(void) { return CopySetting(g_nativeLibsPath); }
+std::string OPR06_Android_ControllerDBPath(void) { return CopySetting(g_controllerDBPath); }

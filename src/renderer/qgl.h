@@ -12,6 +12,10 @@
 // optional-entry-point table; GLEW's loader is desktop GL only. See
 // GLES/qgl_gles.h for why the above-ES-3.0 entry points must stay NULL.
 #include "GLES/qgl_gles.h"
+#elif defined(OPR06_ANDROID_GLAD)
+// Android (com.mobilerpgpack.phone): the GL module draws on gl4es / NG-GL4ES through glad, GLEW's names
+// mapped onto it (android/glad/opr06_glew.h)
+#include "opr06_glew.h"
 #else
 #include "../external/glew/glew.h"
 #endif

@@ -27,7 +27,7 @@
 #include "android_public.h"
 #include "../posix/posix_public.h"
 
-#if !defined( OPENQ4_SIGMATOUCH )
+#if !defined( OPENQ4_SIGMATOUCH ) && !defined( OPR06_APP_LAUNCHER )
 
 #include "../../framework/Session_local.h"
 #include "../../framework/PreyGameCompat.h"
@@ -559,7 +559,8 @@ void AndroidTouchControls_Init( void ) {
 		"drives the built-in touch controls like finger events, for headless tests" );
 }
 
-#else	// OPENQ4_SIGMATOUCH: the host's overlay drives the bridge itself
+#else	// OPENQ4_SIGMATOUCH, or the com.mobilerpgpack.phone launcher (OPR06_APP_LAUNCHER): the host's overlay
+	// drives the input itself
 
 void AndroidTouchControls_Init( void ) {
 }

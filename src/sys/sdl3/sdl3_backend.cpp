@@ -296,8 +296,13 @@ static idCVar in_gyroCalibration("in_gyroCalibration", "", CVAR_SYSTEM | CVAR_AR
 static idCVar in_gyroCalibrationState("in_gyroCalibrationState", "0", CVAR_SYSTEM | CVAR_ROM | CVAR_NOCHEAT | CVAR_INTEGER, "the active controller's gyro: 0 no gyro or off, 1 not calibrated, 2 calibrating (hold it still), 3 calibrated");
 static idCVar in_touchpadMode("in_touchpadMode", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER, "SDL gamepad touchpad mode: 0=off, 1=menu cursor, 2=mouse-look, 3=button-only", 0, 3);
 static idCVar in_touchpadSensitivity("in_touchpadSensitivity", "1.0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_FLOAT, "SDL gamepad touchpad motion sensitivity", 0.0f, 8.0f);
+#if defined(OPR06_APP_LAUNCHER)
+// the com.mobilerpgpack.phone launcher turns touches into the mouse itself (taps as clicks in the menus)
+static idCVar in_touchscreen("in_touchscreen", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "route SDL touchscreen events to menu and loading UI mouse input");
+#else
 static idCVar in_touchscreen("in_touchscreen", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "route SDL touchscreen events to menu and loading UI mouse input");
-#if !defined(__ANDROID__) || defined(OPENQ4_SIGMATOUCH)
+#endif
+#if !defined(__ANDROID__) || defined(OPENQ4_SIGMATOUCH) || defined(OPR06_APP_LAUNCHER)
 // The built-in touch controls' settings (src/sys/android/android_touch_controls.cpp)
 // exist everywhere, so the retained CONTROLS page can read them; only Android's
 // built-in controls act on them, and elsewhere the page hides their rows.

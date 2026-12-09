@@ -35,6 +35,10 @@ the Free Software Foundation, either version 3 of the License, or
 #include <unistd.h>
 
 #include "android_public.h"
+#if defined( OPR06_APP_LAUNCHER )
+// the com.mobilerpgpack.phone launcher (android/src): its paths, its queries, its on-screen buttons' keys
+#include "opr06_launcher.h"
+#endif
 #include <SDL3/SDL.h>
 #if !defined( OPENQ4_SIGMATOUCH )
 #include <SDL3/SDL_main.h>
@@ -408,10 +412,16 @@ extern "C" __attribute__((visibility("default"))) int OpenQ4_AndroidMain( int ar
 	Sys_HandlePendingQuitSignal();
 	Posix_LateInit();
 	AndroidTouchControls_Init();
+#if defined( OPR06_APP_LAUNCHER )
+	OPR06_Android_EngineStarted();
+#endif
 
 	while ( 1 ) {
 		Sys_HandlePendingQuitSignal();
 		common->Frame();
+#if defined( OPR06_APP_LAUNCHER )
+		OPR06_Android_EngineFrame();
+#endif
 	}
 
 	return 0;
@@ -421,6 +431,11 @@ extern "C" __attribute__((visibility("default"))) int OpenQ4_AndroidMain( int ar
 // SDLActivity loads libquake4.so and resolves SDL_main. The host must set
 // OPENQ4_NATIVE_LIBS to ApplicationInfo.nativeLibraryDir before startup.
 extern "C" SDL_DECLSPEC int SDL_main( int argc, char **argv ) {
+#if defined( OPR06_APP_LAUNCHER )
+	// the launcher gave its paths through JNA before the start: the environment and the working directory
+	// the code above reads
+	OPR06_Android_PrepareStart();
+#endif
 	return OpenQ4_AndroidMain( argc, const_cast<const char **>( argv ) );
 }
 #endif

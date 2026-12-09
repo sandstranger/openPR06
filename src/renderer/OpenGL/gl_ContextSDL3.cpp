@@ -61,6 +61,10 @@ PFNWGLSETPBUFFERATTRIBARBPROC wglSetPbufferAttribARB = NULL;
 
 #include "../RendererMetrics.h"
 #include "../DisplayPresentation.h"
+#if defined(OPR06_ANDROID_GLAD)
+#include "AngleShaderCache.h"
+#include "SwappyController.h"
+#endif
 
 // opaque handles into the engine's video instance; every operation on them
 // crosses through renderWindowServices_t
@@ -334,7 +338,21 @@ static int SDL3_PrependGLESCandidate(rendererContextCandidate_t *candidates, int
 }
 
 static int SDL3_BuildGLContextCandidates(rendererContextCandidate_t *candidates, int maxCandidates) {
-#if defined(OPENQ4_RENDERER_GLES_MODULE)
+#if defined(OPR06_ANDROID_GLAD)
+	// Android (com.mobilerpgpack.phone): this GL 2.1 renderer draws on gl4es (OpenGL ES 2.0) or NG-GL4ES (OpenGL
+	// ES 3.x), the launcher's choice (android/src/opr06_launcher.h): one ES context of that version, on the
+	// driver's EGL or ANGLE's, the GL library being the one the launcher gave SDL.
+	(void)r_glTier;
+	const int count = SDL3_PrependGLESCandidate(candidates, maxCandidates, 0);
+	const char *gles2 = getenv("OPR06_ANDROID_GLES2");
+	if (count > 0 && gles2 != NULL && gles2[0] == '1') {
+		candidates[0].major = 2;
+		idStr::Copynz(candidates[0].label, "gles 2.0 (gl4es)", sizeof(candidates[0].label));
+	} else if (count > 0) {
+		idStr::Copynz(candidates[0].label, "gles 3.0 (NG-GL4ES)", sizeof(candidates[0].label));
+	}
+	return count;
+#elif defined(OPENQ4_RENDERER_GLES_MODULE)
 	// The GLES module links libGLESv2 and nothing else, so a desktop context is
 	// not a fallback -- it is a context none of this module's GL entry points
 	// can talk to. Without this the macOS ladder hands back a 2.1 compatibility
@@ -583,6 +601,10 @@ bool GLimp_Init(glimpParms_t parms) {
 			common->Printf("SDL3: trying OpenGL context %s with MSAA samples=%d\n", candidate.label, candidateMultiSamples);
 			s_glContext = s_glWindowServices->CreateGLContext();
 			if (s_glContext && s_glWindowServices->MakeGLContextCurrent(s_glContext)) {
+#if defined(OPR06_ANDROID_GLAD)
+				// ANGLE keeps its compiled programs on disk (does nothing without ANGLE)
+				angle_blobcache_install("openpr06");
+#endif
 				SDL3_RecordGLContextCandidate(candidate);
 				selectedMultiSamples = candidateMultiSamples;
 				common->Printf("SDL3: created OpenGL context %s with MSAA samples=%d\n", glConfig.contextRequest.label, selectedMultiSamples);
@@ -776,7 +798,12 @@ void GLimp_SwapBuffers(void) {
 		return;
 	}
 	const unsigned long long swapBegin = R_RendererMetrics_CpuClock();
+#if defined(OPR06_ANDROID_GLAD)
+	// Swappy paces the frames (the launcher's frame pacing settings); a plain swap when it is not in use
+	const bool swapped = SwappySwapBuffers() || s_glWindowServices->SwapGLWindow();
+#else
 	const bool swapped = s_glWindowServices->SwapGLWindow();
+#endif
 	R_RendererMetrics_EndPresentPhase(RENDERER_PRESENT_SWAP, swapBegin);
 	if (!swapped) {
 		common->Printf("SDL3: failed to swap window buffers: %s\n", R_GLVideoError());
