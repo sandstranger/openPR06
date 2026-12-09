@@ -136,7 +136,9 @@
 // 42 - idRenderSystem appends RuntimeAtlasFormat: the format the retained
 //      interface's atlas takes (ETC2 RGBA8 on a phone short of memory, whose
 //      UploadImage and UploadImageRegion encode the RGBA8 rectangles they get).
-#define RENDER_API_VERSION			42
+// 43 - idRenderWorld gains InitFromMapAppending and AppendedMapName at its
+//      end: a map loads with the deathwalk level PREY appends to it.
+#define RENDER_API_VERSION			43
 #define RENDER_API_ENTRY_POINT		"GetRenderAPI"
 
 class idSys;
