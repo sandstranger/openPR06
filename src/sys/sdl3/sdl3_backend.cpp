@@ -67,6 +67,10 @@ along with Doom 3 Source Code.  If not, see <http://www.gnu.org/licenses/>.
 #if defined(__ANDROID__)
 #include <jni.h>
 #endif
+#if defined(OPR06_APP_LAUNCHER)
+// the com.mobilerpgpack.phone launcher (android/src): its gamepad database, its on-screen controls' virtual gamepad
+#include "opr06_launcher.h"
+#endif
 
 #if defined(OPENQ4_SDL3_DARWIN_HOST)
 #include "../macos/macos_common.h"
@@ -168,6 +172,12 @@ static bool s_sdlUnsupportedTextInputLogged = false;
 static bool s_sdlFocusInputReleased = false;
 static bool s_sdlGamepadSubsystemActive = false;
 static bool s_sdlJoystickSubsystemActive = false;
+#if defined(OPR06_APP_LAUNCHER)
+// the launcher's on-screen controls state the open controllers were chosen for (-1: none chosen yet), and
+// whether its virtual gamepad went with a restart of the joystick subsystem
+static int s_launcherOnScreenControls = -1;
+static bool s_launcherVirtualPadDropped = false;
+#endif
 static SDL_Gamepad *s_sdlGamepad = NULL;
 static SDL_Joystick *s_sdlJoystick = NULL;
 static SDL_JoystickID s_sdlGamepadId = 0;
@@ -1470,6 +1480,24 @@ static void SDL3_SetControllerHintDefaults(void) {
 	(void)SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_IOKIT, "1", SDL_HINT_DEFAULT);
 	(void)SDL_SetHintWithPriority(SDL_HINT_JOYSTICK_MFI, "1", SDL_HINT_DEFAULT);
 #endif
+#endif
+#if defined(OPR06_APP_LAUNCHER)
+	// The launcher's SDL3 ports share these (Daikatana): the HIDAPI drivers SDL leaves off by default (a PS3 pad is
+	// named but moves nothing without its driver), no TV remote taken for a joystick. Before the gamepad
+	// subsystem starts.
+	SDL_SetHint(SDL_HINT_TV_REMOTE_AS_JOYSTICK, "0");
+	SDL_SetHint(SDL_HINT_JOYSTICK_GAMEINPUT, "1");
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS3, "1");
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4, "1");
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5, "1");
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAMDECK, "1");
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_STEAM, "1");
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_WII, "1");
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_SWITCH, "1");
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_JOY_CONS, "1");
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_COMBINE_JOY_CONS, "1");
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_GAMECUBE, "1");
 #endif
 }
 
@@ -4148,6 +4176,16 @@ static bool SDL3_OpenController(SDL_JoystickID id, int eventTime) {
 	if (!in_joystick.GetBool() || id == 0 || SDL3_FindController(id) != NULL) {
 		return false;
 	}
+#if defined(OPR06_APP_LAUNCHER)
+	// with the launcher's on-screen controls on, their virtual gamepad is the only controller: a real pad
+	// connected meanwhile is left closed (and taken when the on-screen controls are hidden)
+	if (!OPR06_Android_GamepadAllowed(id)) {
+		const char *ignoredName = SDL_GetJoystickNameForID(id);
+		common->Printf("controller: '%s' left closed: the on-screen controls' virtual gamepad is in use\n",
+			(ignoredName != NULL && ignoredName[0] != '\0') ? ignoredName : "controller");
+		return false;
+	}
+#endif
 	if (s_controllerCount >= openq4::CONTROLLER_ROSTER_MAX) {
 		common->Printf("controller: more than %d controllers connected; ignoring the newest\n", openq4::CONTROLLER_ROSTER_MAX);
 		return false;
@@ -4680,6 +4718,17 @@ static void SDL3_InitControllerSubsystems(void) {
 		if (SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
 			s_sdlGamepadSubsystemActive = true;
 			SDL_SetGamepadEventsEnabled(true);
+#if defined(OPR06_APP_LAUNCHER)
+			// the launcher's gamecontrollerdb.txt: mappings for pads Android reports without a layout SDL knows.
+			// Before the devices open (SDL3_OpenAllControllers), so they open as gamepads.
+			const std::string controllerDB = OPR06_Android_ControllerDBPath();
+			const int mappings = controllerDB.empty() ? -1 : SDL_AddGamepadMappingsFromFile(controllerDB.c_str());
+			if (mappings < 0) {
+				common->Printf("SDL3: couldn't load the gamepad mappings '%s': %s\n", controllerDB.c_str(), SDL_GetError());
+			} else {
+				common->Printf("SDL3: %d gamepad mappings from %s\n", mappings, controllerDB.c_str());
+			}
+#endif
 		} else {
 			common->Printf("SDL3: could not initialize gamepad subsystem: %s\n", SDL_GetError());
 		}
@@ -4694,12 +4743,64 @@ static void SDL3_InitControllerSubsystems(void) {
 		}
 	}
 
+#if defined(OPR06_APP_LAUNCHER)
+	s_launcherOnScreenControls = OPR06_Android_OnScreenControlsEnabled() ? 1 : 0;
+	if (s_launcherVirtualPadDropped && s_sdlJoystickSubsystemActive) {
+		// the subsystem is back: the launcher makes its virtual gamepad again, on the on-screen sticks' next move
+		s_launcherVirtualPadDropped = false;
+		OPR06_Android_RequestControllersReinit();
+	}
+#endif
 	SDL3_OpenAllControllers();
 }
+
+#if defined(OPR06_APP_LAUNCHER)
+/*
+===============
+SDL3_SyncLauncherControllers
+
+The open controllers made to match the launcher's on-screen controls when their state changes (it is given
+before the start; this holds whatever the order): shown, only their virtual gamepad stays open; hidden, the real
+pads attached all along are taken too (nothing raises an ADDED event for them). Connections and disconnections
+themselves come as SDL events.
+===============
+*/
+static void SDL3_SyncLauncherControllers(void) {
+	if (!in_joystick.GetBool() || !s_sdlJoystickSubsystemActive) {
+		return;
+	}
+	const int onScreen = OPR06_Android_OnScreenControlsEnabled() ? 1 : 0;
+	if (onScreen == s_launcherOnScreenControls) {
+		return;
+	}
+	s_launcherOnScreenControls = onScreen;
+	const int eventTime = Sys_Milliseconds();
+	for (int i = s_controllerCount - 1; i >= 0; --i) {
+		if (!OPR06_Android_GamepadAllowed(s_controllers[i].id)) {
+			SDL3_CloseController(s_controllers[i].id, eventTime);
+		}
+	}
+	SDL3_OpenAllControllers();
+}
+#endif
 
 static void SDL3_ShutdownControllerSubsystems(void) {
 	SDL3_CloseAllControllers(Sys_Milliseconds());
 	SDL3_DetachVirtualControllers();
+#if defined(OPR06_APP_LAUNCHER)
+	// The launcher's virtual gamepad (the only virtual device left: the test ones are detached) goes with the
+	// joystick subsystem: it is made again when the subsystem is back (SDL3_InitControllerSubsystems).
+	if (s_sdlJoystickSubsystemActive) {
+		int joystickCount = 0;
+		SDL_JoystickID *joysticks = SDL_GetJoysticks(&joystickCount);
+		for (int i = 0; joysticks != NULL && i < joystickCount; ++i) {
+			if (SDL_IsJoystickVirtual(joysticks[i])) {
+				s_launcherVirtualPadDropped = true;
+			}
+		}
+		SDL_free(joysticks);
+	}
+#endif
 
 	if (s_sdlGamepadSubsystemActive) {
 		SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
@@ -7076,6 +7177,9 @@ bool Sys_SDL_PumpEvents(void) {
 		}
 		in_joystick.ClearModified();
 	}
+#if defined(OPR06_APP_LAUNCHER)
+	SDL3_SyncLauncherControllers();
+#endif
 	SDL3_VirtualControllerFrame();
 	SDL3_UpdateControllerFeedback();
 	SDL3_UpdateRumbleTest();

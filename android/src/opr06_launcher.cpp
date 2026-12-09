@@ -26,6 +26,9 @@ static std::atomic<int> g_showScreenControls{0};
 static std::atomic<int> g_invokeMouseButtonsEvents{1};
 static std::atomic<int> g_mouseCursorCanBeDrawn{0};
 static std::atomic<int> g_attackButtonIsEnter{0};
+// the engine restarted its joystick subsystem with the launcher's virtual gamepad attached (in_joystick turned
+// off and on, the renderer's input restart): SDL dropped the gamepad with it
+static std::atomic<int> g_reinitGameControllers{0};
 
 static std::mutex &g_settingsMutex = *new std::mutex;      // never destroyed: read by threads still running at exit
 static std::string &g_gameDataPath = *new std::string;
@@ -87,9 +90,11 @@ OPR06_JNA int AttackButtonIsEnter(void) {
     return g_attackButtonIsEnter.load(std::memory_order_relaxed);
 }
 
-// SDL3 re-reads its game controller list itself when one is connected
+// SDL3 re-reads its game controller list itself when one is connected; the launcher's virtual gamepad is remade
+// only after SDL dropped it (OPR06_Android_RequestControllersReinit). Answered once: the on-screen sticks ask
+// on every move and remake it on the next one.
 OPR06_JNA int needToReInitGameControllers(void) {
-    return 0;
+    return g_reinitGameControllers.exchange(0, std::memory_order_acq_rel);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -111,6 +116,14 @@ bool OPR06_Android_UseGLES2(void) {
 
 bool OPR06_Android_OnScreenControlsEnabled(void) {
     return g_onScreenControlsEnabled.load(std::memory_order_relaxed) != 0;
+}
+
+bool OPR06_Android_GamepadAllowed(const SDL_JoystickID id) {
+    return !OPR06_Android_OnScreenControlsEnabled() || SDL_IsJoystickVirtual(id);
+}
+
+void OPR06_Android_RequestControllersReinit(void) {
+    g_reinitGameControllers.store(1, std::memory_order_release);
 }
 
 static std::string CopySetting(const std::string &value) {

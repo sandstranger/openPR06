@@ -12,7 +12,13 @@ What differs from upstream's Android build:
   Swappy frame pacing from the app's AndroidGraphicsLayer (`src/renderer/OpenGL/gl_ContextSDL3.cpp`).
 - **Host**: the launcher draws the on-screen controls (the built-in touch controls are the SigmaTouch stubs) and gives
   the paths through JNA (`android/src/opr06_launcher.cpp`); `android/src/opr06_engine.cpp` prepares the start, binds
-  the on-screen buttons' keys once and answers the launcher's per-frame queries. All of it under `OPR06_APP_LAUNCHER`.
+  the on-screen buttons' keys once and answers the launcher's per-frame queries. Controllers
+  (`src/sys/sdl3/sdl3_backend.cpp`): the launcher's `gamecontrollerdb.txt` and its SDL hints (as in its other SDL3
+  ports), with the on-screen controls shown only their virtual gamepad opens (real pads with them hidden), and the
+  virtual gamepad is made again after a joystick subsystem restart dropped it. Upstream's own Android handling
+  stays: the background and foreground through SDL's lifecycle events (OpenAL paused with `alcDevicePauseSOFT`,
+  the config and a suspend save written, single player paused on the menu on return), the surface's size through
+  `SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED`. All of it under `OPR06_APP_LAUNCHER`.
 - **ABIs**: arm64-v8a, armeabi-v7a, x86_64 (the app's). The modules are `libgame_<arch>.so` and
   `librenderer-gl_<arch>.so`, `<arch>` the engine's tag: `arm64`, `arm32`, `x64` (`arm32` added here, the tag the
   save-game ABI stamps already used; `meson.build` and `tools/build/android_{elf,cross}.py` know armeabi-v7a).
