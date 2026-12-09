@@ -169,6 +169,14 @@ class idStr;
 	#define BUILD_OS_ID					2
 	#define CPUSTRING					"arm64"
 	#define CPU_EASYARGS				0
+// 32 bit ARM (Android armeabi-v7a). The easy path would hold here (ints, pointers and, under softfp, floats
+// all travel in core registers), but the format-specific callback table every 64 bit build uses is the
+// tested one.
+#elif defined(__arm__)
+	#define	BUILD_STRING				"linux-arm32"
+	#define BUILD_OS_ID					2
+	#define CPUSTRING					"arm32"
+	#define CPU_EASYARGS				0
 #endif
 
 #define _alloca							alloca

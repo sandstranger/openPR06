@@ -8260,7 +8260,7 @@ static bool openPR06_IsValidGameModuleName( const char *moduleName ) {
 
 	static const char *acceptedNames[] = {
 		"game", "game_sp", "game_mp",
-		"game_x64", "game_x86", "game_arm64", "game_universal2",
+		"game_x64", "game_x86", "game_arm64", "game_arm32", "game_universal2",
 		"gamex64", "gamex86",
 		NULL
 	};
@@ -8366,6 +8366,8 @@ static const char *openPR06_SelectGameModuleBaseName( void ) {
 	#define OPENPR06_MODULE_ARCH_TAG "x86"
 #elif defined( _M_ARM64 ) || defined( __aarch64__ )
 	#define OPENPR06_MODULE_ARCH_TAG "arm64"
+#elif defined( _M_ARM ) || defined( __arm__ )
+	#define OPENPR06_MODULE_ARCH_TAG "arm32"
 #else
 	#define OPENPR06_MODULE_ARCH_TAG "unknown"
 #endif

@@ -96,6 +96,8 @@ const char *ArchName( void ) {
 	return "x64";
 #elif defined( _M_ARM64 ) || defined( __aarch64__ )
 	return "arm64";
+#elif defined( _M_ARM ) || defined( __arm__ )
+	return "arm32";
 #else
 	return "unknown";
 #endif

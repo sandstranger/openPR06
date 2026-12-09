@@ -39,11 +39,11 @@ def generate(ndk: Path, api: int, host: str | None = None, abi: str = DEFAULT_AB
     for name, path in tools.items():
         command = [meson_string(path.as_posix())]
         if name in ("c", "cpp"):
-            command.append(meson_string(f"--target={target.triple}{api}"))
+            command.append(meson_string(f"--target={target.clang_triple or target.triple}{api}"))
         lines.append(f"{name} = [{', '.join(command)}]")
     lines += [
         "", "[host_machine]", "system = 'android'", f"cpu_family = '{target.cpu_family}'",
-        f"cpu = '{target.cpu_family}'", "endian = 'little'", "", "[properties]",
+        f"cpu = '{target.cpu or target.cpu_family}'", "endian = 'little'", "", "[properties]",
         "needs_exe_wrapper = true", f"sys_root = {meson_string(str(toolchain / 'sysroot'))}",
         f"android_ndk = {meson_string(str(ndk))}", f"android_api = {api}",
         "", "[built-in options]", "b_staticpic = true",

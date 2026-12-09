@@ -16,12 +16,18 @@ class AndroidAbi:
     machine: int
     label: str
     module_arch: str
+    # the clang --target prefix when it differs from the sysroot's library directory (armeabi-v7a)
+    clang_triple: str = ""
+    cpu: str = ""
+    elf64: bool = True
 
 
 # The cross compiler, dependency builder and APK verifier share this mapping.
 # x86_64 is a diagnostic emulator target, not a second release ABI.
 ANDROID_ABIS = {
     "arm64-v8a": AndroidAbi("aarch64-linux-android", "aarch64", 183, "AArch64", "arm64"),
+    "armeabi-v7a": AndroidAbi("arm-linux-androideabi", "arm", 40, "ARM", "arm32",
+                              clang_triple="armv7a-linux-androideabi", cpu="armv7", elf64=False),
     "x86_64": AndroidAbi("x86_64-linux-android", "x86_64", 62, "x86-64", "x64"),
 }
 DEFAULT_ABI = "arm64-v8a"
@@ -37,26 +43,39 @@ def android_abi(name: str) -> AndroidAbi:
 def validate_library(path: Path, api: int, abi: str = DEFAULT_ABI) -> int:
     target = android_abi(abi)
     data = path.read_bytes()
-    if len(data) < 64 or data[:6] != b"\x7fELF\x02\x01":
-        raise ValueError(f"{path}: expected a little-endian ELF64 library")
+    elf_class = b"\x02" if target.elf64 else b"\x01"
+    if len(data) < 52 or data[:4] != b"\x7fELF" or data[4:6] != elf_class + b"\x01":
+        raise ValueError(f"{path}: expected a little-endian ELF{64 if target.elf64 else 32} library")
     elf_type, machine = struct.unpack_from("<HH", data, 16)
     if elf_type != 3 or machine != target.machine:
         raise ValueError(f"{path}: expected an {target.label} shared library")
-    ph_offset = struct.unpack_from("<Q", data, 32)[0]
-    ph_size, ph_count = struct.unpack_from("<HH", data, 54)
-    if ph_size < 56 or not ph_count or ph_offset + ph_size * ph_count > len(data):
+    if target.elf64:
+        ph_offset = struct.unpack_from("<Q", data, 32)[0]
+        ph_size, ph_count = struct.unpack_from("<HH", data, 54)
+        ph_min = 56
+    else:
+        ph_offset = struct.unpack_from("<I", data, 28)[0]
+        ph_size, ph_count = struct.unpack_from("<HH", data, 42)
+        ph_min = 32
+    if ph_size < ph_min or not ph_count or ph_offset + ph_size * ph_count > len(data):
         raise ValueError(f"{path}: invalid ELF program headers")
     loads = 0
     android_api = None
     for index in range(ph_count):
-        kind, _, offset, address, _, file_size, memory_size, alignment = struct.unpack_from(
-            "<IIQQQQQQ", data, ph_offset + index * ph_size)
+        if target.elf64:
+            kind, _, offset, address, _, file_size, memory_size, alignment = struct.unpack_from(
+                "<IIQQQQQQ", data, ph_offset + index * ph_size)
+        else:
+            kind, offset, address, _, file_size, memory_size, _, alignment = struct.unpack_from(
+                "<IIIIIIII", data, ph_offset + index * ph_size)
         if offset + file_size > len(data):
             raise ValueError(f"{path}: truncated ELF segment")
         if kind == 1:  # PT_LOAD
             loads += 1
-            if file_size > memory_size or alignment < 16384 or alignment & (alignment - 1) or offset % alignment != address % alignment:
-                raise ValueError(f"{path}: load segment does not support 16 KiB pages")
+            # Android requires 16 KiB pages of 64 bit libraries only; 32 bit ones keep 4 KiB
+            min_alignment = 16384 if target.elf64 else 4096
+            if file_size > memory_size or alignment < min_alignment or alignment & (alignment - 1) or offset % alignment != address % alignment:
+                raise ValueError(f"{path}: load segment does not support {min_alignment // 1024} KiB pages")
         elif kind == 4:  # PT_NOTE: NDK crtbegin records the compiled target API.
             end = offset + file_size
             while offset < end:
@@ -88,7 +107,8 @@ def main() -> None:
     try:
         for path in args.libraries:
             native_api = validate_library(path, args.api, args.abi)
-            print(f"{path.name}: Android {args.abi} API {native_api}, 16 KiB load alignment")
+            page_kib = 16 if android_abi(args.abi).elf64 else 4
+            print(f"{path.name}: Android {args.abi} API {native_api}, {page_kib} KiB load alignment")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 

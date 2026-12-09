@@ -73,6 +73,8 @@
 	#define OPENQ4_BINARY_ARCH			"x86"
 #elif defined( _M_ARM64 ) || defined( __aarch64__ )
 	#define OPENQ4_BINARY_ARCH			"arm64"
+#elif defined( _M_ARM ) || defined( __arm__ )
+	#define OPENQ4_BINARY_ARCH			"arm32"
 #else
 	#define OPENQ4_BINARY_ARCH			"unknown"
 #endif

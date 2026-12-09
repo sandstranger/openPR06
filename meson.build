@@ -19,6 +19,9 @@ elif host_cpu_family == 'x86'
   binary_arch = 'x86'
 elif host_cpu_family == 'aarch64'
   binary_arch = 'arm64'
+elif host_cpu_family == 'arm'
+  # the tag the save-game ABI stamps already use (Session.cpp, SaveGame.cpp)
+  binary_arch = 'arm32'
 endif
 game_binary_name = 'game_' + binary_arch
 game_module_filename_suffix = '.so'
@@ -42,8 +45,15 @@ if host_system == 'android'
     endif
     android_abi = 'x86_64'
     android_variant = 'emulator'
+  elif host_cpu_family == 'arm'
+    if get_option('android_headset')
+      error('The Meta Quest headset flavor is arm64-v8a only.')
+    endif
+    # 32 bit phones (and 64 bit ones running 32 bit apps)
+    android_abi = 'armeabi-v7a'
+    android_variant = 'phone'
   else
-    error('Android supports arm64-v8a phones and diagnostic x86_64 emulators only.')
+    error('Android supports arm64-v8a and armeabi-v7a phones and diagnostic x86_64 emulators only.')
   endif
   # SDLActivity loads lib<name>.so; OpenQ4Activity.getLibraries() names it.
   engine_client_binary_name = 'openpr06'
