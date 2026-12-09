@@ -521,9 +521,19 @@ normal badly.
 ========================
 */
 static ID_INLINE textureFormat_t R_ETC2FormatForUsage( textureUsage_t usage, bool isCubeMap ) {
+#if defined( OPR06_ANDROID_GLAD )
+	// The com.mobilerpgpack.phone build: wherever the GPU takes ETC2, DXT in hardware or not. The GPU has no
+	// such thing as Quake 4's shipped DXT for a decoded image, and a phone's memory and bandwidth are a quarter
+	// to an eighth of the RGBA8's with it. (glConfig.textureCompressionAvailable is gl4es' S3TC, which it decodes
+	// to RGBA where the GPU has none.)
+	if ( !glConfig.etc2TextureCompressionAvailable ) {
+		return FMT_RGBA8;
+	}
+#else
 	if ( !glConfig.etc2TextureCompressionAvailable || glConfig.textureCompressionAvailable ) {
 		return FMT_RGBA8;
 	}
+#endif
 
 	// Cube maps are built by idBinaryImage::LoadCubeFromMemory, which has no
 	// ETC2 branch: the format would fall through to its uncompressed default and
@@ -777,6 +787,14 @@ ID_INLINE void idImage::DeriveOpts() {
 				// colorFormat stay exactly as they were.
 				opts.gammaMips = false;
 				opts.format = R_ETC2FormatForUsage( usage, cubeFiles != CF_2D );
+#if defined( OPR06_ANDROID_GLAD )
+				// What R_DecodedImageCompression leaves alone keeps its pixels here too: the 2D/HUD/menu images and
+				// nopicmip materials (on screen at 1:1, the block edges show on the text and the lines) and the
+				// scope distortion masks, whose values the shader thresholds.
+				if ( !allowDownSize || R_IsLegacyScopeDistortionMask( GetName() ) ) {
+					opts.format = FMT_RGBA8;
+				}
+#endif
 				opts.colorFormat = CFM_DEFAULT;
 				break;
 		}

@@ -126,10 +126,14 @@ target_link_options(openpr06 PRIVATE "LINKER:-z,relro" "LINKER:-z,now" "LINKER:-
 if(NOT TARGET etcpak OR NOT DEFINED ETC_PAK_INCLUDE_DIR)
     message(FATAL_ERROR "openPR06: the app's etcpak target and ETC_PAK_INCLUDE_DIR (app/src/main/jni/etcpaksources)")
 endif()
-add_library(opr06_etc2 STATIC "${OPR06_ANDROID}/etc2/opr06_etc2.cpp" "${OPR06_ANDROID}/etc2/opr06_texture_cache.cpp")
+add_library(opr06_etc2 STATIC "${OPR06_ANDROID}/etc2/opr06_etc2.cpp" "${OPR06_ANDROID}/etc2/opr06_etc2_encode.cpp"
+    "${OPR06_ANDROID}/etc2/opr06_texture_cache.cpp")
 target_include_directories(opr06_etc2 PUBLIC "${OPR06_ANDROID}/etc2" PRIVATE "${ETC_PAK_INCLUDE_DIR}" "${SDL3_INCLUDE_DIR}")
 set_target_properties(opr06_etc2 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(opr06_etc2 PRIVATE etcpak AndroidGraphicsLayer ${SDL3_LIBRARY} log dl)
+# idBinaryImage encodes the decoded textures' ETC2 with it (opr06_etc2_encode.cpp: etcpak alone behind it, so the
+# client, which links imagetools too, pulls nothing else)
+target_link_libraries(opr06_imagetools PRIVATE opr06_etc2)
 
 # --- librenderer-gl_<arch>.so: the OpenGL renderer module on gl4es / NG-GL4ES ------------------------------------
 add_library(opr06_renderer_gl SHARED ${OPR06_RENDERER_GL_SOURCES} "${OPR06_ANDROID}/glad/glad.c"

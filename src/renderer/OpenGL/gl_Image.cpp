@@ -1015,13 +1015,16 @@ void idImage::AllocImage() {
 		return;
 	}
 #if defined( OPR06_ANDROID_GLAD )
-	// gl4es makes glTexStorage of a format it does not know RGBA levels: the transcoded ETC2 gets its levels one
-	// by one, gl4es passes those to the GPU
+	// gl4es makes glTexStorage of a format it does not know RGBA levels: ETC2 (transcoded DXT, or encoded at load)
+	// gets its levels one by one, gl4es passes those to the GPU
 	const bool transcodedEtc2 = R_IsTranscodedEtc2( opts, internalFormat );
+	const bool etc2Levels = transcodedEtc2 || opts.format == FMT_ETC2_RGB8 || opts.format == FMT_ETC2_RGBA8 ||
+		opts.format == FMT_EAC_RG11;
 #else
 	const bool transcodedEtc2 = false;
+	const bool etc2Levels = false;
 #endif
-	const bool immutableStorage = !transcodedEtc2 && IsCompressed() && glConfig.backendCaps.hasTextureStorage
+	const bool immutableStorage = !etc2Levels && IsCompressed() && glConfig.backendCaps.hasTextureStorage
 		&& opts.numLevels >= 1 && opts.numLevels <= fullChainLevels
 		&& ( opts.textureType != TT_CUBIC || opts.width == opts.height );
 	if ( immutableStorage ) {

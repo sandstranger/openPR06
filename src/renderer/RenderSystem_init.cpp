@@ -38,6 +38,10 @@ If you have questions concerning this license or the applicable additional terms
 #include "LevelShotDepth.h"
 #include "RendererResourceSettings.h"
 #include "../imagetools/DXT/DXTCodec.h"
+#if defined( OPR06_ANDROID_GLAD )
+// the com.mobilerpgpack.phone build: the GPU's own ETC2 support (android/etc2)
+#include "opr06_etc2.h"
+#endif
 #include "CelShading.h"
 #include "RendererBootstrap.h"
 #include "RendererModule.h"
@@ -1702,10 +1706,17 @@ static bool R_CheckPortableExtensions( bool legacyPolicy, char *error, int error
 	// desktop drivers commonly satisfy that by decompressing to RGBA in the
 	// driver, which is slower than uncompressed and no smaller. Desktop has
 	// S3TC and does not need this path.
+#if defined( OPR06_ANDROID_GLAD )
+	// The com.mobilerpgpack.phone build: a compatibility profile through gl4es / NG-GL4ES, whose version and
+	// extensions are its own. ETC2 is what the GPU behind it takes (opr06etc2::DetectGpu, at the context's
+	// creation): gl4es hands those uploads to it as they are.
+	glConfig.etc2TextureCompressionAvailable = opr06etc2::GpuHasEtc2() && textureCompressionEntryPointsAvailable;
+#else
 	glConfig.etc2TextureCompressionAvailable =
 		( glConfig.backendCaps.profile == RENDERER_CONTEXT_PROFILE_ES ) &&
 		glConfig.glVersion >= 3.0f &&
 		textureCompressionEntryPointsAvailable;
+#endif
 	if ( glConfig.etc2TextureCompressionAvailable ) {
 		common->Printf( "...using ETC2/EAC texture compression (core in ES 3.0)\n" );
 	} else {

@@ -5,7 +5,6 @@
 #include "opr06_texture_cache.h"
 
 #include "AngleShaderCache.h"    // app/src/main/jni/AndroidGraphicsLayer: angle_enabled
-#include "ProcessRGB.hpp"        // etcpak (the app's etcpak target)
 
 #include <SDL3/SDL_system.h>
 
@@ -18,12 +17,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
-#if defined(__ARM_NEON)
-#include <arm_neon.h>
-#elif defined(__SSSE3__)
-#include <tmmintrin.h>
-#endif
 
 #define OPR06_GL_VERSION 0x1F02
 #define OPR06_GL_EXTENSIONS 0x1F03
@@ -40,6 +33,7 @@ static const size_t RAM_CACHE_BYTES = sizeof(void *) >= 8 ? 192u * 1024 * 1024 :
 
 // the render thread's: DetectGpu, Transcode, Shutdown
 static bool s_transcode = false;
+static bool s_etc2 = false;
 static bool s_cacheStarted = false;
 static char s_description[512];
 
@@ -58,6 +52,7 @@ static bool HasExtension(const char *list, const char *name) {
 
 const char *DetectGpu(void) {
     s_transcode = false;
+    s_etc2 = false;
 
     // the GLES library gl4es drives (legacy gl4es and NG-GL4ES alike): its context is current on this thread
     const bool angle = angle_enabled();
@@ -98,13 +93,15 @@ const char *DetectGpu(void) {
                       (HasExtension(extensions, "GL_OES_compressed_ETC2_RGB8_texture") &&
                        HasExtension(extensions, "GL_OES_compressed_ETC2_RGBA8_texture")) ||
                       HasExtension(extensions, "GL_ANGLE_compressed_texture_etc");
+    s_etc2 = etc2;
     s_transcode = !dxt && etc2;
 
     std::snprintf(s_description, sizeof(s_description), "ETC2: %s%s (%s): DXT %s, ETC2 %s: %s",
                   ngGl4es ? "NG-GL4ES" : "gl4es", angle ? " on ANGLE" : "", version, dxt ? "yes" : "no",
                   etc2 ? "yes" : "no",
-                  dxt ? "DXT textures go to the GPU as they are"
-                      : (etc2 ? "DXT textures transcoded to ETC2 (etcpak, cached)"
+                  dxt ? (etc2 ? "DXT textures go to the GPU as they are, decoded ones are encoded as ETC2"
+                              : "DXT textures go to the GPU as they are")
+                      : (etc2 ? "DXT textures transcoded to ETC2 (etcpak, cached), decoded ones encoded as ETC2"
                               : "DXT textures go to gl4es, which decodes them"));
     dlclose(library);
     return s_description;
@@ -112,6 +109,10 @@ const char *DetectGpu(void) {
 
 bool TranscodeDxt(void) {
     return s_transcode;
+}
+
+bool GpuHasEtc2(void) {
+    return s_etc2;
 }
 
 uint32_t FormatForDxt(const bool alphaUnused) {
@@ -195,29 +196,6 @@ static uint64_t HashLevel(const void *data, const size_t size, const int width, 
     return h1;
 }
 
-// etcpak reads BGRA: the decoded RGBA's red and blue swapped
-static void SwapRedBlue(uint8_t *pixels, const size_t count) {
-    size_t i = 0;
-#if defined(__ARM_NEON)
-    for (; i + 16 <= count; i += 16) {
-        uint8x16x4_t rgba = vld4q_u8(pixels + i * 4);
-        const uint8x16_t red = rgba.val[0];
-        rgba.val[0] = rgba.val[2];
-        rgba.val[2] = red;
-        vst4q_u8(pixels + i * 4, rgba);
-    }
-#elif defined(__SSSE3__)
-    const __m128i order = _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
-    for (; i + 4 <= count; i += 4) {
-        __m128i *at = reinterpret_cast<__m128i *>(pixels + i * 4);
-        _mm_storeu_si128(at, _mm_shuffle_epi8(_mm_loadu_si128(at), order));
-    }
-#endif
-    for (; i < count; i++) {
-        std::swap(pixels[i * 4], pixels[i * 4 + 2]);
-    }
-}
-
 // a buffer that grew for a big level is not kept for the small ones after it
 static void TrimBuffer(std::vector<uint8_t> &buffer, const size_t needed) {
     if (buffer.capacity() > 8u * 1024 * 1024 && buffer.capacity() > needed * 4) {
@@ -245,7 +223,6 @@ const uint8_t *Transcode(const void *dxt, const size_t dxtSize, const int width,
     const int paddedWidth = (std::max(width, 1) + 3) & ~3;
     const int paddedHeight = (std::max(height, 1) + 3) & ~3;
     const size_t pixels = static_cast<size_t>(paddedWidth) * static_cast<size_t>(paddedHeight);
-    const size_t blocks = pixels / 16;
     const size_t size = LevelSize(etc2Format, width, height);
     TrimBuffer(etc2, size);
     TrimBuffer(rgba, pixels * 4);
@@ -268,18 +245,12 @@ const uint8_t *Transcode(const void *dxt, const size_t dxtSize, const int width,
         rgba.resize(pixels * 4);
     }
     decode(decodeContext, rgba.data(), paddedWidth, paddedHeight);
+    // etcpak reads BGRA: the decoded RGBA's red and blue swapped in place
     SwapRedBlue(rgba.data(), pixels);
     if (etc2.size() < size) {
         etc2.resize(size);
     }
-    // (etcpak's width is the rows' stride: the padded one, the blocks are read 4 rows at a time)
-    if (etc2Format == OPR06_GL_COMPRESSED_RGB8_ETC2) {
-        CompressEtc2Rgb(reinterpret_cast<const uint32_t *>(rgba.data()), reinterpret_cast<uint64_t *>(etc2.data()),
-                        static_cast<uint32_t>(blocks), static_cast<size_t>(paddedWidth), true);
-    } else {
-        CompressEtc2Rgba(reinterpret_cast<const uint32_t *>(rgba.data()), reinterpret_cast<uint64_t *>(etc2.data()),
-                         static_cast<uint32_t>(blocks), static_cast<size_t>(paddedWidth), true);
-    }
+    EncodeEtc2Bgra(rgba.data(), etc2.data(), paddedWidth, paddedHeight, etc2Format);
 
     if (cache != nullptr) {
         cache->SaveToRam(hash, etc2.data(), size);

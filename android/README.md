@@ -14,7 +14,12 @@ What differs from upstream's Android build:
   GPU's own support is asked of the GLES library gl4es drives (ANGLE's or the system's). DXT in hardware: DXT goes
   to the GPU as it is. No DXT but ETC2 (always with NG-GL4ES, OpenGL ES 3; with gl4es when the context has it):
   every DXT level is decoded and encoded again as ETC2 with the app's etcpak (NEON), kept in a RAM cache and a disk
-  cache (`SDL_GetAndroidCachePath()/openpr06_etc2`). Neither: DXT to gl4es, which decodes it.
+  cache (`SDL_GetAndroidCachePath()/openpr06_etc2`). Neither: DXT to gl4es, which decodes it. The textures the game
+  decodes itself (TGA and the like) go through the engine's own ETC2 path wherever the GPU takes ETC2, DXT in
+  hardware or not (`R_ETC2FormatForUsage`, `image_useETC2` 2 by default: specular and diffuse, opaque ones as RGB8;
+  bump maps, cube maps, the 2D/HUD/menu images and nopicmip materials keep RGBA8), encoded by the same etcpak and
+  kept in the engine's generated image cache. ETC2 levels are allocated one by one: gl4es turns `glTexStorage` of
+  a format it does not know into RGBA.
 - **Host**: the launcher draws the on-screen controls (the built-in touch controls are the SigmaTouch stubs) and gives
   the paths through JNA (`android/src/opr06_launcher.cpp`); `android/src/opr06_engine.cpp` prepares the start, binds
   the on-screen buttons' keys once and answers the launcher's per-frame queries. Controllers

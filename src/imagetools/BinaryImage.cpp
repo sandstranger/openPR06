@@ -38,6 +38,10 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../renderer/Image.h"
 #include "../idlib/CryptoHash.h"
+#if defined( OPR06_APP_LAUNCHER )
+// the com.mobilerpgpack.phone build: ETC2 encoded with the app's etcpak (NEON), android/etc2
+#include "opr06_etc2.h"
+#endif
 #include "DXT/DXTCodec.h"
 #include "ETC/ETCCodec.h"
 #include "Color/ColorSpace.h"
@@ -387,15 +391,23 @@ bool idBinaryImage::Load2DFromMemory( int width, int height, const byte * pic_co
 			img.Alloc( dxtWidth * dxtHeight / 2 );
             if (!img.data) return false;
 			R_EncodeBlockLevel( dxtPic, img.data, dxtWidth, dxtHeight, 8, []( const byte *s, byte *d, int w, int h ) {
+#if defined( OPR06_APP_LAUNCHER )
+				opr06etc2::EncodeEtc2( s, d, w, h, opr06etc2::ETC2_RGB8 );
+#else
 				idEtcEncoder etc;
 				etc.CompressImageETC2_RGB8( s, d, w, h );
+#endif
 			} );
 		} else if ( textureFormat == FMT_ETC2_RGBA8 ) {
 			img.Alloc( dxtWidth * dxtHeight );
             if (!img.data) return false;
 			R_EncodeBlockLevel( dxtPic, img.data, dxtWidth, dxtHeight, 16, []( const byte *s, byte *d, int w, int h ) {
+#if defined( OPR06_APP_LAUNCHER )
+				opr06etc2::EncodeEtc2( s, d, w, h, opr06etc2::ETC2_RGBA8_EAC );
+#else
 				idEtcEncoder etc;
 				etc.CompressImageETC2_RGBA8( s, d, w, h );
+#endif
 			} );
 		} else if ( textureFormat == FMT_EAC_RG11 ) {
 			// Normal maps only, and they reach here with X already in red and Y
