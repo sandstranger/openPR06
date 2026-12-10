@@ -45,8 +45,14 @@ void OPR06_Android_PrepareStart(void) {
 /*
  * The keys the launcher's on-screen buttons send (PreyControlsLayout.kt), bound the first time the game runs from the
  * launcher, and again when this list changes (its version): afterwards the game's own key menu changes them for good.
+ * On top of the game's default.cfg, which binds the rest as retail PREY did.
+ *
+ * Version 2: PREY has no reload (no weapon of it reloads on a key, and retail bound none) and seven weapon slots
+ * (def_weapon1-7; the spirit bow, slot 9, comes with spirit walk): the reload button and weapons 8, 9 and 0 are gone.
+ * Tab (the scores) and the arrows (the d-pad: move and turn, as default.cfg has them) are bound in case a config lost
+ * them. The keys version 1 bound and no button sends any more (r, 0) keep what they had.
  */
-#define OPR06_LAUNCHER_BINDS_VERSION 1
+#define OPR06_LAUNCHER_BINDS_VERSION 2
 
 static idCVar android_launcherBinds("android_launcherBinds", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER | CVAR_NOCHEAT,
 	"the version of the launcher's on-screen button binds this config has");
@@ -61,7 +67,6 @@ static const struct {
 	{ "c",			"_moveDown" },
 	{ "SHIFT",		"_speed" },
 	{ "z",			"_zoom" },
-	{ "r",			"_impulse13" },		// reload
 	{ "f",			"_impulse16" },		// lighter
 	{ "g",			"_impulse25" },		// grenade
 	{ "e",			"_impulse54" },		// spirit walk
@@ -75,9 +80,11 @@ static const struct {
 	{ "5",			"_impulse5" },
 	{ "6",			"_impulse6" },
 	{ "7",			"_impulse7" },
-	{ "8",			"_impulse8" },
-	{ "9",			"_impulse9" },
-	{ "0",			"_impulse10" },
+	{ "TAB",		"_impulse19" },		// the scores
+	{ "UPARROW",	"_forward" },
+	{ "DOWNARROW",	"_back" },
+	{ "LEFTARROW",	"_left" },
+	{ "RIGHTARROW",	"_right" },
 	{ "F5",			"savegame quick" },
 	{ "F9",			"loadgame quick" },
 };
