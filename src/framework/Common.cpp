@@ -4111,9 +4111,12 @@ static int Common_PreyPerformancePresetExtraTargets( const char *presetName, ope
 	// shadows, not only from Enhanced up as in the shared table: Prey's stencil
 	// volumes are the retail fallback, used per light when a map cannot be
 	// built. Each recipe keeps the table's map size, filter and update budget.
+#if !defined( OPR06_APP_LAUNCHER )	// the com.mobilerpgpack.phone build keeps stencil shadows on every recipe:
+									// a map renders out of the window's pass on tile GPUs (TileGpuPresetOverrides)
 	if ( extras->shadowMaps ) {
 		targets[count++] = { "r_useShadowMap", 1, 1, true };
 	}
+#endif
 	return count;
 }
 
