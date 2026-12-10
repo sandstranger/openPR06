@@ -400,6 +400,9 @@ public:
 	void AddUpdateVar(idWinVar *var);
 	bool SetInternalVarValue( const char* name, const char* value );
 	bool Interactive();
+	// openPR06: PREY's desktop::noninteractive lock (Window.cpp)
+	bool IsNonInteractive();
+	idWinVar *DesktopNonInteractiveVar();
 	bool ContainsStateVars();
 	void SetChildWinVarVal(const char *name, const char *var, const char *val);
 	idWindow *GetFocusedChild();
@@ -667,6 +670,7 @@ protected:
 	idRegisterList regList;
 
 	idWinBool	hideCursor;
+	idWinBool *	desktopNonInteractive;	// openPR06: bound to the GUI's state, never in the window's record
 	bool		retailCreditArmed;
 	int			retailTextEffectStartTime;
 };
