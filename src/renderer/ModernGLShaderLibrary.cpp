@@ -3458,6 +3458,16 @@ void R_ModernGLShaderLibrary_Init( const renderBackendCaps_t &caps, const render
 		R_ModernGLShaderLibrary_SetStatus( "unavailable" );
 		return;
 	}
+#if defined( OPR06_APP_LAUNCHER )
+	// The app's builds render with ARB2 (PREY's interaction programs live only there); this library serves the
+	// opt-in modern executor alone, which then fails its init without it - as it did with it: on NG-GL4ES (which
+	// reports GL 4.1) the library cost 25 s of every start on a Mali phone and 8 of its 14 programs failed to link
+	// (more than 16 fragment samplers), leaving it incomplete anyway.
+	if ( !r_rendererModernExecutor.GetBool() ) {
+		R_ModernGLShaderLibrary_SetStatus( "off" );
+		return;
+	}
+#endif
 
 	int versions[4];
 	const int versionCount = R_ModernGLShaderLibrary_BuildVersionList( caps, features, versions );
