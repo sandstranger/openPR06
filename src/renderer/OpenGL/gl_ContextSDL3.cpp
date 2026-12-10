@@ -208,6 +208,10 @@ bool GLimp_OnMainThread(void) {
 	return std::this_thread::get_id() == s_glMainThread;
 }
 
+bool GLimp_ContextCurrentHere(void) {
+	return s_glContext != NULL && s_glContextThread.load() == std::this_thread::get_id();
+}
+
 void GLimp_ReleaseContextOnThisThread(void) {
 	if (!s_glContext || s_glContextThread.load() != std::this_thread::get_id()) {
 		return;

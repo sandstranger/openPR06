@@ -9,6 +9,10 @@
 #include <atomic>
 #include <limits>
 
+#if defined( OPENQ4_RENDERER_GL_MODULE )
+extern idCVar r_glRenderThread;	// gl_RenderThread.cpp
+#endif
+
 static const int RENDERER_UPLOAD_MIN_FRAME_BUFFERS = 3;
 static const int RENDERER_UPLOAD_MIN_MEGS = 1;
 static const int RENDERER_UPLOAD_MAX_MEGS = 128;
@@ -88,11 +92,23 @@ void idBufferAllocator::Init( int bytes, bool persistent ) {
 		pooledSizes[i].SetNum( 0, false );
 	}
 	pooledBytes = 0;
+	std::lock_guard<std::mutex> lock( deferredMutex );
+	deferredOps.clear();
+	freshNames.clear();
 }
 
 void idBufferAllocator::Shutdown( void ) {
 	// the GL context is still current here (upload shutdown precedes
 	// GLimp_Shutdown in both the vid_restart and full shutdown paths)
+	deferred = false;
+	ExecuteDeferred();
+	{
+		std::lock_guard<std::mutex> lock( deferredMutex );
+		for ( size_t i = 0; i < freshNames.size(); ++i ) {
+			R_RendererUpload_DeleteBufferName( freshNames[i] );
+		}
+		freshNames.clear();
+	}
 	DrainPool();
 	capacityBytes = 0;
 	frameStaticUploadBytes = 0;
@@ -143,6 +159,47 @@ bool idBufferAllocator::AllocStaticBuffer( void *data, int bytes, bool indexBuff
 	}
 
 	const bool newlyAllocated = ( vbo == 0 );
+	if ( DeferNow() ) {
+		// another thread has the context: no GL here (SetDeferred)
+		if ( newlyAllocated ) {
+			const int pool = indexBuffer ? 1 : 0;
+			const int numPooled = pooledNames[pool].Num();
+			if ( numPooled > 0 ) {
+				vbo = pooledNames[pool][numPooled - 1];
+				pooledBytes -= pooledSizes[pool][numPooled - 1];
+				pooledNames[pool].SetNum( numPooled - 1, false );
+				pooledSizes[pool].SetNum( numPooled - 1, false );
+			} else {
+				std::lock_guard<std::mutex> lock( deferredMutex );
+				if ( freshNames.empty() ) {
+					return false;	// the caller creates it with GL, which takes the context
+				}
+				vbo = freshNames.back();
+				freshNames.pop_back();
+			}
+			staticBuffersLive++;
+		}
+		deferredOp_t op;
+		op.vbo = vbo;
+		op.indexBuffer = indexBuffer;
+		op.streamDraw = streamDraw;
+		op.remove = false;
+		if ( data != NULL ) {
+			op.data.assign( static_cast<const byte *>( data ), static_cast<const byte *>( data ) + bytes );
+		} else {
+			op.data.resize( static_cast<size_t>( bytes ) );
+		}
+		{
+			std::lock_guard<std::mutex> lock( deferredMutex );
+			deferredOps.push_back( std::move( op ) );
+		}
+		frameStaticUploadBytes += bytes;
+		frameStaticAllocations++;
+		if ( newlyAllocated ) {
+			staticBytesLive += bytes;
+		}
+		return true;
+	}
 	if ( newlyAllocated ) {
 		const int pool = indexBuffer ? 1 : 0;
 		if ( !PoolEnabled() ) {
@@ -201,6 +258,18 @@ void idBufferAllocator::FreeStaticBuffer( unsigned int &vbo, int bytes, bool ind
 		pooledSizes[pool].Append( bytes );
 		pooledBytes += bytes;
 		vbo = 0;
+	} else if ( DeferNow() ) {
+		// deleted by the GL thread, after the uploads queued before it
+		deferredOp_t op;
+		op.vbo = vbo;
+		op.indexBuffer = indexBuffer;
+		op.streamDraw = false;
+		op.remove = true;
+		{
+			std::lock_guard<std::mutex> lock( deferredMutex );
+			deferredOps.push_back( std::move( op ) );
+		}
+		vbo = 0;
 	} else {
 		R_RendererUpload_DeleteBufferName( vbo );
 		// deleting a bound buffer implicitly unbinds the name from EVERY
@@ -219,6 +288,67 @@ void idBufferAllocator::FreeStaticBuffer( unsigned int &vbo, int bytes, bool ind
 		staticBytesLive -= bytes;
 		if ( staticBytesLive < 0 ) {
 			staticBytesLive = 0;
+		}
+	}
+}
+
+#if defined( OPENQ4_RENDERER_GL_MODULE )
+// gl_ContextSDL3.cpp: the context is current on the calling thread
+bool GLimp_ContextCurrentHere( void );
+#endif
+
+void idBufferAllocator::SetDeferred( bool defer ) {
+	deferred = defer;
+}
+
+bool idBufferAllocator::DeferNow( void ) const {
+#if defined( OPENQ4_RENDERER_GL_MODULE )
+	// the main thread with the context back (level loads, inline frames) creates them itself
+	return deferred && !GLimp_ContextCurrentHere();
+#else
+	return false;
+#endif
+}
+
+/*
+====================
+idBufferAllocator::ExecuteDeferred
+
+On the thread that has the context, before a backend frame's draws: the static
+buffers the front end created and freed without GL, in the order it did, and
+a reserve of names for the next frames' new buffers.
+====================
+*/
+void idBufferAllocator::ExecuteDeferred( void ) {
+	std::vector<deferredOp_t> ops;
+	size_t reserve;
+	{
+		std::lock_guard<std::mutex> lock( deferredMutex );
+		ops.swap( deferredOps );
+		reserve = freshNames.size();
+	}
+	if ( !ops.empty() ) {
+		for ( size_t i = 0; i < ops.size(); ++i ) {
+			deferredOp_t &op = ops[i];
+			if ( op.remove ) {
+				R_RendererUpload_DeleteBufferName( op.vbo );
+				continue;
+			}
+			const GLenum target = op.indexBuffer ? GL_ELEMENT_ARRAY_BUFFER_ARB : GL_ARRAY_BUFFER_ARB;
+			glBindBufferARB( target, op.vbo );
+			glBufferDataARB( target, (GLsizeiptrARB)op.data.size(), op.data.data(), op.streamDraw ? GL_STREAM_DRAW_ARB : GL_STATIC_DRAW_ARB );
+		}
+		idVertexCache::InvalidateBufferBindings();
+		R_GLStateCache_InvalidateBufferBinding( GL_ARRAY_BUFFER, "renderer upload deferred static buffers" );
+		R_GLStateCache_InvalidateBufferBinding( GL_ELEMENT_ARRAY_BUFFER, "renderer upload deferred static buffers" );
+	}
+	if ( deferred && reserve < 128 ) {
+		unsigned int names[256];
+		const int count = static_cast<int>( 256 - reserve );
+		glGenBuffersARB( count, names );
+		std::lock_guard<std::mutex> lock( deferredMutex );
+		for ( int i = 0; i < count; ++i ) {
+			if ( names[i] != 0 ) freshNames.push_back( names[i] );
 		}
 	}
 }
@@ -618,6 +748,9 @@ void idUploadManager::BeginFrame( int frameCount ) {
 	stats.frameBufferIndex = 0;
 	stagingThisFrame = false;
 	allocator.BeginFrame();
+#if defined( OPENQ4_RENDERER_GL_MODULE )
+	allocator.SetDeferred( r_glRenderThread.GetInteger() != 0 );
+#endif
 	UpdateAllocatorStats();
 	ring.BeginFrame();
 
@@ -1095,10 +1228,6 @@ void R_RendererUpload_Shutdown( void ) {
 	rg_uploadManager.Shutdown();
 }
 
-#if defined( OPENQ4_RENDERER_GL_MODULE )
-extern idCVar r_glRenderThread;
-#endif
-
 /*
 ====================
 idUploadManager::StagingWanted
@@ -1162,8 +1291,17 @@ void R_RendererUpload_BeginFrame( int frameCount ) {
 	frameData->uploadFrameBuffer = rg_uploadManager.StagedFrameBuffer();
 }
 
+void idUploadManager::BackEndFrameBegin( int frameBufferIndex ) {
+	allocator.ExecuteDeferred();
+	FlushStagedFrame( frameBufferIndex );
+}
+
 void R_RendererUpload_FlushStagedFrame( int frameBufferIndex ) {
-	rg_uploadManager.FlushStagedFrame( frameBufferIndex );
+	rg_uploadManager.BackEndFrameBegin( frameBufferIndex );
+}
+
+bool R_RendererUpload_FrameTempsStaged( void ) {
+	return rg_uploadManager.StagedFrameBuffer() >= 0;
 }
 
 void R_RendererUpload_EndFrame( void ) {

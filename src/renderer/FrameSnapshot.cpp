@@ -229,8 +229,10 @@ public:
 			if ( snapshotProfiling ) snapshotStats.cacheBytes += snapshotStats.copiedBytes - before;
 			copy->offset = 0;
 		} else {
+			// a buffer object's range: the OpenGL backend draws from the VBO at this offset (a frame temp
+			// shares its slot's VBO with the frame's other temps), and the bytes there stay put until the
+			// slot is reused, frames later. Zeroing it drew every frame temp from the slot's start.
 			copy->virtMem = NULL;
-			copy->offset = 0;
 		}
 		copy->tag = TAG_TEMP;
 		copy->user = NULL;

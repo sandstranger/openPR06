@@ -6,6 +6,8 @@
 #include "../RendererMetrics.h"
 #if defined( OPR06_ANDROID_GLAD )
 #include <SDL3/SDL.h>
+#include <dlfcn.h>
+#include <unwind.h>
 #include "opr06_gl_guard.h"
 #endif
 
@@ -102,7 +104,54 @@ is where the work to move them off the main thread starts.
 */
 static idStrList	rg_foreignCallNames;
 static idList<int>	rg_foreignCallCounts;
+static idList<uintptr_t>	rg_foreignCallSites;	// the GL call's caller, one line each in the log
 static bool			rg_eventWatchAdded = false;
+
+struct foreignBacktrace_t {
+	uintptr_t	pcs[8];
+	int			count;
+};
+
+static _Unwind_Reason_Code R_GLRenderThread_UnwindFrame( struct _Unwind_Context *context, void *arg ) {
+	foreignBacktrace_t *trace = static_cast<foreignBacktrace_t *>( arg );
+	const uintptr_t pc = _Unwind_GetIP( context );
+	if ( pc != 0 ) {
+		trace->pcs[trace->count++] = pc;
+	}
+	return trace->count < 8 ? _URC_NO_REASON : _URC_END_OF_STACK;
+}
+
+// "librenderer-gl_arm32.so+0x1a2b3c": symbolized offline against the unstripped module
+static void R_GLRenderThread_FormatPc( uintptr_t pc, char *out, int size ) {
+	Dl_info info;
+	if ( dladdr( reinterpret_cast<void *>( pc ), &info ) != 0 && info.dli_fname != NULL ) {
+		const char *name = strrchr( info.dli_fname, '/' );
+		idStr::snPrintf( out, size, "%s+0x%x", name != NULL ? name + 1 : info.dli_fname,
+			static_cast<unsigned int>( pc - reinterpret_cast<uintptr_t>( info.dli_fbase ) ) );
+	} else {
+		idStr::snPrintf( out, size, "0x%x", static_cast<unsigned int>( pc ) );
+	}
+}
+
+// Once per GL function and caller: the call and the stack above it (the wrapper and this handler skipped).
+static void R_GLRenderThread_LogForeignSite( const char *name ) {
+	foreignBacktrace_t trace = {};
+	_Unwind_Backtrace( R_GLRenderThread_UnwindFrame, &trace );
+	// [0] this function, [1] OPR06_GLGuard_Foreign, [2] the guard wrapper, [3] the caller
+	const uintptr_t site = trace.count > 3 ? trace.pcs[3] : 0;
+	if ( rg_foreignCallSites.FindIndex( site ) >= 0 || rg_foreignCallSites.Num() >= 64 ) {
+		return;
+	}
+	rg_foreignCallSites.Append( site );
+	idStr line = va( "GL render thread: %s on the main thread took the context back, from", name );
+	for ( int i = 3; i < trace.count; ++i ) {
+		char pc[128];
+		R_GLRenderThread_FormatPc( trace.pcs[i], pc, sizeof( pc ) );
+		line += i == 3 ? " " : " <- ";
+		line += pc;
+	}
+	common->Printf( "%s\n", line.c_str() );
+}
 
 extern "C" void OPR06_GLGuard_Foreign( const char *name ) {
 	if ( R_RenderThread_OnRenderThread() ) {
@@ -124,8 +173,8 @@ extern "C" void OPR06_GLGuard_Foreign( const char *name ) {
 	} else if ( rg_foreignCallNames.Num() < 256 ) {
 		rg_foreignCallNames.Append( name );
 		rg_foreignCallCounts.Append( 1 );
-		common->Printf( "GL render thread: %s on the main thread took the context back\n", name );
 	}
+	R_GLRenderThread_LogForeignSite( name );
 	(void)GLimp_EnsureActiveContext( name );
 }
 
@@ -133,6 +182,7 @@ static void R_GLRenderThreadCalls_f( const idCmdArgs &args ) {
 	if ( args.Argc() > 1 && idStr::Icmp( args.Argv( 1 ), "reset" ) == 0 ) {
 		rg_foreignCallNames.Clear();
 		rg_foreignCallCounts.Clear();
+		rg_foreignCallSites.Clear();
 		return;
 	}
 	common->Printf( "GL calls on the main thread that took the context back from the render thread:\n" );

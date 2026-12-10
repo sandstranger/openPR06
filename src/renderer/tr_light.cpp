@@ -167,6 +167,29 @@ idCVar bse_cullPortalSky(
 	"1",
 	CVAR_RENDERER | CVAR_BOOL,
 	"if 1, portal-sky views cull BSE effects by frustum and portal area like any other view; 0 builds every effect for them");
+#if defined( OPENQ4_RENDERER_GL_MODULE )
+#include "RendererUpload.h"
+#endif
+
+/*
+====================
+R_FrameTempsSafeWhileOverlapped
+
+A deformed surface's birth-frame cache stays static while the next front end
+overlaps a rendering frame (r_vkRenderThread 2 / r_glRenderThread 2). The
+OpenGL module stages that front end's temps for the render thread
+(RendererUpload.cpp): a frame temp is as safe there as inline, and it keeps
+the front end from creating a GL buffer for every animated surface.
+====================
+*/
+static bool R_FrameTempsSafeWhileOverlapped( void ) {
+#if defined( OPENQ4_RENDERER_GL_MODULE )
+	return R_RendererUpload_FrameTempsStaged();
+#else
+	return false;
+#endif
+}
+
 static idCVar r_deformedFrameTempCache(
 	"r_deformedFrameTempCache",
 	"1",
@@ -303,7 +326,7 @@ bool R_CreateAmbientCache( srfTriangles_t *tri, bool needsLighting ) {
 		&& tri->deformedSurface
 		&& tri->deformedFrame == tr.frameCount
 		&& !tri->gpuSkinningDeferred
-		&& !R_RenderThread_FrontEndMayOverlap()
+		&& ( !R_RenderThread_FrontEndMayOverlap() || R_FrameTempsSafeWhileOverlapped() )
 		&& !R_RenderThread_OnRenderThread() ) {
 		tri->ambientCache = vertexCache.AllocFrameTemp( tri->verts, tri->numVerts * sizeof( tri->verts[0] ) );
 		if ( !tri->ambientCache ) {

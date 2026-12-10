@@ -1711,14 +1711,15 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 	R_ClassicFogBlendDomain_ResetFrame();
 	R_ClassicSubviewDomain_ResetFrame();
 	R_ModernClusteredLighting_ResetDecalsForFrame();
+#if defined( OPENQ4_RENDERER_GL_MODULE )
+	// what the front end did without GL (r_glRenderThread): its static buffers and staged frame temps, before
+	// any draw reads them - even for a frame with nothing to draw, or the buffers' first use would find them empty
+	R_RendererUpload_FlushStagedFrame( R_BackEndFrameData()->uploadFrameBuffer );
+#endif
 	if ( cmds->commandId == RC_NOP && !cmds->next ) {
 		return;
 	}
 
-#if defined( OPENQ4_RENDERER_GL_MODULE )
-	// the frame temps its front end staged without GL (r_glRenderThread), before any draw reads them
-	R_RendererUpload_FlushStagedFrame( R_BackEndFrameData()->uploadFrameBuffer );
-#endif
 	R_GLStateCache_BeginFrame();
 	// The legacy backend issues raw GL between the last modern pass of the previous
 	// frame and this frame's modern submits; cached state from last frame is stale.
