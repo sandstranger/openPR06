@@ -68,6 +68,19 @@ bool					LangDict_IsUtf8( const char *buffer, int length );
 						// converted untouched, when the buffer is already UTF-8 (or ASCII).
 bool					LangDict_ConvertCodePageToUtf8( const char *buffer, int length, langCodePage_t codePage, idStr &converted );
 
+						// openPR06: true for a legacy 8-bit table whose letters are mostly
+						// bytes 0xC0-0xFF - Cyrillic in Windows-1251, which is how the fan
+						// Russian translations of the retail game ship: a Russian table in
+						// the English slot (zzpak_russian.pk4 strings/english001.lang).
+						// Western tables keep that share near 0.02, those near 0.7.
+bool					LangDict_LooksLikeLegacyCyrillic( const char *buffer, int length );
+
+						// openPR06: those translations write the letter ya (0xFF in
+						// Windows-1251, the -1 / EOF byte of the 2006 engines) as a
+						// backtick, and their bitmap fonts draw ya there. While set, legacy
+						// tables read through the Cyrillic codepage get ya for a backtick.
+void					LangDict_SetBacktickIsYa( bool backtickIsYa );
+
 						// Which codepage a sys_lang value's legacy 8-bit tables are
 						// authored in, and which one its retail bitmap atlases index by.
 langCodePage_t			LangDict_CodePageForLanguage( const char *language );

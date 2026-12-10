@@ -6565,6 +6565,33 @@ static bool Common_DirHoldsLanguageFile( const char *fileName, const char *gameD
 	return true;
 }
 
+/*
+=================
+Common_LanguageTablesAreLegacyCyrillic
+
+openPR06: the fan Russian translations of the retail game replace the English
+table (zzpak_russian.pk4 strings/english001.lang) with Windows-1251 Cyrillic and
+draw it through their own byte-indexed fonts. Read as the Western codepage that
+English selects, every letter came out as an accented Latin one. The copy the
+file system serves first is the one a translation pack overrides.
+=================
+*/
+static bool Common_LanguageTablesAreLegacyCyrillic( const idStrList &fileNames ) {
+	for ( int i = 0; i < fileNames.Num(); i++ ) {
+		void *buffer = NULL;
+		const int length = fileSystem->ReadFile( fileNames[i].c_str(), &buffer );
+		if ( buffer == NULL ) {
+			continue;
+		}
+		const bool cyrillic = length > 0 && LangDict_LooksLikeLegacyCyrillic( (const char *)buffer, length );
+		fileSystem->FreeFile( buffer );
+		if ( cyrillic ) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static void Common_LoadLanguageFileLayers( idLangDict &dict, const char *fileName ) {
 	const char *topGameDir = cvarSystem->GetCVarString( "fs_game" );
 	const char *modBaseDir = cvarSystem->GetCVarString( "fs_game_base" );
@@ -6677,7 +6704,19 @@ void idCommonLocal::InitLanguageDict( bool applyStartupSysLang, bool allowAutoLa
 	// codepage has to be chosen before anything is loaded and it applies to the
 	// English fallback tables as well - one dictionary cannot hold two
 	// codepages. Polish selects Windows-1250; everything else Windows-1252.
-	LangDict_SetActiveCodePage( LangDict_CodePageForLanguage( langName.c_str() ) );
+	langCodePage_t tableCodePage = LangDict_CodePageForLanguage( langName.c_str() );
+	// openPR06: a Russian translation in a Western language's slot is read as
+	// Russian: Windows-1251, and sys_lang "russian", from which the renderer
+	// takes its codepage and the Cyrillic glyph ranges of its fonts. The files
+	// loaded stay the ones found for langName.
+	const bool cyrillicInWesternSlot = tableCodePage == LANGCP_WESTERN && Common_LanguageTablesAreLegacyCyrillic( currentLangList );
+	if ( cyrillicInWesternSlot ) {
+		common->Printf( "The '%s' string tables hold Windows-1251 Cyrillic (a Russian translation in its slot): reading them as Russian\n", langName.c_str() );
+		tableCodePage = LANGCP_CYRILLIC;
+		cvarSystem->SetCVarString( "sys_lang", "russian" );
+	}
+	LangDict_SetBacktickIsYa( cyrillicInWesternSlot );
+	LangDict_SetActiveCodePage( tableCodePage );
 
 	if ( idStr::Icmp( langName.c_str(), "english" ) != 0 ) {
 		idStrList englishLangList = langList;

@@ -662,6 +662,41 @@ bool LangDict_ConvertCodePageToUtf8( const char *buffer, int length, langCodePag
 
 /*
 ============
+LangDict_LooksLikeLegacyCyrillic
+============
+*/
+bool LangDict_LooksLikeLegacyCyrillic( const char *buffer, int length ) {
+	if ( buffer == NULL || length <= 0 || LangDict_IsUtf8( buffer, length ) ) {
+		return false;
+	}
+	const unsigned char *p = (const unsigned char *)buffer;
+	int high = 0;
+	int ascii = 0;
+	for ( int i = 0; i < length; i++ ) {
+		const unsigned char c = p[i];
+		if ( c >= 0xC0 ) {
+			high++;
+		} else if ( ( c >= 'A' && c <= 'Z' ) || ( c >= 'a' && c <= 'z' ) ) {
+			ascii++;
+		}
+	}
+	// a real table, not a few accented names: the keys alone are ASCII
+	return high >= 64 && high * 10 > ( high + ascii ) * 3;
+}
+
+static bool langDictBacktickIsYa = false;
+
+/*
+============
+LangDict_SetBacktickIsYa
+============
+*/
+void LangDict_SetBacktickIsYa( bool backtickIsYa ) {
+	langDictBacktickIsYa = backtickIsYa;
+}
+
+/*
+============
 idLangDict::Load
 ============
 */
@@ -674,6 +709,7 @@ bool idLangDict::Load( const char *fileName, bool clear, const char *gameDir ) {
 	// 'transcoded' must be declared before 'src': idLexer::LoadMemory() stores
 	// the pointer without copying, so the buffer has to outlive the lexer.
 	idStr transcoded;
+	idStr yaRestored;	// the same, for a table with its backticks turned back into ya
 	idLexer src( LEXFL_NOFATALERRORS | LEXFL_NOSTRINGCONCAT | LEXFL_ALLOWMULTICHARLITERALS | LEXFL_ALLOWBACKSLASHSTRINGCONCAT );
 
 	// One directory's copy: read it whole, NUL-terminated as ReadFile's buffer is.
@@ -707,6 +743,16 @@ bool idLangDict::Load( const char *fileName, bool clear, const char *gameDir ) {
 		// a UTF-8 BOM would break ExpectTokenString( "{" )
 		parseText += 3;
 		parseLength -= 3;
+	}
+	// openPR06: a fan Russian table's backtick stands for ya (LangDict_SetBacktickIsYa)
+	if ( langDictBacktickIsYa && langDictActiveCodePage == LANGCP_CYRILLIC && LangDict_LooksLikeLegacyCyrillic( parseText, parseLength ) ) {
+		yaRestored.Append( parseText, parseLength );
+		for ( int i = 0; i < yaRestored.Length(); i++ ) {
+			if ( yaRestored[i] == '`' ) {
+				yaRestored[i] = (char)0xFF;
+			}
+		}
+		parseText = yaRestored.c_str();
 	}
 	if ( LangDict_ConvertCodePageToUtf8( parseText, parseLength, langDictActiveCodePage, transcoded ) ) {
 		idLib::common->DPrintf( "%s: converted legacy 8-bit string table to UTF-8\n", fileName );
