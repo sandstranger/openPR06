@@ -14,7 +14,6 @@
 // after every frame, on the engine's thread: what the launcher asks (needToShowScreenControls & co.)
 void OPR06_Android_UpdateLauncherQueries(bool inGame, bool inMenu, bool typingText);
 
-bool OPR06_Android_UseGLES2(void);
 bool OPR06_Android_OnScreenControlsEnabled(void);
 // a joystick or gamepad the game may open: with the on-screen controls on only a virtual one (the launcher's
 // on-screen sticks), with them hidden the real pads too

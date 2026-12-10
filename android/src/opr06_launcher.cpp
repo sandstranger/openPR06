@@ -20,7 +20,6 @@
 
 #define OPR06_JNA extern "C" __attribute__((used)) __attribute__((visibility("default")))
 
-static std::atomic<int> g_useGLES2{0};
 static std::atomic<int> g_onScreenControlsEnabled{0};
 static std::atomic<int> g_showScreenControls{0};
 static std::atomic<int> g_invokeMouseButtonsEvents{1};
@@ -39,9 +38,10 @@ static std::string &g_controllerDBPath = *new std::string;
 // ---------------------------------------------------------------------------------------------------------------
 // setters
 // ---------------------------------------------------------------------------------------------------------------
+// EngineInfo.setUseGLES2_0State, before the start: the renderer module (a library of its own) reads the choice from
+// the environment when it makes its context (gl_ContextSDL3.cpp: an ES 2.0 or 3.0 context) and when it looks at the
+// GPU's texture formats (android/etc2/opr06_etc2.cpp: gl4es or NG-GL4ES)
 OPR06_JNA void setUseGLES2_0State(const int useGLES2_0) {
-    g_useGLES2.store(useGLES2_0 != 0, std::memory_order_relaxed);
-    // the renderer module is a library of its own: it reads the choice from the environment
     setenv(OPR06_ANDROID_GLES2_ENV, useGLES2_0 != 0 ? "1" : "0", 1);
 }
 
@@ -108,10 +108,6 @@ void OPR06_Android_UpdateLauncherQueries(const bool inGame, const bool inMenu, c
     g_mouseCursorCanBeDrawn.store(inMenu ? 1 : 0, std::memory_order_relaxed);
     // the fire button sends the line while text is typed (the console, a text field)
     g_attackButtonIsEnter.store(typingText ? 1 : 0, std::memory_order_relaxed);
-}
-
-bool OPR06_Android_UseGLES2(void) {
-    return g_useGLES2.load(std::memory_order_relaxed) != 0;
 }
 
 bool OPR06_Android_OnScreenControlsEnabled(void) {
