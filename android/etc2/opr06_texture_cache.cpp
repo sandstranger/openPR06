@@ -88,8 +88,11 @@ void opr06TextureCache::Init(const std::string &cacheDir, const uint64_t maxDisk
                 if (name.size() != 16 + suffixLength || name.compare(16, suffixLength, CACHE_SUFFIX) != 0) {
                     continue;
                 }
+                // the digits in a string of their own: end points into it, and a temporary substr() was freed
+                // before *end was read (16 characters are past libc++'s inline buffer on 32-bit: on the heap)
+                const std::string digits = name.substr(0, 16);
                 char *end = nullptr;
-                const uint64_t hash = std::strtoull(name.substr(0, 16).c_str(), &end, 16);
+                const uint64_t hash = std::strtoull(digits.c_str(), &end, 16);
                 struct stat st;
                 if (end == nullptr || *end != '\0' || stat(path.c_str(), &st) != 0) {
                     continue;
