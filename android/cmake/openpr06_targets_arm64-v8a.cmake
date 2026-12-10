@@ -1314,6 +1314,7 @@ set(OPR06_RENDERER_GL_SOURCES
     "${OPR06_ROOT}/src/renderer/OpenGL/gl_ContextSDL3.cpp"
     "${OPR06_ROOT}/src/renderer/OpenGL/gl_Image.cpp"
     "${OPR06_ROOT}/src/renderer/OpenGL/gl_RenderTexture.cpp"
+    "${OPR06_ROOT}/src/renderer/OpenGL/gl_RenderThread.cpp"
     "${OPR06_ROOT}/src/renderer/OpenGL/gl_VRPresentation.cpp"
 )
 set(OPR06_RENDERER_GL_CXX_DEFINES

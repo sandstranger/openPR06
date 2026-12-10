@@ -3908,7 +3908,7 @@ void idRenderSystemLocal::DestroyRenderTexture( idRenderTexture* renderTexture )
 	pendingRenderTextureDeletes.Append( renderTexture );
 }
 
-#ifndef OPENQ4_RENDERER_VK_MODULE
+#if !defined( OPENQ4_RENDERER_VK_MODULE ) && !defined( OPENQ4_RENDERER_GL_MODULE )
 viewDef_t *R_SubmittedPrimaryView( void ) { return tr.primaryView; }
 bool R_SubmittedTakingScreenshot( void ) { return tr.takingScreenshot; }
 #endif

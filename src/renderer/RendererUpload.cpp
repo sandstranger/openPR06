@@ -616,6 +616,7 @@ void idUploadManager::BeginFrame( int frameCount ) {
 	stats.frameFenceFallbacks = 0;
 	stats.frameFenceWaitFailures = 0;
 	stats.frameBufferIndex = 0;
+	stagingThisFrame = false;
 	allocator.BeginFrame();
 	UpdateAllocatorStats();
 	ring.BeginFrame();
@@ -631,6 +632,18 @@ void idUploadManager::BeginFrame( int frameCount ) {
 	R_RendererMetrics_EndUploadRetirement( retirementBegin );
 	stats.frameBufferIndex = currentFrameBuffer;
 	frameBuffer_t &frame = frameBuffers[currentFrameBuffer];
+
+	if ( StagingWanted() ) {
+		// the backend of this frame orphans the slot and uploads what the front end stages
+		// (FlushStagedFrame): the front end makes no GL call
+		stagedFrame_t &slot = staged[currentFrameBuffer];
+		slot.used = 0;
+		slot.flushed = 0;
+		slot.orphaned = false;
+		stagingThisFrame = true;
+		storageReady = frame.vbo != 0;
+		return;
+	}
 
 	if ( path != UPLOAD_PATH_PERSISTENT ) {
 		storageReady = false;
@@ -692,6 +705,31 @@ bool idUploadManager::AllocFrameTemp( void *data, int bytes, int alignment, rend
 	if ( frame.vbo == 0 ) {
 		stats.frameOverflowBytes += bytes;
 		return false;
+	}
+
+	if ( stagingThisFrame ) {
+		stagedFrame_t &slot = staged[currentFrameBuffer];
+		const int end = offset + bytes;
+		if ( slot.data.Num() < end ) {
+			// grows to the frames' high water, at most the ring
+			slot.data.SetNum( Min( stats.ringSizeBytes, Max( end, slot.data.Num() * 2 ) ) );
+		}
+		SIMDProcessor->Memcpy( slot.data.Ptr() + offset, data, bytes );
+		if ( end > slot.used ) {
+			slot.used = end;
+		}
+		allocation.vbo = frame.vbo;
+		allocation.offset = offset;
+		allocation.size = bytes;
+		allocation.persistentMapped = false;
+		allocation.mapRange = false;
+		stats.frameSubDataWrites++;
+		stats.frameAllocations++;
+		stats.frameUploadBytes += bytes;
+		stats.frameRingUsedBytes = ring.Used();
+		stats.frameRingHighWaterBytes = ring.HighWater();
+		R_RendererMetrics_AddUploadBytes( bytes );
+		return true;
 	}
 
 	// A persistent+coherent mapping is written through the pointer - no GL call
@@ -844,7 +882,15 @@ bool idUploadManager::CreateFrameBuffers( uploadPath_t requestedPath ) {
 }
 
 void idUploadManager::ShutdownFrameBuffers( void ) {
+	// a frame on the render thread may be uploading from a staged slot
+	R_RenderThread_Sync( "upload frame stream" );
 	storageReady = false;
+	stagingThisFrame = false;
+	for ( int i = 0; i < RENDERER_UPLOAD_MAX_FRAME_BUFFERS; ++i ) {
+		staged[i].data.Clear();
+		staged[i].used = staged[i].flushed = 0;
+		staged[i].orphaned = false;
+	}
 	// the shadow may be stale at teardown (the modern executor binds the real
 	// GL_ARRAY_BUFFER behind it), so force the unmap binds below to be real
 	idVertexCache::InvalidateBufferBindings();
@@ -996,7 +1042,7 @@ bool idUploadManager::SelectFrameBufferForFrame( int preferredFrameBuffer ) {
 }
 
 void idUploadManager::FenceCurrentFrame( void ) {
-	if ( path == UPLOAD_PATH_DISABLED || !hasSync ) {
+	if ( path == UPLOAD_PATH_DISABLED || !hasSync || stagingThisFrame ) {
 		return;
 	}
 	frameBuffer_t &frame = frameBuffers[currentFrameBuffer];
@@ -1049,8 +1095,75 @@ void R_RendererUpload_Shutdown( void ) {
 	rg_uploadManager.Shutdown();
 }
 
+#if defined( OPENQ4_RENDERER_GL_MODULE )
+extern idCVar r_glRenderThread;
+#endif
+
+/*
+====================
+idUploadManager::StagingWanted
+
+With the OpenGL render thread (r_glRenderThread) the front end must not call
+GL: the render thread may have the context while the main thread builds the
+next frame. A frame's temps are then written to its slot's CPU copy and the
+backend of that frame uploads them in one glBufferSubData (FlushStagedFrame),
+instead of a map/unmap per allocation from the front end. A single slot would
+be rewritten by the next front end under its own upload, so it needs two.
+====================
+*/
+bool idUploadManager::StagingWanted( void ) const {
+#if defined( OPENQ4_RENDERER_GL_MODULE )
+	return r_glRenderThread.GetInteger() != 0 && path != UPLOAD_PATH_DISABLED && path != UPLOAD_PATH_PERSISTENT
+		&& frameBufferCount >= 2;
+#else
+	return false;
+#endif
+}
+
+int idUploadManager::StagedFrameBuffer( void ) const {
+	return stagingThisFrame ? currentFrameBuffer : -1;
+}
+
+/*
+====================
+idUploadManager::FlushStagedFrame
+
+On the thread that has the context, before the frame's draws: respecifies the
+slot's storage once a frame (the GPU may still read the previous frame's data
+from it) and uploads what the front end staged since the last flush (a frame
+the backend runs in parts - captures, loading screens - flushes again).
+====================
+*/
+void idUploadManager::FlushStagedFrame( int frameBufferIndex ) {
+	if ( frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ) {
+		return;
+	}
+	stagedFrame_t &slot = staged[frameBufferIndex];
+	frameBuffer_t &frame = frameBuffers[frameBufferIndex];
+	if ( frame.vbo == 0 || slot.used <= slot.flushed ) {
+		return;
+	}
+	idVertexCache::InvalidateBufferBindings();
+	idVertexCache::BindArrayBuffer( frame.vbo );
+	if ( !slot.orphaned ) {
+		glBufferDataARB( GL_ARRAY_BUFFER_ARB, (GLsizeiptrARB)stats.ringSizeBytes, NULL, GL_STREAM_DRAW_ARB );
+		slot.orphaned = true;
+		slot.flushed = 0;
+	}
+	glBufferSubDataARB( GL_ARRAY_BUFFER_ARB, slot.flushed, (GLsizeiptrARB)( slot.used - slot.flushed ), slot.data.Ptr() + slot.flushed );
+	slot.flushed = slot.used;
+	// client-memory-safe bindings, as idVertexCache::EndFrame leaves them inline
+	idVertexCache::BindArrayBuffer( 0 );
+	R_GLStateCache_InvalidateBufferBinding( GL_ARRAY_BUFFER, "renderer upload staged flush" );
+}
+
 void R_RendererUpload_BeginFrame( int frameCount ) {
 	rg_uploadManager.BeginFrame( frameCount );
+	frameData->uploadFrameBuffer = rg_uploadManager.StagedFrameBuffer();
+}
+
+void R_RendererUpload_FlushStagedFrame( int frameBufferIndex ) {
+	rg_uploadManager.FlushStagedFrame( frameBufferIndex );
 }
 
 void R_RendererUpload_EndFrame( void ) {

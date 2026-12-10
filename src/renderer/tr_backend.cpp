@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 #endif
 #include "GLDebugScope.h"
 #include "GLStateCache.h"
+#include "RendererUpload.h"
 #include "RenderGraph.h"
 #include "RenderGraphResources.h"
 #include "MaterialResourceTable.h"
@@ -1714,6 +1715,10 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 		return;
 	}
 
+#if defined( OPENQ4_RENDERER_GL_MODULE )
+	// the frame temps its front end staged without GL (r_glRenderThread), before any draw reads them
+	R_RendererUpload_FlushStagedFrame( R_BackEndFrameData()->uploadFrameBuffer );
+#endif
 	R_GLStateCache_BeginFrame();
 	// The legacy backend issues raw GL between the last modern pass of the previous
 	// frame and this frame's modern submits; cached state from last frame is stale.

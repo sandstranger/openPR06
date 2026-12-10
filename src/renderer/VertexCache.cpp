@@ -812,9 +812,14 @@ void idVertexCache::EndFrame() {
 	// Always finish the frame with client-memory-safe bindings. Mixed upload
 	// paths can bind a buffer even while the legacy vertex cache is virtual,
 	// and redundant-state filtering makes the zero-bind free when already set.
+	// Not while the render thread has the frame (r_glRenderThread 2 ends the
+	// producer's frame at the hand-off): it has the context, and a staged
+	// frame's upload leaves the bindings at zero itself.
 #ifndef OPENQ4_RENDERER_VK_MODULE
-	BindArrayBuffer( 0 );
-	BindIndexBuffer( 0 );
+	if ( !R_RenderThread_InFlight() ) {
+		BindArrayBuffer( 0 );
+		BindIndexBuffer( 0 );
+	}
 #endif
 
 

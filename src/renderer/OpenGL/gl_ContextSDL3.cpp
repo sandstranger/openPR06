@@ -61,8 +61,11 @@ PFNWGLSETPBUFFERATTRIBARBPROC wglSetPbufferAttribARB = NULL;
 
 #include "../RendererMetrics.h"
 #include "../DisplayPresentation.h"
+#include <atomic>
+#include <thread>
 #if defined(OPR06_ANDROID_GLAD)
 #include "AngleShaderCache.h"
+#include "opr06_gl_guard.h"
 #include "SwappyController.h"
 // android/etc2: DXT transcoded to ETC2 for the GPUs without S3TC
 #include "opr06_etc2.h"
@@ -171,12 +174,67 @@ static void SDL3_SyncGLConfigWindowDimensions( const renderModuleWindowInfo_t &w
 	R_VR_PublishUIViewport( windowInfo.uiViewportX, windowInfo.uiViewportY, windowInfo.uiViewportWidth, windowInfo.uiViewportHeight );
 }
 
+/*
+==================
+GL context ownership (r_glRenderThread, gl_RenderThread.cpp)
+
+The context is current on one thread at a time: the main thread, or the render
+thread running a frame's backend. The main thread releases it when it hands a
+frame over (GLimp_PrepareThreadedFrame); the render thread keeps it between
+frames; the main thread takes it back only when it needs GL itself
+(R_GLRenderThread_ReleaseContext completes the frame and has the render thread
+release it). s_glContextThread is the thread it is current on.
+==================
+*/
+static std::atomic<std::thread::id> s_glContextThread;	// default: no thread
+static std::thread::id s_glMainThread;					// the thread that created the context
+
+#if defined(OPENQ4_RENDERER_GL_MODULE)
+// gl_RenderThread.cpp
+bool R_GLRenderThread_ReleaseContext(const char *reason);
+#else
+// no render thread outside the module build: the context never leaves the main thread
+static bool R_GLRenderThread_ReleaseContext(const char *) { return false; }
+#endif
+
+static void SDL3_RecordGLContextOwner(bool callerOwns) {
+	s_glContextThread.store(callerOwns ? std::this_thread::get_id() : std::thread::id());
+#if defined(OPR06_ANDROID_GLAD)
+	OPR06_GLGuard_SetOwner(callerOwns ? 1 : 0);
+#endif
+}
+
+bool GLimp_OnMainThread(void) {
+	return std::this_thread::get_id() == s_glMainThread;
+}
+
+void GLimp_ReleaseContextOnThisThread(void) {
+	if (!s_glContext || s_glContextThread.load() != std::this_thread::get_id()) {
+		return;
+	}
+	(void)s_glWindowServices->MakeGLContextCurrent(NULL);
+	SDL3_RecordGLContextOwner(false);
+}
+
 static bool SDL3_EnsureGLContextCurrent(const char *operation) {
 	if (!s_glWindow || !s_glContext) {
 		return false;
 	}
 
+	const std::thread::id self = std::this_thread::get_id();
+	const std::thread::id owner = s_glContextThread.load();
+	if (owner != std::thread::id() && owner != self) {
+		// current on the other thread: the render thread hands it over between frames
+		if (!R_GLRenderThread_ReleaseContext(operation)) {
+			common->Printf("SDL3: the GL context is current on another thread, %s cannot use it\n", operation ? operation : "operation");
+			return false;
+		}
+	} else if (owner == self && s_glWindowServices->IsGLContextCurrent(s_glContext)) {
+		return true;
+	}
+
 	if (s_glWindowServices->IsGLContextCurrent(s_glContext)) {
+		SDL3_RecordGLContextOwner(true);
 		return true;
 	}
 
@@ -187,6 +245,7 @@ static bool SDL3_EnsureGLContextCurrent(const char *operation) {
 		}
 		return false;
 	}
+	SDL3_RecordGLContextOwner(true);
 
 	return true;
 }
@@ -662,6 +721,8 @@ bool GLimp_Init(glimpParms_t parms) {
 		}
 		return false;
 	}
+	s_glMainThread = std::this_thread::get_id();
+	SDL3_RecordGLContextOwner(true);
 	if (selectedMultiSamples != requestedMultiSamples) {
 		if (strict) { GLimp_Shutdown(); return false; }
 		common->Printf("SDL3: r_multiSamples requested %d, using %d after context creation fallback\n", requestedMultiSamples, selectedMultiSamples);
@@ -779,6 +840,7 @@ void GLimp_Shutdown(void) {
 		if (s_glWindow) {
 			(void)windowServices->MakeGLContextCurrent(NULL);
 		}
+		SDL3_RecordGLContextOwner(false);
 		windowServices->DestroyGLContext(s_glContext);
 		s_glContext = NULL;
 	}
@@ -794,6 +856,27 @@ void GLimp_Shutdown(void) {
 	QGL_Shutdown();
 }
 
+static void SDL3_PollWindowState(void) {
+	if (s_glWindow && s_glWindowServices != NULL && s_glWindowServices->RefreshNativeWindowHandles != NULL) {
+		renderModuleWindowInfo_t windowInfo;
+		s_glWindowServices->RefreshNativeWindowHandles(&windowInfo);
+		SDL3_SyncGLConfigWindowDimensions(windowInfo);
+	}
+}
+
+/*
+==================
+GLimp_PrepareThreadedFrame
+
+Main thread, handing a frame to the render thread (r_glRenderThread): the
+window state its swap will use, and the context released for it.
+==================
+*/
+void GLimp_PrepareThreadedFrame(void) {
+	SDL3_PollWindowState();
+	GLimp_ReleaseContextOnThisThread();
+}
+
 void GLimp_SwapBuffers(void) {
 	const unsigned long long windowBegin = R_RendererMetrics_CpuClock();
 	const bool hadStrictInterval = s_strictSwapIntervalActive;
@@ -806,11 +889,11 @@ void GLimp_SwapBuffers(void) {
 
 	// the engine owns the window; poll its live state each present so this
 	// renderer's glConfig tracks resizes and UI-viewport changes (the
-	// engine does not mirror into a module renderer's glConfig)
-	if (s_glWindow && s_glWindowServices != NULL && s_glWindowServices->RefreshNativeWindowHandles != NULL) {
-		renderModuleWindowInfo_t windowInfo;
-		s_glWindowServices->RefreshNativeWindowHandles(&windowInfo);
-		SDL3_SyncGLConfigWindowDimensions(windowInfo);
+	// engine does not mirror into a module renderer's glConfig). A frame on
+	// the render thread uses the state its hand-off polled on the main thread
+	// (GLimp_PrepareThreadedFrame): the window belongs to that thread.
+	if (!R_RenderThread_OnRenderThread()) {
+		SDL3_PollWindowState();
 	}
 
 	R_RendererMetrics_EndPresentPhase(RENDERER_PRESENT_WINDOW_STATE, windowBegin);
@@ -861,6 +944,8 @@ void GLimp_DeactivateContext(void) {
 		if (s_glWindowServices != NULL && s_glWindowServices->CountContextError != NULL) {
 			s_glWindowServices->CountContextError();
 		}
+	} else {
+		SDL3_RecordGLContextOwner(false);
 	}
 }
 

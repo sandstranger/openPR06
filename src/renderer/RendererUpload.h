@@ -150,6 +150,10 @@ public:
 	bool StaticBufferAllocatorAvailable( void ) const;
 	int FrameCapacity( void ) const;
 	bool QueryStorage( rendererUploadStorage_t &output ) const;
+	// the slot this frame's front end writes when it is staged, else -1 (frameData_t::uploadFrameBuffer)
+	int StagedFrameBuffer( void ) const;
+	// backend: uploads what the front end staged in that slot since the last flush
+	void FlushStagedFrame( int frameBufferIndex );
 
 private:
 	enum uploadPath_t {
@@ -169,6 +173,15 @@ private:
 		GLsync			fence;
 	};
 
+	// r_glRenderThread: the front end writes a frame's temps into its slot's CPU copy, with no GL call (the
+	// render thread may have the context), and the backend of that frame uploads them (FlushStagedFrame)
+	struct stagedFrame_t {
+		idList<byte>	data;
+		int				used;		// bytes the front end wrote
+		int				flushed;	// bytes uploaded so far this frame
+		bool			orphaned;	// the slot's storage was respecified this frame
+	};
+
 	bool CreateFrameBuffers( uploadPath_t requestedPath );
 	void ShutdownFrameBuffers( void );
 	void ResizeFrameStream( void );
@@ -176,6 +189,7 @@ private:
 	bool SelectFrameBufferForFrame( int preferredFrameBuffer );
 	void FenceCurrentFrame( void );
 	void UpdateAllocatorStats( void );
+	bool StagingWanted( void ) const;
 	const char *PathName( void ) const;
 
 	idBufferAllocator	allocator;
@@ -183,6 +197,8 @@ private:
 	idLegacyStreamBuffer	legacy;
 	rendererUploadStats_t	stats;
 	frameBuffer_t			frameBuffers[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
+	stagedFrame_t			staged[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
+	bool					stagingThisFrame = false;
 	uploadPath_t			path;
 	int						currentFrameBuffer;
 	int						frameBufferCount;
@@ -196,6 +212,8 @@ void R_RendererUpload_Init( const renderBackendCaps_t &caps );
 void R_RendererUpload_Shutdown( void );
 void R_RendererUpload_BeginFrame( int frameCount );
 void R_RendererUpload_EndFrame( void );
+// the backend, before a frame's draws: uploads the frame temps its front end staged (r_glRenderThread)
+void R_RendererUpload_FlushStagedFrame( int frameBufferIndex );
 bool R_RendererUpload_AllocFrameTemp( void *data, int bytes, int alignment, rendererUploadAllocation_t &allocation );
 bool R_RendererUpload_AllocStaticBuffer( void *data, int bytes, bool indexBuffer, bool streamDraw, unsigned int &vbo );
 void R_RendererUpload_FreeStaticBuffer( unsigned int &vbo, int bytes, bool indexBuffer );

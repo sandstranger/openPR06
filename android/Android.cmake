@@ -137,7 +137,7 @@ target_link_libraries(opr06_imagetools PRIVATE opr06_etc2)
 
 # --- librenderer-gl_<arch>.so: the OpenGL renderer module on gl4es / NG-GL4ES ------------------------------------
 add_library(opr06_renderer_gl SHARED ${OPR06_RENDERER_GL_SOURCES} "${OPR06_ANDROID}/glad/glad.c"
-    "${OPR06_ANDROID}/glad/opr06_glew.c")
+    "${OPR06_ANDROID}/glad/opr06_glew.c" "${OPR06_ANDROID}/glad/opr06_gl_guard.c")
 opr06_configure(opr06_renderer_gl OPR06_RENDERER_GL)
 # glad instead of GLEW (src/renderer/qgl.h): GL 2.1 and every extension through SDL_GL_GetProcAddress, i.e. from the
 # GL library the launcher hands SDL (gl4es or NG-GL4ES)
