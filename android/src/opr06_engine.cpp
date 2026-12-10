@@ -107,5 +107,7 @@ void OPR06_Android_EngineFrame(void) {
 	const bool consoleActive = console != NULL && console->Active();
 	SDL_Window *keyboardFocus = SDL_GetKeyboardFocus();
 	const bool textInput = keyboardFocus != NULL && SDL_TextInputActive(keyboardFocus);
-	OPR06_Android_UpdateLauncherQueries(!inMenu, inMenu, consoleActive || textInput);
+	// The fire button sends Enter over a menu too: the d-pad's arrows move the menu's focus, Enter takes the focused
+	// item (MenuInput::Accept); a left click lands on the cursor, which no key moves. Taps click where they land.
+	OPR06_Android_UpdateLauncherQueries(!inMenu, inMenu, consoleActive || textInput || inMenu);
 }

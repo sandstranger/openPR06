@@ -100,14 +100,15 @@ OPR06_JNA int needToReInitGameControllers(void) {
 // ---------------------------------------------------------------------------------------------------------------
 // the engine's side
 // ---------------------------------------------------------------------------------------------------------------
-void OPR06_Android_UpdateLauncherQueries(const bool inGame, const bool inMenu, const bool typingText) {
+void OPR06_Android_UpdateLauncherQueries(const bool inGame, const bool inMenu, const bool attackIsEnter) {
     // the on-screen controls in a level whenever no menu is up; the menus are driven by the mouse: the launcher
     // turns taps into clicks there and draws its cursor over them
     g_showScreenControls.store(inGame ? 1 : 0, std::memory_order_relaxed);
     g_invokeMouseButtonsEvents.store(inGame ? 0 : 1, std::memory_order_relaxed);
     g_mouseCursorCanBeDrawn.store(inMenu ? 1 : 0, std::memory_order_relaxed);
-    // the fire button sends the line while text is typed (the console, a text field)
-    g_attackButtonIsEnter.store(typingText ? 1 : 0, std::memory_order_relaxed);
+    // the fire button sends Enter: the line while text is typed (the console, a text field), the focused item of
+    // a menu
+    g_attackButtonIsEnter.store(attackIsEnter ? 1 : 0, std::memory_order_relaxed);
 }
 
 bool OPR06_Android_OnScreenControlsEnabled(void) {

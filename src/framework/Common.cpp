@@ -4165,7 +4165,6 @@ bool Common_CapturePerformancePresetSignals(openq4::PerformancePresetSignals& ou
  signals.raspberryPi=Common_HasRaspberryPiHostSignal();
  signals.steamDeck=idStr::Icmp(com_platformProfile.GetString(),"steamdeck")==0 || Common_HasSteamDeckHostSignal();
  signals.arm64=Common_HostCpuIsArm64();
- signals.addressSpace32=sizeof(void*)<8;
 #if defined( __ANDROID__ )
  signals.mobile=true;
 #elif defined( __linux__ )
@@ -4223,7 +4222,6 @@ static bool Common_DetectPerformancePreset( openQ4PerformancePreset_t &preset, i
   case Reason::Resolution:policy="drawable resolution budget";break;
   case Reason::Cpu:policy="limited or unknown CPU concurrency";break;
   case Reason::ArmBoard:policy="ARM board power budget";break;
-  case Reason::AddressSpace:policy="32-bit address space";break;
   default:break;
  }
  reason=va("%s; GPU=%s, RAM=%d MiB, dedicated VRAM=%d MiB (0=unknown/shared), drawable=%dx%d, CPUs=%d, post AA=%d, display=%d Hz (0=unknown), frame cap=%d",

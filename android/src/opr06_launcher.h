@@ -12,7 +12,7 @@
 #define OPR06_ANDROID_GLES2_ENV "OPR06_ANDROID_GLES2"
 
 // after every frame, on the engine's thread: what the launcher asks (needToShowScreenControls & co.)
-void OPR06_Android_UpdateLauncherQueries(bool inGame, bool inMenu, bool typingText);
+void OPR06_Android_UpdateLauncherQueries(bool inGame, bool inMenu, bool attackIsEnter);
 
 bool OPR06_Android_OnScreenControlsEnabled(void);
 // a joystick or gamepad the game may open: with the on-screen controls on only a virtual one (the launcher's

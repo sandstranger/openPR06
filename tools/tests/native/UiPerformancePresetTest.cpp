@@ -71,12 +71,16 @@ static void Profiles(){
   Check(FindPerformancePreset(names[n])==&PerformancePresets()[n],"canonical lookup");
   PerformancePresetAssignments out;std::string error;
   Check(ExpandPerformancePreset(PerformancePresets()[n],out,error),"expand actual profile");
-  std::set<std::string> seen;size_t index=0;
+  // the golden values, with the memory limits a 32-bit build of this test adds to every tier (none for 64 bits)
+  auto golden=out;
+  for(size_t i=0,index=0;i<golden.size();++i)if(i!=1&&i!=54)golden[i].value=numbers[n][index++];
+  ApplyAddressSpacePresetLimits(golden);
+  std::set<std::string> seen;
   for(size_t i=0;i<out.size();++i){
    Check(out[i].key==keys[i],"exact setter order");seen.insert(out[i].key);
    if(i==1)Check(std::get<std::string>(out[i].value)==renderer[n],"benchmark classification");
    else if(i==54)Check(std::get<std::string>(out[i].value)==names[n],"marker last");
-   else Check(std::get<int>(out[i].value)==numbers[n][index++],"golden profile value");
+   else Check(std::get<int>(out[i].value)==std::get<int>(golden[i].value),"golden profile value");
   }Check(seen==targets,"all and only declared targets");
  }
  Check(FindPerformancePreset("PeRfOrMaNcE")==FindPerformancePreset("performance"),"legacy case folding");
@@ -140,15 +144,27 @@ static void Detection(){
   b=board;b.mobile=true;Check(!PerformancePresetIsArmBoard(b)&&DetectPerformancePreset(b).reason==PerformancePresetReason::Mobile,"Android keeps its phone rules");
  }
  // A 32-bit process (armeabi-v7a) has 3-4 GiB of addresses whatever the memory:
- // at most Low Power on a phone and Low on a PC, and smaller memory still wins.
+ // it keeps the tier its GPU earns (frame rate, shadows), and every expanded
+ // tier carries a 4 GiB device's texture limits and a small upload ring.
  {
   PerformancePresetSignals phone;phone.mobile=phone.arm64=true;phone.gpuClass=GPU::Integrated;phone.systemRamMB=12288;
   phone.modernEffects=true;phone.logicalCpus=8;phone.drawableWidth=2400;phone.drawableHeight=1080;
   expect(phone,"performance");
-  auto b=phone;b.addressSpace32=true;expect(b,"lowpower");
-  Check(DetectPerformancePreset(b).reason==PerformancePresetReason::AddressSpace,"a 32-bit build says why");
-  b.systemRamMB=2048;expect(b,"minimum");
-  b=desktop;b.addressSpace32=true;expect(b,"low");
+  PerformancePresetAssignments out;std::string error;
+  Check(ExpandPerformancePreset(*FindPerformancePreset("performance"),out,error),"expand performance");
+  const auto value=[&](const PerformancePresetAssignments& a,const char* key){
+   for(const auto& entry:a)if(entry.key&&std::string(entry.key)==key)return std::get<int>(entry.value);
+   Check(false,"assignment present");return -1;
+  };
+  auto limited=out;ApplyAddressSpacePresetLimits(limited,4);
+  Check(value(limited,"image_downSize")==1&&value(limited,"image_downSizeLimit")==1024,"32 bits: textures at most 1024");
+  Check(value(limited,"image_downSizeBump")==1&&value(limited,"image_downSizeBumpLimit")==256,"32 bits: bump maps at most 256");
+  Check(value(limited,"image_downSizeSpecularLimit")==64,"32 bits: specular maps at most 64");
+  Check(value(limited,"r_rendererUploadMegs")<=8&&value(limited,"r_rendererUploadFrameBuffers")<=3,"32 bits: small upload ring");
+  Check(value(limited,"com_maxfps")==value(out,"com_maxfps")&&value(limited,"r_shadows")==value(out,"r_shadows"),
+   "32 bits: the tier's frame rate and shadows stay");
+  auto full=out;ApplyAddressSpacePresetLimits(full,8);
+  for(size_t i=0;i<full.size();++i)Check(full[i].value==out[i].value,"64 bits: nothing limited");
  }
  s=desktop;s.gpuClass=GPU::Unknown;expect(s,"performance");
  s.gpuClass=GPU::Virtual;expect(s,"performance");
@@ -488,8 +504,12 @@ static void SystemVersion(){
  for(size_t i=revision.size();i<version.size();++i)
   Check((version[i]>='0'&&version[i]<='9')||(version[i]>='a'&&version[i]<='f'),"fingerprint is lower-case hex");
  Check(PerformancePresetFingerprintMachines()==9042,"detection matrix covers every GPU class, memory band, resolution class and platform ceiling");
- if(version!="1.c4e4c2c5")std::fprintf(stderr,"preset system version is %s\n",version.c_str());
- Check(version=="1.c4e4c2c5","pinned preset system version; a preset or detection change moves it: update this pin and the release notes");
+ // The pin is a 64-bit build's: a 32-bit one expands every tier with the address-space limits
+ // (ApplyAddressSpacePresetLimits), so its version differs by design.
+ if(sizeof(void*)>=8){
+  if(version!="1.c4e4c2c5")std::fprintf(stderr,"preset system version is %s\n",version.c_str());
+  Check(version=="1.c4e4c2c5","pinned preset system version; a preset or detection change moves it: update this pin and the release notes");
+ }
 }
 int main(){
 #if defined(_WIN32) && defined(_DEBUG)

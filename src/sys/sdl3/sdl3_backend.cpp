@@ -1456,7 +1456,14 @@ static void SDL3_SetMouseHintDefaults(void) {
 	(void)SDL_SetHintWithPriority(SDL_HINT_MOUSE_RELATIVE_SYSTEM_SCALE, "0", SDL_HINT_DEFAULT);
 	(void)SDL_SetHintWithPriority(SDL_HINT_MOUSE_RELATIVE_WARP_MOTION, "0", SDL_HINT_DEFAULT);
 	(void)SDL_SetHintWithPriority(SDL_HINT_MOUSE_TOUCH_EVENTS, "0", SDL_HINT_DEFAULT);
+#if defined(OPR06_APP_LAUNCHER)
+	// The com.mobilerpgpack.phone launcher sends the touch screen as fingers and has SDL make the mouse of them
+	// (its SDL3 fork clicks on a tap only while the game takes clicks, the menus; in a level a drag turns the
+	// camera through relative mode). in_touchscreen 0 keeps the engine from reading the same fingers again.
+	(void)SDL_SetHintWithPriority(SDL_HINT_TOUCH_MOUSE_EVENTS, "1", SDL_HINT_DEFAULT);
+#else
 	(void)SDL_SetHintWithPriority(SDL_HINT_TOUCH_MOUSE_EVENTS, "0", SDL_HINT_DEFAULT);
+#endif
 }
 
 static void SDL3_SetControllerHintDefaults(void) {
@@ -7447,8 +7454,9 @@ bool Sys_SDL_PumpEvents(void) {
 			{
 				// One run of reports at a time, however fast the mouse polls (HF-09).
 				(void)SDL3_JoinMouseMotionRun(event.motion);
-				// Touch synthesises no mouse events (SDL_HINT_TOUCH_MOUSE_EVENTS 0).
-				idKeyInput::NotePointerSource(false);
+				// Touch synthesises mouse events only for the com.mobilerpgpack.phone launcher
+				// (SDL_HINT_TOUCH_MOUSE_EVENTS): those are a finger.
+				idKeyInput::NotePointerSource(event.motion.which == SDL_TOUCH_MOUSEID);
 				// The motion a menu cursor warp makes is not the player's.
 				if (!(s_ignoreNextMenuWarpMotion && fabsf(event.motion.x - s_menuWarpWindowX) <= 1.0f &&
 						fabsf(event.motion.y - s_menuWarpWindowY) <= 1.0f)) {
@@ -7527,7 +7535,7 @@ bool Sys_SDL_PumpEvents(void) {
 
 			case SDL_EVENT_MOUSE_BUTTON_DOWN:
 			case SDL_EVENT_MOUSE_BUTTON_UP: {
-				idKeyInput::NotePointerSource(false);
+				idKeyInput::NotePointerSource(event.button.which == SDL_TOUCH_MOUSEID);
 				if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) SDL3_NoteInterfaceMouse(event.button.which, 1000.0f);
 				const bool routedMouseInput = SDL3_IsMouseCaptured() || SDL3_ShouldRouteMenuMouse();
 				if (RetainedUI_IsOpen() && !(console && console->Active()) && SDL3_ShouldRouteMenuMouse())

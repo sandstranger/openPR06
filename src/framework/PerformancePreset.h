@@ -106,6 +106,9 @@ using PerformancePresetAssignments = std::array<PerformancePresetAssignment,Perf
 // Names must be bounded; the consumer validates numeric types/ranges/readbacks.
 // Output is published only after the complete expansion succeeds.
 bool ExpandPerformancePreset(const PerformancePreset&,PerformancePresetAssignments&,std::string& error);
+// The memory limits every tier keeps in a 32-bit process (DeviceMemoryClass.h's AddressSpace32): textures of a
+// 4 GiB device and a small upload ring. ExpandPerformancePreset applies them for this process; nothing for 64 bits.
+void ApplyAddressSpacePresetLimits(PerformancePresetAssignments&,int pointerBytes=static_cast<int>(sizeof(void*))) noexcept;
 
 struct PerformancePresetSignals {
  // legacyRenderer means insufficient classic material/texture capability,
@@ -116,9 +119,6 @@ struct PerformancePresetSignals {
  // GPU openQ4 cannot rank, from Apple Silicon (macOS or Asahi Linux) and from
  // Windows on ARM; see PerformancePresetIsArmBoard.
  bool linuxHost=false, appleGpu=false;
- // A 32-bit process (armeabi-v7a): 3-4 GiB of addresses whatever the memory,
- // DeviceMemoryClass.h's AddressSpace32.
- bool addressSpace32=false;
  int systemRamMB=0, videoRamMB=0;
  RendererGpuClass gpuClass=RendererGpuClass::Unknown;
  bool modernEffects=false, postAAAvailable=false;
@@ -127,7 +127,7 @@ struct PerformancePresetSignals {
  int displayRefreshHz=0;
 };
 enum class PerformancePresetReason { ExplicitLowPower, RaspberryPi, SteamDeck, Mobile, LegacyRenderer,
- Software, Virtual, LowMemory, ModestMemory, Dedicated, Shared, Unknown, Resolution, Cpu, ArmBoard, AddressSpace };
+ Software, Virtual, LowMemory, ModestMemory, Dedicated, Shared, Unknown, Resolution, Cpu, ArmBoard };
 // An ARM board: an arm64 desktop Linux host whose GPU is not discrete and not
 // Apple's. Rockchip/Mali, Allwinner, Amlogic, MediaTek, Qualcomm and NVIDIA
 // Jetson boards all land here without a name list, so a board openQ4 has never

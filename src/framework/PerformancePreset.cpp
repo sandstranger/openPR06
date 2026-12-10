@@ -230,6 +230,24 @@ static void TileGpuPresetOverrides(PerformancePresetAssignments& assignments) no
  }
 }
 #endif
+// A 32-bit process (DeviceMemoryClass.h's AddressSpace32) has 3-4 GiB of addresses for the game, the GPU driver's
+// mappings and every library, whatever the memory: every tier keeps the texture limits of a 4 GiB device (1024,
+// bump 256, specular 64) and a small upload ring. The frame rate and the shadows stay the tier's.
+void ApplyAddressSpacePresetLimits(PerformancePresetAssignments& assignments,int pointerBytes) noexcept{
+ if(DeviceMemoryClassify(false,0,pointerBytes)!=DeviceMemoryClass::AddressSpace32)return;
+ const auto atMost=[](int value,int limit){return value<=0||value>limit?limit:value;};
+ for(auto& assignment:assignments){
+  if(assignment.key==nullptr||!std::holds_alternative<int>(assignment.value))continue;
+  int& value=std::get<int>(assignment.value);
+  if(EqualAscii(assignment.key,"image_downSize")||EqualAscii(assignment.key,"image_downSizeSpecular")||
+     EqualAscii(assignment.key,"image_downSizeBump"))value=1;
+  else if(EqualAscii(assignment.key,"image_downSizeLimit"))value=atMost(value,1024);
+  else if(EqualAscii(assignment.key,"image_downSizeBumpLimit"))value=atMost(value,256);
+  else if(EqualAscii(assignment.key,"image_downSizeSpecularLimit"))value=atMost(value,64);
+  else if(EqualAscii(assignment.key,"r_rendererUploadMegs"))value=atMost(value,8);
+  else if(EqualAscii(assignment.key,"r_rendererUploadFrameBuffers"))value=atMost(value,3);
+ }
+}
 int ShadowQualityFor(const ShadowQuality& values) noexcept{
  if(!values.shadows)return ShadowQualityOff;
  if(!values.useShadowMap)return ShadowQualityOriginal;
@@ -317,6 +335,7 @@ bool ExpandPerformancePreset(const PerformancePreset& preset,PerformancePresetAs
 #if defined( OPR06_APP_LAUNCHER )
   TileGpuPresetOverrides(candidate);
 #endif
+  ApplyAddressSpacePresetLimits(candidate);
   static_assert(std::is_nothrow_move_assignable_v<PerformancePresetAssignments>);
   output=std::move(candidate);error.clear();return true;
  }catch(const std::exception&){error="Cannot allocate performance profile expansion";return false;}
@@ -402,13 +421,9 @@ PerformancePresetDetection DetectPerformancePreset(const PerformancePresetSignal
  else if(pixels>PerformancePresetClassPixels(1440))ceiling=Balanced+capacity;
  if(tier>ceiling){tier=ceiling;result.reason=Reason::Resolution;}
  if((signals.logicalCpus<4||signals.logicalCpus>4096)&&tier>Performance){tier=Performance;result.reason=Reason::Cpu;}
- // A 32-bit process has 3-4 GiB of addresses for the game, the driver and every
- // library whatever the memory (DeviceMemoryClass.h): at most the recipe of a
- // 4 GiB device, whose texture limits (1024, bump 256, specular 64) it needs.
- if(DeviceMemoryClassify(signals.mobile,ram,signals.addressSpace32?4:8)==DeviceMemoryClass::AddressSpace32){
-  const int addressCeiling=signals.mobile?LowPower:Low;
-  if(tier>addressCeiling){tier=addressCeiling;result.reason=Reason::AddressSpace;}
- }
+ // A 32-bit process keeps the tier its GPU and memory earn: its shortage is of
+ // addresses, which ExpandPerformancePreset's ApplyAddressSpacePresetLimits
+ // meets on any tier, not of frame rate or shadows.
  result.preset=&Presets[tier];
  // The tier's cap is a default for a manual choice; a detected start presents
  // at the display's own rate instead, so a 240 Hz panel is not held at 120.
