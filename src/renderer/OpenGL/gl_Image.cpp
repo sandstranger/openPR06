@@ -480,7 +480,14 @@ void idImage::SetTexParameters() {
 
 	// Quake 4 normal maps are typically sampled from RGB, but some legacy ARB programs
 	// read Nx from alpha. Keep alpha in sync for TD_BUMP without altering RGB channels.
-	const bool duplicateBumpXToAlpha = ( usage == TD_BUMP && opts.colorFormat != CFM_NORMAL_DXT5 );
+	bool duplicateBumpXToAlpha = ( usage == TD_BUMP && opts.colorFormat != CFM_NORMAL_DXT5 );
+#if defined( OPR06_ANDROID_GLAD )
+	if ( opts.format == FMT_ETC2_RGBA8 ) {
+		// stored with X in the alpha as well (R_CopyBumpXToAlpha), from the EAC block, which keeps it far better
+		// than the colour block's red
+		duplicateBumpXToAlpha = false;
+	}
+#endif
 
 	// ALPHA, LUMINANCE, LUMINANCE_ALPHA, and INTENSITY have been removed
 	// in OpenGL 3.2. In order to mimic those modes, we use the swizzle operators

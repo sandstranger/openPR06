@@ -343,7 +343,7 @@ PerformancePresetDetection DetectPerformancePreset(const PerformancePresetSignal
  else if((ram>0&&ram<=2048)||(discrete&&vram>0&&vram<=512)){
   tier=Minimum;result.reason=Reason::LowMemory;
  }
- else if((ram>0&&ram<=4096)||(discrete&&vram>0&&vram<=1024)){
+ else if((ram>0&&ram<=DEVICE_MEMORY_CONSTRAINED_RAM_MB)||(discrete&&vram>0&&vram<=1024)){
   // The documented minimum PC. A phone this small has no room for shadows.
   tier=signals.mobile?LowPower:Low;result.reason=Reason::LowMemory;
  }
@@ -402,6 +402,13 @@ PerformancePresetDetection DetectPerformancePreset(const PerformancePresetSignal
  else if(pixels>PerformancePresetClassPixels(1440))ceiling=Balanced+capacity;
  if(tier>ceiling){tier=ceiling;result.reason=Reason::Resolution;}
  if((signals.logicalCpus<4||signals.logicalCpus>4096)&&tier>Performance){tier=Performance;result.reason=Reason::Cpu;}
+ // A 32-bit process has 3-4 GiB of addresses for the game, the driver and every
+ // library whatever the memory (DeviceMemoryClass.h): at most the recipe of a
+ // 4 GiB device, whose texture limits (1024, bump 256, specular 64) it needs.
+ if(DeviceMemoryClassify(signals.mobile,ram,signals.addressSpace32?4:8)==DeviceMemoryClass::AddressSpace32){
+  const int addressCeiling=signals.mobile?LowPower:Low;
+  if(tier>addressCeiling){tier=addressCeiling;result.reason=Reason::AddressSpace;}
+ }
  result.preset=&Presets[tier];
  // The tier's cap is a default for a manual choice; a detected start presents
  // at the display's own rate instead, so a 240 Hz panel is not held at 120.

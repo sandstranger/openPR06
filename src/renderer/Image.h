@@ -133,6 +133,10 @@ unsigned int R_ResolveMaterialNoMipFlags( const materialQualityInputs_t& inputs,
 
 // Reduces width/height in place. Safe for non power of two and degenerate sizes.
 void R_ApplyImageDownsizePolicy( const imageDownsizePolicy_t &policy, int &width, int &height );
+#if defined( OPR06_ANDROID_GLAD )
+// FMT_ETC2_RGBA8 or FMT_RGBA8 for the TrueType glyph atlases (Image_load.cpp)
+textureFormat_t R_GlyphAtlasFormat();
+#endif
 
 // Number of whole mip levels between the source size and the policy result, for
 // loaders that select a level out of an existing mip chain instead of resampling.

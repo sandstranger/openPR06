@@ -26,22 +26,27 @@ HARNESS = r'''
 static int failures = 0;
 static void check(bool ok, const char* what) { if (!ok) { std::fprintf(stderr, "FAIL: %s\n", what); ++failures; } }
 // The policy is constexpr: it must also hold at compile time.
-static_assert(SoundMemoryClassify(false, 2048) == SoundMemoryClass::Desktop, "desktop is never constrained by its memory");
+static_assert(SoundMemoryClassify(false, 2048, 8) == SoundMemoryClass::Desktop, "desktop is never constrained by its memory");
 static_assert(SoundMemoryClassBudgets(SoundMemoryClass::Mobile).payloadMB == 256, "phones with room keep the desktop payload budget");
 static_assert(SoundTrimIdleSecondsForLevel(SOUND_TRIM_LEVEL_COMPLETE, 30) == 0, "a process about to be killed frees every idle sample");
 int main() {
     using C = SoundMemoryClass;
-    // Classing: desktop whatever its memory; phones by system memory, unknown counted as constrained.
-    check(SoundMemoryClassify(false, 0) == C::Desktop, "desktop with unknown memory");
-    check(SoundMemoryClassify(false, 65536) == C::Desktop, "desktop with lots of memory");
-    check(SoundMemoryClassify(true, 0) == C::ConstrainedMobile, "phone with unknown memory");
-    check(SoundMemoryClassify(true, 3891) == C::ConstrainedMobile, "4 GiB phone (reported below nominal)");
-    check(SoundMemoryClassify(true, SOUND_MEMORY_CONSTRAINED_RAM_MB) == C::ConstrainedMobile, "exactly 4 GiB");
-    check(SoundMemoryClassify(true, SOUND_MEMORY_CONSTRAINED_RAM_MB + 1) == C::Mobile, "just above 4 GiB");
-    check(SoundMemoryClassify(true, 11264) == C::Mobile, "12 GiB phone");
+    // Classing a 64-bit process: desktop whatever its memory; phones by system memory, unknown counted as constrained.
+    check(SoundMemoryClassify(false, 0, 8) == C::Desktop, "desktop with unknown memory");
+    check(SoundMemoryClassify(false, 65536, 8) == C::Desktop, "desktop with lots of memory");
+    check(SoundMemoryClassify(true, 0, 8) == C::ConstrainedMobile, "phone with unknown memory");
+    check(SoundMemoryClassify(true, 3891, 8) == C::ConstrainedMobile, "4 GiB phone (reported below nominal)");
+    check(SoundMemoryClassify(true, SOUND_MEMORY_CONSTRAINED_RAM_MB, 8) == C::ConstrainedMobile, "exactly 4 GiB");
+    check(SoundMemoryClassify(true, SOUND_MEMORY_CONSTRAINED_RAM_MB + 1, 8) == C::Mobile, "just above 4 GiB");
+    check(SoundMemoryClassify(true, 11264, 8) == C::Mobile, "12 GiB phone");
+    // A 32-bit process (armeabi-v7a) is short of addresses whatever its memory, desktop or phone.
+    check(SoundMemoryClassify(true, 11264, 4) == C::AddressSpace32, "32-bit build on a 12 GiB phone");
+    check(SoundMemoryClassify(true, 2048, 4) == C::AddressSpace32, "32-bit build on a 2 GiB phone");
+    check(SoundMemoryClassify(false, 65536, 4) == C::AddressSpace32, "32-bit desktop build");
+    check(SoundMemoryClassify(true, 11264, 8) == C::Mobile, "64-bit build keeps the phone's class");
     // Budgets: every class bounds payloads, decode and streams; phones keep 48 MiB of decode,
     // above the largest stock/Awakening input and PCM pair (47 MiB), so streaming is optional.
-    for (C c : {C::Desktop, C::Mobile, C::ConstrainedMobile}) {
+    for (C c : {C::Desktop, C::Mobile, C::ConstrainedMobile, C::AddressSpace32}) {
         const SoundMemoryBudgets b = SoundMemoryClassBudgets(c);
         check(b.payloadMB >= 32 && b.payloadMB <= 2048, "payload budget within s_audioMemoryMB's range");
         check(b.decodeMB >= 48 && b.decodeMB <= 1024, "decode budget admits the largest non-streamed track");
@@ -57,6 +62,8 @@ int main() {
           SoundMemoryClassBudgets(C::Desktop).streamMB == 32, "desktop defaults unchanged");
     check(SoundMemoryClassBudgets(C::ConstrainedMobile).payloadMB < SoundMemoryClassBudgets(C::Mobile).payloadMB,
           "a constrained phone holds less");
+    check(SoundMemoryClassBudgets(C::AddressSpace32).payloadMB < SoundMemoryClassBudgets(C::ConstrainedMobile).payloadMB,
+          "a 32-bit process holds less again");
     C unused = C::Mobile;
     check(!SoundMemoryClassFromName("auto", unused) && !SoundMemoryClassFromName("", unused) &&
           !SoundMemoryClassFromName(nullptr, unused) && !SoundMemoryClassFromName("mobile ", unused) && unused == C::Mobile,

@@ -3,6 +3,8 @@
 #ifndef OPENQ4_SOUND_MEMORY_CLASS_H
 #define OPENQ4_SOUND_MEMORY_CLASS_H
 
+#include "../framework/DeviceMemoryClass.h"
+
 // Audio memory budgets by device class (AUD-03). Each budget is enforced on its
 // own: the managed-payload budget (s_audioMemoryMB) bounds CPU and OpenAL sample
 // data, envelopes, decoder arenas and the fixed voice queues together whether or
@@ -23,7 +25,14 @@
 // 4 GiB of memory or less, the class whose detected preset is Low Power, gives up
 // the largest levels' least-used sounds instead: their samples are refused and
 // retried when played, and nothing playing is ever taken.
-enum class SoundMemoryClass { Desktop, Mobile, ConstrainedMobile };
+//
+// A 32-bit process (DeviceMemoryClass.h) gets less again, whatever its RAM. The
+// heaviest levels measured in the armeabi-v7a data model (game/spindlea,
+// feedingtowera, keeperfortress) admitted 80-95 MiB of payloads with the fixed
+// voice queues, so 128 MiB refuses nothing there and still takes 64 MiB off the
+// ceiling. Decode keeps the phones' 48 MiB, which admits every track with
+// streaming off, and the provider allowance follows the payloads down.
+enum class SoundMemoryClass { Desktop, Mobile, ConstrainedMobile, AddressSpace32 };
 
 struct SoundMemoryBudgets {
 	int payloadMB;		// s_audioMemoryMB
@@ -34,25 +43,31 @@ struct SoundMemoryBudgets {
 
 // System memory at or below which a phone is constrained, as PerformancePreset's
 // Low Power tier draws the line. Unknown memory on a phone counts as constrained.
-constexpr int SOUND_MEMORY_CONSTRAINED_RAM_MB = 4096;
+constexpr int SOUND_MEMORY_CONSTRAINED_RAM_MB = DEVICE_MEMORY_CONSTRAINED_RAM_MB;
 
-constexpr SoundMemoryClass SoundMemoryClassify( bool mobile, int systemRamMB )
+// The device's class as DeviceMemoryClassify decides it: a 32-bit process first,
+// then a phone at or below that line.
+constexpr SoundMemoryClass SoundMemoryClassify( bool mobile, int systemRamMB,
+	int pointerBytes = static_cast<int>( sizeof( void * ) ) )
 {
-	return !mobile ? SoundMemoryClass::Desktop
-		: systemRamMB <= 0 || systemRamMB <= SOUND_MEMORY_CONSTRAINED_RAM_MB ? SoundMemoryClass::ConstrainedMobile
+	return DeviceMemoryClassify( mobile, systemRamMB, pointerBytes ) == DeviceMemoryClass::AddressSpace32 ? SoundMemoryClass::AddressSpace32
+		: !mobile ? SoundMemoryClass::Desktop
+		: DeviceMemoryClassify( mobile, systemRamMB, pointerBytes ) == DeviceMemoryClass::Constrained ? SoundMemoryClass::ConstrainedMobile
 		: SoundMemoryClass::Mobile;
 }
 
 constexpr SoundMemoryBudgets SoundMemoryClassBudgets( SoundMemoryClass memoryClass )
 {
-	return memoryClass == SoundMemoryClass::ConstrainedMobile ? SoundMemoryBudgets{ 192, 48, 24, 48 }
+	return memoryClass == SoundMemoryClass::AddressSpace32 ? SoundMemoryBudgets{ 128, 48, 24, 32 }
+		: memoryClass == SoundMemoryClass::ConstrainedMobile ? SoundMemoryBudgets{ 192, 48, 24, 48 }
 		: memoryClass == SoundMemoryClass::Mobile ? SoundMemoryBudgets{ 256, 48, 32, 48 }
 		: SoundMemoryBudgets{ 256, 64, 32, 64 };
 }
 
 constexpr const char* SoundMemoryClassName( SoundMemoryClass memoryClass )
 {
-	return memoryClass == SoundMemoryClass::ConstrainedMobile ? "constrained-mobile"
+	return memoryClass == SoundMemoryClass::AddressSpace32 ? "32-bit"
+		: memoryClass == SoundMemoryClass::ConstrainedMobile ? "constrained-mobile"
 		: memoryClass == SoundMemoryClass::Mobile ? "mobile" : "desktop";
 }
 
@@ -67,6 +82,7 @@ constexpr bool SoundMemoryClassFromName( const char* name, SoundMemoryClass& mem
 	if( same( name, "desktop" ) ) { memoryClass = SoundMemoryClass::Desktop; return true; }
 	if( same( name, "mobile" ) ) { memoryClass = SoundMemoryClass::Mobile; return true; }
 	if( same( name, "constrained-mobile" ) ) { memoryClass = SoundMemoryClass::ConstrainedMobile; return true; }
+	if( same( name, "32-bit" ) ) { memoryClass = SoundMemoryClass::AddressSpace32; return true; }
 	return false;
 }
 

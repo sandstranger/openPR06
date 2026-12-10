@@ -139,6 +139,17 @@ static void Detection(){
   b=board;b.arm64=false;Check(!PerformancePresetIsArmBoard(b),"x86 Linux iGPUs are not boards");expect(b,"low");
   b=board;b.mobile=true;Check(!PerformancePresetIsArmBoard(b)&&DetectPerformancePreset(b).reason==PerformancePresetReason::Mobile,"Android keeps its phone rules");
  }
+ // A 32-bit process (armeabi-v7a) has 3-4 GiB of addresses whatever the memory:
+ // at most Low Power on a phone and Low on a PC, and smaller memory still wins.
+ {
+  PerformancePresetSignals phone;phone.mobile=phone.arm64=true;phone.gpuClass=GPU::Integrated;phone.systemRamMB=12288;
+  phone.modernEffects=true;phone.logicalCpus=8;phone.drawableWidth=2400;phone.drawableHeight=1080;
+  expect(phone,"performance");
+  auto b=phone;b.addressSpace32=true;expect(b,"lowpower");
+  Check(DetectPerformancePreset(b).reason==PerformancePresetReason::AddressSpace,"a 32-bit build says why");
+  b.systemRamMB=2048;expect(b,"minimum");
+  b=desktop;b.addressSpace32=true;expect(b,"low");
+ }
  s=desktop;s.gpuClass=GPU::Unknown;expect(s,"performance");
  s.gpuClass=GPU::Virtual;expect(s,"performance");
  s.gpuClass=GPU::Software;s.steamDeck=true;expect(s,"minimum");

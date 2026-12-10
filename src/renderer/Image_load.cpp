@@ -32,6 +32,10 @@ If you have questions concerning this license or the applicable additional terms
 #include "RendererResourceSettings.h"
 #include "../imagetools/LegacyScopeMask.h"
 #include "OpenGL/FramebufferSamples.h"
+#if defined( OPR06_ANDROID_GLAD )
+#include <unistd.h>
+#include "../framework/DeviceMemoryClass.h"
+#endif
 
 #include <chrono>
 struct preyRetailImageAlias_t {
@@ -690,6 +694,63 @@ static textureFormat_t R_ImageOpaqueSplitFormat( textureFormat_t format, texture
 	return FMT_NONE;
 }
 
+#if defined( OPR06_ANDROID_GLAD )
+/*
+========================
+R_DeviceShortOfMemory
+
+DeviceMemoryClass.h's answer for this phone, asked once: a 32-bit process, or
+4 GiB of memory or less (sysconf's, as Sys_GetSystemRam reads it; none read
+counts as short).
+========================
+*/
+static bool R_DeviceShortOfMemory() {
+	static const bool shortOfMemory = [] {
+		const long pages = sysconf( _SC_PHYS_PAGES );
+		const long pageSize = sysconf( _SC_PAGE_SIZE );
+		const int ramMB = pages > 0 && pageSize > 0 ?
+			static_cast<int>( static_cast<unsigned long long>( pages ) * static_cast<unsigned long long>( pageSize ) / ( 1024ULL * 1024ULL ) ) : 0;
+		return DeviceMemoryClassify( true, ramMB ) != DeviceMemoryClass::Full;
+	}();
+	return shortOfMemory;
+}
+
+/*
+========================
+R_GlyphAtlasFormat
+
+What the glyph atlases of the TrueType fonts take (tr_fontTTF.cpp): ETC2 RGBA8
+on a phone short of memory where ETC2 is in use, like the 2D images there --
+their colour is plain white, which the colour block stores exactly, and the
+coverage sits in the EAC alpha, a quarter of RGBA8 -- and RGBA8 elsewhere.
+========================
+*/
+textureFormat_t R_GlyphAtlasFormat() {
+	return R_DeviceShortOfMemory() && R_ETC2FormatForUsage( TD_SPECULAR, false ) != FMT_RGBA8 ? FMT_ETC2_RGBA8 : FMT_RGBA8;
+}
+
+/*
+========================
+R_CopyBumpXToAlpha
+
+A bump map DeriveOpts stores as ETC2 RGBA8 carries X in its alpha as well as
+in red. The interaction paths take X from alpha, where the game's own RXGB maps
+keep it and where the upload's swizzle puts red for every other bump map; this
+one keeps the swizzle off (gl_Image.cpp) because the EAC alpha block holds X far
+better than the colour block's red, which shares one colour line with Y and Z.
+========================
+*/
+static void R_CopyBumpXToAlpha( byte *pic, int width, int height, textureUsage_t usage, const idImageOpts &opts ) {
+	if ( pic == NULL || usage != TD_BUMP || opts.format != FMT_ETC2_RGBA8 || opts.colorFormat != CFM_DEFAULT ) {
+		return;
+	}
+	const int64 texels = (int64)width * height;
+	for ( int64 i = 0; i < texels; i++ ) {
+		pic[ i * 4 + 3 ] = pic[ i * 4 + 0 ];
+	}
+}
+#endif
+
 static bool R_ImagePixelsOpaque( const byte *pic, int width, int height ) {
 	const int64 texels = (int64)width * height;
 	for ( int64 i = 0; i < texels; i++ ) {
@@ -787,15 +848,29 @@ ID_INLINE void idImage::DeriveOpts() {
 				// colorFormat stay exactly as they were.
 				opts.gammaMips = false;
 				opts.format = R_ETC2FormatForUsage( usage, cubeFiles != CF_2D );
+				opts.colorFormat = CFM_DEFAULT;
 #if defined( OPR06_ANDROID_GLAD )
-				// What R_DecodedImageCompression leaves alone keeps its pixels here too: the 2D/HUD/menu images and
-				// nopicmip materials (on screen at 1:1, the block edges show on the text and the lines) and the
-				// scope distortion masks, whose values the shader thresholds.
-				if ( !allowDownSize || R_IsLegacyScopeDistortionMask( GetName() ) ) {
+				if ( R_IsLegacyScopeDistortionMask( GetName() ) ) {
+					// the scope distortion masks, whose values the shader thresholds
+					opts.format = FMT_RGBA8;
+				} else if ( IsFileBacked() && R_DeviceShortOfMemory() ) {
+					// A phone short of memory (DeviceMemoryClass.h: a 32-bit process, or 4 GiB or less) takes
+					// ETC2 for what the rule below keeps whole: the 2D/HUD/menu images and nopicmip materials
+					// (75 MB of RGBA8 at game/biolabsa, a quarter of it as ETC2 RGBA8 and an eighth where
+					// opaque), and the bump maps the engine decodes or builds (TGA, heightmap, addnormals) as ETC2
+					// RGBA8 with X in the alpha too (R_CopyBumpXToAlpha) -- the 8 bpp the game's own DXT5 bump
+					// maps transcode to. Engine images (generators, render targets) keep their formats.
+					if ( usage == TD_BUMP && cubeFiles == CF_2D && opts.format == FMT_RGBA8 &&
+							R_ETC2FormatForUsage( TD_SPECULAR, false ) != FMT_RGBA8 ) {
+						opts.format = FMT_ETC2_RGBA8;
+					}
+				} else if ( !allowDownSize ) {
+					// What R_DecodedImageCompression leaves alone keeps its pixels here too where memory allows:
+					// the 2D/HUD/menu images and nopicmip materials, on screen at 1:1, where the block edges
+					// show on the text and the lines.
 					opts.format = FMT_RGBA8;
 				}
 #endif
-				opts.colorFormat = CFM_DEFAULT;
 				break;
 		}
 
@@ -1275,6 +1350,9 @@ bool R_RunImageDecodeJob( imageDecodeJob_t &job ) {
 			if ( opaqueFormat != FMT_NONE && R_ImagePixelsOpaque( pic, width, height ) ) {
 				opts.format = opaqueFormat;
 			}
+#if defined( OPR06_ANDROID_GLAD )
+			R_CopyBumpXToAlpha( pic, width, height, usage, opts );
+#endif
 			std::unique_ptr<idBinaryImage> image( new idBinaryImage( job.generatedName.c_str() ) );
 			if ( image->Load2DFromMemory( opts.width, opts.height, pic, opts.numLevels, opts.format, opts.colorFormat,
 					opts.gammaMips, ( job.flags & IMAGEFLAG_FILTER_NEUTRAL_ALPHA ) != 0 ) ) {
@@ -1954,6 +2032,9 @@ void idImage::ActuallyLoadImage( bool fromBackEnd ) {
 				if ( opaqueFormat != FMT_NONE && R_ImagePixelsOpaque( pic, width, height ) ) {
 					opts.format = opaqueFormat;
 				}
+#if defined( OPR06_ANDROID_GLAD )
+				R_CopyBumpXToAlpha( pic, width, height, usage, opts );
+#endif
 				if (!im.Load2DFromMemory( opts.width, opts.height, pic, opts.numLevels, opts.format, opts.colorFormat, opts.gammaMips, ( flags & IMAGEFLAG_FILTER_NEUTRAL_ALPHA ) != 0 )) return;
 				}
 

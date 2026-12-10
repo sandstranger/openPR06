@@ -6,6 +6,7 @@
 #include <string_view>
 #include <variant>
 #include "../renderer/RendererHardware.h"
+#include "DeviceMemoryClass.h"
 
 namespace openq4 {
 // One shadow setting for the presets and the settings menu. A level is a whole
@@ -115,6 +116,9 @@ struct PerformancePresetSignals {
  // GPU openQ4 cannot rank, from Apple Silicon (macOS or Asahi Linux) and from
  // Windows on ARM; see PerformancePresetIsArmBoard.
  bool linuxHost=false, appleGpu=false;
+ // A 32-bit process (armeabi-v7a): 3-4 GiB of addresses whatever the memory,
+ // DeviceMemoryClass.h's AddressSpace32.
+ bool addressSpace32=false;
  int systemRamMB=0, videoRamMB=0;
  RendererGpuClass gpuClass=RendererGpuClass::Unknown;
  bool modernEffects=false, postAAAvailable=false;
@@ -123,7 +127,7 @@ struct PerformancePresetSignals {
  int displayRefreshHz=0;
 };
 enum class PerformancePresetReason { ExplicitLowPower, RaspberryPi, SteamDeck, Mobile, LegacyRenderer,
- Software, Virtual, LowMemory, ModestMemory, Dedicated, Shared, Unknown, Resolution, Cpu, ArmBoard };
+ Software, Virtual, LowMemory, ModestMemory, Dedicated, Shared, Unknown, Resolution, Cpu, ArmBoard, AddressSpace };
 // An ARM board: an arm64 desktop Linux host whose GPU is not discrete and not
 // Apple's. Rockchip/Mali, Allwinner, Amlogic, MediaTek, Qualcomm and NVIDIA
 // Jetson boards all land here without a name list, so a board openQ4 has never

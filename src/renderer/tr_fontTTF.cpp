@@ -44,6 +44,10 @@ along with openQ4 Source Code.  If not, see <http://www.gnu.org/licenses/>.
 #include "TrueType.h"
 #include "RetainedFontCache.h"
 
+#if defined( OPR06_ANDROID_GLAD )
+#include "opr06_etc2.h"
+#endif
+#include <algorithm>
 #include <atomic>
 #include <thread>
 #include <vector>
@@ -447,6 +451,36 @@ public:
 
 static idList<q4TTFAtlasImage *> ttfAtlasImages;
 
+/*
+================
+R_TTFUploadGlyphTexels
+
+Uploads white texels with the glyph coverage in alpha (what GUI blending
+expects) into a glyph atlas at x, y. An ETC2 atlas (R_GlyphAtlasFormat) takes
+whole 4x4 blocks, so x, y, width and height must be multiples of four there;
+the caller widens its rectangle to them from a coverage copy of its own.
+================
+*/
+static void R_TTFUploadGlyphTexels( idImage *image, int x, int y, int width, int height, const byte *coverage, int coverageStride ) {
+	std::vector<byte> rgba( static_cast<size_t>( width ) * height * 4 );
+	for ( int row = 0; row < height; row++ ) {
+		for ( int column = 0; column < width; column++ ) {
+			byte *texel = &rgba[ ( static_cast<size_t>( row ) * width + column ) * 4 ];
+			texel[0] = texel[1] = texel[2] = 255;
+			texel[3] = coverage[ static_cast<size_t>( row ) * coverageStride + column ];
+		}
+	}
+#if defined( OPR06_ANDROID_GLAD )
+	if ( image->GetOpts().format == FMT_ETC2_RGBA8 ) {
+		std::vector<byte> blocks( static_cast<size_t>( width ) * height );
+		opr06etc2::EncodeEtc2( rgba.data(), blocks.data(), width, height, opr06etc2::ETC2_RGBA8_EAC );
+		image->SubImageUpload( 0, x, y, 0, width, height, blocks.data() );
+		return;
+	}
+#endif
+	image->SubImageUpload( 0, x, y, 0, width, height, rgba.data() );
+}
+
 static void R_TTFGenerateAtlasImage( idImage *image ) {
 	for ( int i = 0; i < ttfAtlasImages.Num(); i++ ) {
 		const q4TTFAtlasImage &atlas = *ttfAtlasImages[i];
@@ -457,6 +491,11 @@ static void R_TTFGenerateAtlasImage( idImage *image ) {
 		idImageOpts opts;
 		opts.textureType = TT_2D;
 		opts.format = FMT_RGBA8;
+#if defined( OPR06_ANDROID_GLAD )
+		if ( ( atlas.width & 3 ) == 0 && ( atlas.height & 3 ) == 0 ) {
+			opts.format = R_GlyphAtlasFormat();
+		}
+#endif
 		opts.colorFormat = CFM_DEFAULT;
 		opts.width = atlas.width;
 		opts.height = atlas.height;
@@ -465,16 +504,7 @@ static void R_TTFGenerateAtlasImage( idImage *image ) {
 		image->AllocImage( opts, TF_LINEAR, TR_CLAMP );
 
 		// GUI blending expects white RGB with glyph coverage in alpha.
-		const int texels = atlas.coverage.Num();
-		byte *rgba = (byte *)Mem_Alloc( texels * 4 );
-		for ( int j = 0; j < texels; j++ ) {
-			rgba[j * 4 + 0] = 255;
-			rgba[j * 4 + 1] = 255;
-			rgba[j * 4 + 2] = 255;
-			rgba[j * 4 + 3] = atlas.coverage[j];
-		}
-		image->SubImageUpload( 0, 0, 0, 0, atlas.width, atlas.height, rgba );
-		Mem_Free( rgba );
+		R_TTFUploadGlyphTexels( image, 0, 0, atlas.width, atlas.height, atlas.coverage.Ptr(), atlas.width );
 		return;
 	}
 	common->Error( "TTF font: no retained atlas for %s", image->GetName() );
@@ -1783,18 +1813,44 @@ public:
 	}
 	bool Upload(unsigned page, int x, int y, int width, int height, const unsigned char* rgba) override {
 		if (!images[page] || !images[page]->IsLoaded()) return false;
+#if defined( OPR06_ANDROID_GLAD )
+		if (images[page]->GetOpts().format == FMT_ETC2_RGBA8) {
+			// Glyphs sit next to each other, so a glyph's 4x4 blocks hold its neighbours' edges too: the page keeps
+			// its coverage here and the blocks the glyph touches are encoded again from it.
+			const int dimension = openq4::fonts::Cache::PageSize;
+			std::vector<byte>& kept = coverage[page];
+			if (kept.size() != static_cast<size_t>(dimension)*dimension) kept.assign(static_cast<size_t>(dimension)*dimension,0);
+			for (int row = 0; row < height; ++row)
+				for (int column = 0; column < width; ++column)
+					kept[static_cast<size_t>(y+row)*dimension+x+column] = rgba[(static_cast<size_t>(row)*width+column)*4+3];
+			const int x0 = x & ~3, y0 = y & ~3;
+			const int x1 = std::min((x+width+3) & ~3,dimension), y1 = std::min((y+height+3) & ~3,dimension);
+			R_TTFUploadGlyphTexels(images[page],x0,y0,x1-x0,y1-y0,&kept[static_cast<size_t>(y0)*dimension+x0],dimension);
+			return true;
+		}
+#endif
 		images[page]->SubImageUpload(0,x,y,0,width,height,rgba);
 		return true;
 	}
 	void Reset() override {
 		for (auto& image : images) { if (image) image->PurgeImage(); image = NULL; }
+#if defined( OPR06_ANDROID_GLAD )
+		for (auto& kept : coverage) std::vector<byte>().swap(kept);
+#endif
 	}
+#if defined( OPR06_ANDROID_GLAD )
+	// a page made again (reloadImages, a new page) starts empty and is restored glyph by glyph
+	void ClearCoverage(unsigned page) { std::vector<byte>().swap(coverage[page]); }
+#endif
 	bool Owns(const idImage* image, unsigned& page) const {
 		for (unsigned i = 0; i < openq4::fonts::Cache::MaxPages; ++i) if (images[i] == image) { page = i; return true; }
 		return false;
 	}
 private:
 	idImage* images[openq4::fonts::Cache::MaxPages] = {};
+#if defined( OPR06_ANDROID_GLAD )
+	std::vector<byte> coverage[openq4::fonts::Cache::MaxPages];
+#endif
 };
 RetainedFontSource retainedFontSource;
 RetainedFontDevice retainedFontDevice;
@@ -1806,12 +1862,15 @@ void RetainedFontPageImage(idImage* image) {
 	const int dimension = openq4::fonts::Cache::PageSize;
 	idImageOpts opts;
 	opts.textureType = TT_2D; opts.format = FMT_RGBA8; opts.colorFormat = CFM_DEFAULT;
+#if defined( OPR06_ANDROID_GLAD )
+	opts.format = R_GlyphAtlasFormat();
+	retainedFontDevice.ClearCoverage(page);
+#endif
 	opts.width = opts.height = dimension; opts.numLevels = 1; opts.isPersistant = true;
 	image->AllocImage(opts,TF_LINEAR,TR_CLAMP);
 	if (!image->IsLoaded()) return;
-	std::vector<byte> clear(static_cast<size_t>(dimension)*dimension*4,255);
-	for (size_t i = 3; i < clear.size(); i += 4) clear[i] = 0;
-	image->SubImageUpload(0,0,0,0,dimension,dimension,clear.data());
+	const std::vector<byte> clear(static_cast<size_t>(dimension)*dimension,0);
+	R_TTFUploadGlyphTexels(image,0,0,dimension,dimension,clear.data(),dimension);
 	// A page still being opened has no glyphs yet.
 	if (page < retainedFontCache.PageCount() && !retainedFontCache.RestorePage(page))
 		common->Warning("Retained font page %s could not restore every glyph",image->GetName());

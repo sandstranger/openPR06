@@ -245,7 +245,7 @@ static unsigned int SoundSample_RecoverOggWithVorbisFile( const char* filename, 
 idCVar s_audioMemoryMB( "s_audioMemoryMB", "0", CVAR_SOUND | CVAR_ARCHIVE | CVAR_INTEGER,
 	"MiB cap for managed audio payloads, decoders and conservative queue/scratch reservations; excludes provider internals and metadata; 0 follows s_audioMemoryClass", 0, 2048 );
 idCVar s_audioMemoryClass( "s_audioMemoryClass", "auto", CVAR_SOUND,
-	"device class whose audio memory budgets apply where a budget cvar is 0: auto, desktop, mobile or constrained-mobile (listSounds reports them)" );
+	"device class whose audio memory budgets apply where a budget cvar is 0: auto, desktop, mobile, constrained-mobile or 32-bit (listSounds reports them)" );
 static SoundMemoryBudget soundMemory;
 // Admission also runs on decode workers, so the first reader may be one of them.
 static std::atomic<int> soundMemorySystemRamMB( -1 );
