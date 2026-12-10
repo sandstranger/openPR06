@@ -2441,6 +2441,11 @@ and the scene Bind() was filtered out.
 ====================
 */
 void R_BindTextureForDirectAccess( unsigned int target, int texnum ) {
+	if ( backEnd.glState.currenttmu < 0 || backEnd.glState.currenttmu >= MAX_MULTITEXTURE_UNITS ) {
+		// "no unit known" (-1, as the back end resets it): the bind lands on whatever unit GL has active and the
+		// tracker below would be written at tmu[-1]. Name unit 0, so the two agree.
+		GL_SelectTextureNoClient( 0 );
+	}
 	glBindTexture( target, texnum );
 	if ( target == GL_TEXTURE_2D ) {
 		backEnd.glState.tmu[backEnd.glState.currenttmu].current2DMap = texnum;
