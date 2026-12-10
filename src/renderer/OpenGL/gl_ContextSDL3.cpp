@@ -602,7 +602,18 @@ bool GLimp_Init(glimpParms_t parms) {
 
 			common->Printf("SDL3: trying OpenGL context %s with MSAA samples=%d\n", candidate.label, candidateMultiSamples);
 			s_glContext = s_glWindowServices->CreateGLContext();
-			if (s_glContext && s_glWindowServices->MakeGLContextCurrent(s_glContext)) {
+			bool contextReady = s_glContext && s_glWindowServices->MakeGLContextCurrent(s_glContext);
+#if defined(OPR06_ANDROID_GLAD)
+			// Every GL function of this module is a glad pointer, the GL 1.1 ones too, and the renderer calls
+			// glGetString / glGetIntegerv right after this, long before its own glewInit (a desktop libGL exports
+			// those itself): load them as soon as the context is current, on every new context (renderer restarts).
+			bool gladFailed = false;
+			if (contextReady && glewInit() != GLEW_OK) {
+				contextReady = false;
+				gladFailed = true;
+			}
+#endif
+			if (contextReady) {
 #if defined(OPR06_ANDROID_GLAD)
 				// ANGLE keeps its compiled programs on disk (does nothing without ANGLE)
 				angle_blobcache_install("openpr06");
@@ -616,6 +627,11 @@ bool GLimp_Init(glimpParms_t parms) {
 			}
 
 			lastContextError = R_GLVideoError();
+#if defined(OPR06_ANDROID_GLAD)
+			if (gladFailed) {
+				lastContextError = "glad could not load OpenGL from the GL library (gl4es / NG-GL4ES)";
+			}
+#endif
 			common->Printf("SDL3: OpenGL context %s with MSAA samples=%d failed: %s\n", candidate.label, candidateMultiSamples, lastContextError.c_str());
 			if (s_glContext) {
 				(void)s_glWindowServices->MakeGLContextCurrent(NULL);
