@@ -1820,6 +1820,20 @@ void GL_SelectTextureNoClient( int unit ) {
 	if ( backEnd.glState.currenttmu == unit && r_useRedundantStateFiltering.GetBool() ) {
 		return;
 	}
+	if ( unit < 0 ) {
+		// "no unit known" (currenttmu = -1, as idImageManager::UnbindAll restores it): the next
+		// select issues the call. Sending GL_TEXTURE0 - 1 was a GL_INVALID_ENUM.
+		backEnd.glState.currenttmu = unit;
+		return;
+	}
+	if ( unit >= glConfig.maxTextureImageUnits ) {
+		static bool warned = false;
+		if ( !warned ) {
+			warned = true;
+			common->Warning( "GL_SelectTextureNoClient: unit = %i (max image units = %i)", unit, glConfig.maxTextureImageUnits );
+		}
+		return;
+	}
 	backEnd.glState.currenttmu = unit;
 	glActiveTextureARB( GL_TEXTURE0_ARB + unit );
 	RB_LogComment( "glActiveTextureARB( %i )\n", unit );

@@ -883,10 +883,15 @@ ID_INLINE void idImage::DeriveOpts() {
 				opts.format = R_ETC2FormatForUsage( usage, cubeFiles != CF_2D );
 				opts.colorFormat = CFM_DEFAULT;
 #if defined( OPR06_ANDROID_GLAD )
-				if ( R_IsLegacyScopeDistortionMask( GetName() ) ) {
+				if ( !IsFileBacked() ) {
+					// Engine images (generators, render targets, scratch images) keep their pixels: lookup tables
+					// such as _specularTable (256x1, read as a function by the interaction shaders) and the
+					// procedural images were coming out as lossy ETC2.
+					opts.format = FMT_RGBA8;
+				} else if ( R_IsLegacyScopeDistortionMask( GetName() ) ) {
 					// the scope distortion masks, whose values the shader thresholds
 					opts.format = FMT_RGBA8;
-				} else if ( IsFileBacked() && R_DeviceShortOfMemory() ) {
+				} else if ( R_DeviceShortOfMemory() ) {
 					// A phone short of memory (DeviceMemoryClass.h: a 32-bit process, or 4 GiB or less) takes
 					// ETC2 for what the rule below keeps whole: the 2D/HUD/menu images and nopicmip materials
 					// (75 MB of RGBA8 at game/biolabsa, a quarter of it as ETC2 RGBA8 and an eighth where
@@ -3467,6 +3472,14 @@ void idImage::Print() const {
 
 	common->Printf( "%4i %4i ",	opts.width, opts.height );
 
+#if defined( OPR06_ANDROID_GLAD )
+	// a DXT image the GPU holds as ETC2 (gl_Image.cpp, GPUs without S3TC): the stored format, then the source's
+	if ( ( opts.format == FMT_DXT1 || opts.format == FMT_DXT5 ) &&
+		( internalFormat == opr06etc2::ETC2_RGB8 || internalFormat == opr06etc2::ETC2_RGBA8_EAC ) ) {
+		common->Printf( "%s<%s ", internalFormat == opr06etc2::ETC2_RGB8 ? "ETC2_RGB8" : "ETC2_RGBA8",
+			opts.format == FMT_DXT1 ? "DXT1" : "DXT5" );
+	} else
+#endif
 	switch ( opts.format ) {
 #define NAME_FORMAT( x ) case FMT_##x: common->Printf( "%-6s ", #x ); break;
 		NAME_FORMAT( NONE );
