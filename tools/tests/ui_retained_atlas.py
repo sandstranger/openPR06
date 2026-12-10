@@ -48,7 +48,7 @@ def main():
         assert required in region, required
     api = (ROOT / 'src/renderer/RenderSystem.h').read_text(encoding='utf-8')
     assert api.rindex('virtual bool UploadImageRegion(') > api.rindex('virtual void BeginGuiRoot()'), 'appended slot'
-    assert '#define RENDER_API_VERSION\t\t\t41' in (ROOT / 'src/renderer/RenderModuleAPI.h').read_text(encoding='utf-8')
+    assert '#define RENDER_API_VERSION\t\t\t42' in (ROOT / 'src/renderer/RenderModuleAPI.h').read_text(encoding='utf-8')
     # Vulkan stages a pitched rectangle's own rows, packed: no read past its last pixel.
     vulkan = function_body((ROOT / 'src/renderer/Vulkan/vk_Image.cpp').read_text(encoding='utf-8'), 'void idImage::SubImageUpload(')
     assert 'dataBytes = (size_t)width * height * info.bytesPerBlock;' in vulkan
@@ -68,7 +68,7 @@ def main():
     support = patch(support, declarations.group(0),
                     'struct Declarations {std::unordered_map<std::string,idMaterial> materials; const idMaterial* FindMaterial(const char* name){if(reentry && !std::strncmp(name,"_retainedAtlas/",15))Reenter();return &materials.try_emplace(name,idMaterial{name}).first->second;}} declarations;')
     support = patch(support, 'struct Renderer {', r'''
-enum {FMT_RGBA8, TF_NEAREST};
+enum {FMT_RGBA8, FMT_ETC2_RGBA8, TF_NEAREST};
 struct idImageOpts {int width=0,height=0,format=0,numLevels=0;bool isPersistant=false;};
 struct idImage {};
 const char* va(const char* format,unsigned index){static char text[128];std::snprintf(text,sizeof(text),format,index);return text;}
@@ -106,6 +106,9 @@ struct Renderer {
     std::unordered_map<std::string,std::vector<byte>> uploaded;
     std::set<std::string> shaped;
     std::vector<std::array<int,4>> regionRects;
+    // FMT_ETC2_RGBA8 as a phone short of memory answers: rectangles must then be whole 4x4 blocks.
+    int runtimeFormat=FMT_RGBA8;
+    int RuntimeAtlasFormat(){return runtimeFormat;}
     idImage* CreateImage(const char* name,const idImageOpts* options,int){
         assert(options->width==TEST_ATLAS_SIZE*TEST_ATLAS_GRID&&options->height==options->width);++creates;
         // Fresh storage takes rectangles at once; its contents are undefined on
@@ -121,6 +124,7 @@ struct Renderer {
         constexpr int size=TEST_ATLAS_SIZE*TEST_ATLAS_GRID;
         if(!uploadOk||!regionOk||failImage==name||!shaped.count(name))return false;
         assert(x>=0&&y>=0&&w>0&&h>0&&x+w<=size&&y+h<=size&&pitch>=w);
+        assert(runtimeFormat!=FMT_ETC2_RGBA8||((x|y|w|h)&3)==0);
         auto& image=uploaded.at(name);
         for(int row=0;row<h;++row)std::memcpy(image.data()+((size_t(y)+row)*size+x)*4,data+size_t(row)*pitch*4,size_t(w)*4);
         ++regions;regionRects.push_back({x,y,w,h});return true;
@@ -353,6 +357,16 @@ int main(){
     const int sx=(smallPage%Host::AtlasGrid)*Host::AtlasSize,sy=((smallPage%Host::AtlasGroup)/Host::AtlasGrid)*Host::AtlasSize;
     assert((renderer.regionRects.back()==std::array<int,4>{sx,sy,10,10}) && uploadedPixel(smallPage,1,1)==77);
     assert(renderer.uploaded.at("_retainedAtlasImage1")==grouped.atlasImages[1]);
+    // An ETC2 atlas takes whole 4x4 blocks: the next tile's rectangle (10..20 x 0..10) widens to 8..20 x 0..12,
+    // carrying the first tile's edge texels from the group's image.
+    renderer.runtimeFormat=FMT_ETC2_RGBA8;
+    {auto& mesh=grouped.meshes[202];mesh.width=grouped.viewportWidth;mesh.height=grouped.viewportHeight;}
+    assert(grouped.PlaceRaster(grouped.meshes[202],small,{{0,0,8,8}})==Host::Placement::Placed);
+    assert(grouped.meshes[202].rasterTiles[0].page==smallPage && grouped.atlasPages[smallPage].dirtyLeft==10);
+    grouped.EndRoot();
+    assert((renderer.regionRects.back()==std::array<int,4>{sx+8,sy,12,12}) && uploadedPixel(smallPage,11,1)==77);
+    assert(renderer.uploaded.at("_retainedAtlasImage1")==grouped.atlasImages[1]);
+    renderer.runtimeFormat=FMT_RGBA8;
 
     // A frame drawn out of sight is not a resting frame: a mesh first drawn
     // there rasterizes on its third presented frame, and never in one.

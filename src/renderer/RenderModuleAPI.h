@@ -133,7 +133,10 @@
 // 41 - renderWindowServices_t gains QueryDisplayHDRState at its end: the HDR
 //      state, SDR white level and headroom of the window's display, for HDR
 //      display output (VK-08). Upstream openQ4 numbers this 40.
-#define RENDER_API_VERSION			41
+// 42 - idRenderSystem appends RuntimeAtlasFormat: the format the retained
+//      interface's atlas takes (ETC2 RGBA8 on a phone short of memory, whose
+//      UploadImage and UploadImageRegion encode the RGBA8 rectangles they get).
+#define RENDER_API_VERSION			42
 #define RENDER_API_ENTRY_POINT		"GetRenderAPI"
 
 class idSys;

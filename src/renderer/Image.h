@@ -134,8 +134,14 @@ unsigned int R_ResolveMaterialNoMipFlags( const materialQualityInputs_t& inputs,
 // Reduces width/height in place. Safe for non power of two and degenerate sizes.
 void R_ApplyImageDownsizePolicy( const imageDownsizePolicy_t &policy, int &width, int &height );
 #if defined( OPR06_ANDROID_GLAD )
-// FMT_ETC2_RGBA8 or FMT_RGBA8 for the TrueType glyph atlases (Image_load.cpp)
-textureFormat_t R_GlyphAtlasFormat();
+class idImage;
+// FMT_ETC2_RGBA8 or FMT_RGBA8 for the atlases the engine fills at runtime: the
+// TrueType glyph atlases and the retained interface's atlas (Image_load.cpp)
+textureFormat_t R_RuntimeAtlasFormat();
+// Encodes width x height RGBA8 texels (rows rowPitch texels apart, 0 when
+// packed) into an ETC2 RGBA8 image at x, y. All four must be multiples of 4:
+// false, with nothing uploaded, otherwise.
+bool R_UploadEtc2Rectangle( idImage *image, int x, int y, int width, int height, const byte *rgba, int rowPitch );
 #endif
 
 // Number of whole mip levels between the source size and the policy result, for

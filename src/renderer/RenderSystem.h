@@ -1007,6 +1007,15 @@ public:
 	// caller should fall back to its own treatment: the player's Depth of Field
 	// setting (r_depthOfField) is off, or the backend cannot draw it.
 	virtual bool SetViewDepthOfField( const renderViewDepthOfField_t &dof ) { (void)dof; return false; }
+
+	// Appended slot, render API 42. The format to ask CreateImage for when an
+	// RGBA8 atlas is filled rectangle by rectangle at runtime (the retained
+	// interface's): FMT_ETC2_RGBA8 where the renderer keeps such atlases
+	// compressed (the com.mobilerpgpack.phone build on a phone short of memory),
+	// FMT_RGBA8 elsewhere. UploadImage and UploadImageRegion take RGBA8 texels
+	// either way and encode them; a region of an ETC2 atlas must then cover
+	// whole 4x4 blocks, or it is refused and the caller uploads the image whole.
+	virtual textureFormat_t RuntimeAtlasFormat() { return FMT_RGBA8; }
 };
 
 

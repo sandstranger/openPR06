@@ -471,11 +471,15 @@ def validate_codepage_selection() -> None:
     """The codepage still has to be chosen before any table is read: it decides
     how a legacy 8-bit table is decoded, and which cells the console sheet gets."""
     common = read("src/framework/Common.cpp")
-    require(
-        common,
-        "LangDict_SetActiveCodePage( LangDict_CodePageForLanguage( langName.c_str() ) )",
-        "idCommonLocal::InitLanguageDict (codepage must follow sys_lang)",
-    )
+    # sys_lang's codepage, unless the tables found for a Western language hold a
+    # Windows-1251 Russian translation (openPR06: the retail fan packs), which
+    # then reads as Russian.
+    for needle in (
+        "langCodePage_t tableCodePage = LangDict_CodePageForLanguage( langName.c_str() );",
+        "tableCodePage == LANGCP_WESTERN && Common_LanguageTablesAreLegacyCyrillic( currentLangList )",
+        "LangDict_SetActiveCodePage( tableCodePage );",
+    ):
+        require(common, needle, "idCommonLocal::InitLanguageDict (codepage must follow sys_lang or the tables)")
     init = common[common.index("void idCommonLocal::InitLanguageDict(") :]
     init = init[: init.index("\n}\n")]
     select = init.index("LangDict_SetActiveCodePage")

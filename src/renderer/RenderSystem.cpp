@@ -2728,6 +2728,13 @@ bool idRenderSystemLocal::UploadImage( const char *imageName, const byte *data, 
 	// a generated UI image with that aspect ratio must remain an ordinary 2D
 	// texture. Preserve the target's allocation and sampler for all rectangles.
 	const idImageOpts& options = image->GetOpts();
+#if defined( OPR06_ANDROID_GLAD )
+	if ( image->IsScratchImage() && options.textureType == TT_2D && options.format == FMT_ETC2_RGBA8 &&
+		options.numLevels == 1 && options.width == width && options.height == height ) {
+		// an atlas made as RuntimeAtlasFormat asked
+		return R_UploadEtc2Rectangle( image, 0, 0, width, height, data, 0 );
+	}
+#endif
 	if ( image->IsScratchImage() && options.textureType == TT_2D && options.format == FMT_RGBA8 &&
 		options.numLevels == 1 && options.width == width && options.height == height ) {
 		image->SubImageUpload( 0, 0, 0, 0, width, height, data );
@@ -2758,6 +2765,16 @@ bool idRenderSystemLocal::UploadImageRegion( const char *imageName, const byte *
 	// CreateImage allocated (a scratch image), or what a whole UploadImage
 	// shaped (UploadScratch's lookup image). Any other image is uploaded whole.
 	const idImageOpts &opts = image->GetOpts();
+#if defined( OPR06_ANDROID_GLAD )
+	if ( opts.textureType == TT_2D && opts.format == FMT_ETC2_RGBA8 && opts.numLevels == 1 && image->IsScratchImage() ) {
+		// an atlas made as RuntimeAtlasFormat asked: whole 4x4 blocks inside it, or the caller uploads it whole
+		if ( x < 0 || y < 0 || width <= 0 || height <= 0 || width > opts.width - x || height > opts.height - y ||
+				rowPitch < 0 || ( rowPitch != 0 && rowPitch < width ) ) {
+			return false;
+		}
+		return R_UploadEtc2Rectangle( image, x, y, width, height, data, rowPitch );
+	}
+#endif
 	if ( opts.textureType != TT_2D || opts.format != FMT_RGBA8 || opts.numLevels != 1 ||
 			( !image->IsScratchImage() && image->GetUsage() != TD_LOOKUP_TABLE_RGBA ) ) {
 		return false;
@@ -2879,6 +2896,19 @@ void idRenderSystemLocal::ResolveMSAA(idRenderTexture* msaaRenderTexture, idRend
 	if ( R_ScenePackets_FrontEndCaptureRequired() ) {
 		R_ScenePackets_AddRenderTargetOp();
 	}
+}
+
+/*
+===============
+idRenderSystemLocal::RuntimeAtlasFormat
+===============
+*/
+textureFormat_t idRenderSystemLocal::RuntimeAtlasFormat() {
+#if defined( OPR06_ANDROID_GLAD )
+	return R_RuntimeAtlasFormat();
+#else
+	return FMT_RGBA8;
+#endif
 }
 
 /*

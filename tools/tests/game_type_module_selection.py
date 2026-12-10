@@ -425,7 +425,11 @@ def validate_ttf_persistent_atlas_contract(ttf_source: str) -> None:
     require(upload, "globalImages->ImageFromFunction( name, R_TTFGenerateAtlasImage )", "reloadable TrueType atlas")
     generate = function_body(ttf_source, "static void R_TTFGenerateAtlasImage", "TrueType atlas regeneration")
     require(generate, "opts.isPersistant = true;", "TrueType atlas residency")
-    require(generate, "image->SubImageUpload(", "TrueType atlas pixel restoration")
+    # The pixels go up through the one uploader the retained glyph pages share
+    # (RGBA8, or ETC2 on a phone short of memory).
+    require(generate, "R_TTFUploadGlyphTexels( image,", "TrueType atlas pixel restoration")
+    texels = function_body(ttf_source, "static void R_TTFUploadGlyphTexels", "TrueType atlas pixel upload")
+    require(texels, "image->SubImageUpload(", "TrueType atlas pixel restoration")
 
     for token in (
         "static idMaterial *ttfConsoleMaterial = NULL;",
@@ -732,7 +736,7 @@ def validate_decl_source_scanner_contract() -> None:
 
 def validate_renderer_module_fail_closed_contract() -> None:
     api = read(ROOT / "src" / "renderer" / "RenderModuleAPI.h")
-    require(api, "#define RENDER_API_VERSION\t\t\t41", "current renderer ABI")
+    require(api, "#define RENDER_API_VERSION\t\t\t42", "current renderer ABI")
 
     loader = read(ROOT / "src" / "renderer" / "RendererModule.cpp")
     require(

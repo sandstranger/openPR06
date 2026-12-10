@@ -34,7 +34,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "OpenGL/FramebufferSamples.h"
 #if defined( OPR06_ANDROID_GLAD )
 #include <unistd.h>
+#include <vector>
 #include "../framework/DeviceMemoryClass.h"
+#include "opr06_etc2.h"
 #endif
 
 #include <chrono>
@@ -717,16 +719,47 @@ static bool R_DeviceShortOfMemory() {
 
 /*
 ========================
-R_GlyphAtlasFormat
+R_RuntimeAtlasFormat
 
-What the glyph atlases of the TrueType fonts take (tr_fontTTF.cpp): ETC2 RGBA8
-on a phone short of memory where ETC2 is in use, like the 2D images there --
-their colour is plain white, which the colour block stores exactly, and the
-coverage sits in the EAC alpha, a quarter of RGBA8 -- and RGBA8 elsewhere.
+What the atlases the engine fills at runtime take: the glyph atlases of the
+TrueType fonts (tr_fontTTF.cpp) and the retained interface's atlas
+(idRenderSystem::RuntimeAtlasFormat). ETC2 RGBA8 on a phone short of memory
+where ETC2 is in use, like the 2D images there -- a quarter of RGBA8; the
+glyphs' plain white colour is stored exactly and their coverage sits in the
+EAC alpha -- and RGBA8 elsewhere.
 ========================
 */
-textureFormat_t R_GlyphAtlasFormat() {
+textureFormat_t R_RuntimeAtlasFormat() {
 	return R_DeviceShortOfMemory() && R_ETC2FormatForUsage( TD_SPECULAR, false ) != FMT_RGBA8 ? FMT_ETC2_RGBA8 : FMT_RGBA8;
+}
+
+/*
+========================
+R_UploadEtc2Rectangle
+
+A rectangle of RGBA8 texels into an ETC2 RGBA8 atlas, encoded here. ETC2 is
+written in whole 4x4 blocks, so the rectangle must be made of them; the callers
+keep their own copy of the texels to widen a rectangle to the blocks it touches.
+========================
+*/
+bool R_UploadEtc2Rectangle( idImage *image, int x, int y, int width, int height, const byte *rgba, int rowPitch ) {
+	if ( image == NULL || rgba == NULL || image->GetOpts().format != FMT_ETC2_RGBA8 || width <= 0 || height <= 0 ||
+			( ( x | y | width | height ) & 3 ) != 0 ) {
+		return false;
+	}
+	const int pitch = rowPitch != 0 ? rowPitch : width;
+	std::vector<byte> packed;
+	if ( pitch != width ) {
+		packed.resize( static_cast<size_t>( width ) * height * 4 );
+		for ( int row = 0; row < height; row++ ) {
+			memcpy( &packed[ static_cast<size_t>( row ) * width * 4 ], rgba + static_cast<size_t>( row ) * pitch * 4, static_cast<size_t>( width ) * 4 );
+		}
+		rgba = packed.data();
+	}
+	std::vector<byte> blocks( static_cast<size_t>( width ) * height );
+	opr06etc2::EncodeEtc2( rgba, blocks.data(), width, height, opr06etc2::ETC2_RGBA8_EAC );
+	image->SubImageUpload( 0, x, y, 0, width, height, blocks.data() );
+	return true;
 }
 
 /*

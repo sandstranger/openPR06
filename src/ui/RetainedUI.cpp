@@ -1081,6 +1081,7 @@ private:
 	// Only an entirely unused page, retired for four frames, can be recycled.
 	static constexpr int AtlasSize=512, AtlasPages=32;
 	static constexpr int AtlasGrid=4, AtlasGroup=AtlasGrid*AtlasGrid, AtlasImageSize=AtlasGrid*AtlasSize;
+	static_assert(AtlasSize%4==0,"pages are whole 4x4 blocks of an ETC2 atlas (UploadAtlas)");
 	// A full atlas takes back the tiles of meshes not drawn for this many
 	// frames, the pages left behind, so that the page in front can use it.
 	static constexpr std::uint64_t RetireFrames=60;
@@ -1303,7 +1304,8 @@ private:
 		while (int(atlasPages.size())<pages) {
 			const size_t i=atlasPages.size();
 			if (i%AtlasGroup==0) {
-				idImageOpts options; options.width=options.height=AtlasImageSize; options.format=FMT_RGBA8;
+				// RGBA8, or ETC2 RGBA8 where the renderer keeps runtime atlases compressed (a phone short of memory)
+				idImageOpts options; options.width=options.height=AtlasImageSize; options.format=renderSystem->RuntimeAtlasFormat();
 				options.numLevels=1; options.isPersistant=true;
 				if (!renderSystem->CreateImage(va("_retainedAtlasImage%u",unsigned(i/AtlasGroup)),&options,TF_NEAREST)) return Placement::Failed;
 				if (atlasImages.size()<=i/AtlasGroup) atlasImages.emplace_back(size_t(AtlasImageSize)*AtlasImageSize*4,byte(0));
@@ -1363,6 +1365,9 @@ private:
 	// live in its pixels, so it sends them as they stand.
 	void UploadAtlas(std::uint64_t frame) {
 		bool uploaded=false;
+		// An ETC2 atlas (RuntimeAtlasFormat) is written in whole 4x4 blocks: a page's rectangle widens to the
+		// blocks it touches, whose other texels the group's image here holds as well.
+		const bool blocks=renderSystem->RuntimeAtlasFormat()!=FMT_RGBA8;
 		for (size_t first=0;first<atlasPages.size();first+=AtlasGroup) {
 			const size_t end=(std::min)(first+AtlasGroup,atlasPages.size());
 			if (std::none_of(atlasPages.begin()+first,atlasPages.begin()+end,[](const auto& page){return page.dirty;})) continue;
@@ -1372,8 +1377,11 @@ private:
 				auto& page=atlasPages[i];
 				if (!page.dirty) continue;
 				const int column=int(i%AtlasGrid)*AtlasSize,row=int((i%AtlasGroup)/AtlasGrid)*AtlasSize;
-				if (renderSystem->UploadImageRegion(name.c_str(),PagePixel(i,page.dirtyLeft,page.dirtyTop),column+page.dirtyLeft,row+page.dirtyTop,
-						page.dirtyRight-page.dirtyLeft,page.dirtyBottom-page.dirtyTop,AtlasImageSize)) {
+				const int left=blocks?page.dirtyLeft&~3:page.dirtyLeft,top=blocks?page.dirtyTop&~3:page.dirtyTop;
+				const int right=blocks?(std::min)((page.dirtyRight+3)&~3,AtlasSize):page.dirtyRight;
+				const int bottom=blocks?(std::min)((page.dirtyBottom+3)&~3,AtlasSize):page.dirtyBottom;
+				if (renderSystem->UploadImageRegion(name.c_str(),PagePixel(i,left,top),column+left,row+top,
+						right-left,bottom-top,AtlasImageSize)) {
 					Uploaded(page); uploaded=true;
 				} else whole=true;
 			}
