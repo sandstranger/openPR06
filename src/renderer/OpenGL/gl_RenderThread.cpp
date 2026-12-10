@@ -35,7 +35,14 @@
 ===============================================================================
 */
 
-idCVar r_glRenderThread( "r_glRenderThread", "0", CVAR_RENDERER | CVAR_INTEGER,
+// The com.mobilerpgpack.phone build (gl4es / NG-GL4ES on a phone) runs it by default: the backend is two thirds
+// of the engine thread there (verified on a Mali-G610: 42-43 fps inline, 54-56 with 2, same view).
+#if defined( OPR06_ANDROID_GLAD )
+#define R_GL_RENDER_THREAD_DEFAULT "2"
+#else
+#define R_GL_RENDER_THREAD_DEFAULT "0"
+#endif
+idCVar r_glRenderThread( "r_glRenderThread", R_GL_RENDER_THREAD_DEFAULT, CVAR_RENDERER | CVAR_INTEGER,
 	"0 runs the OpenGL backend inline; 1 runs it on a render thread while the main thread runs the game tic; "
 	"2 also builds the next front end meanwhile", 0, 2 );
 
