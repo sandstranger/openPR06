@@ -71,8 +71,14 @@ public:
 	void					PlayAnimSkip( int anim, int delay );
 #endif
 private:
+	idAnimator *			LiveAnimator( void ) const;
+
 	idActor *				self;
 	idAnimator *			animator;
+	// openPR06: the entity that owns animator: the actor, or for headAnim its separate head entity. A dead monster's
+	// disposal (idEntity::Event_Dispose -> RemoveBinds) removes the head while the actor lives on for 5 seconds, and
+	// a save in that window read the freed head's animator; animator is only used while this entity still exists
+	idEntityPtr<idEntity>	animatorOwner;
 	idThread *				thread;
 	int						channel;
 	bool					disabled;

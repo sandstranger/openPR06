@@ -649,6 +649,44 @@ void hhTalon::Portalled( idEntity *portal ) {
 
 //=============================================================================
 //
+// hhTalon::TalonTargetRemoved
+//
+// openPR06: the perch spot Talon flies to or sits on is being destroyed (~hhTalonTarget). Talon lets go of it, and
+// unless the map is going away, goes back to Tommy the way he does after a portal.
+//=============================================================================
+
+void hhTalon::TalonTargetRemoved( hhTalonTarget *target ) {
+	if ( talonTarget != target ) {
+		return;
+	}
+
+	// perched on a bound spot, Talon is bound to it: unbound first, the spot's RemoveBinds would remove him too
+	if ( GetBindMaster() == target ) {
+		Unbind();
+	}
+	talonTarget = NULL;
+
+	if ( gameLocal.GameState() != GAMESTATE_ACTIVE ) {
+		return;
+	}
+
+	if ( state == StateVehicle ) {
+		Hide();		// VehicleTicker shows him again at the next target
+		return;
+	}
+
+	CancelEvents( &EV_GlideAnim );
+	CancelEvents( &EV_TakeOffAnimB );
+	StopAttackFX();
+	bLanding = false;
+	SetSkin( openWingsSkin );
+	Event_LandAnim();
+	SetForcedTarget( false );
+	EnterTommyState();
+}
+
+//=============================================================================
+//
 // hhTalon::EnterFlyState
 //
 //=============================================================================
@@ -1672,6 +1710,19 @@ void hhTalonTarget::HideTargets( void ) {
 
 hhTalonTarget::~hhTalonTarget() {
 	gameLocal.talonTargets.Remove( this );
+
+	// openPR06: Talon kept this spot as a raw pointer (talonTarget) after it was gone, and a perched Talon is bound to
+	// a bound spot, so the spot's ~idEntity (RemoveBinds) removed Talon with it: a console or mover removed with Talon
+	// on it left the player without Talon, or read the freed spot
+	for ( int i = 0; i < MAX_CLIENTS; i++ ) {
+		idEntity *ent = gameLocal.entities[ i ];
+		if ( ent != NULL && ent->IsType( hhPlayer::Type ) ) {
+			hhTalon *talon = static_cast<hhPlayer *>( ent )->talon.GetEntity();
+			if ( talon != NULL ) {
+				talon->TalonTargetRemoved( this );
+			}
+		}
+	}
 }
 
 //=============================================================================

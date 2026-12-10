@@ -49,8 +49,8 @@ void idAnimState::Save( idSaveGame *savefile ) const {
 
 	savefile->WriteObject( self );
 
-	// Save the entity owner of the animator
-	savefile->WriteObject( animator->GetEntity() );
+	// Save the entity owner of the animator (NULL once that entity is gone: the head of a disposed monster)
+	savefile->WriteObject( animatorOwner.GetEntity() );
 
 	savefile->WriteObject( thread );
 
@@ -73,9 +73,8 @@ void idAnimState::Restore( idRestoreGame *savefile ) {
 
 	idEntity *animowner;
 	savefile->ReadObject( reinterpret_cast<idClass *&>( animowner ) );
-	if ( animowner ) {
-		animator = animowner->GetAnimator();
-	}
+	animator = animowner ? animowner->GetAnimator() : NULL;
+	animatorOwner = animowner;
 
 	savefile->ReadObject( reinterpret_cast<idClass *&>( thread ) );
 
@@ -101,6 +100,7 @@ void idAnimState::Init( idActor *owner, idAnimator *_animator, int animchannel )
 	assert( _animator );
 	self = owner;
 	animator = _animator;
+	animatorOwner = _animator->GetEntity();
 	channel = animchannel;
 
 	if ( !thread ) {
@@ -153,12 +153,26 @@ void idAnimState::SetState( const char *statename, int blendFrames ) {
 
 /*
 =====================
+idAnimState::LiveAnimator
+
+openPR06: the animator while the entity that owns it exists, else NULL (see animatorOwner)
+=====================
+*/
+idAnimator *idAnimState::LiveAnimator( void ) const {
+	return animatorOwner.GetEntity() != NULL ? animator : NULL;
+}
+
+/*
+=====================
 idAnimState::StopAnim
 =====================
 */
 void idAnimState::StopAnim( int frames ) {
 	animBlendFrames = 0;
-	animator->Clear( channel, gameLocal.time, FRAME2MS( frames ) );
+	idAnimator *anims = LiveAnimator();
+	if ( anims ) {
+		anims->Clear( channel, gameLocal.time, FRAME2MS( frames ) );
+	}
 }
 
 /*
@@ -167,17 +181,19 @@ idAnimState::PlayAnim
 =====================
 */
 void idAnimState::PlayAnim( int anim ) {
-	if ( anim ) {
-		animator->PlayAnim( channel, anim, gameLocal.time, FRAME2MS( animBlendFrames ) );
+	idAnimator *anims = LiveAnimator();
+	if ( anim && anims ) {
+		anims->PlayAnim( channel, anim, gameLocal.time, FRAME2MS( animBlendFrames ) );
 	}
 	animBlendFrames = 0;
 }
 
 //HUMANHEAD jsh skip to a later point in the anim
 void idAnimState::PlayAnimSkip( int anim, int skip ) {
-	if ( anim ) {
+	idAnimator *anims = LiveAnimator();
+	if ( anim && anims ) {
 		//skip in milliseconds
-		animator->PlayAnim( channel, anim, gameLocal.time - skip, FRAME2MS( animBlendFrames ) );
+		anims->PlayAnim( channel, anim, gameLocal.time - skip, FRAME2MS( animBlendFrames ) );
 	}
 	animBlendFrames = 0;
 }
@@ -198,7 +214,9 @@ void idAnimState::CycleAnim( int anim ) {
 		self->GetAnimator()->CycleAnim( channel, anim, gameLocal.time, FRAME2MS( animBlendFrames ), &EV_AnimSyncLegs );
 		// HUMANHEAD END
 #else
-		animator->CycleAnim( channel, anim, gameLocal.time, FRAME2MS( animBlendFrames ) );
+		if ( idAnimator *anims = LiveAnimator() ) {
+			anims->CycleAnim( channel, anim, gameLocal.time, FRAME2MS( animBlendFrames ) );
+		}
 #endif
 	}
 	animBlendFrames = 0;
@@ -231,7 +249,11 @@ idAnimState::AnimDone
 bool idAnimState::AnimDone( int blendFrames ) const {
 	int animDoneTime;
 	
-	animDoneTime = animator->CurrentAnim( channel )->GetEndTime();
+	idAnimator *anims = LiveAnimator();
+	if ( !anims ) {
+		return true;	// nothing plays without the animator's entity
+	}
+	animDoneTime = anims->CurrentAnim( channel )->GetEndTime();
 	if ( animDoneTime < 0 ) {
 		// playing a cycle
 		return false;
@@ -260,8 +282,9 @@ animFlags_t idAnimState::GetAnimFlags( void ) const {
 	animFlags_t flags;
 
 	memset( &flags, 0, sizeof( flags ) );
-	if ( !disabled && !AnimDone( 0 ) ) {
-		flags = animator->GetAnimFlags( animator->CurrentAnim( channel )->AnimNum() );
+	idAnimator *anims = LiveAnimator();
+	if ( !disabled && anims && !AnimDone( 0 ) ) {
+		flags = anims->GetAnimFlags( anims->CurrentAnim( channel )->AnimNum() );
 	}
 
 	return flags;

@@ -126,8 +126,14 @@ void idInterpreter::Restore( idRestoreGame *savefile ) {
 		savefile->Error( "idInterpreter::Restore: invalid local stack base %d for byte count %d", localstackBase, localstackUsed );
 	}
 	savefile->ReadInt( maxLocalstackUsed );
-	if ( maxLocalstackUsed < localstackUsed || maxLocalstackUsed > LOCALSTACK_SIZE ) {
-		savefile->Error( "idInterpreter::Restore: invalid max local stack byte count %d for current byte count %d", maxLocalstackUsed, localstackUsed );
+	if ( maxLocalstackUsed < 0 || maxLocalstackUsed > LOCALSTACK_SIZE ) {
+		savefile->Error( "idInterpreter::Restore: invalid max local stack byte count %d", maxLocalstackUsed );
+	}
+	// openPR06: the high-water mark is kept by EnterFunction only, while the Push* calls of an event's parameters grow
+	// localstackUsed past it. A thread saved inside a multi-frame event holds those parameters, so a smaller max is a
+	// valid save (rejecting it failed loads on biolabsa, harvesterb, salvage and salvageboss); the max is a statistic.
+	if ( maxLocalstackUsed < localstackUsed ) {
+		maxLocalstackUsed = localstackUsed;
 	}
 
 	savefile->ReadInt( func_index );

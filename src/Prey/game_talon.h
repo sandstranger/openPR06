@@ -39,6 +39,7 @@ public:
 	void		CheckCollisions(float deltaTime);
 
 	void		Portalled( idEntity *portal );
+	void		TalonTargetRemoved( hhTalonTarget *target );	// openPR06: called by ~hhTalonTarget
 	void		Show();
 
 	void		SetForcedTarget( bool force ) { bForcedTarget = force; }

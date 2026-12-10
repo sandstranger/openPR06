@@ -1027,6 +1027,14 @@ ID_INLINE void idVec3::OrthogonalBasis( idVec3 &left, idVec3 &up ) const {
 	}
 	else {
 		l = x * x + y * y;
+		if ( l == 0.0f ) {
+			// openPR06: no x / y part (the zero vector, or a short one along z): 1/sqrt(0) made both axes NaN. The
+			// AI dodge code takes the basis of a flattened enemy-to-monster vector, zero with the enemy straight
+			// above or below (an InvSqrt assert in asserting builds). Any orthonormal pair is a basis of it.
+			left.Set( 0.0f, 1.0f, 0.0f );
+			up.Set( z < 0.0f ? 1.0f : -1.0f, 0.0f, 0.0f );
+			return;
+		}
 		s = idMath::InvSqrt( l );
 		left[0] = -y * s;
 		left[1] = x * s;

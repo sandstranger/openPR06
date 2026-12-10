@@ -16,6 +16,18 @@
 
 /*
 ============
+AAS_SaturateTravelTime
+
+openPR06: FindNearestGoal keeps its travel times in unsigned short. A sum past 65535 wrapped to a small time (a far
+area looked near), and its float penalty past 65535 was an undefined conversion: the sums saturate instead.
+============
+*/
+static ID_INLINE unsigned short AAS_SaturateTravelTime( float time ) {
+	return time >= 65535.0f ? 65535 : ( time <= 0.0f ? 0 : static_cast<unsigned short>( time ) );
+}
+
+/*
+============
 idRoutingCache::idRoutingCache
 ============
 */
@@ -302,9 +314,9 @@ void idAASLocal::RoutingStats( void ) const {
 	gameLocal.Printf( "%6d area cache (%d KB)\n", numAreaCache, totalAreaCacheMemory >> 10 );
 	gameLocal.Printf( "%6d portal cache (%d KB)\n", numPortalCache, totalPortalCacheMemory >> 10 );
 	gameLocal.Printf( "%6d total cache (%d KB)\n", numAreaCache + numPortalCache, totalCacheMemory >> 10 );
-	gameLocal.Printf( "%6d area travel times (%d KB)\n", numAreaTravelTimes, ( numAreaTravelTimes * sizeof( unsigned short ) ) >> 10 );
-	gameLocal.Printf( "%6d area cache entries (%d KB)\n", areaCacheIndexSize, ( areaCacheIndexSize * sizeof( idRoutingCache * ) ) >> 10 );
-	gameLocal.Printf( "%6d portal cache entries (%d KB)\n", portalCacheIndexSize, ( portalCacheIndexSize * sizeof( idRoutingCache * ) ) >> 10 );
+	gameLocal.Printf( "%6d area travel times (%d KB)\n", numAreaTravelTimes, (int)( ( numAreaTravelTimes * sizeof( unsigned short ) ) >> 10 ) );
+	gameLocal.Printf( "%6d area cache entries (%d KB)\n", areaCacheIndexSize, (int)( ( areaCacheIndexSize * sizeof( idRoutingCache * ) ) >> 10 ) );
+	gameLocal.Printf( "%6d portal cache entries (%d KB)\n", portalCacheIndexSize, (int)( ( portalCacheIndexSize * sizeof( idRoutingCache * ) ) >> 10 ) );
 }
 
 /*
@@ -1222,9 +1234,9 @@ bool idAASLocal::FindNearestGoal( aasGoal_t &goal, int areaNum, const idVec3 ori
 				continue;
 			}
 
-			t = curUpdate->tmpTravelTime +
+			t = AAS_SaturateTravelTime( static_cast<float>( curUpdate->tmpTravelTime +
 					AreaTravelTime( curUpdate->areaNum, curUpdate->start, reach->start ) +
-						reach->travelTime;
+						reach->travelTime ) );
 
 			// project target origin onto movement vector through the area
 			v1 = reach->end - curUpdate->start;
@@ -1247,7 +1259,7 @@ bool idAASLocal::FindNearestGoal( aasGoal_t &goal, int areaNum, const idVec3 ori
 
 			// avoid moving closer to the target
 			if ( dist < targetDist ) {
-				t += ( targetDist - dist ) * 10;
+				t = AAS_SaturateTravelTime( t + ( targetDist - dist ) * 10 );
 			}
 
 			// if we already found a closer location
@@ -1281,7 +1293,7 @@ bool idAASLocal::FindNearestGoal( aasGoal_t &goal, int areaNum, const idVec3 ori
 			if ( badTravelFlags & TFL_FLY ) {
 				// avoid areas near ledges
 				if ( file->GetArea( nextAreaNum ).flags & AREA_LEDGE ) {
-					nextUpdate->tmpTravelTime += LEDGE_TRAVELTIME_PANALTY;
+					nextUpdate->tmpTravelTime = AAS_SaturateTravelTime( static_cast<float>( nextUpdate->tmpTravelTime + LEDGE_TRAVELTIME_PANALTY ) );
 				}
 			}
 
@@ -1301,7 +1313,7 @@ bool idAASLocal::FindNearestGoal( aasGoal_t &goal, int areaNum, const idVec3 ori
 			if ( !( nextArea->flags & AREA_LEDGE ) ) {
 
 				// add travel time through the area
-				t += AreaTravelTime( reach->toAreaNum, reach->end, nextArea->center );
+				t = AAS_SaturateTravelTime( static_cast<float>( t + AreaTravelTime( reach->toAreaNum, reach->end, nextArea->center ) ) );
 	
 				if ( !bestTravelTime || t < bestTravelTime ) {
 					// if the area is not visible to the target
