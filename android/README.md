@@ -80,7 +80,10 @@ done
 ```
 
 `openq4_paks_generated.h` carries the checksums of `pak0.pk4`..`pak2.pk4` built at the same time (the same for
-every ABI): the engine refuses other packs, so ship those (in `<PREY folder>/basepr/` or the user folder's
-`basepr/`).
+every ABI): the engine refuses other packs, so ship those. The app ships them with `mod.json` (`content/basepr`
+of the build) from its submodule `app/src/main/assets/game_files/openpr06` (gitlab.com/sandstranger/openpreydatafiles,
+packs in Git LFS): its asset copy puts them in the user folder's `basepr/` (`fs_savepath`). Pack changes = new packs
+there, this header and the app's `ASSETS_CURRENT_VERSION` together. Build the packs in Linux: the zlib-ng of
+Windows Python compresses differently, so its packs get other MD5s.
 
 `android/glad/opr06_glew_names.h` is generated from `glad.h` by `android/tools/gen_glew_names.py`.
