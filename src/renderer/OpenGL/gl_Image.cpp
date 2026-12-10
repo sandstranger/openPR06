@@ -62,6 +62,13 @@ GLES module through the same branches rather than duplicating them.
 #include "../../imagetools/DXT/DXTCodec.h"
 #endif
 
+// RGB565 levels are swapped to little-endian in software (SubImageUpload) where GL_UNPACK_SWAP_BYTES does not
+// work: OpenGL ES has no such parameter, and gl4es (the com.mobilerpgpack.phone build) accepts it and ignores it,
+// which left every light projection and falloff image (TD_LIGHT) with scrambled 5/6/5 fields
+#if defined( OPENQ4_RENDERER_GLES_MODULE ) || defined( OPR06_ANDROID_GLAD )
+#define R_RGB565_SOFTWARE_SWAP 1
+#endif
+
 static bool R_GLUseSwizzledLegacyFormats( void ) {
 #if defined( OPENQ4_GL_SWIZZLED_LEGACY_FORMATS )
 	return true;
@@ -364,7 +371,7 @@ void idImage::SubImageUpload( int mipLevel, int x, int y, int z, int width, int 
 	// silently does not happen, scrambling the 5/6/5 bit fields. Swap in software
 	// there instead.
 	const void *uploadPic = pic;
-#if defined( OPENQ4_RENDERER_GLES_MODULE )
+#if defined( R_RGB565_SOFTWARE_SWAP )
 	const int swapRowPixels = ( pixelPitch != 0 ) ? pixelPitch : width;
 	const int swapPixelCount =
 		( opts.format == FMT_RGB565 && !Swap_IsBigEndian() && !IsCompressed() && pic != NULL && swapRowPixels > 0 && height > 0 )
@@ -431,7 +438,7 @@ void idImage::SubImageUpload( int mipLevel, int x, int y, int z, int width, int 
 #ifdef DEBUG
 	GL_CheckErrors();
 #endif
-#if !defined( OPENQ4_RENDERER_GLES_MODULE )
+#if !defined( R_RGB565_SOFTWARE_SWAP )
 	if ( opts.format == FMT_RGB565 ) {
 		glPixelStorei( GL_UNPACK_SWAP_BYTES, GL_FALSE );
 	}
