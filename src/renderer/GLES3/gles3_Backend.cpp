@@ -976,7 +976,6 @@ void R_GLESD3_InvalidateProgramState( void ) {
 ===============================================================================
 */
 
-bool RB_DrawSurfHasSoftParticleStage( const drawSurf_t *surf ) { ( void )surf; return false; }
 void RB_ResetAppleGL21RouteCounters( void ) { }
 void RB_ResetARB2InteractionHandoffBreadcrumb( void ) { }
 void R_GLES3_PrintHDRInfo( void );	// gles3_Post.cpp

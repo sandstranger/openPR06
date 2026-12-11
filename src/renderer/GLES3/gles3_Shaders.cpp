@@ -162,6 +162,43 @@ in mediump vec4 v_color;
 in vec3 v_toEye;
 #endif
 layout(location = 0) out mediump vec4 fragColor;
+#if defined( SOFT_PARTICLE )
+// soft_particle.fs: the particle faded where it nears the scene's depth (the view's copy)
+uniform highp sampler2D u_tex1;
+uniform vec4 rp_post0;		// xy depthProjection, zw the view's origin in the window
+uniform vec4 rp_post1;		// xy one depth texel, z the fade distance, w 1 for an additive blend
+float SoftViewZ( float depth ) {
+	float denom = depth * 2.0 - 1.0 + rp_post0.x;
+	if ( abs( denom ) < 0.00001 ) {
+		denom = ( denom < 0.0 ) ? -0.00001 : 0.00001;
+	}
+	return -rp_post0.y / denom;
+}
+mediump vec4 SoftParticle( mediump vec4 particle ) {
+	vec2 depthUv = ( gl_FragCoord.xy - rp_post0.zw ) * rp_post1.xy;
+	float fade = 1.0;
+	if ( depthUv.x >= 0.0 && depthUv.y >= 0.0 && depthUv.x <= 1.0 && depthUv.y <= 1.0 ) {
+		float sceneDepth = texture( u_tex1, depthUv ).r;
+		float rawSeparation = sceneDepth - gl_FragCoord.z;
+		// only in front of the scene's depth: the sky must not erase smoke
+		if ( sceneDepth < 0.99999 && rawSeparation > 0.0 ) {
+			float sceneViewDepth = abs( SoftViewZ( sceneDepth ) );
+			float particleViewDepth = abs( SoftViewZ( gl_FragCoord.z ) );
+			float separation = max( sceneViewDepth - particleViewDepth, 0.0 );
+			if ( separation <= 0.0001 ) {
+				float depthToWorld = ( 2.0 * particleViewDepth * particleViewDepth ) / max( abs( rp_post0.y ), 0.0001 );
+				separation = rawSeparation * max( depthToWorld, 1.0 );
+			}
+			fade = smoothstep( 0.0, max( rp_post1.z, 1.0 ), separation );
+		}
+	}
+	if ( rp_post1.w > 0.5 ) {
+		particle.rgb *= fade;
+	}
+	particle.a *= fade;
+	return particle;
+}
+#endif
 void main() {
 #if !defined( TEXGEN )
 	mediump vec4 t = vec4( 1.0 );
@@ -186,6 +223,12 @@ void main() {
 	if ( !pass ) {
 		discard;
 	}
+#endif
+#if defined( SOFT_PARTICLE )
+	if ( max( c.a, max( max( c.r, c.g ), c.b ) ) <= 0.00001 ) {
+		discard;
+	}
+	c = SoftParticle( c );
 #endif
 	fragColor = c;
 }

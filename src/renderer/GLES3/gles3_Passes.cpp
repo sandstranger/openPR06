@@ -290,6 +290,7 @@ static bool RB_GLES3_MaterialUsesImage( const idMaterial *material, const idImag
 ===============================================================================
 */
 extern idCVar r_gles3Instancing;
+extern idCVar r_softParticleFadeDistance;
 extern idCVar r_gles3InstancingMin;
 idCVar r_gles3ShowGroups( "r_gles3ShowGroups", "0", CVAR_RENDERER | CVAR_BOOL,
 	"print for every view the merged and instanced draws of the OpenGL ES 3.0 renderer's passes" );
@@ -1131,6 +1132,70 @@ void RB_GLES3_FillDepthBuffer( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 ===============================================================================
 */
 
+/*
+====================
+RB_GLES3_SoftParticleStage
+
+draw_common.cpp's soft particle contract (RB_SoftParticleStageContractSupported), for the BSE effects and PREY's own
+particles (both mark STF_SOFT_PARTICLE_CANDIDATE): a plain blended or additive ambient stage of a particle surface
+between SS_FAR and the post process. The view's depth is copied the first time one is drawn.
+====================
+*/
+static bool RB_GLES3_SoftParticleContract( const drawSurf_t *surf, const shaderStage_t *pStage ) {
+	if ( surf == NULL || pStage == NULL || surf->geo == NULL || ( surf->geo->surfaceFlags & STF_SOFT_PARTICLE_CANDIDATE ) == 0 ) {
+		return false;
+	}
+	if ( surf->space == NULL || surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f ) {
+		return false;
+	}
+	if ( R_TriHasPrimBatchMesh( surf->geo ) || pStage->newStage != NULL || pStage->lighting != SL_AMBIENT || pStage->hasAlphaTest ) {
+		return false;
+	}
+	if ( pStage->texture.image == NULL && pStage->texture.cinematic == NULL ) {
+		return false;
+	}
+	if ( pStage->texture.texgen != TG_EXPLICIT && pStage->texture.texgen != TG_POT_CORRECTION ) {
+		return false;
+	}
+	const int blend = pStage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS );
+	if ( blend != ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA ) && blend != ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE ) ) {
+		return false;
+	}
+	const idMaterial *shader = surf->material;
+	return shader != NULL && shader->GetSort() >= SS_FAR && shader->GetSort() < SS_POST_PROCESS;
+}
+
+bool RB_DrawSurfHasSoftParticleStage( const drawSurf_t *surf ) {
+	if ( !R_SoftParticlesEnabled() || surf == NULL || surf->material == NULL || surf->geo == NULL || !surf->material->HasAmbient() ) {
+		return false;
+	}
+	for ( int stage = 0; stage < surf->material->GetNumStages(); stage++ ) {
+		if ( RB_GLES3_SoftParticleContract( surf, surf->material->GetStage( stage ) ) ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool RB_GLES3_SoftParticleStage( const drawSurf_t *surf, const shaderStage_t *pStage ) {
+	if ( !R_SoftParticlesEnabled() || backEnd.viewDef == NULL || backEnd.viewDef->viewEntitys == NULL || backEnd.viewDef->obliqueNearPlane
+			|| backEnd.viewDef->isGlowView || !RB_GLES3_SoftParticleContract( surf, pStage ) || globalImages->currentDepthImage == NULL ) {
+		return false;
+	}
+	if ( !backEnd.currentDepthCopied ) {
+		RB_GLES3_CaptureCurrentDepth();
+	}
+	if ( !backEnd.currentDepthCopied ) {
+		return false;
+	}
+	static bool logged = false;
+	if ( !logged ) {
+		logged = true;
+		common->Printf( "GLES3: first soft particle stage drew (%s)\n", ( surf->dsFlags & DSF_BSE_EFFECT ) != 0 ? "effect" : "particle" );
+	}
+	return true;
+}
+
 static void RB_GLES3_DrawStage( const drawSurf_t *surf, const shaderStage_t *pStage, int stageNum, const float color[4] ) {
 	const float *regs = surf->shaderRegisters;
 	const textureStage_t &texture = pStage->texture;
@@ -1179,9 +1244,25 @@ static void RB_GLES3_DrawStage( const drawSurf_t *surf, const shaderStage_t *pSt
 	if ( RB_GLES3_StateAlphaTest( pStage->drawStateBits ) ) {
 		variant |= GLES3_VAR_ALPHA_TEST;
 	}
+	// r_softParticles: the scene's depth copied once for the view, the stage faded against it
+	const bool softParticle = RB_GLES3_SoftParticleStage( surf, pStage );
+	if ( softParticle ) {
+		variant |= GLES3_VAR_SOFT_PARTICLE;
+	}
 	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_STAGE, variant );
 	if ( program == NULL ) {
 		return;
+	}
+	if ( softParticle ) {
+		const int viewWidth = backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1;
+		const int viewHeight = backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
+		R_GLES3_SetParm( RP_POST_0, backEnd.viewDef->projectionMatrix[10], backEnd.viewDef->projectionMatrix[14],
+			static_cast<float>( RB_TileOffsetX() + backEnd.viewDef->viewport.x1 ), static_cast<float>( RB_TileOffsetY() + backEnd.viewDef->viewport.y1 ) );
+		R_GLES3_SetParm( RP_POST_1, 1.0f / Max( 1, viewWidth ), 1.0f / Max( 1, viewHeight ),
+			idMath::ClampFloat( 1.0f, 512.0f, r_softParticleFadeDistance.GetFloat() ),
+			( pStage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) == ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE ) ? 1.0f : 0.0f );
+		GL_SelectTexture( 1 );
+		globalImages->currentDepthImage->Bind();
 	}
 
 	// the stage colour, already in the decal's colour stream when it has one

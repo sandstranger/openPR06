@@ -1570,6 +1570,9 @@ static void R_ParticleDeform( drawSurf_t *surf, bool useArea ) {
 			tri->indexes = static_cast<glIndex_t *>( R_FrameAlloc( geometryCounts.indexBytes ) );
 			tri->bounds = stage->bounds;
 			tri->numVerts = 0;
+			// PREY's particles can soften against the scene too (the GLES3 renderer's r_softParticles; the GL module
+			// softens BSE effects alone)
+			tri->surfaceFlags |= STF_SOFT_PARTICLE_CANDIDATE;
 
 			idRandom steppingRandom;
 			idRandom previousCycleRandom;

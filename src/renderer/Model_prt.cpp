@@ -200,6 +200,8 @@ idRenderModel *idRenderModelPrt::InstantiateDynamicModel( const struct renderEnt
 		surf->geometry->numVerts = numVerts;
 		surf->geometry->numIndexes = numIndexes;
 		surf->geometry->bounds = stage->bounds;
+		// a soft particle candidate (the GLES3 renderer's r_softParticles; the GL module softens BSE effects alone)
+		surf->geometry->surfaceFlags |= STF_SOFT_PARTICLE_CANDIDATE;
 	}
 
 	return staticModel;
