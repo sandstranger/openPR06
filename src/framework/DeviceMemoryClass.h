@@ -52,16 +52,15 @@ constexpr int DeviceRendererBudgetMB( bool mobile, int systemRamMB, bool angle,
 }
 
 // What a budget lets the renderer keep; 0 is no limit. Applied in one place each: the image sizes in
-// R_ReadImageDownsizeInputs, the shadow and upload cvars in R_CheckCvars (R_ApplyRendererMemoryLimits), the
-// GLES3 render target pool and point shadow atlas in their own files.
+// R_ReadImageDownsizeInputs, the shadow atlas and upload cvars in R_CheckCvars (R_ApplyRendererMemoryLimits), the
+// GLES3 render target pool, point shadow atlas and shadow cache in their own files. The shadow map sizes
+// (r_shadowMapSize, r_shadowMapPointSize) stay the player's: they are tiles of the atlases, which hold the memory.
 struct DeviceRendererLimits {
 	int budgetMB;
 	int textureSize;		// image_downSizeLimit at most
 	int bumpSize;			// image_downSizeBumpLimit at most
 	int specularSize;		// image_downSizeSpecularLimit at most
-	int shadowMapSize;		// r_shadowMapSize at most
-	int shadowAtlasSize;	// r_shadowMapAtlasSize and the GLES3 point shadow atlas at most
-	int pointShadowSize;	// r_shadowMapPointSize at most
+	int shadowAtlasSize;	// r_shadowMapAtlasSize, the GLES3 point shadow atlas and shadow cache at most
 	int targetMB;			// past this the render targets nobody holds are deleted, oldest first
 	int uploadMegs;			// r_rendererUploadMegs at most
 	int uploadBuffers;		// r_rendererUploadFrameBuffers at most
@@ -69,10 +68,10 @@ struct DeviceRendererLimits {
 
 constexpr DeviceRendererLimits DeviceRendererLimitsFor( int budgetMB )
 {
-	return budgetMB <= 0 || budgetMB >= 2048 ? DeviceRendererLimits{ budgetMB, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
-		: budgetMB >= 1024 ? DeviceRendererLimits{ budgetMB, 2048, 1024, 512, 2048, 4096, 1024, 512, 16, 4 }
-		: budgetMB >= 640 ? DeviceRendererLimits{ budgetMB, 1024, 512, 256, 1024, 2048, 512, 256, 8, 3 }
-		: DeviceRendererLimits{ budgetMB, 1024, 256, 128, 512, 2048, 256, 160, 4, 3 };
+	return budgetMB <= 0 || budgetMB >= 2048 ? DeviceRendererLimits{ budgetMB, 0, 0, 0, 0, 0, 0, 0 }
+		: budgetMB >= 1024 ? DeviceRendererLimits{ budgetMB, 2048, 1024, 512, 4096, 512, 16, 4 }
+		: budgetMB >= 640 ? DeviceRendererLimits{ budgetMB, 1024, 512, 256, 2048, 256, 8, 3 }
+		: DeviceRendererLimits{ budgetMB, 1024, 256, 128, 2048, 160, 4, 3 };
 }
 
 static_assert( DeviceRendererBudgetMB( false, 32768, false, 8 ) == 0, "a 64-bit desktop keeps its cvars" );

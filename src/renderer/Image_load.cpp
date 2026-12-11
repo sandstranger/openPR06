@@ -729,10 +729,10 @@ void R_InitRendererMemoryBudget() {
 	rendererMemoryLimits = DeviceRendererLimitsFor( DeviceRendererBudgetMB( true, ramMB, angle ) );
 	const DeviceRendererLimits &limits = rendererMemoryLimits;
 	common->Printf( "renderer memory budget %d MB (%d MB of memory, %d-bit process%s): textures %d, bump %d, specular %d, "
-		"shadow maps %d, shadow atlas %d, point faces %d, render targets %d MB, uploads %d MB x %d (0: no limit)\n",
+		"shadow atlases %d, render targets %d MB, uploads %d MB x %d (0: no limit)\n",
 		limits.budgetMB, ramMB, static_cast<int>( sizeof( void * ) * 8 ), angle ? ", ANGLE" : "",
-		limits.textureSize, limits.bumpSize, limits.specularSize, limits.shadowMapSize, limits.shadowAtlasSize,
-		limits.pointShadowSize, limits.targetMB, limits.uploadMegs, limits.uploadBuffers );
+		limits.textureSize, limits.bumpSize, limits.specularSize, limits.shadowAtlasSize,
+		limits.targetMB, limits.uploadMegs, limits.uploadBuffers );
 #endif
 }
 
@@ -751,9 +751,8 @@ void R_ApplyRendererMemoryLimits() {
 	if ( limits.budgetMB <= 0 ) {
 		return;
 	}
-	R_CapCvarToBudget( r_shadowMapSize, limits.shadowMapSize );
+	// the atlases hold the shadows' memory; the map sizes are tiles of them and stay the player's choice
 	R_CapCvarToBudget( r_shadowMapAtlasSize, limits.shadowAtlasSize );
-	R_CapCvarToBudget( r_shadowMapPointSize, limits.pointShadowSize );
 	R_CapCvarToBudget( r_rendererUploadMegs, limits.uploadMegs );
 	R_CapCvarToBudget( r_rendererUploadFrameBuffers, limits.uploadBuffers );
 }
