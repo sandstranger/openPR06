@@ -114,7 +114,8 @@ Every step above is written; none was run on a device before it was committed (t
 - Shadows (`gles3_Shadows.cpp`): the front end's casters, tiles and light state; every map of a view before the
   view in two frame atlases (projected, point) sized to what they hold, and a persistent cache atlas for the static
   casters (`r_gles3ShadowCache`, `r_gles3ShadowCacheSize`, `r_gles3ShadowCacheRebuildFrames`, `r_gles3ShowShadows`);
-  the casters instanced and the world merged; `r_useShadowMap` 1 and MSAA 4x on the tile by default, once.
+  the casters instanced and the world merged; `r_useShadowMap` 1 by default, once. MSAA is off unless the
+  player turns it on; on Android the engine sets no frame cap (com_maxfps is not applied): the app paces frames.
 - Lights (`gles3_LightBatch.cpp`): those without stencil shadows four light stages a draw (`r_gles3ShowLightBatches`).
 - Texture units 8 and up (shadow atlases, the slots' falloffs) are bound through the state cache's record: a texture
   a unit holds already costs no call.

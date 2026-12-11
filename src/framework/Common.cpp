@@ -666,6 +666,12 @@ static bool Common_IsGameWindowShown( void ) {
 static idCVar com_hiddenWindowCap( "com_hiddenWindowCap", "1", CVAR_SYSTEM | CVAR_BOOL, "1 = a hidden or minimized window presents at 60 Hz at most, whatever com_maxfps says; 0 = it follows com_maxfps, for headless frame-time measurements that need the GPU kept busy" );
 
 static int Common_GetRequestedPresentationCap( void ) {
+#if defined( __ANDROID__ )
+	// com.mobilerpgpack.phone paces the frames itself (Swappy, from the app's
+	// frame pacing settings): the engine adds no cap of its own, whatever
+	// com_maxfps or a performance preset says.
+	return 0;
+#endif
 	// a headset session paces every frame through xrWaitFrame
 	if ( vrSystem != NULL && vrSystem->IsPacing() ) {
 		return 0;
