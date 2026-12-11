@@ -731,7 +731,8 @@ once at the end of the view; the scene's depth and stencil are never stored. Fal
 (no float target here, or a render texture of the game's).
 ====================
 */
-static GLuint RB_GLES3_FrameReadFramebuffer( int x, int y, int width, int height, bool lastUse = false );
+static GLuint RB_GLES3_FrameReadFramebuffer( int x, int y, int width, int height );
+static void RB_GLES3_ResolveBlit( int x, int y, int width, int height, int dstX, int dstY, GLbitfield mask );
 static void RB_GLES3_DiscardFrameSamples( bool depthStencil );
 static void RB_GLES3_SceneTakeFrameSubviews( GLuint frameColor );
 
@@ -901,7 +902,7 @@ void RB_GLES3_EndSceneTarget( void ) {
 	// everything the scene's samples give, in one run right after its last draw: the colour resolved, the depth the
 	// temporal tail reads copied out, then the samples given up (RB_GLES3_DiscardFrameSamples)
 	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
-	( void )RB_GLES3_FrameReadFramebuffer( x, y, width, height, true );
+	( void )RB_GLES3_FrameReadFramebuffer( x, y, width, height );
 	gles3SceneDepthCopied = gles3SceneTemporal
 		&& RB_GLES3_CopyFrameDepthToImage( globalImages->currentDepthImage, x, y, regionWidth, regionHeight );
 	RB_GLES3_DiscardFrameSamples( true );
@@ -988,23 +989,38 @@ static GLuint R_GLES3_CopyFramebuffer( void ) {
 
 /*
 ====================
-RB_GLES3_FrameReadFramebuffer
+RB_GLES3_ResolveBlit
 
-The framebuffer the region of the frame is read from: the frame's colour single-sampled. lastUse: nothing draws into
-the samples after this read (the present, the scene's end), which RB_GLES3_DiscardFrameSamples gives up then.
-
-A read in the middle of the frame resolves in two blits, neither of them the whole area of the render pass. ANGLE
-(the renderbuffer path's context: it has no EXT_multisampled_render_to_texture) resolves a blit of its open render
-pass' whole area by a resolve attachment of that pass (FramebufferVk::blit -> resolveColorWithSubpass, ANGLE
-2.1.29500 99a746a6e378), and on the Mali phone the samples drawn before such a read came back lost to the draws
-after it: the frame black but what was drawn after its last read, the weapon and the HUD gone, in blocks as the
-tiles fell. Since the resolve's scissor test is off (a scissored resolve left a stale frame outside the scissor) every
-read of the whole view was such a blit. A smaller blit is resolved by vkCmdResolveImage once the pass is stored
-(resolveColorWithCommand): with r_screenFraction 90, whose reads are the view's corner, the frame was whole. The
-last read keeps the one blit: that resolve on the tile is what the pass ends with anyway.
+A blit out of the frame's multisampled framebuffer (bound for read, the target for draw), as two blits of the
+rectangle's halves: neither is the whole area of the render pass, so ANGLE (the renderbuffer path's context: it has no
+EXT_multisampled_render_to_texture) never takes it as a resolve attachment of that pass (FramebufferVk::blit ->
+resolveColorWithSubpass / resolveDepthStencilWithSubpass, ANGLE 2.1.29500 99a746a6e378) but stores the pass and
+resolves with vkCmdResolveImage. The Mali phone's driver skipped the tiles that pass drew nothing into, and their
+resolve with them: the frame came out black but for the tiles of the last pass' draws (the weapon, the HUD's text, in
+blocks), since the resolves ran with the scissor test off (5e1efa352) and so were the pass' whole area; scissored, they
+had never been. Measured on the phone: r_multiSamples 0 whole, r_screenFraction 99 (its upscale draws every tile in the
+last pass) whole.
 ====================
 */
-static GLuint RB_GLES3_FrameReadFramebuffer( int x, int y, int width, int height, bool lastUse ) {
+static void RB_GLES3_ResolveBlit( int x, int y, int width, int height, int dstX, int dstY, GLbitfield mask ) {
+	if ( width < 2 ) {
+		glBlitFramebuffer( x, y, x + width, y + height, dstX, dstY, dstX + width, dstY + height, mask, GL_NEAREST );
+		return;
+	}
+	const int half = width / 2;
+	glBlitFramebuffer( x, y, x + half, y + height, dstX, dstY, dstX + half, dstY + height, mask, GL_NEAREST );
+	glBlitFramebuffer( x + half, y, x + width, y + height, dstX + half, dstY, dstX + width, dstY + height, mask, GL_NEAREST );
+}
+
+/*
+====================
+RB_GLES3_FrameReadFramebuffer
+
+The framebuffer the region of the frame is read from: the frame's colour single-sampled, the renderbuffer path's
+samples resolved into it first (RB_GLES3_ResolveBlit).
+====================
+*/
+static GLuint RB_GLES3_FrameReadFramebuffer( int x, int y, int width, int height ) {
 	if ( gles3Frame.mode == GLES3_MSAA_RENDERBUFFERS ) {
 		// the samples resolved into the colour texture (a resolve blit takes the same rectangle on both sides). The
 		// scissor test applies to a blit: under the last draw's scissor (a light's, a surface's) only that part was
@@ -1014,13 +1030,7 @@ static GLuint RB_GLES3_FrameReadFramebuffer( int x, int y, int width, int height
 		glDisable( GL_SCISSOR_TEST );
 		R_GLStateCache().BindFramebuffer( GL_READ_FRAMEBUFFER, gles3Frame.fbo );
 		R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, gles3Frame.readFbo );
-		if ( lastUse || width < 2 ) {
-			glBlitFramebuffer( x, y, x + width, y + height, x, y, x + width, y + height, GL_COLOR_BUFFER_BIT, GL_NEAREST );
-		} else {
-			const int split = x + width / 2;
-			glBlitFramebuffer( x, y, split, y + height, x, y, split, y + height, GL_COLOR_BUFFER_BIT, GL_NEAREST );
-			glBlitFramebuffer( split, y, x + width, y + height, split, y, x + width, y + height, GL_COLOR_BUFFER_BIT, GL_NEAREST );
-		}
+		RB_GLES3_ResolveBlit( x, y, width, height, x, y, GL_COLOR_BUFFER_BIT );
 		if ( scissor ) {
 			glEnable( GL_SCISSOR_TEST );
 		}
@@ -1199,7 +1209,7 @@ bool RB_GLES3_CopyFrameDepthToImage( idImage *image, int x, int y, int width, in
 	R_GLStateCache().BindFramebuffer( GL_READ_FRAMEBUFFER, gles3Frame.fbo );
 	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, copyFbo );
 	glFramebufferTexture2D( GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, image->GetDeviceHandle(), 0 );
-	glBlitFramebuffer( x, y, x + width, y + height, 0, 0, width, height, GL_DEPTH_BUFFER_BIT, GL_NEAREST );
+	RB_GLES3_ResolveBlit( x, y, width, height, 0, 0, GL_DEPTH_BUFFER_BIT );
 	glFramebufferTexture2D( GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, 0, 0 );
 	glEnable( GL_SCISSOR_TEST );
 	if ( gles3Frame.samples > 1 ) {
@@ -1357,7 +1367,7 @@ bool RB_GLES3_PresentFrame( void ) {
 	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
 	static const GLenum frameDepthStencil[1] = { GL_DEPTH_STENCIL_ATTACHMENT };
 	glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, frameDepthStencil );
-	const GLuint readFbo = RB_GLES3_FrameReadFramebuffer( 0, 0, gles3Frame.width, gles3Frame.height, true );
+	const GLuint readFbo = RB_GLES3_FrameReadFramebuffer( 0, 0, gles3Frame.width, gles3Frame.height );
 	( void )readFbo;
 	RB_GLES3_DiscardFrameSamples( false );	// the colour's samples, right after their last resolve
 
