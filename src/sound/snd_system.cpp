@@ -63,7 +63,13 @@ idCVar ui_subtitleUntranscribed( "ui_subtitleUntranscribed", "1", CVAR_GUI | CVA
 idCVar s_frequencyShift( "s_frequencyShift", "1", CVAR_BOOL, "enable sound shader frequency shift playback" );
 idCVar s_useOpenAL( "s_useOpenAL", "1", CVAR_ARCHIVE | CVAR_BOOL, "use OpenAL audio backend" );
 idCVar s_deviceName( "s_deviceName", "", CVAR_ARCHIVE, "OpenAL device name override" );
+#if defined( OPR06_APP_LAUNCHER )
+// The com.mobilerpgpack.phone build: off unless the player turns it on in the menu. OpenAL Soft's reverb runs on the
+// phone's CPU, up to five slots of it (the listener's and the areas'), and took a large share of the mixer thread.
+idCVar s_useEAXReverb( "s_useEAXReverb", "0", CVAR_SOUND | CVAR_ARCHIVE | CVAR_BOOL, "use EAX reverb if available" );
+#else
 idCVar s_useEAXReverb( "s_useEAXReverb", "1", CVAR_SOUND | CVAR_ARCHIVE | CVAR_BOOL, "use EAX reverb if available" );
+#endif
 // Off unless the player chooses it: the runtime's automatic mode turns HRTF on for any
 // endpoint the system labels headphones, whatever is plugged in, and its built-in HRTF
 // thins the bass of every positional sound (docs/dev/audio-modernization.md).

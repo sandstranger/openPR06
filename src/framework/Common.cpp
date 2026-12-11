@@ -492,6 +492,8 @@ static void Common_MigrateLegacyAudioDefaults( void ) {
 			cvarSystem->SetCVarInteger( "s_numberOfSpeakers", 0, CVAR_ARCHIVE );
 		}
 	}
+	// (not in the com.mobilerpgpack.phone build, where reverb is off by default: s_useEAXReverb)
+#if !defined( OPR06_APP_LAUNCHER )
 	if ( applied < 2 && !cvarSystem->GetCVarBool( "s_useEAXReverb" ) ) {
 		static const char * const reverblessPresets[] = { "minimum", "lowpower", "performance" };
 		for ( int i = 0; i < 3; i++ ) {
@@ -502,6 +504,7 @@ static void Common_MigrateLegacyAudioDefaults( void ) {
 			}
 		}
 	}
+#endif
 	if ( applied < 3 && cvarSystem->GetCVarInteger( "s_openALHRTF" ) == 0 ) {
 		common->Printf( "Migrating legacy audio config: s_openALHRTF 0 -> 1 (headphone HRTF is off unless chosen; seta s_openALHRTF 2 turns it on)\n" );
 		cvarSystem->SetCVarInteger( "s_openALHRTF", 1, CVAR_ARCHIVE );
