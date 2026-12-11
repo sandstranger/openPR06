@@ -63,12 +63,14 @@ PFNWGLSETPBUFFERATTRIBARBPROC wglSetPbufferAttribARB = NULL;
 #include "../DisplayPresentation.h"
 #include <atomic>
 #include <thread>
-#if defined(OPR06_ANDROID_GLAD)
+#if defined(OPR06_ANDROID_RENDERER)
 #include "AngleShaderCache.h"
-#include "opr06_gl_guard.h"
 #include "SwappyController.h"
 // android/etc2: DXT transcoded to ETC2 for the GPUs without S3TC
 #include "opr06_etc2.h"
+#endif
+#if defined(OPR06_ANDROID_GLAD)
+#include "opr06_gl_guard.h"
 // android/arbglsl: the ARB programs on GLSL ES of their own instead of gl4es' conversion
 #include "opr06_arb_shim.h"
 
@@ -199,7 +201,7 @@ release it). s_glContextThread is the thread it is current on.
 static std::atomic<std::thread::id> s_glContextThread;	// default: no thread
 static std::thread::id s_glMainThread;					// the thread that created the context
 
-#if defined(OPENQ4_RENDERER_GL_MODULE)
+#if defined(OPR06_GL_RENDER_THREAD_MODULE)
 // gl_RenderThread.cpp
 bool R_GLRenderThread_ReleaseContext(const char *reason);
 #else
@@ -676,24 +678,28 @@ bool GLimp_Init(glimpParms_t parms) {
 			common->Printf("SDL3: trying OpenGL context %s with MSAA samples=%d\n", candidate.label, candidateMultiSamples);
 			s_glContext = s_glWindowServices->CreateGLContext();
 			bool contextReady = s_glContext && s_glWindowServices->MakeGLContextCurrent(s_glContext);
-#if defined(OPR06_ANDROID_GLAD)
+#if defined(OPR06_ANDROID_RENDERER)
 			// Every GL function of this module is a glad pointer, the GL 1.1 ones too, and the renderer calls
 			// glGetString / glGetIntegerv right after this, long before its own glewInit (a desktop libGL exports
 			// those itself): load them as soon as the context is current, on every new context (renderer restarts).
 			bool gladFailed = false;
+#if defined(OPR06_ANDROID_GLAD)
 			// the ARB programs' GLSL for this context's dialect (glewInit puts the shim in front of gl4es)
 			opr06arb::Configure(r_arbGlsl.GetBool(), candidate.major >= 3, r_arbGlslFastPrecision.GetBool());
+#endif
 			if (contextReady && glewInit() != GLEW_OK) {
 				contextReady = false;
 				gladFailed = true;
 			}
 #endif
 			if (contextReady) {
-#if defined(OPR06_ANDROID_GLAD)
+#if defined(OPR06_ANDROID_RENDERER)
 				// ANGLE keeps its compiled programs on disk (does nothing without ANGLE)
 				angle_blobcache_install("openpr06");
 				// the GPU's own DXT and ETC2 support (gl4es reports S3TC whatever it is): DXT as it is, or ETC2
 				common->Printf("%s\n", opr06etc2::DetectGpu());
+#endif
+#if defined(OPR06_ANDROID_GLAD)
 				common->Printf("%s\n", opr06arb::Describe());
 #endif
 				SDL3_RecordGLContextCandidate(candidate);
@@ -703,9 +709,9 @@ bool GLimp_Init(glimpParms_t parms) {
 			}
 
 			lastContextError = R_GLVideoError();
-#if defined(OPR06_ANDROID_GLAD)
+#if defined(OPR06_ANDROID_RENDERER)
 			if (gladFailed) {
-				lastContextError = "glad could not load OpenGL from the GL library (gl4es / NG-GL4ES)";
+				lastContextError = (const char *)glewGetErrorString(1);
 			}
 #endif
 			common->Printf("SDL3: OpenGL context %s with MSAA samples=%d failed: %s\n", candidate.label, candidateMultiSamples, lastContextError.c_str());
@@ -840,9 +846,11 @@ bool GLimp_SetScreenParms(glimpParms_t parms) {
 
 void GLimp_Shutdown(void) {
 	s_strictSwapIntervalActive = false;
-#if defined(OPR06_ANDROID_GLAD)
+#if defined(OPR06_ANDROID_RENDERER)
 	// the ETC2 cache's writer done and stopped: the module may be unloaded after this
 	opr06etc2::Shutdown();
+#endif
+#if defined(OPR06_ANDROID_GLAD)
 	// the ARB programs' objects went with the context; the shader cache's writer stopped
 	opr06arb::Shutdown();
 #endif
@@ -924,7 +932,7 @@ void GLimp_SwapBuffers(void) {
 		return;
 	}
 	const unsigned long long swapBegin = R_RendererMetrics_CpuClock();
-#if defined(OPR06_ANDROID_GLAD)
+#if defined(OPR06_ANDROID_RENDERER)
 	// Swappy paces the frames (the launcher's frame pacing settings); a plain swap when it is not in use
 	const bool swapped = SwappySwapBuffers() || s_glWindowServices->SwapGLWindow();
 #else

@@ -1893,7 +1893,7 @@ void idRenderSystemLocal::EndFrame( int *frontEndMsec, int *backEndMsec ) {
 	// drain the whole queued frame synchronously before answering. Skip it when
 	// errors are ignored, state-query avoidance is active, and no image-policy
 	// reload is observing errors; flush any registered GL debug callback either way.
-#if defined( OPENQ4_RENDERER_GL_MODULE )
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
 	if ( !r_ignoreGLErrors.GetBool() || !R_GLShadow_QueriesEnabled() || R_ImagePolicyActive() ) {
 		GL_CheckErrors();
 	} else {
@@ -2728,7 +2728,7 @@ bool idRenderSystemLocal::UploadImage( const char *imageName, const byte *data, 
 	// a generated UI image with that aspect ratio must remain an ordinary 2D
 	// texture. Preserve the target's allocation and sampler for all rectangles.
 	const idImageOpts& options = image->GetOpts();
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 	if ( image->IsScratchImage() && options.textureType == TT_2D && options.format == FMT_ETC2_RGBA8 &&
 		options.numLevels == 1 && options.width == width && options.height == height ) {
 		// an atlas made as RuntimeAtlasFormat asked
@@ -2765,7 +2765,7 @@ bool idRenderSystemLocal::UploadImageRegion( const char *imageName, const byte *
 	// CreateImage allocated (a scratch image), or what a whole UploadImage
 	// shaped (UploadScratch's lookup image). Any other image is uploaded whole.
 	const idImageOpts &opts = image->GetOpts();
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 	if ( opts.textureType == TT_2D && opts.format == FMT_ETC2_RGBA8 && opts.numLevels == 1 && image->IsScratchImage() ) {
 		// an atlas made as RuntimeAtlasFormat asked: whole 4x4 blocks inside it, or the caller uploads it whole
 		if ( x < 0 || y < 0 || width <= 0 || height <= 0 || width > opts.width - x || height > opts.height - y ||
@@ -2904,7 +2904,7 @@ idRenderSystemLocal::RuntimeAtlasFormat
 ===============
 */
 textureFormat_t idRenderSystemLocal::RuntimeAtlasFormat() {
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 	return R_RuntimeAtlasFormat();
 #else
 	return FMT_RGBA8;
@@ -3908,7 +3908,7 @@ void idRenderSystemLocal::DestroyRenderTexture( idRenderTexture* renderTexture )
 	pendingRenderTextureDeletes.Append( renderTexture );
 }
 
-#if !defined( OPENQ4_RENDERER_VK_MODULE ) && !defined( OPENQ4_RENDERER_GL_MODULE )
+#if !defined( OPENQ4_RENDERER_VK_MODULE ) && !defined( OPR06_GL_RENDER_THREAD_MODULE )
 viewDef_t *R_SubmittedPrimaryView( void ) { return tr.primaryView; }
 bool R_SubmittedTakingScreenshot( void ) { return tr.takingScreenshot; }
 #endif

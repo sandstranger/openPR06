@@ -38,7 +38,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "LevelShotDepth.h"
 #include "RendererResourceSettings.h"
 #include "../imagetools/DXT/DXTCodec.h"
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 // the com.mobilerpgpack.phone build: the GPU's own ETC2 support (android/etc2)
 #include "opr06_etc2.h"
 #endif
@@ -577,7 +577,7 @@ idCVar r_ttfFontDebug( "r_ttfFontDebug", "0", CVAR_RENDERER | CVAR_BOOL, "dump e
 // A shadow map renders into its own framebuffer between a light's draws into the window, and a tile GPU writes
 // the whole screen back and loads it again for each; the stencil volumes stay in the window's pass. The presets
 // say the same there (PerformancePreset.cpp).
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 #define R_USE_SHADOW_MAP_DEFAULT "0"
 #define R_USE_LIGHT_GRID_DEFAULT "0"
 #else
@@ -707,7 +707,7 @@ by hand (1), they copy there too.
 ================
 */
 static bool R_AutomaticDepthCopies( void ) {
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 	return false;
 #else
 	return !R_BottomPresetTier();
@@ -1736,7 +1736,7 @@ static bool R_CheckPortableExtensions( bool legacyPolicy, char *error, int error
 	// desktop drivers commonly satisfy that by decompressing to RGBA in the
 	// driver, which is slower than uncompressed and no smaller. Desktop has
 	// S3TC and does not need this path.
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 	// The com.mobilerpgpack.phone build: a compatibility profile through gl4es / NG-GL4ES, whose version and
 	// extensions are its own. ETC2 is what the GPU behind it takes (opr06etc2::DetectGpu, at the context's
 	// creation): gl4es hands those uploads to it as they are.

@@ -46,7 +46,7 @@
 ===============================================================================
 */
 
-#if defined( OPENQ4_RENDERER_GL_MODULE )
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
 
 void		R_GLShadow_Enable( GLenum cap );
 void		R_GLShadow_Disable( GLenum cap );
@@ -95,6 +95,6 @@ bool		R_GLShadow_QueriesEnabled( void );
 #undef glGetError
 #define glGetError()								R_GLShadow_GetError( __FILE__, __LINE__ )
 
-#endif /* OPENQ4_RENDERER_GL_MODULE */
+#endif /* OPR06_GL_RENDER_THREAD_MODULE */
 
 #endif /* !__GLQUERYSHADOW_H__ */

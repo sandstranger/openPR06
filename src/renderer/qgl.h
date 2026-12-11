@@ -7,7 +7,24 @@
 #ifndef __QGL_H__
 #define __QGL_H__
 
-#if defined(OPENQ4_RENDERER_GLES_MODULE)
+// A module with the OpenGL render thread (OpenGL/gl_RenderThread.cpp) and the GL state shadow (GLQueryShadow.h): the
+// GL module, and on Android (com.mobilerpgpack.phone) PREY's OpenGL ES 3.0 tile renderer (GLES3/)
+#if defined( OPENQ4_RENDERER_GL_MODULE ) || defined( OPR06_GLES3 )
+#define OPR06_GL_RENDER_THREAD_MODULE 1
+#endif
+// A renderer module of the com.mobilerpgpack.phone app on Android, on glad: the GL module on gl4es / NG-GL4ES
+// (OPR06_ANDROID_GLAD) or the OpenGL ES 3.0 tile renderer (OPR06_GLES3). Both load glad as soon as a context is
+// current, keep ANGLE's program cache, pace frames with Swappy, pick DXT or ETC2 by the GPU (android/etc2) and
+// clear / invalidate for tile GPUs. (Every renderer source gets this first: idlib/precompiled.h includes qgl.h.)
+#if defined( OPR06_ANDROID_GLAD ) || defined( OPR06_GLES3 )
+#define OPR06_ANDROID_RENDERER 1
+#endif
+
+#if defined(OPR06_GLES3)
+// Android (com.mobilerpgpack.phone): PREY's own OpenGL ES 3.0 tile renderer, the GLES module with the backend of
+// GLES3/, on glad (android/glad_gles3) so that ANGLE works too
+#include "GLES3/qgl_gles3.h"
+#elif defined(OPENQ4_RENDERER_GLES_MODULE)
 // The GLES module resolves GL through the Khronos ES headers plus its own
 // optional-entry-point table; GLEW's loader is desktop GL only. See
 // GLES/qgl_gles.h for why the above-ES-3.0 entry points must stay NULL.

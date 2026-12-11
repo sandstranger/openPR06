@@ -9,7 +9,7 @@
 #include <atomic>
 #include <limits>
 
-#if defined( OPENQ4_RENDERER_GL_MODULE )
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
 extern idCVar r_glRenderThread;	// gl_RenderThread.cpp
 #endif
 
@@ -292,7 +292,7 @@ void idBufferAllocator::FreeStaticBuffer( unsigned int &vbo, int bytes, bool ind
 	}
 }
 
-#if defined( OPENQ4_RENDERER_GL_MODULE )
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
 // gl_ContextSDL3.cpp: the context is current on the calling thread
 bool GLimp_ContextCurrentHere( void );
 #endif
@@ -302,7 +302,7 @@ void idBufferAllocator::SetDeferred( bool defer ) {
 }
 
 bool idBufferAllocator::DeferNow( void ) const {
-#if defined( OPENQ4_RENDERER_GL_MODULE )
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
 	// the main thread with the context back (level loads, inline frames) creates them itself
 	return deferred && !GLimp_ContextCurrentHere();
 #else
@@ -528,7 +528,14 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 	const bool syncAvailable = caps.hasSync && glFenceSync != NULL && glClientWaitSync != NULL && glDeleteSync != NULL;
 	// Persistent mappings reuse the same storage.  Without a complete fence
 	// contract the CPU can overwrite bytes that the GPU is still consuming.
+#if defined( OPR06_GLES3 )
+	// PREY's OpenGL ES 3.0 tile renderer streams the way the app's Doom 3 BFG port settled on for Mali: every frame's
+	// temps in a CPU copy, given to the slot once (classic orphaning, StagingWanted), never a persistent mapping
+	// (coherent ones are slow there, the GPU must not read storage the CPU still writes) and so no fence either
+	const bool usePersistent = false;
+#else
 	const bool usePersistent = lowOverheadPersistentDefault && syncAvailable && caps.hasBufferStorage && caps.hasMapBufferRange && glBufferStorage != NULL && glMapBufferRange != NULL;
+#endif
 	const bool useMapRange = caps.hasMapBufferRange && glMapBufferRange != NULL;
 	const int ringMegs = idMath::ClampInt( RENDERER_UPLOAD_MIN_MEGS, RENDERER_UPLOAD_MAX_MEGS, storage.requestedMegs );
 	const int ringBytes = ringMegs * 1024 * 1024;
@@ -748,7 +755,7 @@ void idUploadManager::BeginFrame( int frameCount ) {
 	stats.frameBufferIndex = 0;
 	stagingThisFrame = false;
 	allocator.BeginFrame();
-#if defined( OPENQ4_RENDERER_GL_MODULE )
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
 	allocator.SetDeferred( r_glRenderThread.GetInteger() != 0 );
 #endif
 	UpdateAllocatorStats();
@@ -1241,7 +1248,10 @@ be rewritten by the next front end under its own upload, so it needs two.
 ====================
 */
 bool idUploadManager::StagingWanted( void ) const {
-#if defined( OPENQ4_RENDERER_GL_MODULE )
+#if defined( OPR06_GLES3 )
+	// every frame, with the render thread or without (see Init)
+	return path != UPLOAD_PATH_DISABLED && path != UPLOAD_PATH_PERSISTENT && frameBufferCount >= 2;
+#elif defined( OPR06_GL_RENDER_THREAD_MODULE )
 	return r_glRenderThread.GetInteger() != 0 && path != UPLOAD_PATH_DISABLED && path != UPLOAD_PATH_PERSISTENT
 		&& frameBufferCount >= 2;
 #else

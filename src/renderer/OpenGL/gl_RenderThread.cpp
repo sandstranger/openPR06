@@ -1,8 +1,8 @@
 // Copyright (C) 2026 DarkMatter Productions
-#ifdef OPENQ4_RENDERER_GL_MODULE
 #include "../../idlib/precompiled.h"
 #pragma hdrstop
 #include "../tr_local.h"
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
 #include "../RendererMetrics.h"
 #if defined( OPR06_ANDROID_GLAD )
 #include <SDL3/SDL.h>
@@ -35,9 +35,10 @@
 ===============================================================================
 */
 
-// The com.mobilerpgpack.phone build (gl4es / NG-GL4ES on a phone) runs it by default: the backend is two thirds
-// of the engine thread there (verified on a Mali-G610: 42-43 fps inline, 54-56 with 2, same view).
-#if defined( OPR06_ANDROID_GLAD )
+// The com.mobilerpgpack.phone build (gl4es / NG-GL4ES, or the GLES3 tile renderer, on a phone) runs it by default:
+// the backend is two thirds of the engine thread there (verified on a Mali-G610 with gl4es: 42-43 fps inline, 54-56
+// with 2, same view).
+#if defined( OPR06_ANDROID_GLAD ) || defined( OPR06_GLES3 )
 #define R_GL_RENDER_THREAD_DEFAULT "2"
 #else
 #define R_GL_RENDER_THREAD_DEFAULT "0"
@@ -237,4 +238,4 @@ static void R_GLRenderThread_InstallGuard( void ) {
 }
 #endif
 
-#endif // OPENQ4_RENDERER_GL_MODULE
+#endif // OPR06_GL_RENDER_THREAD_MODULE

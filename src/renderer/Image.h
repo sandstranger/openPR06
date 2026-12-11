@@ -133,7 +133,7 @@ unsigned int R_ResolveMaterialNoMipFlags( const materialQualityInputs_t& inputs,
 
 // Reduces width/height in place. Safe for non power of two and degenerate sizes.
 void R_ApplyImageDownsizePolicy( const imageDownsizePolicy_t &policy, int &width, int &height );
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 class idImage;
 // FMT_ETC2_RGBA8 or FMT_RGBA8 for the atlases the engine fills at runtime: the
 // TrueType glyph atlases and the retained interface's atlas (Image_load.cpp)

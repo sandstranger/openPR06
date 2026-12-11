@@ -185,7 +185,7 @@ idCVar image_ignoreHighQuality(
 // that does not exist yet.
 idCVar image_useETC2(
 	"image_useETC2",
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 	// the com.mobilerpgpack.phone build: specular and diffuse wherever the GPU takes ETC2 (R_ETC2FormatForUsage);
 	// bump keeps RGBA8, the ARB interaction programs do not rebuild the Z EAC_RG11 leaves out
 	"2",

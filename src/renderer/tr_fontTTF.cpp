@@ -467,7 +467,7 @@ static void R_TTFUploadGlyphTexels( idImage *image, int x, int y, int width, int
 			texel[3] = coverage[ static_cast<size_t>( row ) * coverageStride + column ];
 		}
 	}
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 	if ( image->GetOpts().format == FMT_ETC2_RGBA8 ) {
 		R_UploadEtc2Rectangle( image, x, y, width, height, rgba.data(), 0 );
 		return;
@@ -486,7 +486,7 @@ static void R_TTFGenerateAtlasImage( idImage *image ) {
 		idImageOpts opts;
 		opts.textureType = TT_2D;
 		opts.format = FMT_RGBA8;
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 		if ( ( atlas.width & 3 ) == 0 && ( atlas.height & 3 ) == 0 ) {
 			opts.format = R_RuntimeAtlasFormat();
 		}
@@ -1808,7 +1808,7 @@ public:
 	}
 	bool Upload(unsigned page, int x, int y, int width, int height, const unsigned char* rgba) override {
 		if (!images[page] || !images[page]->IsLoaded()) return false;
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 		if (images[page]->GetOpts().format == FMT_ETC2_RGBA8) {
 			// Glyphs sit next to each other, so a glyph's 4x4 blocks hold its neighbours' edges too: the page keeps
 			// its coverage here and the blocks the glyph touches are encoded again from it.
@@ -1829,11 +1829,11 @@ public:
 	}
 	void Reset() override {
 		for (auto& image : images) { if (image) image->PurgeImage(); image = NULL; }
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 		for (auto& kept : coverage) std::vector<byte>().swap(kept);
 #endif
 	}
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 	// a page made again (reloadImages, a new page) starts empty and is restored glyph by glyph
 	void ClearCoverage(unsigned page) { std::vector<byte>().swap(coverage[page]); }
 #endif
@@ -1843,7 +1843,7 @@ public:
 	}
 private:
 	idImage* images[openq4::fonts::Cache::MaxPages] = {};
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 	std::vector<byte> coverage[openq4::fonts::Cache::MaxPages];
 #endif
 };
@@ -1857,7 +1857,7 @@ void RetainedFontPageImage(idImage* image) {
 	const int dimension = openq4::fonts::Cache::PageSize;
 	idImageOpts opts;
 	opts.textureType = TT_2D; opts.format = FMT_RGBA8; opts.colorFormat = CFM_DEFAULT;
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 	opts.format = R_RuntimeAtlasFormat();
 	retainedFontDevice.ClearCoverage(page);
 #endif

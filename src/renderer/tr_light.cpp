@@ -167,7 +167,7 @@ idCVar bse_cullPortalSky(
 	"1",
 	CVAR_RENDERER | CVAR_BOOL,
 	"if 1, portal-sky views cull BSE effects by frustum and portal area like any other view; 0 builds every effect for them");
-#if defined( OPENQ4_RENDERER_GL_MODULE )
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
 #include "RendererUpload.h"
 #endif
 
@@ -183,7 +183,7 @@ the front end from creating a GL buffer for every animated surface.
 ====================
 */
 static bool R_FrameTempsSafeWhileOverlapped( void ) {
-#if defined( OPENQ4_RENDERER_GL_MODULE )
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
 	return R_RendererUpload_FrameTempsStaged();
 #else
 	return false;

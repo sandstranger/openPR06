@@ -70,7 +70,7 @@ static ID_INLINE GLint R_SafeStencilClearValue() {
 }
 
 
-#if defined( OPENQ4_RENDERER_GL_MODULE )
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
 /*
 ===============================================================================
 
@@ -320,6 +320,30 @@ void R_GLShadow_PopAttrib( void ) {
 		glShadow.state.clearColorKnown = saved.clearColorKnown;
 		memcpy( glShadow.state.clearColor, saved.clearColor, sizeof( saved.clearColor ) );
 	}
+#if defined( OPR06_GLES3 )
+	// ES has no attribute stack (glPopAttrib did nothing): what the shadow knows it puts back itself
+	static const GLenum enableCaps[GLSHADOW_NUM_ENABLES] = {
+		GL_BLEND, GL_SCISSOR_TEST, GL_STENCIL_TEST, GL_CULL_FACE, GL_DEPTH_TEST, GL_SAMPLE_ALPHA_TO_COVERAGE
+	};
+	for ( int i = 0; i < GLSHADOW_NUM_ENABLES; i++ ) {
+		if ( ( mask & ( GL_ENABLE_BIT | glShadowEnableGroups[i] ) ) != 0 && saved.enableKnown[i] ) {
+			if ( saved.enabled[i] ) {
+				(glEnable)( enableCaps[i] );
+			} else {
+				(glDisable)( enableCaps[i] );
+			}
+		}
+	}
+	if ( ( mask & GL_SCISSOR_BIT ) != 0 && saved.scissorKnown ) {
+		(glScissor)( saved.scissor[0], saved.scissor[1], saved.scissor[2], saved.scissor[3] );
+	}
+	if ( ( mask & GL_VIEWPORT_BIT ) != 0 && saved.viewportKnown ) {
+		(glViewport)( saved.viewport[0], saved.viewport[1], saved.viewport[2], saved.viewport[3] );
+	}
+	if ( ( mask & GL_COLOR_BUFFER_BIT ) != 0 && saved.clearColorKnown ) {
+		(glClearColor)( saved.clearColor[0], saved.clearColor[1], saved.clearColor[2], saved.clearColor[3] );
+	}
+#endif
 }
 
 void R_GLShadow_GetIntegerv( GLenum pname, GLint *data, const char *file, int line ) {
@@ -442,7 +466,7 @@ void R_GLShadow_EndFrame( void ) {
 bool R_GLShadow_QueriesEnabled( void ) {
 	return r_glStateQueries.GetInteger() != 0;
 }
-#endif /* OPENQ4_RENDERER_GL_MODULE */
+#endif /* OPR06_GL_RENDER_THREAD_MODULE */
 
 /*
 ======================
@@ -1051,7 +1075,7 @@ with the Vulkan back end); the renderer's own scene target starts from it too
 (draw_common.cpp).
 =============
 */
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 /*
 ====================
 RB_TBDR_ClearFrame / RB_TBDR_DiscardDepthStencil
@@ -1118,7 +1142,7 @@ static void	RB_SetBuffer( const void *data ) {
 
 	glDrawBuffer( cmd->buffer );
 
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 	if ( RB_TBDR_ClearFrame( (GLenum)cmd->buffer ) ) {
 		return;
 	}
@@ -1237,7 +1261,7 @@ static void RB_ForceOpaquePresentAlpha( void ) {
 }
 
 const void	RB_SwapBuffers( const void *data ) {
-#if defined( OPENQ4_RENDERER_GL_MODULE )
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
 	R_GLShadow_EndFrame();
 #endif
 	// texture swapping test
@@ -1265,7 +1289,7 @@ const void	RB_SwapBuffers( const void *data ) {
 				RB_ApplyColorMappingsToBackBuffer();
 			}
 		}
-#if defined( OPENQ4_RENDERER_GL_MODULE )
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
 		else {
 			// a headset's runtime works in this context between frames, and what
 			// it leaves set is its own business: start the frame from the driver
@@ -1284,7 +1308,7 @@ const void	RB_SwapBuffers( const void *data ) {
 	RB_QueueVideoFrame();
 
 	if ( !r_frontBuffer.GetBool() && !tr.takingScreenshot ) {
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 		// (after the save preview and video captures above, which read the colour only)
 		RB_TBDR_DiscardDepthStencil();
 #endif
@@ -1446,7 +1470,7 @@ static void RB_ResolveMSAA(const void* data) {
 	// check must not find an older error, and while errors are being reported.
 	// Otherwise whatever is pending is found at the end of the frame
 	// (idRenderSystemLocal::EndFrame).
-#if defined( OPENQ4_RENDERER_GL_MODULE )
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
 	const bool readErrorFlag = cmd->resolveDepth || !r_ignoreGLErrors.GetBool() || r_glStateQueries.GetInteger() == 0;
 #else
 	const bool readErrorFlag = true;
@@ -1711,7 +1735,7 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 	R_ClassicFogBlendDomain_ResetFrame();
 	R_ClassicSubviewDomain_ResetFrame();
 	R_ModernClusteredLighting_ResetDecalsForFrame();
-#if defined( OPENQ4_RENDERER_GL_MODULE )
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
 	// what the front end did without GL (r_glRenderThread): its static buffers and staged frame temps, before
 	// any draw reads them - even for a frame with nothing to draw, or the buffers' first use would find them empty
 	R_RendererUpload_FlushStagedFrame( R_BackEndFrameData()->uploadFrameBuffer );

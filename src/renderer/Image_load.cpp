@@ -32,7 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "RendererResourceSettings.h"
 #include "../imagetools/LegacyScopeMask.h"
 #include "OpenGL/FramebufferSamples.h"
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 #include <unistd.h>
 #include <vector>
 #include "../framework/DeviceMemoryClass.h"
@@ -527,7 +527,7 @@ normal badly.
 ========================
 */
 static ID_INLINE textureFormat_t R_ETC2FormatForUsage( textureUsage_t usage, bool isCubeMap ) {
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 	// The com.mobilerpgpack.phone build: wherever the GPU takes ETC2, DXT in hardware or not. The GPU has no
 	// such thing as Quake 4's shipped DXT for a decoded image, and a phone's memory and bandwidth are a quarter
 	// to an eighth of the RGBA8's with it. (glConfig.textureCompressionAvailable is gl4es' S3TC, which it decodes
@@ -696,7 +696,7 @@ static textureFormat_t R_ImageOpaqueSplitFormat( textureFormat_t format, texture
 	return FMT_NONE;
 }
 
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 /*
 ========================
 R_DeviceShortOfMemory
@@ -882,7 +882,7 @@ ID_INLINE void idImage::DeriveOpts() {
 				opts.gammaMips = false;
 				opts.format = R_ETC2FormatForUsage( usage, cubeFiles != CF_2D );
 				opts.colorFormat = CFM_DEFAULT;
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 				if ( !IsFileBacked() ) {
 					// Engine images (generators, render targets, scratch images) keep their pixels: lookup tables
 					// such as _specularTable (256x1, read as a function by the interaction shaders) and the
@@ -1388,7 +1388,7 @@ bool R_RunImageDecodeJob( imageDecodeJob_t &job ) {
 			if ( opaqueFormat != FMT_NONE && R_ImagePixelsOpaque( pic, width, height ) ) {
 				opts.format = opaqueFormat;
 			}
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 			R_CopyBumpXToAlpha( pic, width, height, usage, opts );
 #endif
 			std::unique_ptr<idBinaryImage> image( new idBinaryImage( job.generatedName.c_str() ) );
@@ -2070,7 +2070,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd ) {
 				if ( opaqueFormat != FMT_NONE && R_ImagePixelsOpaque( pic, width, height ) ) {
 					opts.format = opaqueFormat;
 				}
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 				R_CopyBumpXToAlpha( pic, width, height, usage, opts );
 #endif
 				if (!im.Load2DFromMemory( opts.width, opts.height, pic, opts.numLevels, opts.format, opts.colorFormat, opts.gammaMips, ( flags & IMAGEFLAG_FILTER_NEUTRAL_ALPHA ) != 0 )) return;
@@ -3477,7 +3477,7 @@ void idImage::Print() const {
 
 	common->Printf( "%4i %4i ",	opts.width, opts.height );
 
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 	// a DXT image the GPU holds as ETC2 (gl_Image.cpp, GPUs without S3TC): the stored format, then the source's
 	if ( ( opts.format == FMT_DXT1 || opts.format == FMT_DXT5 ) &&
 		( internalFormat == opr06etc2::ETC2_RGB8 || internalFormat == opr06etc2::ETC2_RGBA8_EAC ) ) {

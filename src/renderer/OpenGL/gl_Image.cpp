@@ -56,7 +56,7 @@ GLES module through the same branches rather than duplicating them.
 #endif
 #include "../GLPixelTransferScope.h"
 #include "FramebufferSamples.h"
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 // the com.mobilerpgpack.phone build: DXT transcoded to ETC2 for the GPUs without S3TC (android/etc2)
 #include "opr06_etc2.h"
 #include "../../imagetools/DXT/DXTCodec.h"
@@ -257,7 +257,7 @@ static GLenum R_GLTextureTarget( textureType_t type ) {
 	}
 }
 
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 /*
 ========================
 R_TranscodeDxtToEtc2 / R_IsTranscodedEtc2
@@ -400,7 +400,7 @@ void idImage::SubImageUpload( int mipLevel, int x, int y, int z, int width, int 
 		if ( layered ) {
 			glCompressedTexSubImage3D( uploadTarget, mipLevel, x, y, z, width, height, 1, internalFormat, compressedSize, pic );
 		} else {
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 			if ( R_IsTranscodedEtc2( opts, internalFormat ) ) {
 				// the DXT level transcoded to the ETC2 the texture holds (from the caches once made)
 				if ( pic != NULL ) {
@@ -488,7 +488,7 @@ void idImage::SetTexParameters() {
 	// Quake 4 normal maps are typically sampled from RGB, but some legacy ARB programs
 	// read Nx from alpha. Keep alpha in sync for TD_BUMP without altering RGB channels.
 	bool duplicateBumpXToAlpha = ( usage == TD_BUMP && opts.colorFormat != CFM_NORMAL_DXT5 );
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 	if ( opts.format == FMT_ETC2_RGBA8 ) {
 		// stored with X in the alpha as well (R_CopyBumpXToAlpha), from the EAC block, which keeps it far better
 		// than the colour block's red
@@ -784,7 +784,7 @@ void idImage::AllocImage() {
 		break;
 	case FMT_DXT1:
 		internalFormat = GL_COMPRESSED_RGBA_S3TC_DXT1_EXT;
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 		if ( R_TranscodeDxtToEtc2( opts ) ) {
 			// RGB8 where the alpha is not read: the specular maps, the images whose alpha is their green channel
 			internalFormat = opr06etc2::FormatForDxt( usage == TD_SPECULAR || opts.colorFormat == CFM_GREEN_ALPHA );
@@ -795,7 +795,7 @@ void idImage::AllocImage() {
 		break;
 	case FMT_DXT5:
 		internalFormat = GL_COMPRESSED_RGBA_S3TC_DXT5_EXT;
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 		if ( R_TranscodeDxtToEtc2( opts ) ) {
 			internalFormat = opr06etc2::FormatForDxt( false );
 		}
@@ -1034,6 +1034,10 @@ void idImage::AllocImage() {
 	const bool transcodedEtc2 = R_IsTranscodedEtc2( opts, internalFormat );
 	const bool etc2Levels = transcodedEtc2 || opts.format == FMT_ETC2_RGB8 || opts.format == FMT_ETC2_RGBA8 ||
 		opts.format == FMT_EAC_RG11;
+#elif defined( OPR06_GLES3 )
+	// OpenGL ES itself takes ETC2 in glTexStorage2D: immutable storage, no zero filled level uploads
+	const bool transcodedEtc2 = R_IsTranscodedEtc2( opts, internalFormat );
+	const bool etc2Levels = false;
 #else
 	const bool transcodedEtc2 = false;
 	const bool etc2Levels = false;
@@ -1055,7 +1059,7 @@ void idImage::AllocImage() {
 		for ( int level = 0; level < opts.numLevels; level++ ) {
 			if ( IsCompressed() ) {
 				int compressedSize = R_CompressedTextureSizeInBytes( opts.format, w, h );
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 				if ( transcodedEtc2 ) {
 					// (DXT1 as RGBA8 EAC takes twice its DXT)
 					compressedSize = static_cast<int>( opr06etc2::LevelSize( internalFormat, w, h ) );
