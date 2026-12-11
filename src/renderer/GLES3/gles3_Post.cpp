@@ -32,6 +32,33 @@
 	pack buffers whose fences are only polled (a reading from a few frames
 	ago, never a stall), and adapted as the GL module does.
 
+	Ambient occlusion (r_ssao, every r_ssaoMethod; draw_common.cpp's
+	RB_CaptureSSAOWorldDepthImage, RB_DrawSSAOOcclusion and RB_STD_SSAO):
+
+	- before the view's pass, in passes of their own as the shadow maps (the
+	  view's pass then stays on its tiles): the world's depth (the GL
+	  module's filter: no view weapon, depth hacked model, translucent,
+	  sky, GUI or effect) into a depth texture of the view's size, the
+	  occlusion target (RGBA16F, half or full resolution) from it and its
+	  separable filter;
+	- after the fog, the resolve over the view: a DST_COLOR, ZERO blend on
+	  the view's own tiles, the fragment's depth the world's one unit nearer
+	  and a LEQUAL test against the view's depth, which leaves what the view
+	  drew in front of the world (the GL module's copy of the final depth and
+	  its PixelIsForeground) untouched without a copy of the depth.
+
+	The post chain: what reads the scene's colour (the depth of field, then
+	the bloom and the tone mapping) copies the view once; each effect but the
+	last writes a target of the view's size the next one reads, the last one
+	the view.
+
+	Depth of field (r_dof, the game's requests; draw_common.cpp's
+	RB_STD_DepthOfField, DepthOfFieldCore.h's settings and block): the focus
+	pass into one of two persistent 1x1 targets (the autofocus eases over
+	frames), the prefilter, tile max, tile dilate, gather and postfilter
+	passes into RGBA16F targets of the pool, the composite into the chain or
+	over the view (its in-focus pixels discarded there).
+
 ===============================================================================
 */
 
@@ -43,6 +70,7 @@
 #include "gles3_local.h"
 #include "../GLStateCache.h"
 #include "../RenderTexture.h"
+#include "../DepthOfFieldCore.h"
 
 extern idCVar r_skipPostProcess;
 extern idCVar r_bloom;
@@ -70,6 +98,14 @@ extern idCVar r_hdrMinExposure;
 extern idCVar r_hdrMaxExposure;
 extern idCVar r_hdrAdaptUpSpeed;
 extern idCVar r_hdrAdaptDownSpeed;
+extern idCVar r_ssao;
+extern idCVar r_ssaoRadius;
+extern idCVar r_ssaoBias;
+extern idCVar r_ssaoIntensity;
+extern idCVar r_ssaoPower;
+extern idCVar r_ssaoMaxDistance;
+extern idCVar r_ssaoSamples;
+extern idCVar r_ssaoDebug;
 
 static const int GLES3_BLOOM_LEVELS = 5;
 // draw_common.cpp's RB_BLOOM_BASE_WEIGHTS
@@ -90,6 +126,30 @@ static gles3PostTarget_t	gles3BloomTargets[GLES3_BLOOM_LEVELS][2];
 static gles3PostTarget_t	gles3LuminanceTargets[GLES3_LUMINANCE_LEVELS];
 static int					gles3PostGeneration = -1;
 
+// ambient occlusion, from before the view's pass to its resolve
+static gles3PostTarget_t	gles3SSAODepth;			// the world's depth: color is the depth texture
+static gles3PostTarget_t	gles3SSAOOcclusion;
+static gles3PostTarget_t	gles3SSAOFilter;
+static const viewDef_t *	gles3SSAOView = NULL;	// the view the occlusion target holds
+static int					gles3SSAOFrame = -1;
+static float				gles3SSAOHalfInfo[4];
+static drawSurf_t **		gles3SSAOSurfs = NULL;	// the world's surfaces (heap, never freed)
+static int					gles3SSAOSurfCapacity = 0;
+
+// the post chain: the targets of the view's size effects write for the next one
+static gles3PostTarget_t	gles3PostChain[2];
+
+// depth of field: prefilter, tile max, dilated tiles, gather, postfilter; the focus targets persist across frames
+enum { GLES3_DOF_PREFILTER, GLES3_DOF_TILES, GLES3_DOF_TILES_DILATED, GLES3_DOF_GATHER, GLES3_DOF_POSTFILTER, GLES3_DOF_TARGETS };
+static gles3PostTarget_t			gles3DofTargets[GLES3_DOF_TARGETS];
+static GLuint						gles3DofFocusTexture[2];
+static GLuint						gles3DofFocusFbo[2];
+static int							gles3DofFocusCurrent = 0;
+static bool							gles3DofFocusValid = false;
+static int							gles3DofFocusMsec = 0;
+static const idRenderWorld *		gles3DofFocusWorld = NULL;
+static int							gles3DofFocusRestart = -1;
+
 // auto exposure: the readback ring and the adaptation (draw_common.cpp's rbHDR*)
 struct gles3ExposureReadback_t {
 	GLuint		buffer;
@@ -108,9 +168,23 @@ static void RB_GLES3_PostCheckContext( void ) {
 		memset( gles3BloomTargets, 0, sizeof( gles3BloomTargets ) );
 		memset( gles3LuminanceTargets, 0, sizeof( gles3LuminanceTargets ) );
 		memset( gles3ExposureReadbacks, 0, sizeof( gles3ExposureReadbacks ) );
+		memset( &gles3SSAODepth, 0, sizeof( gles3SSAODepth ) );
+		memset( &gles3SSAOOcclusion, 0, sizeof( gles3SSAOOcclusion ) );
+		memset( &gles3SSAOFilter, 0, sizeof( gles3SSAOFilter ) );
+		gles3SSAOView = NULL;
+		memset( gles3PostChain, 0, sizeof( gles3PostChain ) );
+		memset( gles3DofTargets, 0, sizeof( gles3DofTargets ) );
+		memset( gles3DofFocusTexture, 0, sizeof( gles3DofFocusTexture ) );
+		memset( gles3DofFocusFbo, 0, sizeof( gles3DofFocusFbo ) );
+		gles3DofFocusValid = false;
 		gles3ExposureNext = 0;
 		gles3PostGeneration = tr.glContextGeneration;
 	}
+}
+
+static bool RB_GLES3_PostSameDesc( const gles3TargetDesc_t &a, const gles3TargetDesc_t &b ) {
+	return a.renderbuffer == b.renderbuffer && a.width == b.width && a.height == b.height
+		&& a.internalFormat == b.internalFormat && a.samples == b.samples && a.msrtt == b.msrtt && a.linear == b.linear;
 }
 
 // a colour target of the pool attached to its framebuffer, bound
@@ -119,7 +193,7 @@ static bool RB_GLES3_PostTarget( gles3PostTarget_t &target, int width, int heigh
 		glGenFramebuffers( 1, &target.fbo );
 	}
 	const gles3TargetDesc_t color = { false, width, height, format, 0, false, true };
-	if ( target.color == 0 || memcmp( &color, &target.desc, sizeof( color ) ) != 0 ) {
+	if ( target.color == 0 || !RB_GLES3_PostSameDesc( color, target.desc ) ) {
 		R_GLES3_ReleaseTarget( target.color, false );
 		target.color = R_GLES3_AcquireTarget( color, owner );
 		target.desc = color;
@@ -149,6 +223,11 @@ static void RB_GLES3_PostReleaseTargets( void ) {
 	}
 	for ( int level = 0; level < GLES3_LUMINANCE_LEVELS; level++ ) {
 		RB_GLES3_PostReleaseTarget( gles3LuminanceTargets[level] );
+	}
+	RB_GLES3_PostReleaseTarget( gles3PostChain[0] );
+	RB_GLES3_PostReleaseTarget( gles3PostChain[1] );
+	for ( int i = 0; i < GLES3_DOF_TARGETS; i++ ) {
+		RB_GLES3_PostReleaseTarget( gles3DofTargets[i] );
 	}
 }
 
@@ -431,35 +510,557 @@ static float RB_GLES3_UpdateAutoExposure( const gles3PostScene_t &scene, int vie
 	return gles3ExposureAdapted;
 }
 
+// the chain's target the scene is not read from
+static gles3PostTarget_t &RB_GLES3_PostChainTarget( const gles3PostScene_t &scene ) {
+	return scene.texture != 0 && scene.texture == gles3PostChain[0].color ? gles3PostChain[1] : gles3PostChain[0];
+}
+
+// what the next effect reads: the chain's target an effect wrote
+static void RB_GLES3_PostSceneFrom( gles3PostScene_t &scene, const gles3PostTarget_t &target ) {
+	scene.texture = target.color;
+	scene.image = NULL;
+	scene.textureWidth = target.width;
+	scene.textureHeight = target.height;
+	scene.scaleS = scene.scaleT = 1.0f;
+}
+
+static void RB_GLES3_BindViewTarget( void ) {
+	if ( backEnd.renderTexture != NULL ) {
+		backEnd.renderTexture->MakeCurrent();
+	} else {
+		idRenderTexture::BindNull();
+	}
+}
+
+// the view's target, its viewport and scissor: an effect's last pass
+static void RB_GLES3_PostBeginView( const viewDef_t *view, int viewWidth, int viewHeight ) {
+	RB_GLES3_BindViewTarget();
+	glViewport( RB_TileOffsetX() + view->viewport.x1, RB_TileOffsetY() + view->viewport.y1, viewWidth, viewHeight );
+	glScissor( RB_TileOffsetX() + view->viewport.x1 + view->scissor.x1, RB_TileOffsetY() + view->viewport.y1 + view->scissor.y1,
+		view->scissor.x2 - view->scissor.x1 + 1, view->scissor.y2 - view->scissor.y1 + 1 );
+	backEnd.currentScissor = view->scissor;
+	glEnable( GL_SCISSOR_TEST );
+}
+
+/*
+===============================================================================
+
+	Depth of field
+
+===============================================================================
+*/
+
+static void RB_GLES3_ForgetDepthOfFieldFocus( void ) {
+	gles3DofFocusValid = false;
+	gles3DofFocusMsec = 0;
+}
+
+/*
+====================
+RB_DepthOfFieldAvailable
+
+Asked from the game's thread (idRenderSystemLocal::SetViewDepthOfField, the weapon wheel keeps its own soft focus
+when false): no GL, what the render thread found about float targets.
+====================
+*/
+bool RB_DepthOfFieldAvailable( void ) {
+	return !r_skipPostProcess.GetBool() && R_GLES3_FloatFrameKnownAvailable();
+}
+
+static bool RB_GLES3_DepthOfFieldWanted( const viewDef_t *view, int viewWidth, int viewHeight, depthOfFieldSettings_t &settings ) {
+	if ( !R_DepthOfField_ResolveView( view, viewWidth, viewHeight, settings ) ) {
+		RB_GLES3_ForgetDepthOfFieldFocus();
+		return false;
+	}
+	if ( !R_GLES3_FloatFrameAvailable() ) {
+		static bool warned = false;
+		if ( !warned ) {
+			warned = true;
+			common->Printf( "GLES3: no depth of field: the context renders into no RGBA16F target\n" );
+		}
+		return false;
+	}
+	return true;
+}
+
+// one of the persistent 1x1 focus targets, bound
+static bool RB_GLES3_DofFocusTarget( int index ) {
+	if ( gles3DofFocusTexture[index] == 0 ) {
+		glGenTextures( 1, &gles3DofFocusTexture[index] );
+		GL_SelectTexture( 0 );
+		R_BindTextureForDirectAccess( GL_TEXTURE_2D, gles3DofFocusTexture[index] );
+		glTexStorage2D( GL_TEXTURE_2D, 1, GL_RGBA16F, 1, 1 );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+		R_BindTextureForDirectAccess( GL_TEXTURE_2D, 0 );
+		glGenFramebuffers( 1, &gles3DofFocusFbo[index] );
+		R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3DofFocusFbo[index] );
+		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gles3DofFocusTexture[index], 0 );
+	}
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3DofFocusFbo[index] );
+	glViewport( 0, 0, 1, 1 );
+	return glCheckFramebufferStatus( GL_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE;
+}
+
+// dof.fs' block for a pass (DepthOfFieldCore_FillBlock), the depth image the view's size
+static void RB_GLES3_DofBlock( const viewDef_t *view, const depthOfFieldSettings_t &settings, depthOfFieldPass_t pass,
+		int viewWidth, int viewHeight, const gles3PostScene_t &scene, float focusBlend, bool focusHistory, bool toView ) {
+	depthOfFieldBlock_t block;
+	const float depthProjection[2] = { view->projectionMatrix[10], view->projectionMatrix[14] };
+	const float sceneUVScale[2] = { scene.scaleS, scene.scaleT };
+	const float depthUVScale[2] = { 1.0f, 1.0f };
+	DepthOfFieldCore_FillBlock( block, settings, pass, viewWidth, viewHeight, depthProjection, sceneUVScale, depthUVScale,
+		focusBlend, focusHistory );
+	for ( int i = 0; i < DOF_BLOCK_VECTORS; i++ ) {
+		R_GLES3_SetParm( static_cast<gles3RenderParm_t>( RP_POST_0 + i ), block.v[i] );
+	}
+	R_GLES3_SetParm( RP_POST_10, toView ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f );
+	R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
+}
+
+static void RB_GLES3_DofBindDepth( void ) {
+	GL_SelectTexture( 1 );
+	globalImages->currentDepthImage->Bind();
+}
+
+/*
+====================
+RB_GLES3_DrawDepthOfField
+
+The scene's depth of field into the chain (the scene then reads it) or, last, over the view. False: nothing drawn.
+====================
+*/
+static bool RB_GLES3_DrawDepthOfField( const viewDef_t *view, int viewWidth, int viewHeight, const depthOfFieldSettings_t &settings,
+		gles3PostScene_t &scene, bool toView ) {
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_POST_DOF, 0 );
+	if ( program == NULL || !backEnd.currentDepthCopied || globalImages->currentDepthImage == NULL ) {
+		return false;
+	}
+	if ( gles3DofFocusWorld != view->renderWorld || gles3DofFocusRestart != tr.videoRestartCount ) {
+		RB_GLES3_ForgetDepthOfFieldFocus();
+		gles3DofFocusWorld = view->renderWorld;
+		gles3DofFocusRestart = tr.videoRestartCount;
+	}
+
+	// the autofocus: the next focus target from the current one
+	GLuint focus = 0;
+	if ( settings.autoFocus ) {
+		const float elapsed = R_DepthOfField_FocusElapsed( gles3DofFocusMsec );
+		const float blend = DepthOfFieldCore_FocusBlend( R_DepthOfField_FocusSpeed(), elapsed );
+		const int next = gles3DofFocusCurrent ^ 1;
+		if ( RB_GLES3_DofFocusTarget( next ) ) {
+			RB_GLES3_DofBindDepth();
+			RB_GLES3_PostBindTexture( 2, gles3DofFocusValid ? gles3DofFocusTexture[gles3DofFocusCurrent] : 0 );
+			RB_GLES3_DofBlock( view, settings, DOF_PASS_FOCUS, viewWidth, viewHeight, scene, blend, gles3DofFocusValid, false );
+			R_GLES3_UseProgram( program );
+			RB_GLES3_DrawFullscreenTriangle();
+			gles3DofFocusCurrent = next;
+			gles3DofFocusValid = true;
+			focus = gles3DofFocusTexture[next];
+		}
+	} else {
+		RB_GLES3_ForgetDepthOfFieldFocus();
+	}
+
+	struct dofPass_t {
+		int					target;		// GLES3_DOF_*
+		depthOfFieldPass_t	pass;
+		bool				tiles;		// the tile size, else the gather's
+		int					primary;	// what it reads on unit 0: a target, or -1 for the scene
+		int					auxA;		// on unit 2: a target, -1 the focus, -2 none
+	};
+	static const dofPass_t passes[] = {
+		{ GLES3_DOF_PREFILTER,		DOF_PASS_PREFILTER,		false,	-1,						-1 },
+		{ GLES3_DOF_TILES,			DOF_PASS_TILE_MAX,		true,	GLES3_DOF_PREFILTER,	-2 },
+		{ GLES3_DOF_TILES_DILATED,	DOF_PASS_TILE_DILATE,	true,	GLES3_DOF_TILES,		-2 },
+		{ GLES3_DOF_GATHER,			DOF_PASS_GATHER,		false,	GLES3_DOF_PREFILTER,	GLES3_DOF_TILES_DILATED },
+		{ GLES3_DOF_POSTFILTER,		DOF_PASS_POSTFILTER,	false,	GLES3_DOF_GATHER,		-2 },
+	};
+	static const char *const names[GLES3_DOF_TARGETS] = { "dof prefilter", "dof tiles", "dof dilated tiles", "dof gather", "dof postfilter" };
+	for ( int i = 0; i < static_cast<int>( sizeof( passes ) / sizeof( passes[0] ) ); i++ ) {
+		const dofPass_t &pass = passes[i];
+		gles3PostTarget_t &target = gles3DofTargets[pass.target];
+		if ( !RB_GLES3_PostTarget( target, pass.tiles ? settings.tileWidth : settings.gatherWidth,
+				pass.tiles ? settings.tileHeight : settings.gatherHeight, GL_RGBA16F, names[pass.target] ) ) {
+			return false;
+		}
+		RB_GLES3_PostBeginPass( target );
+		if ( pass.primary < 0 ) {
+			RB_GLES3_PostBindScene( scene, 0 );
+		} else {
+			RB_GLES3_PostBindTexture( 0, gles3DofTargets[pass.primary].color );
+		}
+		RB_GLES3_DofBindDepth();
+		RB_GLES3_PostBindTexture( 2, pass.auxA == -1 ? focus : pass.auxA >= 0 ? gles3DofTargets[pass.auxA].color : 0 );
+		RB_GLES3_DofBlock( view, settings, pass.pass, viewWidth, viewHeight, scene, 1.0f, false, false );
+		R_GLES3_UseProgram( program );
+		RB_GLES3_DrawFullscreenTriangle();
+	}
+
+	// the composite
+	gles3PostTarget_t &chain = RB_GLES3_PostChainTarget( scene );
+	if ( toView ) {
+		RB_GLES3_PostBeginView( view, viewWidth, viewHeight );
+	} else {
+		if ( !RB_GLES3_PostTarget( chain, viewWidth, viewHeight, scene.hdr ? GL_RGBA16F : GL_RGBA8, "post chain" ) ) {
+			return false;
+		}
+		RB_GLES3_PostBeginPass( chain );
+	}
+	RB_GLES3_PostBindScene( scene, 0 );
+	RB_GLES3_DofBindDepth();
+	RB_GLES3_PostBindTexture( 2, focus );
+	RB_GLES3_PostBindTexture( 3, gles3DofTargets[GLES3_DOF_POSTFILTER].color );
+	RB_GLES3_DofBlock( view, settings, DOF_PASS_COMPOSITE, viewWidth, viewHeight, scene, 1.0f, false, toView );
+	R_GLES3_UseProgram( program );
+	RB_GLES3_DrawFullscreenTriangle();
+	for ( int unit = 3; unit >= 1; unit-- ) {
+		RB_GLES3_PostBindTexture( unit, 0 );
+	}
+	GL_SelectTexture( 0 );
+	if ( !toView ) {
+		RB_GLES3_PostSceneFrom( scene, chain );
+	}
+	static bool logged = false;
+	if ( !logged ) {
+		logged = true;
+		common->Printf( "GLES3: first depth of field pass drew (%s, %d samples, %dx%d gather)\n",
+			settings.weaponFocus ? "view weapon focus" : ( settings.autoFocus ? "autofocus" : "manual focus" ),
+			settings.samples, settings.gatherWidth, settings.gatherHeight );
+	}
+	return true;
+}
+
+/*
+===============================================================================
+
+	Ambient occlusion
+
+===============================================================================
+*/
+
+// draw_common.cpp's RB_SSAORequestedForCurrentView
+static bool RB_GLES3_SSAORequested( const viewDef_t *view ) {
+	if ( r_skipPostProcess.GetBool() || !r_ssao.GetBool() || r_ssaoRadius.GetFloat() <= 0.0f || r_ssaoIntensity.GetFloat() <= 0.0f ) {
+		return false;
+	}
+	if ( !RB_GLES3_PostSceneView( view ) || view->numDrawSurfs <= 0 ) {
+		return false;
+	}
+	return idMath::Fabs( view->projectionMatrix[0] ) > 0.00001f && idMath::Fabs( view->projectionMatrix[5] ) > 0.00001f;
+}
+
+// draw_common.cpp's RB_MaterialIsSkyForSSAODepth
+static bool RB_GLES3_SSAOSkyMaterial( const idMaterial *material ) {
+	if ( material->IsPortalSky() || material->GetSort() == SS_PORTAL_SKY ) {
+		return true;
+	}
+	// Prey's skies can carry the cube texgen on any stage, not just the first
+	return material->HasTexgen( TG_SKYBOX_CUBE ) || material->HasTexgen( TG_WOBBLESKY_CUBE );
+}
+
+// draw_common.cpp's RB_SSAOWorldDepthSurfFilter: what the occlusion sees
+static bool RB_GLES3_SSAOWorldSurf( const drawSurf_t *surf ) {
+	if ( surf == NULL || surf->space == NULL || surf->geo == NULL || surf->material == NULL ) {
+		return false;
+	}
+	if ( ( surf->dsFlags & DSF_BSE_EFFECT ) != 0 || surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f ) {
+		return false;
+	}
+	const idMaterial *material = surf->material;
+	if ( !material->IsDrawn() || material->Coverage() == MC_TRANSLUCENT ) {
+		return false;
+	}
+	if ( material->GetSort() >= SS_POST_PROCESS || material->GetSort() == SS_SUBVIEW ) {
+		return false;
+	}
+	if ( material->HasGui() || material->SuppressInSubview() || RB_GLES3_SSAOSkyMaterial( material ) ) {
+		return false;
+	}
+	const idRenderEntityLocal *entityDef = surf->space->entityDef;
+	if ( entityDef == NULL ) {
+		return true;
+	}
+	const renderEntity_t &parms = entityDef->parms;
+	return parms.remoteRenderView == NULL && parms.allowSurfaceInViewID == 0 && parms.weaponDepthHackInViewID == 0
+		&& parms.modelDepthHack == 0.0f;
+}
+
+// the world's depth target: a depth texture of the pool alone on its framebuffer, bound
+static bool RB_GLES3_SSAODepthTarget( int width, int height ) {
+	gles3PostTarget_t &target = gles3SSAODepth;
+	bool created = false;
+	if ( target.fbo == 0 ) {
+		glGenFramebuffers( 1, &target.fbo );
+		created = true;
+	}
+	const gles3TargetDesc_t depth = { false, width, height, GL_DEPTH_COMPONENT24, 0, false, false };
+	if ( target.color == 0 || !RB_GLES3_PostSameDesc( depth, target.desc ) ) {
+		R_GLES3_ReleaseTarget( target.color, false );
+		target.color = R_GLES3_AcquireTarget( depth, "ssao world depth" );
+		target.desc = depth;
+	}
+	target.width = width;
+	target.height = height;
+	if ( target.color == 0 ) {
+		return false;
+	}
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, target.fbo );
+	if ( created ) {
+		const GLenum none = GL_NONE;
+		glDrawBuffers( 1, &none );
+		glReadBuffer( GL_NONE );
+	}
+	glFramebufferTexture2D( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, target.color, 0 );
+	return glCheckFramebufferStatus( GL_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE;
+}
+
+static void RB_GLES3_SSAOReleaseTargets( void ) {
+	RB_GLES3_PostReleaseTarget( gles3SSAODepth );
+	RB_GLES3_PostReleaseTarget( gles3SSAOOcclusion );
+	RB_GLES3_PostReleaseTarget( gles3SSAOFilter );
+	gles3SSAOView = NULL;
+}
+
+// ssao.fs' uniforms (draw_common.cpp's RB_DrawSSAOPass) for a view of width x height
+static void RB_GLES3_SSAOParms( const viewDef_t *view, int width, int height, float mode, float axisX, float axisY ) {
+	const float *projection = view->projectionMatrix;
+	float aoInfo[4];
+	R_SSAOMethodInfo( view, aoInfo );
+	R_GLES3_SetParm( RP_USER_0, 1.0f / projection[0], 1.0f / projection[5], projection[8], projection[9] );
+	R_GLES3_SetParm( RP_USER_1, projection[10], projection[14], 0.5f * static_cast<float>( height ) * idMath::Fabs( projection[5] ), mode );
+	R_GLES3_SetParm( RP_USER_2, 1.0f / width, 1.0f / height, axisX, axisY );
+	R_GLES3_SetParm( RP_USER_3, gles3SSAOHalfInfo[0], gles3SSAOHalfInfo[1], gles3SSAOHalfInfo[2], gles3SSAOHalfInfo[3] );
+	R_GLES3_SetParm( RP_USER_4, r_ssaoRadius.GetFloat(), r_ssaoBias.GetFloat(), r_ssaoIntensity.GetFloat(), r_ssaoPower.GetFloat() );
+	R_GLES3_SetParm( RP_USER_5, r_ssaoMaxDistance.GetFloat(), static_cast<float>( idMath::ClampInt( 4, 32, r_ssaoSamples.GetInteger() ) ),
+		r_ssaoDebug.GetBool() ? 1.0f : 0.0f, 1.0f );
+	R_GLES3_SetParm( RP_USER_6, aoInfo );
+	R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
+}
+
+static void RB_GLES3_SSAOBindDepth( void ) {
+	RB_GLES3_PostBindTexture( 1, gles3SSAODepth.color );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE );
+}
+
+/*
+====================
+RB_GLES3_PrepareSSAO
+
+Before the view's pass (gles3_Backend.cpp, after the shadow maps): the world's depth, the occlusion target and its
+filter. The resolve (RB_GLES3_ResolveSSAO) reads them after the fog.
+====================
+*/
+void RB_GLES3_PrepareSSAO( void ) {
+	// a view that never reached its resolve
+	RB_GLES3_PostCheckContext();
+	RB_GLES3_SSAOReleaseTargets();
+	const viewDef_t *view = backEnd.viewDef;
+	if ( !RB_GLES3_SSAORequested( view ) ) {
+		return;
+	}
+	const int width = view->viewport.x2 - view->viewport.x1 + 1;
+	const int height = view->viewport.y2 - view->viewport.y1 + 1;
+	gles3Program_t *occlusion = R_GLES3_Program( GLES3_PROG_POST_SSAO, 0 );
+	if ( width <= 0 || height <= 0 || occlusion == NULL || R_GLES3_Program( GLES3_PROG_POST_SSAO, GLES3_VAR_PROGRAM_A ) == NULL ) {
+		return;
+	}
+	if ( !R_GLES3_FloatFrameAvailable() ) {
+		static bool warned = false;
+		if ( !warned ) {
+			warned = true;
+			common->Printf( "GLES3: no SSAO (r_ssao): the context renders into no RGBA16F target\n" );
+		}
+		return;
+	}
+
+	// the world's surfaces
+	if ( gles3SSAOSurfCapacity < view->numDrawSurfs ) {
+		if ( gles3SSAOSurfs != NULL ) {
+			Mem_Free( gles3SSAOSurfs );
+		}
+		gles3SSAOSurfCapacity = Max( view->numDrawSurfs, Max( 1024, gles3SSAOSurfCapacity * 2 ) );
+		gles3SSAOSurfs = static_cast<drawSurf_t **>( Mem_Alloc( gles3SSAOSurfCapacity * sizeof( drawSurf_t * ), MA_RENDER ) );
+	}
+	int count = 0;
+	for ( int i = 0; i < view->numDrawSurfs; i++ ) {
+		if ( RB_GLES3_SSAOWorldSurf( view->drawSurfs[i] ) ) {
+			gles3SSAOSurfs[ count++ ] = view->drawSurfs[i];
+		}
+	}
+	if ( count == 0 ) {
+		return;
+	}
+
+	// the world's depth: its own pass, the depth stored for the passes below
+	bool ok = RB_GLES3_SSAODepthTarget( width, height );
+	if ( ok ) {
+		RB_GLES3_InvalidateGeometryState();
+		RB_GLES3_BeginOffscreenView( width, height, false, true );
+		RB_GLES3_FillDepthBuffer( gles3SSAOSurfs, count );
+		RB_GLES3_EndOffscreenView();
+	}
+
+	// the occlusion target and its filter, each pass overwriting its target whole
+	const bool half = R_SSAOHalfResolution();
+	const int targetWidth = half ? ( width + 1 ) / 2 : width;
+	const int targetHeight = half ? ( height + 1 ) / 2 : height;
+	gles3SSAOHalfInfo[0] = static_cast<float>( targetWidth );
+	gles3SSAOHalfInfo[1] = static_cast<float>( targetHeight );
+	gles3SSAOHalfInfo[2] = static_cast<float>( width );
+	gles3SSAOHalfInfo[3] = static_cast<float>( height );
+	glDisable( GL_SCISSOR_TEST );
+	glDisable( GL_STENCIL_TEST );
+	GL_Cull( CT_TWO_SIDED );
+	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+	ok = ok && RB_GLES3_PostTarget( gles3SSAOOcclusion, targetWidth, targetHeight, GL_RGBA16F, "ssao occlusion" );
+	if ( ok ) {
+		RB_GLES3_PostBeginPass( gles3SSAOOcclusion );
+		RB_GLES3_SSAOBindDepth();
+		RB_GLES3_SSAOParms( view, width, height, 3.0f, 0.0f, 0.0f );
+		R_GLES3_UseProgram( occlusion );
+		RB_GLES3_DrawFullscreenTriangle();
+	}
+	if ( ok && R_SSAOFiltered() ) {
+		ok = RB_GLES3_PostTarget( gles3SSAOFilter, targetWidth, targetHeight, GL_RGBA16F, "ssao filter" );
+		if ( ok ) {
+			RB_GLES3_PostBeginPass( gles3SSAOFilter );
+			RB_GLES3_PostBindTexture( 4, gles3SSAOOcclusion.color );
+			RB_GLES3_SSAOParms( view, width, height, 5.0f, 1.0f, 0.0f );
+			R_GLES3_UseProgram( occlusion );
+			RB_GLES3_DrawFullscreenTriangle();
+			ok = RB_GLES3_PostTarget( gles3SSAOOcclusion, targetWidth, targetHeight, GL_RGBA16F, "ssao occlusion" );
+		}
+		if ( ok ) {
+			RB_GLES3_PostBeginPass( gles3SSAOOcclusion );
+			RB_GLES3_PostBindTexture( 4, gles3SSAOFilter.color );
+			RB_GLES3_SSAOParms( view, width, height, 5.0f, 0.0f, 1.0f );
+			R_GLES3_UseProgram( occlusion );
+			RB_GLES3_DrawFullscreenTriangle();
+		}
+		RB_GLES3_PostReleaseTarget( gles3SSAOFilter );
+	}
+	RB_GLES3_PostBindTexture( 4, 0 );
+	RB_GLES3_PostBindTexture( 1, 0 );
+	GL_SelectTexture( 0 );
+
+	// back to the view's target
+	glEnable( GL_STENCIL_TEST );
+	glEnable( GL_SCISSOR_TEST );
+	GL_Cull( CT_FRONT_SIDED );
+	RB_GLES3_BindViewTarget();
+	backEnd.currentSpace = NULL;
+	backEnd.currentScissor.Clear();
+	backEnd.glState.faceCulling = -1;
+	backEnd.glState.forceGlState = true;
+	RB_GLES3_InvalidateGeometryState();
+	if ( !ok ) {
+		RB_GLES3_SSAOReleaseTargets();
+		return;
+	}
+	gles3SSAOView = view;
+	gles3SSAOFrame = backEnd.frameCount;
+	static bool logged = false;
+	if ( !logged ) {
+		logged = true;
+		static const char *const methods[SSAO_METHOD_COUNT] = { "SSAO", "HBAO", "GTAO", "reference" };
+		common->Printf( "GLES3: first SSAO pass drew (%s, %s resolution, %s, %d world surfaces)\n", methods[R_SSAOMethod()],
+			half ? "half" : "full", R_SSAOFiltered() ? "filtered" : "unfiltered", count );
+	}
+}
+
+/*
+====================
+RB_GLES3_ResolveSSAO
+
+After the fog: the view darkened by the occlusion on its own tiles (r_ssaoDebug: the occlusion alone, white where
+none applies).
+====================
+*/
+static void RB_GLES3_ResolveSSAO( const viewDef_t *view, int viewWidth, int viewHeight ) {
+	if ( gles3SSAOView != view || gles3SSAOFrame != backEnd.frameCount ) {
+		return;
+	}
+	gles3Program_t *resolve = R_GLES3_Program( GLES3_PROG_POST_SSAO, GLES3_VAR_PROGRAM_A );
+	if ( resolve != NULL ) {
+		RB_GLES3_PostBeginView( view, viewWidth, viewHeight );
+		glDisable( GL_STENCIL_TEST );
+		GL_Cull( CT_TWO_SIDED );
+		glDepthRangef( 0.0f, 1.0f );
+		const bool debug = r_ssaoDebug.GetBool();
+		if ( debug ) {
+			static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+			GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+			RB_GLES3_FillViewport( white );
+			GL_State( GLS_DEPTHFUNC_LESS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+		} else {
+			GL_State( GLS_DEPTHFUNC_LESS | GLS_DEPTHMASK | GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ZERO );
+		}
+		RB_GLES3_SSAOBindDepth();
+		RB_GLES3_PostBindTexture( 4, gles3SSAOOcclusion.color );
+		RB_GLES3_SSAOParms( view, viewWidth, viewHeight, 4.0f, 0.0f, 0.0f );
+		R_GLES3_UseProgram( resolve );
+		RB_GLES3_DrawFullscreenTriangle();
+		RB_GLES3_PostBindTexture( 4, 0 );
+		RB_GLES3_PostBindTexture( 1, 0 );
+		GL_SelectTexture( 0 );
+		glEnable( GL_STENCIL_TEST );
+		GL_Cull( CT_FRONT_SIDED );
+		RB_GLES3_InvalidateGeometryState();
+		backEnd.currentRenderCopied = false;
+	}
+	RB_GLES3_SSAOReleaseTargets();
+}
+
+// the chain drawn: the view's state back, the targets to the pool
+static void RB_GLES3_PostEndChain( void ) {
+	GL_SelectTexture( 0 );
+	RB_GLES3_BindViewTarget();
+	glEnable( GL_SCISSOR_TEST );
+	glEnable( GL_STENCIL_TEST );
+	GL_Cull( CT_FRONT_SIDED );
+	RB_GLES3_PostReleaseTargets();
+	RB_GLES3_InvalidateGeometryState();
+	// the scene changed: a post process stage takes its own copy
+	backEnd.currentRenderCopied = false;
+	backEnd.currentDepthCopied = false;
+}
+
 /*
 ====================
 RB_GLES3_ScenePostProcess
+
+The GL module's order (draw_common.cpp): the ambient occlusion, then the bloom and the tone mapping.
 ====================
 */
 void RB_GLES3_ScenePostProcess( void ) {
+	const viewDef_t *view = backEnd.viewDef;
+	const int viewWidth = view->viewport.x2 - view->viewport.x1 + 1;
+	const int viewHeight = view->viewport.y2 - view->viewport.y1 + 1;
+	if ( gles3SSAOView != NULL ) {
+		RB_GLES3_ResolveSSAO( view, viewWidth, viewHeight );
+	}
 	if ( r_skipPostProcess.GetBool() ) {
 		return;
 	}
-	const bool bloomRequested = RB_GLES3_BloomRequested();
-	const bool toneMap = r_hdrToneMap.GetBool();
-	const int debugView = r_hdrDebugView.GetInteger();
-	if ( !bloomRequested && !toneMap && debugView == 0 ) {
-		return;
-	}
-	const viewDef_t *view = backEnd.viewDef;
-	if ( !RB_GLES3_PostSceneView( view ) ) {
-		return;
-	}
-	const int viewWidth = view->viewport.x2 - view->viewport.x1 + 1;
-	const int viewHeight = view->viewport.y2 - view->viewport.y1 + 1;
-	if ( viewWidth <= 0 || viewHeight <= 0 ) {
-		return;
-	}
-	gles3Program_t *composite = R_GLES3_Program( GLES3_PROG_POST_COMPOSITE, 0 );
-	if ( composite == NULL ) {
+	if ( !RB_GLES3_PostSceneView( view ) || viewWidth <= 0 || viewHeight <= 0 ) {
 		return;
 	}
 	RB_GLES3_PostCheckContext();
+	const bool bloomRequested = RB_GLES3_BloomRequested();
+	const bool toneMap = r_hdrToneMap.GetBool();
+	const int debugView = r_hdrDebugView.GetInteger();
+	gles3Program_t *composite = bloomRequested || toneMap || debugView != 0 ? R_GLES3_Program( GLES3_PROG_POST_COMPOSITE, 0 ) : NULL;
+	depthOfFieldSettings_t dofSettings;
+	bool depthOfField = RB_GLES3_DepthOfFieldWanted( view, viewWidth, viewHeight, dofSettings );
+	if ( !depthOfField && composite == NULL ) {
+		return;
+	}
+	if ( depthOfField && !backEnd.currentDepthCopied ) {
+		RB_GLES3_CaptureCurrentDepth();
+	}
 
 	// the scene, once
 	gles3PostScene_t scene;
@@ -472,6 +1073,16 @@ void RB_GLES3_ScenePostProcess( void ) {
 	GL_Cull( CT_TWO_SIDED );
 	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
 
+	// the chain: each effect into the next target, the last one over the view
+	if ( depthOfField ) {
+		RB_GLES3_DrawDepthOfField( view, viewWidth, viewHeight, dofSettings, scene, composite == NULL );
+		glDisable( GL_SCISSOR_TEST );
+	}
+	if ( composite == NULL ) {
+		RB_GLES3_PostEndChain();
+		return;
+	}
+
 	const float exposure = r_hdrExposure.GetFloat() * RB_GLES3_UpdateAutoExposure( scene, viewWidth, viewHeight );
 	GLuint levels[GLES3_BLOOM_LEVELS] = {};
 	float weights[GLES3_BLOOM_LEVELS] = {};
@@ -481,16 +1092,7 @@ void RB_GLES3_ScenePostProcess( void ) {
 	}
 
 	// over the view
-	if ( backEnd.renderTexture != NULL ) {
-		backEnd.renderTexture->MakeCurrent();
-	} else {
-		idRenderTexture::BindNull();
-	}
-	glViewport( RB_TileOffsetX() + view->viewport.x1, RB_TileOffsetY() + view->viewport.y1, viewWidth, viewHeight );
-	glScissor( RB_TileOffsetX() + view->viewport.x1 + view->scissor.x1, RB_TileOffsetY() + view->viewport.y1 + view->scissor.y1,
-		view->scissor.x2 - view->scissor.x1 + 1, view->scissor.y2 - view->scissor.y1 + 1 );
-	backEnd.currentScissor = view->scissor;
-	glEnable( GL_SCISSOR_TEST );
+	RB_GLES3_PostBeginView( view, viewWidth, viewHeight );
 	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
 	for ( int level = 0; level < GLES3_BLOOM_LEVELS; level++ ) {
 		// a level the bloom did not make is read with no weight: any texture will do, the scene's
@@ -514,14 +1116,7 @@ void RB_GLES3_ScenePostProcess( void ) {
 	for ( int level = GLES3_BLOOM_LEVELS; level >= 1; level-- ) {
 		RB_GLES3_PostBindTexture( level, 0 );
 	}
-	GL_SelectTexture( 0 );
-	glEnable( GL_STENCIL_TEST );
-	GL_Cull( CT_FRONT_SIDED );
-	RB_GLES3_PostReleaseTargets();
-	RB_GLES3_InvalidateGeometryState();
-	// the scene changed: a post process stage takes its own copy
-	backEnd.currentRenderCopied = false;
-	backEnd.currentDepthCopied = false;
+	RB_GLES3_PostEndChain();
 }
 
 /*

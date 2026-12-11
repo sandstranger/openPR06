@@ -150,8 +150,8 @@ for the pass that composites over the view. An item is done when it is drawn on 
 | HDR scene target | `r_hdrSceneTarget` | written: the main 3D view in an RGBA16F target with the frame's samples while bloom or tone mapping reads it, into the RGBA8 frame at the view's end (`gles3_Targets.cpp`); unchecked |
 | Auto exposure | `r_hdrAutoExposure`, `r_hdrKeyValue`, `r_hdrMinExposure`, `r_hdrMaxExposure`, `r_hdrAdaptUpSpeed`, `r_hdrAdaptDownSpeed` | written: R16F log luminance pyramid, fenced pixel pack readback ring (`gles3_Post.cpp`); unchecked |
 | sRGB output, sRGB textures | `r_hdrSRGB`, `r_hdrSRGBTextures` | to do |
-| SSAO | `r_ssao`, `r_ssaoMethod`, `r_ssaoRadius`, `r_ssaoBias`, `r_ssaoIntensity`, `r_ssaoPower`, `r_ssaoMaxDistance`, `r_ssaoSamples`, `r_ssaoResolution`, `r_ssaoDebug` | to do |
-| Depth of field | `r_depthOfField`, `r_depthOfFieldRadius`, `r_dof*` | to do |
+| SSAO | `r_ssao`, `r_ssaoMethod`, `r_ssaoRadius`, `r_ssaoBias`, `r_ssaoIntensity`, `r_ssaoPower`, `r_ssaoMaxDistance`, `r_ssaoSamples`, `r_ssaoResolution`, `r_ssaoMultiBounceAlbedo`, `r_ssaoDebug` | written: every method; the world's depth, the occlusion target (RGBA16F) and its filter in passes of their own before the view's pass, the resolve multiplied over the view on its tiles, a LEQUAL test of the world's depth against the view's standing in for the final depth copy (`gles3_Post.cpp`); unchecked |
+| Depth of field | `r_depthOfField`, `r_dof*`, the game's requests (weapon wheel) | written: dof.fs' seven passes, the autofocus in two persistent 1x1 targets, the composite into the post chain or over the view (`gles3_Post.cpp`); `RB_DepthOfFieldAvailable` true with float targets; unchecked |
 | Motion blur | `r_motionBlur`, `r_motionBlurStrength`, `r_motionBlurMaxPixels`, `r_motionBlurSamples`, `r_motionBlurObjectVectors`, `r_motionBlurShutterMsec`, `r_motionBlurDebug` | to do |
 | SMAA | `r_postAA` 1-4 | to do |
 | Temporal AA | `r_temporalAA`, `r_temporalAA*` | to do |

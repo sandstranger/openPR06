@@ -319,6 +319,10 @@ static void RB_GLES3_DrawView( void ) {
 	// every shadow map of the view first, in passes of their own: the view's pass then stays on its tiles
 	RB_GLES3_DrawCategory( GLES3_DRAW_SHADOW );
 	RB_GLES3_ShadowAtlasPass();
+	// the ambient occlusion's world depth and occlusion target, in passes of their own too
+	if ( !view2D ) {
+		RB_GLES3_PrepareSSAO();
+	}
 	RB_GLES3_DrawCategory( view2D ? GLES3_DRAW_POST : GLES3_DRAW_SCENE );
 	RB_GLES3_BeginDrawingView();
 	RB_DetermineLightScale();
@@ -930,7 +934,6 @@ void R_GLES3_PrintHDRInfo( void );	// gles3_Post.cpp
 void RB_HDRPrintGfxInfo( void ) {
 	R_GLES3_PrintHDRInfo();
 }
-bool RB_DepthOfFieldAvailable( void ) { return false; }
 bool RB_UnderwaterViewAvailable( void ) { return false; }
 bool RB_ShadowMapBuildArb2ParityState( const viewLight_t *, const viewDef_t *, int, shadowMapArb2ParityState_t & ) { return false; }
 bool RB_ShadowMapTextureBindings( rendererShadowTextureBindings_t & ) { return false; }

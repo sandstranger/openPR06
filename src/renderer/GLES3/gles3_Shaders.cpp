@@ -946,7 +946,7 @@ void main() {
 ===============================================================================
 */
 static const char *const gles3PostBloomExtractFS = R"glsl(
-uniform sampler2D u_tex0;
+uniform highp sampler2D u_tex0;
 uniform vec4 rp_user0;
 in vec2 v_texCoord;
 layout(location = 0) out vec4 fragColor;
@@ -989,7 +989,7 @@ void main() {
 	rp_user0: xy one texel of the source, z 1 for even source dimensions
 */
 static const char *const gles3PostDownsampleFS = R"glsl(
-uniform sampler2D u_tex0;
+uniform highp sampler2D u_tex0;
 uniform vec4 rp_user0;
 in vec2 v_texCoord;
 layout(location = 0) out vec4 fragColor;
@@ -1023,7 +1023,7 @@ void main() {
 	rp_user0: xy one texel along the axis, z the radius (r_bloomRadius per level)
 */
 static const char *const gles3PostBlurFS = R"glsl(
-uniform sampler2D u_tex0;
+uniform highp sampler2D u_tex0;
 uniform vec4 rp_user0;
 in vec2 v_texCoord;
 layout(location = 0) out vec4 fragColor;
@@ -1052,12 +1052,12 @@ void main() {
 	rp_user4: x gamut compression, y the debug view, zw the scene texture coordinates' scale (the bloom's are 0..1)
 */
 static const char *const gles3PostCompositeFS = R"glsl(
-uniform sampler2D u_tex0;
-uniform sampler2D u_tex1;
-uniform sampler2D u_tex2;
-uniform sampler2D u_tex3;
-uniform sampler2D u_tex4;
-uniform sampler2D u_tex5;
+uniform highp sampler2D u_tex0;
+uniform highp sampler2D u_tex1;
+uniform highp sampler2D u_tex2;
+uniform highp sampler2D u_tex3;
+uniform highp sampler2D u_tex4;
+uniform highp sampler2D u_tex5;
 uniform vec4 rp_user0;
 uniform vec4 rp_user1;
 uniform vec4 rp_user2;
@@ -1162,7 +1162,7 @@ void main() {
 	rp_user0: xy one texel of the source
 */
 static const char *const gles3PostLuminanceFS = R"glsl(
-uniform sampler2D u_tex0;
+uniform highp sampler2D u_tex0;
 uniform vec4 rp_user0;
 in vec2 v_texCoord;
 layout(location = 0) out vec4 fragColor;
@@ -1183,6 +1183,947 @@ void main() {
 	value += SampleValue( v_texCoord + vec2( halfTexel.x, halfTexel.y ) );
 	value *= 0.25;
 	fragColor = vec4( value, value, value, 1.0 );
+}
+)glsl";
+
+/*
+===============================================================================
+
+	postSSAO: the GL module's ssao.fs (r_ssao, r_ssaoMethod 0 SSAO, 1 HBAO, 2 GTAO, 3 the reference), its modes the
+	tile renderer draws (gles3_Post.cpp): 3 the occlusion target (half or full resolution) and 5 one axis of its
+	separable filter, both before the view's pass; PROGRAM_A, mode 4, the resolve, multiplied into the view on its
+	tiles (or the debug view). The scene is never read: the resolve writes the factor under a DST_COLOR, ZERO blend
+	and discards where it is 1.
+
+===============================================================================
+*/
+static const char *const gles3PostSSAOFS = R"glsl(
+// highp: the prelude's samplers are lowp, a half float depth would put every pixel on a few planes
+uniform highp sampler2D u_tex1;	// DepthBuffer: the world's depth (gles3_Post.cpp's world depth pass)
+uniform highp sampler2D u_tex4;	// AOField: the occlusion target
+uniform vec4 rp_user0;			// projectionInfo
+uniform vec4 rp_user1;			// xy depthProjection, z projectionScale, w the mode (3 occlusion, 5 filter)
+uniform vec4 rp_user2;			// xy invTexSize (one texel of the depth images), zw blurAxis
+uniform vec4 rp_user3;			// halfInfo: xy the occlusion target's size, zw the view's
+uniform vec4 rp_user4;			// x ssaoRadius, y ssaoBias, z ssaoIntensity, w ssaoPower
+uniform vec4 rp_user5;			// x ssaoMaxDistance, y ssaoSampleCount, z ssaoDebugView, w 1 to multiply
+uniform vec4 rp_user6;			// aoInfo: x the method, y the pattern turn, z the multi-bounce albedo
+in vec2 v_texCoord;
+layout(location = 0) out vec4 fragColor;
+#define projectionInfo rp_user0
+#define depthProjection rp_user1.xy
+#define projectionScale rp_user1.z
+#define ssaoMode rp_user1.w
+#define invTexSize rp_user2.xy
+#define blurAxis rp_user2.zw
+#define halfInfo rp_user3
+#define ssaoRadius rp_user4.x
+#define ssaoBias rp_user4.y
+#define ssaoIntensity rp_user4.z
+#define ssaoPower rp_user4.w
+#define ssaoMaxDistance rp_user5.x
+#define ssaoSampleCount rp_user5.y
+#define ssaoDebugView rp_user5.z
+#define ssaoMultiply rp_user5.w
+#define aoInfo rp_user6
+const float kGoldenAngle = 2.39996323;
+const float kTwoPi = 6.28318531;
+const int kMaxSamples = 32;
+
+float SampleDepth( vec2 uv ) {
+	return texture( u_tex1, uv ).x;
+}
+
+float ViewSpaceZFromDepth( float depth ) {
+	float ndcDepth = depth * 2.0 - 1.0;
+	float denom = ndcDepth + depthProjection.x;
+	if ( abs( denom ) < 0.00001 ) {
+		denom = ( denom < 0.0 ) ? -0.00001 : 0.00001;
+	}
+	return ( -depthProjection.y ) / denom;
+}
+
+vec3 ReconstructViewPosition( vec2 uv, float depth ) {
+	float viewZ = ViewSpaceZFromDepth( depth );
+	vec2 ndc = uv * 2.0 - 1.0;
+
+	return vec3(
+		-viewZ * ( ndc.x + projectionInfo.z ) * projectionInfo.x,
+		-viewZ * ( ndc.y + projectionInfo.w ) * projectionInfo.y,
+		viewZ );
+}
+
+vec3 PickBestDerivative( vec3 centerPos, vec3 negativePos, vec3 positivePos ) {
+	vec3 negativeDelta = centerPos - negativePos;
+	vec3 positiveDelta = positivePos - centerPos;
+	return ( abs( negativeDelta.z ) < abs( positiveDelta.z ) ) ? negativeDelta : positiveDelta;
+}
+
+// The surface normal, and in slope the change of view depth across one view
+// pixel to the right and one up, from the same differences.
+vec3 ReconstructNormal( vec2 uv, vec3 centerPos, out vec2 slope ) {
+	vec2 offsetX = vec2( invTexSize.x, 0.0 );
+	vec2 offsetY = vec2( 0.0, invTexSize.y );
+
+	vec3 leftPos = ReconstructViewPosition( uv - offsetX, SampleDepth( uv - offsetX ) );
+	vec3 rightPos = ReconstructViewPosition( uv + offsetX, SampleDepth( uv + offsetX ) );
+	vec3 downPos = ReconstructViewPosition( uv - offsetY, SampleDepth( uv - offsetY ) );
+	vec3 upPos = ReconstructViewPosition( uv + offsetY, SampleDepth( uv + offsetY ) );
+
+	vec3 tangent = PickBestDerivative( centerPos, leftPos, rightPos );
+	vec3 bitangent = PickBestDerivative( centerPos, downPos, upPos );
+	vec3 normal = normalize( cross( tangent, bitangent ) );
+	slope = vec2( -tangent.z, -bitangent.z );
+
+	if ( dot( normal, centerPos ) > 0.0 ) {
+		normal = -normal;
+	}
+
+	return normal;
+}
+
+// The ordered-dither index (0..15) of a texel. Neighbours differ as much as
+// possible and every 4x4 window holds each index once, so the separable tent
+// of the filter (FilterMain) weighs all sixteen sample patterns equally and
+// the pattern cancels instead of showing as dither.
+float Bayer2( vec2 cell ) {
+	return 2.0 * abs( cell.x - cell.y ) + cell.y;
+}
+
+float PatternIndex( vec2 texel ) {
+	return 4.0 * Bayer2( mod( texel, 2.0 ) ) + Bayer2( mod( floor( texel * 0.5 ), 2.0 ) );
+}
+
+// ---- r_ssaoMethod 1 to 3 (REN-10): 1 HBAO, 2 GTAO, 3 the brute-force
+// reference. aoInfo.x selects the kernel, aoInfo.y turns the sample patterns
+// by a fraction of one pattern per frame under temporal AA (HBAO and GTAO),
+// aoInfo.z is the grey albedo classic surfaces bounce light with (GTAO; 0 off).
+
+const float kPi = 3.14159265;
+const float kHalfPi = 1.57079633;
+
+float FastAcos( float x ) {
+	float ax = min( abs( x ), 1.0 );
+	float r = ( -0.156583 * ax + kHalfPi ) * sqrt( 1.0 - ax );
+	return x >= 0.0 ? r : kPi - r;
+}
+
+// The cosine-weighted visible arc of one side of a slice, from the view
+// direction out to horizon angle h, with the normal at angle n in the slice
+// (Jimenez et al. 2016, "Practical Real-Time Strategies for Accurate Indirect
+// Occlusion").
+float IntegrateArc( float h, float n, float cosN, float sinN ) {
+	return 0.25 * ( -cos( 2.0 * h - n ) + cosN + 2.0 * h * sinN );
+}
+
+vec2 ProjectViewPosition( vec3 position ) {
+	vec2 ndc = vec2( position.x / ( -position.z * projectionInfo.x ) - projectionInfo.z,
+		position.y / ( -position.z * projectionInfo.y ) - projectionInfo.w );
+	return ndc * 0.5 + 0.5;
+}
+
+// Horizon-based ambient occlusion (Bavoil, Sainz and Dimitrov 2008,
+// "Image-Space Horizon-Based Ambient Occlusion"): per screen direction, march
+// outward and, each time a sample rises above the highest horizon so far
+// (its elevation measured above the pixel's tangent plane), add the rise in
+// the horizon's sine, attenuated by 1 - (distance / radius)^2. The result is
+// one minus the mean over directions. Directions are weighted evenly, not by
+// cosine, so a raised horizon darkens more than GTAO's (sin h against
+// sin^2 h for a horizon at elevation h all round), while the angle bias and
+// the attenuation discount near and far occluders; r_ssaoIntensity and
+// r_ssaoPower set the strength, as for SSAO. r_ssaoSamples is the depth budget: four directions of up to
+// eight steps below 24 samples (Quality's 12 is four of three), eight at 24
+// and above (Ultra's 32 is eight of four). The sixteen patterns turn the
+// directions by a sixteenth of the angle between them and offset the steps,
+// so the filter averages 64 (Quality) or 128 (Ultra) directions. The tangent
+// plane is biased up by a sine of 0.1 so a surface never occludes itself.
+const float kHBAOAngleBias = 0.1;
+
+float HorizonBasedOcclusion( vec2 uv, vec3 centerPos, vec3 normal, float radiusPixels, float patternIndex ) {
+	float directionCount = ssaoSampleCount >= 24.0 ? 8.0 : 4.0;
+	float stepCount = clamp( floor( ssaoSampleCount / directionCount ), 2.0, 8.0 );
+	float stepOffset = fract( ( mod( patternIndex * 7.0, 16.0 ) + 0.5 ) / 16.0 + aoInfo.y * 0.618034 );
+	float radiusSq = ssaoRadius * ssaoRadius;
+	float occlusion = 0.0;
+	for ( int d = 0; d < 8; ++d ) {
+		if ( float( d ) >= directionCount ) {
+			break;
+		}
+		float phi = ( float( d ) + ( patternIndex + 0.5 + aoInfo.y ) / 16.0 ) / directionCount * kTwoPi;
+		vec2 direction = vec2( cos( phi ), sin( phi ) );
+		float horizon = kHBAOAngleBias;
+		float directional = 0.0;
+		for ( int i = 0; i < 8; ++i ) {
+			if ( float( i ) >= stepCount ) {
+				break;
+			}
+			// Even spacing out to the radius; whole-pixel offsets keep each
+			// reconstructed position on the texel its depth came from.
+			float t = ( float( i ) + stepOffset ) / stepCount;
+			vec2 sampleUv = uv + floor( direction * ( t * radiusPixels + 1.0 ) + 0.5 ) * invTexSize;
+			if ( sampleUv.x < 0.0 || sampleUv.y < 0.0 || sampleUv.x > 1.0 || sampleUv.y > 1.0 ) {
+				break;
+			}
+			float sampleDepth = SampleDepth( sampleUv );
+			if ( sampleDepth >= 0.99999 ) {
+				continue;
+			}
+			vec3 delta = ReconstructViewPosition( sampleUv, sampleDepth ) - centerPos;
+			float distanceSq = dot( delta, delta );
+			if ( distanceSq > radiusSq || distanceSq < 0.0001 ) {
+				continue;
+			}
+			float elevation = dot( normal, delta ) * inversesqrt( distanceSq );
+			if ( elevation > horizon ) {
+				directional += ( elevation - horizon ) * ( 1.0 - distanceSq / radiusSq );
+				horizon = elevation;
+			}
+		}
+		occlusion += directional;
+	}
+	// Like SSAO, and unlike GTAO, HBAO is an estimate rather than a
+	// visibility: r_ssaoIntensity and r_ssaoPower set its strength.
+	float ao = clamp( 1.0 - occlusion / directionCount * ssaoIntensity, 0.0, 1.0 );
+	return pow( ao, max( ssaoPower, 0.001 ) );
+}
+
+// Ground-truth ambient occlusion: per slice through the view direction, the
+// highest horizon on each side out to the radius, then the cosine-weighted
+// visibility between the two horizons, integrated analytically. r_ssaoSamples
+// is the depth budget: one slice of up to eight steps a side below 24 samples,
+// two slices at 24 and above. The sixteen patterns turn the slices by a
+// sixteenth of a half turn and offset the steps, so the filter averages
+// sixteen slice directions. Slices turn evenly about the view direction in view
+// space and are walked along their own line on the screen: even turns of the
+// screen direction are uneven about an off-centre pixel's view direction and
+// would darken open surfaces toward the screen's edges. Horizons fade to the surface's own over the last
+// fifth of the radius, so the result follows the radius as the brute-force
+// reference does.
+float GroundTruthOcclusion( vec2 uv, vec3 centerPos, vec3 normal, float radiusPixels, float patternIndex ) {
+	vec3 viewDir = normalize( -centerPos );
+	vec3 sliceX = normalize( vec3( viewDir.z, 0.0, -viewDir.x ) );
+	vec3 sliceY = cross( viewDir, sliceX );
+	float sliceCount = ssaoSampleCount >= 24.0 ? 2.0 : 1.0;
+	float stepCount = clamp( floor( ssaoSampleCount / ( 2.0 * sliceCount ) ), 2.0, 8.0 );
+	float stepOffset = fract( ( mod( patternIndex * 7.0, 16.0 ) + 0.5 ) / 16.0 + aoInfo.y * 0.618034 );
+	float falloff = 1.0 / ( ssaoRadius * 0.2 );
+	float visibility = 0.0;
+	for ( int slice = 0; slice < 2; ++slice ) {
+		if ( float( slice ) >= sliceCount ) {
+			break;
+		}
+		float phi = ( ( patternIndex + 0.5 + aoInfo.y ) / 16.0 + float( slice ) ) / sliceCount * kPi;
+		vec3 ortho = cos( phi ) * sliceX + sin( phi ) * sliceY;
+		vec2 direction = normalize( ( ProjectViewPosition( centerPos + ortho * ( 0.01 * -centerPos.z ) ) - uv ) / invTexSize );
+		vec3 axis = cross( ortho, viewDir );
+		vec3 projected = normal - axis * dot( normal, axis );
+		float projectedLength = length( projected );
+		float cosN = clamp( dot( projected, viewDir ) / max( projectedLength, 0.00001 ), -1.0, 1.0 );
+		float n = ( dot( projected, ortho ) >= 0.0 ? 1.0 : -1.0 ) * FastAcos( cosN );
+		float lowPositive = cos( n + kHalfPi );
+		float lowNegative = cos( n - kHalfPi );
+		float horizonPositive = lowPositive;
+		float horizonNegative = lowNegative;
+		for ( int i = 0; i < 8; ++i ) {
+			if ( float( i ) >= stepCount ) {
+				break;
+			}
+			float t = ( float( i ) + stepOffset ) / stepCount;
+			// Quadratic spacing: dense near the pixel, where occluders matter most;
+			// the first step clears the pixel itself. Whole-pixel offsets keep each
+			// reconstructed position on the texel its depth came from.
+			vec2 offset = floor( direction * ( t * t * radiusPixels + 1.0 ) + 0.5 ) * invTexSize;
+			for ( int side = 0; side < 2; ++side ) {
+				vec2 sampleUv = side == 0 ? uv + offset : uv - offset;
+				// Off the view there is nothing to see; a clamped edge texel would
+				// stand in as a false wall along the screen's border.
+				if ( sampleUv.x < 0.0 || sampleUv.y < 0.0 || sampleUv.x > 1.0 || sampleUv.y > 1.0 ) {
+					continue;
+				}
+				float sampleDepth = SampleDepth( sampleUv );
+				if ( sampleDepth >= 0.99999 ) {
+					continue;
+				}
+				vec3 delta = ReconstructViewPosition( sampleUv, sampleDepth ) - centerPos;
+				float distanceToSample = length( delta );
+				float cosH = dot( delta, viewDir ) / max( distanceToSample, 0.0001 );
+				float weight = clamp( ( ssaoRadius - distanceToSample ) * falloff, 0.0, 1.0 );
+				if ( side == 0 ) {
+					horizonPositive = max( horizonPositive, mix( lowPositive, cosH, weight ) );
+				} else {
+					horizonNegative = max( horizonNegative, mix( lowNegative, cosH, weight ) );
+				}
+			}
+		}
+		float h1 = n + clamp( FastAcos( horizonPositive ) - n, -kHalfPi, kHalfPi );
+		float h0 = n + clamp( -FastAcos( horizonNegative ) - n, -kHalfPi, kHalfPi );
+		float cn = cos( n );
+		float sn = sin( n );
+		visibility += projectedLength * ( IntegrateArc( h0, n, cn, sn ) + IntegrateArc( h1, n, cn, sn ) );
+	}
+	// One slice of an open surface the view meets at an angle can exceed 1;
+	// only the average over slice directions is 1. Keep it for the filter to
+	// average and clamp the resolved value (PixelOcclusion), or the clamp would
+	// darken every tilted surface.
+	return clamp( visibility / sliceCount, 0.0, 2.0 );
+}
+
+// The brute-force reference (developer comparison only, many times GTAO's
+// cost): 256 cosine-weighted rays per pixel marched in 24 steps out to the
+// radius through the depth buffer. A ray is occluded where it passes behind a
+// visible surface within the radius of the pixel, every such surface taken as
+// solid behind it. That is the scene GTAO's horizons describe, sampled directly
+// instead of through horizons; a surface farther away, such as a cable well in
+// front of a wall, occludes neither.
+float ReferenceOcclusion( vec3 centerPos, vec3 normal, float patternIndex ) {
+	vec3 helper = abs( normal.z ) < 0.999 ? vec3( 0.0, 0.0, 1.0 ) : vec3( 1.0, 0.0, 0.0 );
+	vec3 tangent = normalize( cross( normal, helper ) );
+	vec3 bitangent = cross( normal, tangent );
+	float rotation = ( patternIndex + 0.5 ) / 16.0;
+	float visible = 0.0;
+	for ( int ray = 0; ray < 256; ++ray ) {
+		float u = ( float( ray ) + 0.5 ) / 256.0;
+		float phi = fract( float( ray ) * 0.618033989 + rotation ) * 2.0 * kPi;
+		float r = sqrt( u );
+		vec3 direction = tangent * ( r * cos( phi ) ) + bitangent * ( r * sin( phi ) ) + normal * sqrt( max( 0.0, 1.0 - u ) );
+		float hit = 0.0;
+		for ( int i = 0; i < 24; ++i ) {
+			vec3 position = centerPos + direction * ( ssaoRadius * ( float( i ) + 0.5 ) / 24.0 );
+			vec2 sampleUv = ProjectViewPosition( position );
+			if ( sampleUv.x < 0.0 || sampleUv.y < 0.0 || sampleUv.x > 1.0 || sampleUv.y > 1.0 ) {
+				break;
+			}
+			float sampleDepth = SampleDepth( sampleUv );
+			if ( sampleDepth >= 0.99999 ) {
+				continue;
+			}
+			float surfaceDepth = -ViewSpaceZFromDepth( sampleDepth );
+			if ( -position.z > surfaceDepth * 1.002 + 0.05
+					&& length( ReconstructViewPosition( sampleUv, sampleDepth ) - centerPos ) < ssaoRadius ) {
+				hit = 1.0;
+				break;
+			}
+		}
+		visible += 1.0 - hit;
+	}
+	return visible / 256.0;
+}
+
+// Classic surfaces bounce the light their occluders trap: GTAO's multi-bounce
+// fit (PBRMath.h PBRMultiBounceAO) with one grey albedo. Native PBR applies it
+// per channel with its own albedo, and specular occlusion, to the field.
+float ClassicOcclusionFactor( float ao ) {
+	if ( aoInfo.z <= 0.0 ) {
+		return ao;
+	}
+	float v = clamp( ao, 0.0, 1.0 );
+	float x = aoInfo.z;
+	float bounced = ( ( v * ( 2.0404 * x - 0.3324 ) + ( 0.6417 - 4.7951 * x ) ) * v + ( 2.7552 * x + 0.6903 ) ) * v;
+	return clamp( bounced, v, 1.0 );
+}
+
+// r: AO, gb: the view depth's slope (zero where the distance fade leaves no
+// AO). The pattern index rotates the golden-angle spiral by one sixteenth of a
+// turn per index and moves its radii by a permuted sixteenth, so the sixteen
+// patterns a resolve averages cover the disk evenly. The normal is
+// reconstructed only once the distance fade has kept the pixel.
+vec3 ComputeAmbientOcclusion( vec2 uv, vec3 centerPos, float patternIndex ) {
+	float viewDepth = -centerPos.z;
+	float fade = 1.0 - smoothstep( ssaoMaxDistance * 0.5, ssaoMaxDistance, viewDepth );
+	if ( fade <= 0.0 ) {
+		return vec3( 1.0, 0.0, 0.0 );
+	}
+	vec2 slope;
+	vec3 centerNormal = ReconstructNormal( uv, centerPos, slope );
+
+	float radiusPixels = clamp( ssaoRadius * projectionScale / max( viewDepth, 1.0 ), 2.0, 96.0 );
+
+	if ( aoInfo.x > 0.5 ) {
+		float visibility = aoInfo.x > 2.5 ? ReferenceOcclusion( centerPos, centerNormal, patternIndex )
+			: aoInfo.x > 1.5 ? GroundTruthOcclusion( uv, centerPos, centerNormal, radiusPixels, patternIndex )
+			: HorizonBasedOcclusion( uv, centerPos, centerNormal, radiusPixels, patternIndex );
+		return vec3( mix( 1.0, visibility, fade ), slope );
+	}
+	float rotation = ( patternIndex + 0.5 ) * ( kTwoPi / 16.0 );
+	const float kCosGolden = -0.73736888;
+	const float kSinGolden =  0.67549029;
+	vec2 dir = vec2( cos( rotation ), sin( rotation ) );
+	float radialOffset = ( mod( patternIndex * 7.0, 16.0 ) + 0.5 ) / 16.0;
+	float invSampleCount = 1.0 / max( ssaoSampleCount, 1.0 );
+	float radiusSq = ssaoRadius * ssaoRadius;
+	vec2 uvScale = radiusPixels * invTexSize;
+	float accumulatedOcclusion = 0.0;
+	float accumulatedWeight = 0.0;
+
+	for ( int i = 0; i < kMaxSamples; ++i ) {
+		if ( float( i ) >= ssaoSampleCount ) {
+			break;
+		}
+
+		float spiralRadius = sqrt( ( float( i ) + radialOffset ) * invSampleCount );
+		vec2 sampleUv = uv + dir * ( spiralRadius * uvScale );
+		dir = vec2( dir.x * kCosGolden - dir.y * kSinGolden,
+			dir.x * kSinGolden + dir.y * kCosGolden );
+		float sampleDepth = SampleDepth( sampleUv );
+
+		if ( sampleDepth >= 0.99999 ) {
+			continue;
+		}
+
+		float sampleZ = ViewSpaceZFromDepth( sampleDepth );
+		float absDz = abs( sampleZ - centerPos.z );
+		if ( absDz > ssaoRadius ) {
+			continue;
+		}
+
+		vec2 sampleNdc = sampleUv * 2.0 - 1.0;
+		vec3 samplePos = vec3(
+			-sampleZ * ( sampleNdc.x + projectionInfo.z ) * projectionInfo.x,
+			-sampleZ * ( sampleNdc.y + projectionInfo.w ) * projectionInfo.y,
+			sampleZ );
+		vec3 toSample = samplePos - centerPos;
+		float distanceSq = dot( toSample, toSample );
+
+		if ( distanceSq <= 0.0001 || distanceSq > radiusSq ) {
+			continue;
+		}
+
+		float invDist = inversesqrt( distanceSq );
+		float distanceToSample = distanceSq * invDist;
+		float horizon = dot( centerNormal, toSample ) - ssaoBias;
+		float angularWeight = clamp( horizon * invDist, 0.0, 1.0 );
+		float rangeWeight = 1.0 - smoothstep( ssaoRadius * 0.35, ssaoRadius, distanceToSample );
+		float depthWeight = 1.0 - smoothstep( ssaoRadius * 0.5, ssaoRadius * 1.5, absDz );
+		float sampleWeight = rangeWeight * depthWeight;
+
+		accumulatedOcclusion += angularWeight * sampleWeight;
+		accumulatedWeight += sampleWeight;
+	}
+
+	float obscurance = ( accumulatedWeight > 0.0 ) ? ( accumulatedOcclusion / accumulatedWeight ) : 0.0;
+	float ao = 1.0 - obscurance * ssaoIntensity;
+	ao = clamp( pow( clamp( ao, 0.0, 1.0 ), max( ssaoPower, 0.001 ) ), 0.0, 1.0 );
+	return vec3( mix( 1.0, ao, fade ), slope );
+}
+
+// View pixels per occlusion texel: 1 at full resolution, 2 at half, where the
+// target is the view's size rounded up to even and halved.
+float OcclusionScale() {
+	return floor( halfInfo.z / halfInfo.x + 0.5 );
+}
+
+// The view pixel whose AO an occlusion texel holds.
+vec2 OcclusionPixel( vec2 texel, float scale ) {
+	return min( texel * scale, halfInfo.zw - 1.0 );
+}
+
+// Mode 3, drawn over the occlusion target with unit texture coordinates.
+void OcclusionMain( vec2 uv ) {
+	vec2 texel = min( floor( uv * halfInfo.xy ), halfInfo.xy - 1.0 );
+	vec2 fullPixel = OcclusionPixel( texel, OcclusionScale() );
+	vec2 fullUv = ( fullPixel + 0.5 ) * invTexSize;
+	float depth = SampleDepth( fullUv );
+	if ( depth >= 0.99999 ) {
+		fragColor = vec4( 1.0, -1.0, 0.0, 0.0 );
+		return;
+	}
+	float viewDepth = -ViewSpaceZFromDepth( depth );
+	if ( viewDepth >= ssaoMaxDistance * 1.04 + 2.0 ) {
+		fragColor = vec4( 1.0, viewDepth, 0.0, 0.0 );
+		return;
+	}
+	// A model in front of the world (the GL module's PixelIsForeground) is left to the resolve's depth test: its
+	// texel keeps the AO of the world behind it, which its neighbours' filter may read.
+	vec2 ndc = fullUv * 2.0 - 1.0;
+	vec3 centerPos = vec3(
+		viewDepth * ( ndc.x + projectionInfo.z ) * projectionInfo.x,
+		viewDepth * ( ndc.y + projectionInfo.w ) * projectionInfo.y,
+		-viewDepth );
+	vec3 occlusion = ComputeAmbientOcclusion( fullUv, centerPos, PatternIndex( texel ) );
+	fragColor = vec4( occlusion.x, viewDepth, occlusion.yz );
+}
+
+// Mode 5, drawn over a second target of the occlusion target's size: one axis
+// (blurAxis) of a tent over five occlusion texels, weights 1/2, 1, 1, 1, 1/2.
+// The sixteen sample patterns repeat every four texels, so the two halves
+// weigh one pattern together and each pattern counts exactly once along the
+// axis; the horizontal and then the vertical pass cancel the pattern. Each tap
+// also counts by how well the plane it sampled (its depth and slope) predicts
+// this texel's depth, within 3% of the depth or one unit, so occlusion keeps
+// to its surface across silhouettes and grazing floors alike. The texel keeps
+// its own depth and slope; one that takes no AO passes through.
+void FilterMain( vec2 uv ) {
+	vec2 texel = min( floor( uv * halfInfo.xy ), halfInfo.xy - 1.0 );
+	vec2 invHalf = 1.0 / halfInfo.xy;
+	vec4 centreTap = texture( u_tex4, ( texel + 0.5 ) * invHalf );
+	if ( centreTap.g < 0.0 || centreTap.g >= ssaoMaxDistance * 1.04 + 2.0 ) {
+		fragColor = centreTap;
+		return;
+	}
+	float scale = OcclusionScale();
+	vec2 pixel = OcclusionPixel( texel, scale );
+	vec2 last = halfInfo.xy - 1.0;
+	float invTolerance = 1.0 / max( centreTap.g * 0.03, 1.0 );
+	float weighted = centreTap.r;
+	float weight = 1.0;
+	for ( int i = -2; i <= 2; ++i ) {
+		if ( i == 0 ) {
+			continue;
+		}
+		vec2 position = clamp( texel + blurAxis * float( i ), vec2( 0.0 ), last );
+		vec4 tap = texture( u_tex4, ( position + 0.5 ) * invHalf );
+		if ( tap.g < 0.0 ) {
+			continue;
+		}
+		float predicted = tap.g + dot( tap.ba, pixel - OcclusionPixel( position, scale ) );
+		float w = ( abs( float( i ) ) > 1.5 ? 0.5 : 1.0 )
+			* max( 0.0, 1.0 - abs( predicted - centreTap.g ) * invTolerance );
+		weighted += tap.r * w;
+		weight += w;
+	}
+	fragColor = vec4( weighted / weight, centreTap.gba );
+}
+
+// The AO of a view pixel from the filtered occlusion target: at full
+// resolution its own texel; at half resolution the texels of the even pixels
+// around it, bilinearly (one, two or four), so the occlusion slides with every
+// view pixel instead of stepping with each texel. A texel counts by how well
+// its plane predicts this pixel's depth; with none on this pixel's surface the
+// closest in depth stands in.
+float ResolvedOcclusion( vec2 uv, float viewDepth ) {
+	vec2 pixel = floor( uv * halfInfo.zw );
+	float scale = OcclusionScale();
+	vec2 last = halfInfo.xy - 1.0;
+	vec2 invHalf = 1.0 / halfInfo.xy;
+	if ( scale < 1.5 ) {
+		vec4 tap = texture( u_tex4, ( min( pixel, last ) + 0.5 ) * invHalf );
+		return tap.g < 0.0 ? 1.0 : tap.r;
+	}
+	vec2 base = floor( pixel / scale );
+	vec2 fraction = ( pixel - base * scale ) / scale;
+	float invTolerance = 1.0 / max( viewDepth * 0.03, 1.0 );
+	float weighted = 0.0;
+	float weight = 0.0;
+	float closestAo = 1.0;
+	float closestDelta = 1e30;
+	for ( int y = 0; y < 2; ++y ) {
+		for ( int x = 0; x < 2; ++x ) {
+			vec2 corner = vec2( float( x ), float( y ) );
+			vec2 bilinear = mix( 1.0 - fraction, fraction, corner );
+			float bWeight = bilinear.x * bilinear.y;
+			if ( bWeight <= 0.0 ) {
+				continue;
+			}
+			vec2 texel = min( base + corner, last );
+			vec4 tap = texture( u_tex4, ( texel + 0.5 ) * invHalf );
+			if ( tap.g < 0.0 ) {
+				continue;
+			}
+			float predicted = tap.g + dot( tap.ba, pixel - OcclusionPixel( texel, scale ) );
+			float delta = abs( predicted - viewDepth );
+			float w = bWeight * max( 0.0, 1.0 - delta * invTolerance );
+			weighted += tap.r * w;
+			weight += w;
+			if ( delta < closestDelta ) {
+				closestDelta = delta;
+				closestAo = tap.r;
+			}
+		}
+	}
+	return weight > 0.0 ? weighted / weight : closestAo;
+}
+
+// The resolved AO of a world pixel at view depth viewDepth; none past the
+// fade distance.
+float PixelOcclusion( vec2 uv, float depth ) {
+	float viewDepth = -ViewSpaceZFromDepth( depth );
+	if ( viewDepth >= ssaoMaxDistance ) {
+		return 1.0;
+	}
+	return min( ResolvedOcclusion( uv, viewDepth ), 1.0 );
+}
+
+#ifdef PROGRAM_A
+// Mode 4, the resolve, drawn over the view with a DST_COLOR, ZERO blend and a LEQUAL depth test against the view's own
+// depth: the fragment's depth is the world's, one unit nearer, so a pixel the view drew in front of the world by more
+// than that (the GL module's PixelIsForeground: the view weapon, a depth hacked model) fails and keeps its colour.
+// The sky (no world depth) is discarded. The debug view writes the AO (white is filled under it first).
+void ResolveMain( vec2 uv ) {
+	float depth = SampleDepth( uv );
+	if ( depth >= 0.99999 ) {
+		discard;
+	}
+	float viewDepth = -ViewSpaceZFromDepth( depth );
+	float nearer = max( viewDepth - 1.0, 0.01 );
+	gl_FragDepth = clamp( ( depthProjection.y / nearer - depthProjection.x ) * 0.5 + 0.5, 0.0, 1.0 );
+	float ao = 1.0;
+	if ( OcclusionScale() < 1.5 ) {
+		vec2 pixel = floor( uv * halfInfo.zw );
+		vec2 last = halfInfo.xy - 1.0;
+		vec4 tap = texture( u_tex4, ( min( pixel, last ) + 0.5 ) / halfInfo.xy );
+		if ( tap.g >= 0.0 && tap.g < ssaoMaxDistance ) {
+			ao = min( tap.r, 1.0 );
+		}
+	} else {
+		ao = PixelOcclusion( uv, depth );
+	}
+	if ( ssaoDebugView > 0.5 ) {
+		fragColor = vec4( ao, ao, ao, 1.0 );
+		return;
+	}
+	ao = ClassicOcclusionFactor( ao );
+	if ( ao >= 1.0 ) {
+		discard;
+	}
+	fragColor = vec4( ao, ao, ao, 1.0 );
+}
+#endif
+
+void main() {
+	vec2 uv = v_texCoord;
+#ifdef PROGRAM_A
+	ResolveMain( uv );
+#else
+	if ( ssaoMode > 4.5 ) {
+		FilterMain( uv );
+	} else {
+		OcclusionMain( uv );
+	}
+#endif
+}
+)glsl";
+
+/*
+===============================================================================
+
+	postDOF: the GL module's dof.fs (r_dof, the game's depth of field requests), its seven passes chosen by
+	dofParams[2].z (rp_post2.z): 0 focus, 1 prefilter, 2 tile max, 3 tile dilate, 4 gather, 5 postfilter,
+	6 composite (rp_post10.x 1: over the view, the in-focus pixels discarded; 0: the post chain's next target).
+
+===============================================================================
+*/
+static const char *const gles3PostDOFFS = R"glsl(
+// highp: CoC, focus distances and depth in float targets (the prelude's samplers are lowp)
+uniform highp sampler2D u_tex0;		// Scene: the pass' primary input
+uniform highp sampler2D u_tex1;		// DepthBuffer: the view's depth
+uniform highp sampler2D u_tex2;		// AuxA: the focus target, or the dilated tiles (gather)
+uniform highp sampler2D u_tex3;		// AuxB: the filtered gather (composite)
+uniform vec4 rp_post0, rp_post1, rp_post2, rp_post3, rp_post4, rp_post5, rp_post6, rp_post7, rp_post8, rp_post9, rp_post10;
+in vec2 v_texCoord;
+layout(location = 0) out vec4 fragColor;
+#define outInvSize			rp_post0.xy
+#define srcInvSize			rp_post0.zw
+#define sceneUVScale		rp_post1.xy
+#define depthUVScale		rp_post1.zw
+#define depthProjection		rp_post2.xy
+#define dofPass				rp_post2.z
+#define dofDebug			rp_post2.w
+#define manualFocus			rp_post3.x
+#define lensScale			rp_post3.y
+#define focalMm				rp_post3.z
+#define fixedScale			rp_post3.w
+#define focusRange			rp_post4.x
+#define nearScale			rp_post4.y
+#define farScale			rp_post4.z
+#define maxRadius			rp_post4.w
+#define sampleCount			rp_post5.x
+#define bladeCount			rp_post5.y
+#define bladeRotation		rp_post5.z
+#define bladeRoundness		rp_post5.w
+#define highlightBoost		rp_post6.x
+#define highlightThreshold	rp_post6.y
+#define weaponFocus			rp_post6.z
+#define gatherScale			rp_post6.w
+#define focusUV				rp_post7.xy
+#define focusBlend			rp_post7.z
+#define focusHistory		rp_post7.w
+#define tileSize			rp_post8.x
+#define dilateTiles			rp_post8.y
+#define viewInvSize			rp_post8.zw
+#define tileUVScale			rp_post9.xy
+#define minSamples			rp_post9.z
+
+#define compositeToView		rp_post10.x
+const float kUnitsToMm = 25.4;
+const float kGoldenAngle = 2.39996323;
+const float kTwoPi = 6.28318531;
+const int kMaxSamples = 192;
+const int kTileSize = 8;
+const int kMaxDilate = 4;
+const vec3 kLuma = vec3( 0.2126, 0.7152, 0.0722 );
+
+float RawDepth( vec2 uv ) {
+	return texture( u_tex1, uv * depthUVScale ).x;
+}
+
+// The view weapon draws into the depth range [0, 0.5].
+bool IsWeaponDepth( float depth ) {
+	return depth < 0.5;
+}
+
+// Distance along the view axis, in world units.
+float ViewDistance( float depth ) {
+	if ( IsWeaponDepth( depth ) ) {
+		depth *= 2.0;
+	}
+	float denom = depth * 2.0 - 1.0 + depthProjection.x;
+	if ( denom > -0.000001 ) {
+		return 1000000.0;
+	}
+	return clamp( depthProjection.y / denom, 0.01, 1000000.0 );
+}
+
+float FocusDistance() {
+	if ( manualFocus > 0.0 ) {
+		return manualFocus;
+	}
+	return exp2( texture( u_tex2, vec2( 0.5, 0.5 ) ).r );
+}
+
+// DepthOfFieldCore_CircleOfConfusion
+float CircleOfConfusion( float depth, float focus ) {
+	if ( weaponFocus > 0.5 && IsWeaponDepth( depth ) ) {
+		return 0.0;
+	}
+	float dist = ViewDistance( depth );
+	float delta = dist - focus;
+	float outside = abs( delta ) - focusRange;
+	if ( outside <= 0.0 ) {
+		return 0.0;
+	}
+	float d = focus + ( delta < 0.0 ? -outside : outside );
+	float k = fixedScale > 0.0 ? fixedScale : lensScale / max( focus * kUnitsToMm - focalMm, 1.0 );
+	float coc = k * ( 1.0 - focus / max( d, 0.01 ) );
+	coc *= coc < 0.0 ? nearScale : farScale;
+	return clamp( coc, -maxRadius, maxRadius );
+}
+
+void Order( inout float a, inout float b ) {
+	float low = min( a, b );
+	b = max( a, b );
+	a = low;
+}
+
+// 1x1: the autofocus distance (log2 world units), eased toward the median
+// depth of five taps around the focus point so one thin edge cannot grab it.
+vec4 FocusPass() {
+	vec2 offset = vec2( 0.012, 0.012 * viewInvSize.y / viewInvSize.x );
+	float d0 = ViewDistance( RawDepth( focusUV ) );
+	float d1 = ViewDistance( RawDepth( focusUV + vec2( offset.x, 0.0 ) ) );
+	float d2 = ViewDistance( RawDepth( focusUV - vec2( offset.x, 0.0 ) ) );
+	float d3 = ViewDistance( RawDepth( focusUV + vec2( 0.0, offset.y ) ) );
+	float d4 = ViewDistance( RawDepth( focusUV - vec2( 0.0, offset.y ) ) );
+	Order( d0, d1 ); Order( d3, d4 ); Order( d2, d4 ); Order( d2, d3 ); Order( d0, d3 );
+	Order( d0, d2 ); Order( d1, d4 ); Order( d1, d3 ); Order( d1, d2 );
+	float measured = log2( clamp( d2, 1.0, 65536.0 ) );
+	if ( focusHistory > 0.5 ) {
+		measured = mix( texture( u_tex2, vec2( 0.5, 0.5 ) ).r, measured, focusBlend );
+	}
+	return vec4( measured, 0.0, 0.0, 1.0 );
+}
+
+// Colour and CoC at the gather resolution. At half resolution the four view
+// pixels under a texel merge, the nearest CoC winning so the foreground keeps
+// its silhouette, and each colour weighted by how close its CoC is.
+vec4 PrefilterPass( vec2 uv ) {
+	float focus = FocusDistance();
+	if ( gatherScale > 0.99 ) {
+		vec3 color = max( texture( u_tex0, uv * sceneUVScale ).rgb, vec3( 0.0 ) );
+		return vec4( color, CircleOfConfusion( RawDepth( uv ), focus ) );
+	}
+	vec2 h = 0.5 * viewInvSize;
+	vec2 uv0 = uv + vec2( -h.x, -h.y );
+	vec2 uv1 = uv + vec2( h.x, -h.y );
+	vec2 uv2 = uv + vec2( -h.x, h.y );
+	vec2 uv3 = uv + h;
+	vec3 c0 = max( texture( u_tex0, uv0 * sceneUVScale ).rgb, vec3( 0.0 ) );
+	vec3 c1 = max( texture( u_tex0, uv1 * sceneUVScale ).rgb, vec3( 0.0 ) );
+	vec3 c2 = max( texture( u_tex0, uv2 * sceneUVScale ).rgb, vec3( 0.0 ) );
+	vec3 c3 = max( texture( u_tex0, uv3 * sceneUVScale ).rgb, vec3( 0.0 ) );
+	float k0 = CircleOfConfusion( RawDepth( uv0 ), focus );
+	float k1 = CircleOfConfusion( RawDepth( uv1 ), focus );
+	float k2 = CircleOfConfusion( RawDepth( uv2 ), focus );
+	float k3 = CircleOfConfusion( RawDepth( uv3 ), focus );
+	float nearest = min( min( k0, k1 ), min( k2, k3 ) );
+	float coc = nearest < 0.0 ? nearest : 0.25 * ( k0 + k1 + k2 + k3 );
+	float scale = max( abs( coc ), 1.0 );
+	float w0 = 1.0 - 0.9 * clamp( abs( k0 - coc ) / scale, 0.0, 1.0 );
+	float w1 = 1.0 - 0.9 * clamp( abs( k1 - coc ) / scale, 0.0, 1.0 );
+	float w2 = 1.0 - 0.9 * clamp( abs( k2 - coc ) / scale, 0.0, 1.0 );
+	float w3 = 1.0 - 0.9 * clamp( abs( k3 - coc ) / scale, 0.0, 1.0 );
+	vec3 color = ( c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3 ) / ( w0 + w1 + w2 + w3 );
+	return vec4( color, coc );
+}
+
+// Per 8x8 tile of the gather: the largest near CoC and the largest of all.
+vec4 TileMaxPass( vec2 uv ) {
+	vec2 origin = floor( uv / outInvSize ) * tileSize;
+	float nearMax = 0.0;
+	float absMax = 0.0;
+	for ( int y = 0; y < kTileSize; y++ ) {
+		for ( int x = 0; x < kTileSize; x++ ) {
+			vec2 sampleUV = ( origin + vec2( float( x ), float( y ) ) + 0.5 ) * srcInvSize;
+			float coc = texture( u_tex0, sampleUV ).a;
+			nearMax = max( nearMax, -coc );
+			absMax = max( absMax, abs( coc ) );
+		}
+	}
+	return vec4( nearMax, absMax, 0.0, 1.0 );
+}
+
+// A near tile's blur reaches the tiles within its own radius.
+vec4 TileDilatePass( vec2 uv ) {
+	int reach = int( dilateTiles + 0.5 );
+	float nearMax = 0.0;
+	float absMax = 0.0;
+	for ( int y = -kMaxDilate; y <= kMaxDilate; y++ ) {
+		if ( y < -reach || y > reach ) {
+			continue;
+		}
+		for ( int x = -kMaxDilate; x <= kMaxDilate; x++ ) {
+			if ( x < -reach || x > reach ) {
+				continue;
+			}
+			vec4 tile = texture( u_tex0, uv + vec2( float( x ), float( y ) ) * srcInvSize );
+			float gap = ( max( abs( float( x ) ), abs( float( y ) ) ) - 1.0 ) * tileSize;
+			if ( tile.r * gatherScale >= gap ) {
+				nearMax = max( nearMax, tile.r );
+			}
+			absMax = max( absMax, tile.g );
+		}
+	}
+	return vec4( nearMax, absMax, 0.0, 1.0 );
+}
+
+// Scales a disc sample out to the aperture polygon's edge at this angle.
+float ApertureScale( float angle ) {
+	if ( bladeCount < 2.5 ) {
+		return 1.0;
+	}
+	float segment = kTwoPi / bladeCount;
+	float local = mod( angle - bladeRotation, segment ) - 0.5 * segment;
+	float polygon = cos( 0.5 * segment ) / cos( local );
+	return mix( polygon, 1.0, bladeRoundness );
+}
+
+// The samples a disc of this radius (gather texels) takes: the full count at
+// the largest blur, and for a smaller disc the same spacing between samples,
+// so a disc of half the radius takes a quarter of them, never fewer than
+// minSamples. The r_dof camera sends minSamples = sampleCount: every blurred
+// pixel takes them all.
+int GatherCount( float radius ) {
+	float share = radius / max( maxRadius * gatherScale, 0.5 );
+	return int( clamp( ceil( sampleCount * share * share ), minSamples, sampleCount ) + 0.5 );
+}
+
+vec4 GatherPass( vec2 uv ) {
+	vec4 center = texture( u_tex0, uv );
+	float centerCoc = center.a;
+	float nearReach = texture( u_tex2, uv * tileUVScale ).r;
+	float radius = min( max( abs( centerCoc ), nearReach ), maxRadius ) * gatherScale;
+	if ( radius < 0.5 ) {
+		return vec4( center.rgb, 0.0 );
+	}
+	float centerSize = abs( centerCoc ) * gatherScale;
+	int count = GatherCount( radius );
+	float invCount = 1.0 / float( count );
+	// sample i lies at sqrt( ( i + 0.5 ) / count ) of the radius
+	float spiralScale = radius * sqrt( invCount );
+	float highlightRange = 1.0 / max( 1.0 - highlightThreshold, 0.05 );
+	float turnCos = cos( kGoldenAngle );
+	float turnSin = sin( kGoldenAngle );
+	vec2 dir = vec2( 1.0, 0.0 );
+	vec3 accum = center.rgb;
+	float total = 1.0;
+	float nearCover = 0.0;
+	for ( int i = 0; i < kMaxSamples; i++ ) {
+		if ( i >= count ) {
+			break;
+		}
+		float r = sqrt( float( i ) + 0.5 ) * spiralScale;
+		vec4 s = texture( u_tex0, uv + dir * ( r * ApertureScale( float( i ) * kGoldenAngle ) ) * srcInvSize );
+		float sampleSize = abs( s.a ) * gatherScale;
+		if ( s.a > centerCoc ) {
+			sampleSize = min( sampleSize, centerSize * 2.0 );
+		}
+		// smoothstep( r - 0.5, r + 0.5, sampleSize ), its unit width folded in
+		float m = clamp( sampleSize - r + 0.5, 0.0, 1.0 );
+		m = m * m * ( 3.0 - 2.0 * m );
+		float highlight = clamp( ( dot( s.rgb, kLuma ) - highlightThreshold ) * highlightRange, 0.0, 4.0 );
+		float w = 1.0 + m * highlightBoost * highlight;
+		accum += mix( accum / total, s.rgb, m ) * w;
+		total += w;
+		if ( s.a < centerCoc - 0.5 ) {
+			nearCover += m;
+		}
+		dir = vec2( dir.x * turnCos - dir.y * turnSin, dir.x * turnSin + dir.y * turnCos );
+	}
+	return vec4( accum / total, clamp( nearCover * invCount * 2.0, 0.0, 1.0 ) );
+}
+
+// A tent over the gather settles the spiral's sampling: the 3x3 [1 2 1]
+// tent, as four bilinear taps half a texel off the centre.
+vec4 PostfilterPass( vec2 uv ) {
+	vec2 h = 0.5 * srcInvSize;
+	return 0.25 * ( texture( u_tex0, uv - h ) + texture( u_tex0, uv + h )
+		+ texture( u_tex0, uv + vec2( h.x, -h.y ) ) + texture( u_tex0, uv + vec2( -h.x, h.y ) ) );
+}
+
+vec3 DebugColor( vec3 scene, float coc, vec2 uv ) {
+	float grey = dot( scene, kLuma ) * 0.4;
+	float amount = clamp( abs( coc ) / max( maxRadius, 1.0 ), 0.0, 1.0 );
+	vec3 tint = coc < 0.0 ? vec3( 1.0, 0.5, 0.1 ) : vec3( 0.15, 0.45, 1.0 );
+	vec3 color = abs( coc ) < 0.5 ? vec3( grey ) + vec3( 0.0, 0.18, 0.0 )
+		: mix( vec3( grey ), tint, 0.35 + 0.65 * sqrt( amount ) );
+	if ( manualFocus <= 0.0 ) {
+		float ring = length( ( uv - focusUV ) / viewInvSize );
+		if ( ring > 7.0 && ring < 9.0 ) {
+			color = vec3( 1.0 );
+		}
+	}
+	return color;
+}
+
+vec4 CompositePass( vec2 uv ) {
+	float coc = CircleOfConfusion( RawDepth( uv ), FocusDistance() );
+	if ( dofDebug > 0.5 ) {
+		vec4 scene = texture( u_tex0, uv * sceneUVScale );
+		return vec4( DebugColor( scene.rgb, coc, uv ), scene.a );
+	}
+	vec4 blurred = texture( u_tex3, uv );
+	float blend = smoothstep( 0.5, 0.5 + 1.0 / max( gatherScale, 0.25 ), abs( coc ) );
+	blend = max( blend, blurred.a );
+	if ( blend <= 0.0 ) {
+		// in focus: the scene under this pass already holds the pixel (over the view); into the post chain's next
+		// target, the sharp scene
+		if ( compositeToView > 0.5 ) {
+			discard;
+		}
+		return texture( u_tex0, uv * sceneUVScale );
+	}
+	vec4 sharp = texture( u_tex0, uv * sceneUVScale );
+	return vec4( mix( sharp.rgb, blurred.rgb, blend ), sharp.a );
+}
+
+void main() {
+	vec2 uv = v_texCoord;
+	vec4 result;
+	if ( dofPass < 0.5 ) {
+		result = FocusPass();
+	} else if ( dofPass < 1.5 ) {
+		result = PrefilterPass( uv );
+	} else if ( dofPass < 2.5 ) {
+		result = TileMaxPass( uv );
+	} else if ( dofPass < 3.5 ) {
+		result = TileDilatePass( uv );
+	} else if ( dofPass < 4.5 ) {
+		result = GatherPass( uv );
+	} else if ( dofPass < 5.5 ) {
+		result = PostfilterPass( uv );
+	} else {
+		result = CompositePass( uv );
+	}
+	fragColor = result;
 }
 )glsl";
 
@@ -1207,6 +2148,8 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_POST_BLUR:			return fragment ? gles3PostBlurFS : gles3BlitVS;
 		case GLES3_PROG_POST_COMPOSITE:		return fragment ? gles3PostCompositeFS : gles3BlitVS;
 		case GLES3_PROG_POST_LUMINANCE:		return fragment ? gles3PostLuminanceFS : gles3BlitVS;
+		case GLES3_PROG_POST_SSAO:			return fragment ? gles3PostSSAOFS : gles3BlitVS;
+		case GLES3_PROG_POST_DOF:			return fragment ? gles3PostDOFFS : gles3BlitVS;
 		default:						return R_GLES3_MaterialProgramSource( id, fragment );
 	}
 }

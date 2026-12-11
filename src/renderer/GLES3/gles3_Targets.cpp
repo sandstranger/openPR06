@@ -466,7 +466,7 @@ EXT_color_buffer_half_float / EXT_color_buffer_float.
 static int	gles3FloatGeneration = -1;
 static bool	gles3FloatAvailable = false;
 
-static bool R_GLES3_FloatFrameAvailable( void ) {
+bool R_GLES3_FloatFrameAvailable( void ) {
 	if ( gles3FloatGeneration != tr.glContextGeneration ) {
 		gles3FloatGeneration = tr.glContextGeneration;
 		GLint major = 0, minor = 0;
@@ -481,6 +481,11 @@ static bool R_GLES3_FloatFrameAvailable( void ) {
 	return gles3FloatAvailable;
 }
 
+// what R_GLES3_FloatFrameAvailable found on the render thread, without GL: false until it ran for this context
+bool R_GLES3_FloatFrameKnownAvailable( void ) {
+	return gles3FloatGeneration == tr.glContextGeneration && gles3FloatAvailable;
+}
+
 /*
 ====================
 R_GLES3_EnsureFrameTarget
@@ -492,6 +497,7 @@ the samples (one sample until a restart).
 */
 static bool R_GLES3_EnsureFrameTarget( int width, int height, GLenum requestedFormat ) {
 	const bool scene = requestedFormat == GL_RGBA16F;
+	( void )R_GLES3_FloatFrameAvailable();		// known from the first frame on (RB_DepthOfFieldAvailable asks off the render thread)
 	if ( gles3Frame.generation != tr.glContextGeneration ) {
 		R_GLES3_FrameForgetNames();
 		gles3Frame.msaaRefused = false;

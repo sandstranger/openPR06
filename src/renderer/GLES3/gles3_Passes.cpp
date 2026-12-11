@@ -32,6 +32,7 @@
 static float gles3Projection[16];			// the projection the MVP parms were made with
 static bool gles3ProjectionHacked = false;
 static bool gles3OffscreenView = false;		// a view drawn into a target of its own: no view scissors
+static bool gles3OffscreenBatched = false;	// and its depth fill takes the instances and the merged world
 
 // A 2D view (idGuiModel::EmitFullScreen: menus, HUD, console, text, the retained interface) sets only its world
 // space's model view matrix, an identity; the model matrices of its spaces stay zero (R_ClearedFrameAlloc). Its
@@ -160,10 +161,11 @@ its projection, the whole target, depth and stencil cleared (the colour too
 with clearColor, black), no view or surface scissors.
 ====================
 */
-void RB_GLES3_BeginOffscreenView( int width, int height, bool clearColor ) {
+void RB_GLES3_BeginOffscreenView( int width, int height, bool clearColor, bool batched ) {
 	memcpy( gles3Projection, backEnd.viewDef->projectionMatrix, sizeof( gles3Projection ) );
 	gles3ProjectionHacked = false;
 	gles3OffscreenView = true;
+	gles3OffscreenBatched = batched;
 	RB_GLES3_UpdateViewProjection();
 	glViewport( 0, 0, width, height );
 	glDisable( GL_SCISSOR_TEST );
@@ -183,6 +185,7 @@ void RB_GLES3_BeginOffscreenView( int width, int height, bool clearColor ) {
 
 void RB_GLES3_EndOffscreenView( void ) {
 	gles3OffscreenView = false;
+	gles3OffscreenBatched = false;
 	glEnable( GL_SCISSOR_TEST );
 	backEnd.currentScissor.Clear();
 	backEnd.currentSpace = NULL;
@@ -1097,10 +1100,10 @@ void RB_GLES3_FillDepthBuffer( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 		RB_GLES3_T_FillDepthBuffer( drawSurfs[i] );
 		gles3DepthHandled[i] = true;
 	}
-	if ( r_gles3Instancing.GetBool() && !gles3OffscreenView ) {
+	if ( r_gles3Instancing.GetBool() && ( !gles3OffscreenView || gles3OffscreenBatched ) ) {
 		RB_GLES3_FillDepthInstances( drawSurfs, numDrawSurfs, gles3DepthHandled );
 	}
-	if ( !gles3OffscreenView && RB_GLES3_BeginWorldMerge() ) {
+	if ( ( !gles3OffscreenView || gles3OffscreenBatched ) && RB_GLES3_BeginWorldMerge() ) {
 		RB_GLES3_FillDepthWorld( drawSurfs, numDrawSurfs, gles3DepthHandled );
 	}
 	// the alpha tested surfaces of one geometry and material as instances

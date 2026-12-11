@@ -114,6 +114,10 @@ enum gles3RenderParm_t {
 	RP_SHADOW_CASTER_OFFSET,	// x the slope factor, y one depth step
 	RP_SHADOW_LIGHT_ORIGIN,		// a point caster's light, in world space
 
+	// the scene's post process (gles3_Post.cpp): an effect's uniform block (the GL module's dofParams[10], ...)
+	RP_POST_0, RP_POST_1, RP_POST_2, RP_POST_3, RP_POST_4, RP_POST_5,
+	RP_POST_6, RP_POST_7, RP_POST_8, RP_POST_9, RP_POST_10, RP_POST_11,
+
 	RP_COUNT
 };
 
@@ -174,6 +178,8 @@ enum gles3ProgramId_t {
 	GLES3_PROG_POST_BLUR,			// a bloom level blurred along one axis
 	GLES3_PROG_POST_COMPOSITE,		// the scene, its bloom, its tone mapping over the view
 	GLES3_PROG_POST_LUMINANCE,		// auto exposure: the scene's log luminance, halved down to one texel
+	GLES3_PROG_POST_SSAO,			// ssao.fs: the occlusion target, its filter, the resolve
+	GLES3_PROG_POST_DOF,			// dof.fs: the depth of field's seven passes
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
@@ -383,6 +389,9 @@ void			RB_GLES3_CaptureCurrentRender( void );
 void			RB_GLES3_ScenePostProcess( void );
 // whether the main 3D view draws into the HDR scene target: r_hdrSceneTarget with an effect that reads its range
 bool			RB_GLES3_SceneTargetWanted( void );
+void			RB_GLES3_PrepareSSAO( void );		// gles3_Post.cpp: the world depth and the occlusion, before the view's pass
+bool			R_GLES3_FloatFrameAvailable( void );
+bool			R_GLES3_FloatFrameKnownAvailable( void );	// no GL: any thread
 // the HDR scene target (gles3_Targets.cpp): the main 3D view into it, its region into the frame at the view's end
 bool			RB_GLES3_BeginSceneTarget( void );
 void			RB_GLES3_EndSceneTarget( void );
@@ -469,7 +478,7 @@ GLint			R_GLES3_ProgramSlotsLocation( gles3Program_t *program );
 // PREY's glow (gles3_Glow.cpp): the glow view drawn small, blurred and added over the view
 void			RB_GLES3_GlowOverlay( void );
 // a view drawn into a target of its own of width x height (the glow's): no view scissors
-void			RB_GLES3_BeginOffscreenView( int width, int height, bool clearColor );
+void			RB_GLES3_BeginOffscreenView( int width, int height, bool clearColor, bool batched = false );
 void			RB_GLES3_EndOffscreenView( void );
 
 // RenderSystem_init.cpp
