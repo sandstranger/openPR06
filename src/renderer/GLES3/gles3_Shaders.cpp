@@ -1156,6 +1156,36 @@ void main() {
 }
 )glsl";
 
+/*
+	postLuminance: hdr_luminance.fs, the auto exposure's pyramid: four taps at +-0.5 texels of the source, the log
+	of their luminance on the first level (PROGRAM_A), their average on the others; into an R16F target
+	rp_user0: xy one texel of the source
+*/
+static const char *const gles3PostLuminanceFS = R"glsl(
+uniform sampler2D u_tex0;
+uniform vec4 rp_user0;
+in vec2 v_texCoord;
+layout(location = 0) out vec4 fragColor;
+float SampleValue( vec2 uv ) {
+	vec3 sampleColor = texture( u_tex0, uv ).rgb;
+#if defined( PROGRAM_A )
+	sampleColor = max( sampleColor, vec3( 0.0 ) );
+	return log( max( dot( sampleColor, vec3( 0.2126, 0.7152, 0.0722 ) ), 0.0001 ) );
+#else
+	return sampleColor.r;
+#endif
+}
+void main() {
+	vec2 halfTexel = rp_user0.xy * 0.5;
+	float value = SampleValue( v_texCoord + vec2( -halfTexel.x, -halfTexel.y ) );
+	value += SampleValue( v_texCoord + vec2( halfTexel.x, -halfTexel.y ) );
+	value += SampleValue( v_texCoord + vec2( -halfTexel.x, halfTexel.y ) );
+	value += SampleValue( v_texCoord + vec2( halfTexel.x, halfTexel.y ) );
+	value *= 0.25;
+	fragColor = vec4( value, value, value, 1.0 );
+}
+)glsl";
+
 const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 	switch ( id ) {
 		case GLES3_PROG_COLOR:			return fragment ? gles3ColorFS : gles3ColorVS;
@@ -1176,6 +1206,7 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_POST_DOWNSAMPLE:	return fragment ? gles3PostDownsampleFS : gles3BlitVS;
 		case GLES3_PROG_POST_BLUR:			return fragment ? gles3PostBlurFS : gles3BlitVS;
 		case GLES3_PROG_POST_COMPOSITE:		return fragment ? gles3PostCompositeFS : gles3BlitVS;
+		case GLES3_PROG_POST_LUMINANCE:		return fragment ? gles3PostLuminanceFS : gles3BlitVS;
 		default:						return R_GLES3_MaterialProgramSource( id, fragment );
 	}
 }

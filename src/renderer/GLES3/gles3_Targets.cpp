@@ -281,6 +281,7 @@ struct gles3FrameTarget_t {
 	int				width;
 	int				height;
 	int				samples;
+	GLenum			colorFormat;			// GL_RGBA8 for the frame; GL_RGBA16F for the HDR scene target where it is made
 	gles3MsaaMode_t	mode;
 	GLuint			colorTexture;
 	GLuint			colorRenderbuffer;		// GLES3_MSAA_RENDERBUFFERS
@@ -290,9 +291,26 @@ struct gles3FrameTarget_t {
 	bool			active;					// the frame draws into fbo
 	bool			presented;				// the frame was drawn into the window with an alpha of 1
 	bool			msaaRefused;			// the driver refused the samples: one sample until a restart
+	bool			floatRefused;			// the driver refused the float colour: RGBA8 until a restart
 };
 
 static gles3FrameTarget_t	gles3Frame;
+// The main 3D view's HDR scene target (r_hdrSceneTarget): while the view draws into it, its attachments are
+// gles3Frame's and the frame's are here, so every read of "the frame" during the view (the post process stages'
+// copies, subview captures, the resolution scale) reads the scene.
+static gles3FrameTarget_t	gles3Scene;
+static bool					gles3SceneActive = false;
+static int					gles3SceneLastFrame = 0;
+
+static void R_GLES3_SwapSurfaces( void ) {
+	const bool active = gles3Frame.active;
+	const bool presented = gles3Frame.presented;
+	const gles3FrameTarget_t frame = gles3Frame;
+	gles3Frame = gles3Scene;
+	gles3Scene = frame;
+	gles3Frame.active = active;
+	gles3Frame.presented = presented;
+}
 static GLuint				gles3CopyFbo = 0;			// the captures' destination
 static int					gles3CopyFboGeneration = -1;
 
@@ -303,6 +321,7 @@ static void R_GLES3_FrameForgetNames( void ) {
 	gles3Frame.fbo = 0;
 	gles3Frame.readFbo = 0;
 	gles3Frame.width = gles3Frame.height = gles3Frame.samples = 0;
+	gles3Frame.colorFormat = 0;
 	gles3Frame.mode = GLES3_MSAA_NONE;
 	gles3Frame.active = false;
 	gles3Frame.generation = tr.glContextGeneration;
@@ -436,43 +455,92 @@ static bool R_GLES3_AttachFrame( void ) {
 	return glCheckFramebufferStatus( GL_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE;
 }
 
-static bool R_GLES3_EnsureFrameTarget( int width, int height ) {
+/*
+====================
+R_GLES3_FloatFrameAvailable
+
+Whether the context renders into RGBA16F (r_hdrSceneTarget's scene target): OpenGL ES 3.2, or
+EXT_color_buffer_half_float / EXT_color_buffer_float.
+====================
+*/
+static int	gles3FloatGeneration = -1;
+static bool	gles3FloatAvailable = false;
+
+static bool R_GLES3_FloatFrameAvailable( void ) {
+	if ( gles3FloatGeneration != tr.glContextGeneration ) {
+		gles3FloatGeneration = tr.glContextGeneration;
+		GLint major = 0, minor = 0;
+		glGetIntegerv( GL_MAJOR_VERSION, &major );
+		glGetIntegerv( GL_MINOR_VERSION, &minor );
+		gles3FloatAvailable = major > 3 || ( major == 3 && minor >= 2 )
+			|| R_GLES3_ContextListsExtension( "GL_EXT_color_buffer_half_float" )
+			|| R_GLES3_ContextListsExtension( "GL_EXT_color_buffer_float" );
+		common->Printf( "GLES3: float colour targets %s (OpenGL ES %d.%d)\n", gles3FloatAvailable ? "available" : "unavailable",
+			static_cast<int>( major ), static_cast<int>( minor ) );
+	}
+	return gles3FloatAvailable;
+}
+
+/*
+====================
+R_GLES3_EnsureFrameTarget
+
+The frame target as r_multiSamples and r_hdrSceneTarget ask, made again when either changes. A target the driver
+does not complete gives up what it can, in order: the float colour (the scene stays in RGBA8, with its samples), then
+the samples (one sample until a restart).
+====================
+*/
+static bool R_GLES3_EnsureFrameTarget( int width, int height, GLenum requestedFormat ) {
+	const bool scene = requestedFormat == GL_RGBA16F;
 	if ( gles3Frame.generation != tr.glContextGeneration ) {
 		R_GLES3_FrameForgetNames();
 		gles3Frame.msaaRefused = false;
+		gles3Frame.floatRefused = false;
 	}
 	gles3MsaaMode_t mode;
 	int samples = R_GLES3_FrameSamples( mode );
+	GLenum colorFormat = scene && !gles3Frame.floatRefused && R_GLES3_FloatFrameAvailable() ? GL_RGBA16F : GL_RGBA8;
 	if ( gles3Frame.fbo != 0 && gles3Frame.width == width && gles3Frame.height == height
-			&& gles3Frame.samples == samples && gles3Frame.mode == mode ) {
+			&& gles3Frame.samples == samples && gles3Frame.mode == mode && gles3Frame.colorFormat == colorFormat ) {
 		return true;
 	}
 	if ( gles3Frame.fbo == 0 ) {
 		glGenFramebuffers( 1, &gles3Frame.fbo );
 		glGenFramebuffers( 1, &gles3Frame.readFbo );
 	}
-	for ( int attempt = 0; attempt < 2; attempt++ ) {
+	for ( int attempt = 0; attempt < 3; attempt++ ) {
 		R_GLES3_FrameReleaseAttachments();
 		gles3Frame.width = width;
 		gles3Frame.height = height;
 		gles3Frame.samples = samples;
 		gles3Frame.mode = mode;
-		gles3TargetDesc_t color = { false, width, height, GL_RGBA8, 0, false, true };
+		gles3Frame.colorFormat = colorFormat;
+		gles3TargetDesc_t color = { false, width, height, colorFormat, 0, false, true };
 		gles3TargetDesc_t depth = { true, width, height, GL_DEPTH24_STENCIL8, samples, mode == GLES3_MSAA_ON_TILE, false };
-		gles3Frame.colorTexture = R_GLES3_AcquireTarget( color, "frame colour" );
-		gles3Frame.depthStencil = R_GLES3_AcquireTarget( depth, "frame depth stencil" );
+		gles3Frame.colorTexture = R_GLES3_AcquireTarget( color, scene ? "scene colour" : "frame colour" );
+		gles3Frame.depthStencil = R_GLES3_AcquireTarget( depth, scene ? "scene depth stencil" : "frame depth stencil" );
 		if ( mode == GLES3_MSAA_RENDERBUFFERS ) {
-			gles3TargetDesc_t msaaColor = { true, width, height, GL_RGBA8, samples, false, false };
-			gles3Frame.colorRenderbuffer = R_GLES3_AcquireTarget( msaaColor, "frame colour samples" );
+			gles3TargetDesc_t msaaColor = { true, width, height, colorFormat, samples, false, false };
+			gles3Frame.colorRenderbuffer = R_GLES3_AcquireTarget( msaaColor, scene ? "scene colour samples" : "frame colour samples" );
 		}
 		const bool made = gles3Frame.colorTexture != 0 && gles3Frame.depthStencil != 0
 			&& ( mode != GLES3_MSAA_RENDERBUFFERS || gles3Frame.colorRenderbuffer != 0 );
 		if ( made && R_GLES3_AttachFrame() ) {
-			common->Printf( "GLES3: frame target %dx%d, %s\n", width, height,
+			common->Printf( "GLES3: %s target %dx%d %s, %s\n", scene ? "scene" : "frame", width, height,
+				colorFormat == GL_RGBA16F ? "RGBA16F" : "RGBA8",
 				mode == GLES3_MSAA_ON_TILE ? va( "%d samples on the tile", samples )
 				: mode == GLES3_MSAA_RENDERBUFFERS ? va( "%d samples in renderbuffers", samples ) : "no MSAA" );
-			R_PublishMainSceneSamples( samples );
+			if ( !scene ) {
+				R_PublishMainSceneSamples( samples );
+			}
 			return true;
+		}
+		if ( colorFormat != GL_RGBA8 ) {
+			// the float colour refused: the scene in RGBA8 from now on, its samples kept
+			common->Warning( "GLES3: the driver refused an RGBA16F scene target with %d samples: no HDR scene", samples );
+			gles3Frame.floatRefused = true;
+			colorFormat = GL_RGBA8;
+			continue;
 		}
 		if ( samples == 0 ) {
 			break;
@@ -500,6 +568,11 @@ int RB_GLES3_FrameSamples( void ) {
 	return gles3Frame.active ? gles3Frame.samples : 0;
 }
 
+// the colour format the view draws into (GL_RGBA16F inside the HDR scene target), 0 without the frame target
+GLenum RB_GLES3_FrameColorFormat( void ) {
+	return gles3Frame.active ? gles3Frame.colorFormat : 0;
+}
+
 GLuint RB_GLES3_FrameFramebuffer( void ) {
 	return gles3Frame.active ? gles3Frame.fbo : 0;
 }
@@ -513,8 +586,25 @@ False leaves the frame to the window (r_frontBuffer, a target the driver
 refused, r_gles3FrameTarget 0).
 ====================
 */
+// the scene target nobody drew into for r_gles3TargetAge frames (HDR turned off): its memory goes back
+static void R_GLES3_AgeSceneTarget( void ) {
+	if ( gles3Scene.fbo == 0 || gles3Scene.generation != tr.glContextGeneration
+			|| backEnd.frameCount - gles3SceneLastFrame <= r_gles3TargetAge.GetInteger() ) {
+		return;
+	}
+	R_GLES3_SwapSurfaces();
+	R_GLES3_FrameReleaseAttachments();
+	glDeleteFramebuffers( 1, &gles3Frame.fbo );
+	glDeleteFramebuffers( 1, &gles3Frame.readFbo );
+	R_GLStateCache().NotifyFramebufferDeleted( gles3Frame.fbo );
+	R_GLStateCache().NotifyFramebufferDeleted( gles3Frame.readFbo );
+	gles3Frame.fbo = gles3Frame.readFbo = 0;
+	R_GLES3_SwapSurfaces();
+}
+
 bool RB_GLES3_BeginFrame( GLenum drawBuffer ) {
 	R_GLES3_TargetPoolBeginFrame();
+	R_GLES3_AgeSceneTarget();
 	gles3Frame.active = false;
 	gles3Frame.presented = false;
 	R_SetDefaultFramebufferStandIn( 0 );
@@ -522,7 +612,7 @@ bool RB_GLES3_BeginFrame( GLenum drawBuffer ) {
 			|| glConfig.vidWidth <= 0 || glConfig.vidHeight <= 0 ) {
 		return false;
 	}
-	if ( !R_GLES3_EnsureFrameTarget( glConfig.vidWidth, glConfig.vidHeight ) ) {
+	if ( !R_GLES3_EnsureFrameTarget( glConfig.vidWidth, glConfig.vidHeight, GL_RGBA8 ) ) {
 		return false;
 	}
 	gles3Frame.active = true;
@@ -544,6 +634,97 @@ bool RB_GLES3_BeginFrame( GLenum drawBuffer ) {
 	glEnable( GL_SCISSOR_TEST );
 	backEnd.glState.forceGlState = true;
 	return true;
+}
+
+/*
+====================
+RB_GLES3_BeginSceneTarget / RB_GLES3_EndSceneTarget
+
+The main 3D view in an RGBA16F target of the frame's size and samples (the GL module's r_hdrSceneTarget scene
+target): the light sums past 1 survive to the bloom and the tone mapping. The frame stays RGBA8, as every read of
+it outside the view expects (screenshots, save previews, video capture). The view's region is drawn into the frame
+once at the end of the view; the scene's depth and stencil are never stored. False: the view draws into the frame
+(no float target here, or a render texture of the game's).
+====================
+*/
+static GLuint RB_GLES3_FrameReadFramebuffer( int x, int y, int width, int height );
+
+bool RB_GLES3_BeginSceneTarget( void ) {
+	if ( !gles3Frame.active || gles3SceneActive || backEnd.renderTexture != NULL ) {
+		return false;
+	}
+	R_GLES3_SwapSurfaces();
+	if ( !R_GLES3_EnsureFrameTarget( glConfig.vidWidth, glConfig.vidHeight, GL_RGBA16F ) || gles3Frame.colorFormat != GL_RGBA16F ) {
+		// an RGBA8 scene would only add a copy
+		R_GLES3_SwapSurfaces();
+		return false;
+	}
+	gles3SceneActive = true;
+	gles3SceneLastFrame = backEnd.frameCount;
+	R_SetDefaultFramebufferStandIn( gles3Frame.fbo );
+	idRenderTexture::BindNull();
+	RB_GLES3_InvalidateGeometryState();
+	// the pass' clear: nothing of the scene target is loaded from memory
+	glDisable( GL_SCISSOR_TEST );
+	glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+	glDepthMask( GL_TRUE );
+	glStencilMask( 0xff );
+	glClearColor( 0.0f, 0.0f, 0.0f, 1.0f );
+	glClearDepthf( 1.0f );
+	glClearStencil( 1 << ( idMath::ClampInt( 1, 8, glConfig.stencilBits > 0 ? glConfig.stencilBits : 8 ) - 1 ) );
+	glClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT );
+	glEnable( GL_SCISSOR_TEST );
+	backEnd.glState.forceGlState = true;
+	return true;
+}
+
+bool RB_GLES3_SceneTargetActive( void ) {
+	return gles3SceneActive;
+}
+
+void RB_GLES3_EndSceneTarget( void ) {
+	if ( !gles3SceneActive ) {
+		return;
+	}
+	const viewDef_t *view = backEnd.viewDef;
+	const int x = RB_TileOffsetX() + view->viewport.x1;
+	const int y = RB_TileOffsetY() + view->viewport.y1;
+	const int width = view->viewport.x2 - view->viewport.x1 + 1;
+	const int height = view->viewport.y2 - view->viewport.y1 + 1;
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
+	static const GLenum depthStencil[1] = { GL_DEPTH_STENCIL_ATTACHMENT };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, depthStencil );
+	( void )RB_GLES3_FrameReadFramebuffer( x, y, width, height );
+	const GLuint sceneColor = gles3Frame.colorTexture;
+	const float sceneWidth = static_cast<float>( gles3Frame.width );
+	const float sceneHeight = static_cast<float>( gles3Frame.height );
+	R_GLES3_SwapSurfaces();
+	gles3SceneActive = false;
+	R_SetDefaultFramebufferStandIn( gles3Frame.fbo );
+	idRenderTexture::BindNull();
+
+	// the view's region of the scene into the frame, its range clamped
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_BLIT, 0 );
+	if ( program != NULL ) {
+		glViewport( x, y, width, height );
+		glScissor( x, y, width, height );
+		glEnable( GL_SCISSOR_TEST );
+		GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+		GL_Cull( CT_TWO_SIDED );
+		glDisable( GL_STENCIL_TEST );
+		GL_SelectTexture( 0 );
+		R_BindTextureForDirectAccess( GL_TEXTURE_2D, sceneColor );
+		R_GLES3_SetParm( RP_TEXMATRIX_S, width / sceneWidth, height / sceneHeight, x / sceneWidth, y / sceneHeight );
+		R_GLES3_UseProgram( program );
+		RB_GLES3_DrawFullscreenTriangle();
+		R_BindTextureForDirectAccess( GL_TEXTURE_2D, 0 );
+		glEnable( GL_STENCIL_TEST );
+		GL_Cull( CT_FRONT_SIDED );
+	}
+	RB_GLES3_InvalidateGeometryState();
+	backEnd.glState.forceGlState = true;
+	backEnd.currentRenderCopied = false;
+	backEnd.currentDepthCopied = false;
 }
 
 /*
@@ -584,6 +765,32 @@ static void RB_GLES3_RebindDrawTarget( void ) {
 	} else {
 		idRenderTexture::BindNull();
 	}
+}
+
+/*
+====================
+RB_GLES3_CopyFrameToTexture
+
+A region of the frame into a texture of the pool at its corner (the scene's post process: a copy in the frame's own
+format, so an HDR scene keeps its range), by a blit out of the single-sampled frame. False without the frame target
+or while the game draws into a render texture of its own.
+====================
+*/
+bool RB_GLES3_CopyFrameToTexture( GLuint texture, int x, int y, int width, int height ) {
+	if ( !gles3Frame.active || backEnd.renderTexture != NULL || texture == 0 || width <= 0 || height <= 0 ) {
+		return false;
+	}
+	const GLuint readFbo = RB_GLES3_FrameReadFramebuffer( x, y, width, height );
+	const GLuint copyFbo = R_GLES3_CopyFramebuffer();
+	glDisable( GL_SCISSOR_TEST );
+	R_GLStateCache().BindFramebuffer( GL_READ_FRAMEBUFFER, readFbo );
+	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, copyFbo );
+	glFramebufferTexture2D( GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0 );
+	glBlitFramebuffer( x, y, x + width, y + height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST );
+	glFramebufferTexture2D( GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0 );
+	glEnable( GL_SCISSOR_TEST );
+	RB_GLES3_RebindDrawTarget();
+	return true;
 }
 
 /*
@@ -749,7 +956,7 @@ void RB_GLES3_ResolveSceneResolutionScale( void ) {
 	if ( sourceWidth <= 0 || sourceHeight <= 0 || ( sourceWidth == viewWidth && sourceHeight == viewHeight ) ) {
 		return;
 	}
-	gles3TargetDesc_t desc = { false, sourceWidth, sourceHeight, GL_RGBA8, 0, false,
+	gles3TargetDesc_t desc = { false, sourceWidth, sourceHeight, gles3Frame.colorFormat, 0, false,
 		r_resolutionScaleMode.GetInteger() != RB_RESOLUTION_SCALE_MODE_NEAREST };
 	if ( gles3ScaleTexture == 0 || !R_GLES3_SameDesc( desc, gles3ScaleDesc ) ) {
 		R_GLES3_ReleaseTarget( gles3ScaleTexture, false );
@@ -878,11 +1085,17 @@ void R_GLES3_Targets_PurgeGL( void ) {
 	if ( gles3PoolGeneration == tr.glContextGeneration && glConfig.isInitialized ) {
 		R_SetDefaultFramebufferStandIn( 0 );
 		R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, 0 );
-		if ( gles3Frame.generation == tr.glContextGeneration && gles3Frame.fbo != 0 ) {
-			glDeleteFramebuffers( 1, &gles3Frame.fbo );
-			glDeleteFramebuffers( 1, &gles3Frame.readFbo );
-			R_GLStateCache().NotifyFramebufferDeleted( gles3Frame.fbo );
-			R_GLStateCache().NotifyFramebufferDeleted( gles3Frame.readFbo );
+		if ( gles3SceneActive ) {
+			R_GLES3_SwapSurfaces();
+			gles3SceneActive = false;
+		}
+		for ( gles3FrameTarget_t *surface : { &gles3Frame, &gles3Scene } ) {
+			if ( surface->generation == tr.glContextGeneration && surface->fbo != 0 ) {
+				glDeleteFramebuffers( 1, &surface->fbo );
+				glDeleteFramebuffers( 1, &surface->readFbo );
+				R_GLStateCache().NotifyFramebufferDeleted( surface->fbo );
+				R_GLStateCache().NotifyFramebufferDeleted( surface->readFbo );
+			}
 		}
 		if ( gles3CopyFboGeneration == tr.glContextGeneration && gles3CopyFbo != 0 ) {
 			glDeleteFramebuffers( 1, &gles3CopyFbo );
@@ -896,6 +1109,8 @@ void R_GLES3_Targets_PurgeGL( void ) {
 	gles3CopyFbo = 0;
 	gles3ScaleTexture = 0;
 	R_GLES3_FrameForgetNames();
+	gles3Scene = gles3Frame;
+	gles3Scene.generation = -1;
 }
 
 // the context is gone: the names with it
@@ -903,8 +1118,13 @@ void R_GLES3_Targets_Shutdown( void ) {
 	gles3NumTargets = 0;
 	gles3CopyFbo = 0;
 	gles3ScaleTexture = 0;
+	if ( gles3SceneActive ) {
+		R_GLES3_SwapSurfaces();
+		gles3SceneActive = false;
+	}
 	R_GLES3_FrameForgetNames();
 	gles3Frame.generation = -1;
+	gles3Scene = gles3Frame;
 	gles3PoolGeneration = -1;
 }
 

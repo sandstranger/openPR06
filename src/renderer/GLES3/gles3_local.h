@@ -173,6 +173,7 @@ enum gles3ProgramId_t {
 	GLES3_PROG_POST_DOWNSAMPLE,		// a bloom level into the next
 	GLES3_PROG_POST_BLUR,			// a bloom level blurred along one axis
 	GLES3_PROG_POST_COMPOSITE,		// the scene, its bloom, its tone mapping over the view
+	GLES3_PROG_POST_LUMINANCE,		// auto exposure: the scene's log luminance, halved down to one texel
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
@@ -380,6 +381,15 @@ void			RB_GLES3_RenderShaderPassesForSurf( const drawSurf_t *surf );
 void			RB_GLES3_CaptureCurrentRender( void );
 // the main scene's post process after the fog, before the post process stages (gles3_Post.cpp)
 void			RB_GLES3_ScenePostProcess( void );
+// whether the main 3D view draws into the HDR scene target: r_hdrSceneTarget with an effect that reads its range
+bool			RB_GLES3_SceneTargetWanted( void );
+// the HDR scene target (gles3_Targets.cpp): the main 3D view into it, its region into the frame at the view's end
+bool			RB_GLES3_BeginSceneTarget( void );
+void			RB_GLES3_EndSceneTarget( void );
+bool			RB_GLES3_SceneTargetActive( void );
+// the colour format the view draws into, 0 without the frame target; a region of it into a texture at its corner
+GLenum			RB_GLES3_FrameColorFormat( void );
+bool			RB_GLES3_CopyFrameToTexture( GLuint texture, int x, int y, int width, int height );
 void			RB_GLES3_CaptureCurrentDepth( void );
 // a colour over the viewport, the current GL_State's blend
 void			RB_GLES3_FillViewport( const float color[4] );

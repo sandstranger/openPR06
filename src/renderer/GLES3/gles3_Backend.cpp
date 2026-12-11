@@ -296,6 +296,10 @@ static void RB_GLES3_DrawView( void ) {
 	const int numDrawSurfs = backEnd.viewDef->numDrawSurfs;
 	backEnd.depthFunc = GLS_DEPTHFUNC_EQUAL;
 
+	// the main 3D view into the HDR scene target while an effect reads its range (gles3_Post.cpp)
+	const bool sceneTarget = RB_GLES3_IsMainSceneView( backEnd.viewDef ) && RB_GLES3_SceneTargetWanted()
+		&& RB_GLES3_BeginSceneTarget();
+
 	if ( RB_GLES3_IsMainSceneView( backEnd.viewDef ) && !tr.takingScreenshot && tr.tiledViewport[0] == 0 ) {
 		idRenderTexture *sceneTarget = backEnd.renderTexture;
 		const idImage *sceneColor = sceneTarget != NULL && sceneTarget->GetNumColorImages() > 0
@@ -364,6 +368,9 @@ static void RB_GLES3_DrawView( void ) {
 	RB_GLES3_RenderDebugTools();
 	RB_GLES3_ResolveSceneResolutionScale();
 	RB_GLES3_ShowGroups();
+	if ( sceneTarget ) {
+		RB_GLES3_EndSceneTarget();
+	}
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
 	GL_Cull( CT_FRONT_SIDED );
 }
@@ -918,8 +925,10 @@ void R_GLESD3_InvalidateProgramState( void ) {
 bool RB_DrawSurfHasSoftParticleStage( const drawSurf_t *surf ) { ( void )surf; return false; }
 void RB_ResetAppleGL21RouteCounters( void ) { }
 void RB_ResetARB2InteractionHandoffBreadcrumb( void ) { }
+void R_GLES3_PrintHDRInfo( void );	// gles3_Post.cpp
+
 void RB_HDRPrintGfxInfo( void ) {
-	common->Printf( "HDR scene target: not used by the OpenGL ES 3.0 tile renderer\n" );
+	R_GLES3_PrintHDRInfo();
 }
 bool RB_DepthOfFieldAvailable( void ) { return false; }
 bool RB_UnderwaterViewAvailable( void ) { return false; }

@@ -147,8 +147,8 @@ for the pass that composites over the view. An item is done when it is drawn on 
 | Resolution scale | `r_screenFraction`, `r_resolutionScaleMode` | drawn (`gles3_Targets.cpp`); `r_resolutionScaleSharpness` not yet |
 | Bloom | `r_bloom`, `r_bloomThreshold`, `r_bloomSoftKnee`, `r_bloomIntensity`, `r_bloomRadius`, `r_bloomMipCount` | written (`gles3_Post.cpp`), unchecked on the phone |
 | Tone mapping and colour | `r_hdrToneMap`, `r_hdrExposure`, `r_hdrWhitePoint`, `r_hdrLift`, `r_hdrPostGamma`, `r_hdrGain`, `r_hdrVibrance`, `r_hdrSaturation`, `r_hdrContrast`, `r_hdrHighlightDesaturation`, `r_hdrGamutCompression`, `r_hdrDebugView` | written (`gles3_Post.cpp`), unchecked |
-| HDR scene target | `r_hdrSceneTarget` | to do: the scene in a float target (R11F_G11F_B10F / RGBA16F) |
-| Auto exposure | `r_hdrAutoExposure`, `r_hdrKeyValue`, `r_hdrMinExposure`, `r_hdrMaxExposure`, `r_hdrAdaptUpSpeed`, `r_hdrAdaptDownSpeed` | to do |
+| HDR scene target | `r_hdrSceneTarget` | written: the main 3D view in an RGBA16F target with the frame's samples while bloom or tone mapping reads it, into the RGBA8 frame at the view's end (`gles3_Targets.cpp`); unchecked |
+| Auto exposure | `r_hdrAutoExposure`, `r_hdrKeyValue`, `r_hdrMinExposure`, `r_hdrMaxExposure`, `r_hdrAdaptUpSpeed`, `r_hdrAdaptDownSpeed` | written: R16F log luminance pyramid, fenced pixel pack readback ring (`gles3_Post.cpp`); unchecked |
 | sRGB output, sRGB textures | `r_hdrSRGB`, `r_hdrSRGBTextures` | to do |
 | SSAO | `r_ssao`, `r_ssaoMethod`, `r_ssaoRadius`, `r_ssaoBias`, `r_ssaoIntensity`, `r_ssaoPower`, `r_ssaoMaxDistance`, `r_ssaoSamples`, `r_ssaoResolution`, `r_ssaoDebug` | to do |
 | Depth of field | `r_depthOfField`, `r_depthOfFieldRadius`, `r_dof*` | to do |
