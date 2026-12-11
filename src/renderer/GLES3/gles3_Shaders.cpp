@@ -462,10 +462,61 @@ void main() {
 
 static const char *const gles3BlitFS = R"glsl(
 uniform sampler2D u_tex0;
+#if defined( PROGRAM_A )
+uniform mediump vec4 rp_color;		// the texture modulated (the glow's strength)
+#endif
 in vec2 v_texCoord;
 layout(location = 0) out mediump vec4 fragColor;
 void main() {
+#if defined( PROGRAM_A )
+	fragColor = texture( u_tex0, v_texCoord ) * rp_color;
+#else
 	fragColor = texture( u_tex0, v_texCoord );
+#endif
+}
+)glsl";
+
+/*
+===============================================================================
+
+	glowBlur: retail PREY's glow blur along one axis (draw_common.cpp's
+	RB_GlowBlurPass, its taps as one pass): the source at full weight, then
+	each tap pair at +-k texels as the quad drawn with colour a under a
+	SRC_ALPHA, ONE blend, a from r_glowAlpha times r_glowAlphaChange per tap;
+	a shifted quad covers nothing past the image's edge
+	rp_user0: xy one texel along the axis, z the taps (r_glowSteps), w r_glowAlpha
+	rp_user1: x r_glowAlphaChange
+
+===============================================================================
+*/
+static const char *const gles3GlowBlurFS = R"glsl(
+uniform sampler2D u_tex0;
+uniform vec4 rp_user0;
+uniform vec4 rp_user1;
+in vec2 v_texCoord;
+layout(location = 0) out mediump vec4 fragColor;
+bool Inside( vec2 c ) {
+	return all( greaterThanEqual( c, vec2( 0.0 ) ) ) && all( lessThanEqual( c, vec2( 1.0 ) ) );
+}
+void main() {
+	vec4 color = texture( u_tex0, v_texCoord );
+	float a = rp_user0.w;
+	int taps = int( rp_user0.z );
+	for ( int k = 1; k < taps && a > 0.001; k++ ) {
+		vec2 offset = rp_user0.xy * float( k );
+		vec2 behind = v_texCoord - offset;
+		vec2 ahead = v_texCoord + offset;
+		if ( Inside( behind ) ) {
+			vec4 s = texture( u_tex0, behind ) * a;
+			color += s * s.a;
+		}
+		if ( Inside( ahead ) ) {
+			vec4 s = texture( u_tex0, ahead ) * a;
+			color += s * s.a;
+		}
+		a *= rp_user1.x;
+	}
+	fragColor = color;
 }
 )glsl";
 
@@ -508,6 +559,7 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_BLIT:			return fragment ? gles3BlitFS : gles3BlitVS;
 		case GLES3_PROG_COLOR_MAPPING:	return fragment ? gles3ColorMappingFS : gles3BlitVS;
 		case GLES3_PROG_FILL:			return fragment ? gles3ColorFS : gles3BlitVS;
+		case GLES3_PROG_GLOW_BLUR:		return fragment ? gles3GlowBlurFS : gles3BlitVS;
 		default:						return R_GLES3_MaterialProgramSource( id, fragment );
 	}
 }

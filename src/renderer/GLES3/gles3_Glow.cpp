@@ -1,0 +1,278 @@
+// Copyright (C) 2026 DarkMatter Productions
+// PREY's own OpenGL ES 3.0 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
+//
+/*
+===============================================================================
+
+	PREY's glow (retail RB_DrawGlowOverlay, draw_common.cpp's
+	RB_STD_GlowOverlay): the view drawn again with only its glowStage stages
+	over black (the depth fill keeps them behind what is in front), reduced to
+	at most 256 x 256, blurred along each axis with retail's taps, and added
+	over the view times r_glowStrength.
+
+	On a tile GPU every step is a render pass of its own into a small target
+	of the pool, each fully overwritten (nothing loaded from memory) and the
+	glow view's depth never stored: the glow view is drawn at twice the glow
+	image's size at most, not at the view's, and reduced in one 2 x 2 box
+	filtered pass; the view itself is never copied out and back (the GL
+	module draws the glow view into the frame, so it saves the frame first and
+	puts it back after).
+
+===============================================================================
+*/
+
+#if defined( OPR06_GLES3 )
+
+#include "../../idlib/precompiled.h"
+#pragma hdrstop
+
+#include "gles3_local.h"
+#include "../GLStateCache.h"
+#include "../RenderTexture.h"
+
+extern idCVar r_glowStrength;
+extern idCVar r_glowSteps;
+extern idCVar r_glowAlpha;
+extern idCVar r_glowAlphaChange;
+extern idCVar r_skipGlowOverlay;
+
+static const int GLES3_GLOW_IMAGE_SIZE = 256;	// retail's glow image
+
+enum {
+	GLES3_GLOW_VIEW,		// the glow view, up to twice the glow image's size
+	GLES3_GLOW_A,			// the glow image, and the result
+	GLES3_GLOW_B,			// the horizontal blur
+	GLES3_GLOW_TARGETS
+};
+
+static GLuint				gles3GlowFbo[GLES3_GLOW_TARGETS];
+static GLuint				gles3GlowColor[GLES3_GLOW_TARGETS];
+static gles3TargetDesc_t	gles3GlowColorDesc[GLES3_GLOW_TARGETS];
+static GLuint				gles3GlowDepth = 0;
+static gles3TargetDesc_t	gles3GlowDepthDesc;
+static int					gles3GlowGeneration = -1;
+
+static bool RB_GLES3_GlowEnabled( void ) {
+	return backEnd.viewDef != NULL && !backEnd.viewDef->isSubview && !backEnd.viewDef->isEditor
+		&& !backEnd.viewDef->isGlowView && backEnd.viewDef->viewEntitys != NULL
+		&& !r_skipGlowOverlay.GetBool() && r_glowStrength.GetFloat() > 0.0f;
+}
+
+static bool RB_GLES3_ViewHasGlowStages( const viewDef_t *viewDef ) {
+	for ( int i = 0; viewDef->drawSurfs != NULL && i < viewDef->numDrawSurfs; i++ ) {
+		const drawSurf_t *surf = viewDef->drawSurfs[i];
+		const idMaterial *material = surf != NULL ? surf->material : NULL;
+		if ( material == NULL ) {
+			continue;
+		}
+		for ( int stage = 0; stage < material->GetNumStages(); stage++ ) {
+			if ( material->GetStage( stage )->glowStage ) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+// the skybox portal view drawn under the view, if it belongs to this view
+static const viewDef_t *RB_GLES3_GlowSkyboxSubview( const viewDef_t *viewDef ) {
+	const viewDef_t *sky = viewDef->skyboxSubview;
+	if ( sky == NULL || sky->superView != viewDef || sky->drawSurfs == NULL || sky->numDrawSurfs <= 0 ) {
+		return NULL;
+	}
+	return sky;
+}
+
+// a colour target of the pool attached to its framebuffer
+static bool RB_GLES3_GlowTarget( int index, int width, int height, bool withDepth ) {
+	if ( gles3GlowGeneration != tr.glContextGeneration ) {
+		memset( gles3GlowFbo, 0, sizeof( gles3GlowFbo ) );
+		memset( gles3GlowColor, 0, sizeof( gles3GlowColor ) );
+		gles3GlowDepth = 0;
+		gles3GlowGeneration = tr.glContextGeneration;
+	}
+	if ( gles3GlowFbo[index] == 0 ) {
+		glGenFramebuffers( 1, &gles3GlowFbo[index] );
+	}
+	// held for this overlay only: the pool hands the same ones out again next frame, and frees them once the glow
+	// is off for r_gles3TargetAge frames
+	const gles3TargetDesc_t color = { false, width, height, GL_RGBA8, 0, false, true };
+	if ( gles3GlowColor[index] == 0 || memcmp( &color, &gles3GlowColorDesc[index], sizeof( color ) ) != 0 ) {
+		R_GLES3_ReleaseTarget( gles3GlowColor[index], false );
+		gles3GlowColor[index] = R_GLES3_AcquireTarget( color, "glow" );
+		gles3GlowColorDesc[index] = color;
+	}
+	if ( withDepth ) {
+		const gles3TargetDesc_t depth = { true, width, height, GL_DEPTH24_STENCIL8, 0, false, false };
+		if ( gles3GlowDepth == 0 || memcmp( &depth, &gles3GlowDepthDesc, sizeof( depth ) ) != 0 ) {
+			R_GLES3_ReleaseTarget( gles3GlowDepth, true );
+			gles3GlowDepth = R_GLES3_AcquireTarget( depth, "glow view depth stencil" );
+			gles3GlowDepthDesc = depth;
+		}
+	}
+	if ( gles3GlowColor[index] == 0 || ( withDepth && gles3GlowDepth == 0 ) ) {
+		return false;
+	}
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3GlowFbo[index] );
+	glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gles3GlowColor[index], 0 );
+	glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, withDepth ? gles3GlowDepth : 0 );
+	return glCheckFramebufferStatus( GL_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE;
+}
+
+static void RB_GLES3_GlowReleaseTargets( void ) {
+	for ( int i = 0; i < GLES3_GLOW_TARGETS; i++ ) {
+		R_GLES3_ReleaseTarget( gles3GlowColor[i], false );
+		gles3GlowColor[i] = 0;
+	}
+	R_GLES3_ReleaseTarget( gles3GlowDepth, true );
+	gles3GlowDepth = 0;
+}
+
+// a pass that overwrites the whole bound glow target: nothing of it is loaded
+static void RB_GLES3_GlowBeginPass( int width, int height ) {
+	static const GLenum color[1] = { GL_COLOR_ATTACHMENT0 };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, color );
+	glViewport( 0, 0, width, height );
+}
+
+static void RB_GLES3_GlowDrawTexture( GLuint texture ) {
+	GL_SelectTexture( 0 );
+	R_BindTextureForDirectAccess( GL_TEXTURE_2D, texture );
+	R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
+	glDrawArrays( GL_TRIANGLES, 0, 3 );
+}
+
+/*
+====================
+RB_GLES3_GlowOverlay
+
+After the view's post process stages, before the HUD.
+====================
+*/
+void RB_GLES3_GlowOverlay( void ) {
+	if ( !RB_GLES3_GlowEnabled() ) {
+		return;
+	}
+	const viewDef_t *view = backEnd.viewDef;
+	const viewDef_t *sky = RB_GLES3_GlowSkyboxSubview( view );
+	if ( !RB_GLES3_ViewHasGlowStages( view ) && ( sky == NULL || !RB_GLES3_ViewHasGlowStages( sky ) ) ) {
+		return;
+	}
+	const int viewWidth = view->viewport.x2 - view->viewport.x1 + 1;
+	const int viewHeight = view->viewport.y2 - view->viewport.y1 + 1;
+	const int glowWidth = idMath::ClampInt( 1, GLES3_GLOW_IMAGE_SIZE, viewWidth );
+	const int glowHeight = idMath::ClampInt( 1, GLES3_GLOW_IMAGE_SIZE, viewHeight );
+	const int renderWidth = idMath::ClampInt( 1, GLES3_GLOW_IMAGE_SIZE * 2, viewWidth );
+	const int renderHeight = idMath::ClampInt( 1, GLES3_GLOW_IMAGE_SIZE * 2, viewHeight );
+	const bool reduce = renderWidth != glowWidth || renderHeight != glowHeight;
+
+	gles3Program_t *blit = R_GLES3_Program( GLES3_PROG_BLIT, 0 );
+	gles3Program_t *blur = R_GLES3_Program( GLES3_PROG_GLOW_BLUR, 0 );
+	gles3Program_t *composite = R_GLES3_Program( GLES3_PROG_BLIT, GLES3_VAR_PROGRAM_A );
+	if ( blit == NULL || blur == NULL || composite == NULL ) {
+		return;
+	}
+
+	// the glow view: black, the depth fill, the glow stages (the skybox's first, as retail's full re-render)
+	if ( !RB_GLES3_GlowTarget( GLES3_GLOW_VIEW, renderWidth, renderHeight, true ) ) {
+		RB_GLES3_GlowReleaseTargets();
+		if ( backEnd.renderTexture != NULL ) {
+			backEnd.renderTexture->MakeCurrent();
+		} else {
+			idRenderTexture::BindNull();
+		}
+		return;
+	}
+	const int savedDepthFunc = backEnd.depthFunc;
+	viewDef_t glowView = *view;
+	glowView.isGlowView = true;
+	backEnd.depthFunc = GLS_DEPTHFUNC_EQUAL;
+	backEnd.currentRenderCopied = true;		// no captures: the glow view reads the scene's
+	backEnd.currentDepthCopied = true;
+	RB_GLES3_InvalidateGeometryState();
+	if ( sky != NULL ) {
+		viewDef_t skyGlowView = *sky;
+		skyGlowView.isGlowView = true;
+		backEnd.viewDef = &skyGlowView;
+		RB_GLES3_BeginOffscreenView( renderWidth, renderHeight, true );
+		RB_GLES3_FillDepthBuffer( (drawSurf_t **)sky->drawSurfs, sky->numDrawSurfs );
+		glStencilFunc( GL_ALWAYS, 128, 255 );
+		RB_GLES3_DrawShaderPasses( (drawSurf_t **)sky->drawSurfs, sky->numDrawSurfs, NULL );
+		backEnd.viewDef = &glowView;
+		RB_GLES3_BeginOffscreenView( renderWidth, renderHeight, false );
+	} else {
+		backEnd.viewDef = &glowView;
+		RB_GLES3_BeginOffscreenView( renderWidth, renderHeight, true );
+	}
+	RB_GLES3_FillDepthBuffer( (drawSurf_t **)view->drawSurfs, view->numDrawSurfs );
+	glStencilFunc( GL_ALWAYS, 128, 255 );
+	RB_GLES3_DrawShaderPasses( (drawSurf_t **)view->drawSurfs, view->numDrawSurfs, NULL );
+	static const GLenum depthStencil[1] = { GL_DEPTH_STENCIL_ATTACHMENT };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, depthStencil );
+	RB_GLES3_EndOffscreenView();
+	backEnd.viewDef = view;
+	backEnd.depthFunc = savedDepthFunc;
+
+	// screen passes
+	glDisable( GL_SCISSOR_TEST );
+	glDisable( GL_STENCIL_TEST );
+	GL_Cull( CT_TWO_SIDED );
+	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+	GLuint source = gles3GlowColor[GLES3_GLOW_VIEW];
+	bool ok = true;
+	if ( reduce ) {
+		// one 2 x 2 box filtered step: a linear sample between four texels of the view
+		ok = RB_GLES3_GlowTarget( GLES3_GLOW_A, glowWidth, glowHeight, false );
+		if ( ok ) {
+			RB_GLES3_GlowBeginPass( glowWidth, glowHeight );
+			R_GLES3_UseProgram( blit );
+			RB_GLES3_GlowDrawTexture( source );
+			source = gles3GlowColor[GLES3_GLOW_A];
+		}
+	}
+	const int steps = idMath::ClampInt( 0, 256, r_glowSteps.GetInteger() );
+	const float startAlpha = idMath::ClampFloat( 0.0f, 8.0f, r_glowAlpha.GetFloat() );
+	const float alphaChange = idMath::ClampFloat( 0.0f, 8.0f, r_glowAlphaChange.GetFloat() );
+	// horizontal into B, vertical into A
+	for ( int axis = 0; axis < 2 && ok; axis++ ) {
+		const int target = axis == 0 ? GLES3_GLOW_B : GLES3_GLOW_A;
+		ok = RB_GLES3_GlowTarget( target, glowWidth, glowHeight, false );
+		if ( !ok ) {
+			break;
+		}
+		RB_GLES3_GlowBeginPass( glowWidth, glowHeight );
+		R_GLES3_SetParm( RP_USER_0, axis == 0 ? 1.0f / glowWidth : 0.0f, axis == 0 ? 0.0f : 1.0f / glowHeight,
+			static_cast<float>( startAlpha > 0.0f ? steps : 0 ), startAlpha );
+		R_GLES3_SetParm( RP_USER_1, alphaChange, 0.0f, 0.0f, 0.0f );
+		R_GLES3_UseProgram( blur );
+		RB_GLES3_GlowDrawTexture( source );
+		source = gles3GlowColor[target];
+	}
+
+	// added over the view
+	if ( backEnd.renderTexture != NULL ) {
+		backEnd.renderTexture->MakeCurrent();
+	} else {
+		idRenderTexture::BindNull();
+	}
+	glViewport( RB_TileOffsetX() + view->viewport.x1, RB_TileOffsetY() + view->viewport.y1, viewWidth, viewHeight );
+	glScissor( RB_TileOffsetX() + view->viewport.x1 + view->scissor.x1, RB_TileOffsetY() + view->viewport.y1 + view->scissor.y1,
+		view->scissor.x2 - view->scissor.x1 + 1, view->scissor.y2 - view->scissor.y1 + 1 );
+	backEnd.currentScissor = view->scissor;
+	glEnable( GL_SCISSOR_TEST );
+	if ( ok ) {
+		GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE );
+		const float strength = r_glowStrength.GetFloat();
+		R_GLES3_SetParm( RP_COLOR, strength, strength, strength, strength );
+		R_GLES3_UseProgram( composite );
+		RB_GLES3_GlowDrawTexture( source );
+	}
+	glEnable( GL_STENCIL_TEST );
+	GL_Cull( CT_FRONT_SIDED );
+	RB_GLES3_GlowReleaseTargets();
+	RB_GLES3_InvalidateGeometryState();
+	backEnd.currentRenderCopied = false;
+	backEnd.currentDepthCopied = false;
+}
+
+#endif /* OPR06_GLES3 */

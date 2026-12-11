@@ -31,6 +31,7 @@
 
 static float gles3Projection[16];			// the projection the MVP parms were made with
 static bool gles3ProjectionHacked = false;
+static bool gles3OffscreenView = false;		// a view drawn into a target of its own: no view scissors
 
 void RB_GLES3_SetSpaceMatrices( const viewEntity_t *space ) {
 	float mvp[16];
@@ -50,6 +51,9 @@ void RB_GLES3_SetSurfaceSpace( const drawSurf_t *surf ) {
 }
 
 void RB_GLES3_SetScissor( const idScreenRect &rect ) {
+	if ( gles3OffscreenView ) {
+		return;
+	}
 	if ( r_useScissor.GetBool() && !backEnd.currentScissor.Equals( rect ) ) {
 		backEnd.currentScissor = rect;
 		glScissor( RB_TileOffsetX() + backEnd.viewDef->viewport.x1 + rect.x1,
@@ -127,6 +131,43 @@ void RB_GLES3_BeginDrawingView( void ) {
 	}
 	backEnd.glState.faceCulling = -1;	// set again on the next GL_Cull
 	GL_Cull( CT_FRONT_SIDED );
+}
+
+/*
+====================
+RB_GLES3_BeginOffscreenView
+
+The current view drawn into the bound target of width x height (the glow's):
+its projection, the whole target, depth and stencil cleared (the colour too
+with clearColor, black), no view or surface scissors.
+====================
+*/
+void RB_GLES3_BeginOffscreenView( int width, int height, bool clearColor ) {
+	memcpy( gles3Projection, backEnd.viewDef->projectionMatrix, sizeof( gles3Projection ) );
+	gles3ProjectionHacked = false;
+	gles3OffscreenView = true;
+	R_GLES3_SetMatrixRows( RP_PROJECTION_X, gles3Projection );
+	glViewport( 0, 0, width, height );
+	glDisable( GL_SCISSOR_TEST );
+	backEnd.currentSpace = NULL;
+	GL_State( GLS_DEFAULT );
+	glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+	glDepthMask( GL_TRUE );
+	glStencilMask( 0xff );
+	glClearColor( 0.0f, 0.0f, 0.0f, 1.0f );
+	glClearStencil( 1 << ( idMath::ClampInt( 1, 8, glConfig.stencilBits > 0 ? glConfig.stencilBits : 8 ) - 1 ) );
+	glClear( GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT | ( clearColor ? GL_COLOR_BUFFER_BIT : 0 ) );
+	backEnd.glState.forceGlState = true;
+	glEnable( GL_DEPTH_TEST );
+	backEnd.glState.faceCulling = -1;
+	GL_Cull( CT_FRONT_SIDED );
+}
+
+void RB_GLES3_EndOffscreenView( void ) {
+	gles3OffscreenView = false;
+	glEnable( GL_SCISSOR_TEST );
+	backEnd.currentScissor.Clear();
+	backEnd.currentSpace = NULL;
 }
 
 /*

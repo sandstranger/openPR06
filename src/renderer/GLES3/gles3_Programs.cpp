@@ -128,7 +128,8 @@ static const char *const gles3ProgramNames[GLES3_NUM_BUILTIN_PROGRAMS] = {
 	"heatHaze", "distort", "refraction", "liquid", "membrane", "bumpyEnvironment", "depthSprite", "screenEffect",
 	"radialBlur", "screenProcess",
 	"skin", "interactionMasked", "cloth", "hair", "parallaxExp", "deformInteraction", "parallax", "interactionExp",
-	"atmosphere", "interactionLiquid"
+	"atmosphere", "interactionLiquid",
+	"glowBlur"
 };
 
 static std::unordered_map<uint64, gles3Program_t *>	gles3Programs;

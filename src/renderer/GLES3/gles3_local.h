@@ -149,6 +149,7 @@ enum gles3ProgramId_t {
 	GLES3_PROG_INT_EXP,
 	GLES3_PROG_INT_ATMOSPHERE,
 	GLES3_PROG_INT_LIQUID,
+	GLES3_PROG_GLOW_BLUR,			// PREY's glow blur along one axis (gles3_Glow.cpp)
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
@@ -287,6 +288,12 @@ bool			RB_GLES3_CopyFrameToImage( idImage *image, int x, int y, int width, int h
 bool			RB_GLES3_CopyFrameDepthToImage( idImage *image, int x, int y, int width, int height );
 void			RB_GLES3_CopyRender( const copyRenderCommand_t *cmd );
 void			RB_GLES3_ResolveSceneResolutionScale( void );
+
+// PREY's glow (gles3_Glow.cpp): the glow view drawn small, blurred and added over the view
+void			RB_GLES3_GlowOverlay( void );
+// a view drawn into a target of its own of width x height (the glow's): no view scissors
+void			RB_GLES3_BeginOffscreenView( int width, int height, bool clearColor );
+void			RB_GLES3_EndOffscreenView( void );
 
 // RenderSystem_init.cpp
 void			R_PublishMainSceneSamples( int samples );

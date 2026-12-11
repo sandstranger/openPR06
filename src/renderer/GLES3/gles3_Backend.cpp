@@ -273,6 +273,8 @@ static void RB_GLES3_DrawView( void ) {
 		RB_GLES3_DrawShaderPasses( drawSurfs + processed, numDrawSurfs - processed, NULL );
 	}
 
+	// PREY's glow over the finished view, before the HUD
+	RB_GLES3_GlowOverlay();
 	RB_GLES3_RenderDebugTools();
 	RB_GLES3_ResolveSceneResolutionScale();
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
