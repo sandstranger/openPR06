@@ -1747,9 +1747,8 @@ static bool R_CheckPortableExtensions( bool legacyPolicy, char *error, int error
 	// driver, which is slower than uncompressed and no smaller. Desktop has
 	// S3TC and does not need this path.
 #if defined( OPR06_ANDROID_RENDERER )
-	// The com.mobilerpgpack.phone build: a compatibility profile through gl4es / NG-GL4ES, whose version and
-	// extensions are its own. ETC2 is what the GPU behind it takes (opr06etc2::DetectGpu, at the context's
-	// creation): gl4es hands those uploads to it as they are.
+	// The com.mobilerpgpack.phone build: ETC2 as the GPU behind the context reports it (opr06etc2::DetectGpu, at the
+	// context's creation, of ANGLE's GLES library or the system's).
 	glConfig.etc2TextureCompressionAvailable = opr06etc2::GpuHasEtc2() && textureCompressionEntryPointsAvailable;
 #else
 	glConfig.etc2TextureCompressionAvailable =

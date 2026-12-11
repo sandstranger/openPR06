@@ -1,21 +1,14 @@
 /*
- * DXT to ETC2 for the GPUs without S3TC, in the com.mobilerpgpack.phone build of the renderer module (PREY's OpenGL
- * ES 3.0 tile renderer; ported from the app's Doom 3 BFG port, Classic-RBDOOM-3-BFG/neo/renderer/OpenGL/Image_GL.cpp):
- * every DXT level the game uploads is decoded and encoded again as ETC2 with etcpak (NEON on ARM), kept in the RAM
- * and disk caches (opr06_texture_cache.h) so a level is encoded once.
+ * ETC2 in the com.mobilerpgpack.phone build of the renderer module (PREY's OpenGL ES 3.0 tile renderer):
+ *   - what the GPU takes, asked of the GLES library the context is of (ANGLE's when the launcher turned it on, the
+ *     system's otherwise), and the driver's identity the shader cache keys on;
+ *   - etcpak (NEON on ARM): the encoder of the textures the engine decodes (src/imagetools/BinaryImage.cpp).
  *
- * Whether to: the GPU's own support, asked of the GLES library the context is of (ANGLE's when the launcher turned it
- * on, the system's otherwise):
- *   - DXT in hardware (GL_EXT_texture_compression_s3tc, GL_NV_texture_compression_s3tc, or DXT1 and DXT5 under
- *     their own names, ANGLE's included): DXT always, straight to the GPU;
- *   - no DXT: transcoded (ETC2 is core in OpenGL ES 3.0).
+ * DXT in hardware: the DDS files go to the GPU as they are. No DXT: the engine decodes them as it does the TGA and
+ * the like, and keeps their ETC2 in its generated image cache (DeriveOpts, image_useETC2).
  *
- * The textures the game decodes itself (TGA and the like) are encoded as ETC2 where the GPU has it, DXT in hardware
- * or not, by the engine's own path (DeriveOpts, image_useETC2, the generated image cache): its encoder is etcpak
- * here too (EncodeEtc2, from src/imagetools/BinaryImage.cpp).
- *
- * Plain C++ (no idlib), called from src/renderer/OpenGL/gl_Image.cpp, gl_ContextSDL3.cpp, RenderSystem_init.cpp
- * and src/imagetools/BinaryImage.cpp.
+ * Plain C++ (no idlib), called from src/renderer/OpenGL/gl_ContextSDL3.cpp, RenderSystem_init.cpp, Image_load.cpp,
+ * src/renderer/GLES3/gles3_Programs.cpp and src/imagetools/BinaryImage.cpp.
  */
 #ifndef OPR06_ETC2_H
 #define OPR06_ETC2_H
@@ -35,26 +28,8 @@ const char *DetectGpu(void);
 // DetectGpu: what the program binaries it makes are good for (the tile renderer's shader cache keys on it)
 const char *DriverIdentity(void);
 
-// DXT uploads are transcoded to ETC2
-bool TranscodeDxt(void);
-
 // the GPU takes ETC2 (with DXT in hardware or not)
 bool GpuHasEtc2(void);
-
-// The ETC2 of a DXT texture: RGB8 where the alpha is not read (the specular maps, the images whose alpha is their
-// green channel), RGBA8 EAC otherwise (DXT1's one bit alpha included)
-uint32_t FormatForDxt(bool alphaUnused);
-
-// The bytes of an ETC2 level (whole 4x4 blocks)
-size_t LevelSize(uint32_t etc2Format, int width, int height);
-
-// Fills paddedWidth x paddedHeight RGBA pixels (the level's DXT blocks decoded, rows of whole blocks)
-typedef void (*DecodeFn)(void *context, uint8_t *rgba, int paddedWidth, int paddedHeight);
-
-// The ETC2 of one DXT level of width x height: from the RAM cache, the disk cache, or decoded and encoded now.
-// Valid until the next call on this thread.
-const uint8_t *Transcode(const void *dxt, size_t dxtSize, int width, int height, uint32_t etc2Format,
-                         DecodeFn decode, void *decodeContext, size_t *outSize);
 
 // opr06_etc2_encode.cpp (etcpak alone behind it): RGBA rows to the BGRA etcpak reads, in place
 void SwapRedBlue(uint8_t *pixels, size_t count);
@@ -62,9 +37,6 @@ void SwapRedBlue(uint8_t *pixels, size_t count);
 void EncodeEtc2Bgra(const uint8_t *bgra, uint8_t *dst, int width, int height, uint32_t etc2Format);
 // the same of RGBA pixels, left as they are (a band of an image idBinaryImage encodes on several threads)
 void EncodeEtc2(const uint8_t *rgba, uint8_t *dst, int width, int height, uint32_t etc2Format);
-
-// The cache's writer done and stopped, its RAM copies freed (GLimp_Shutdown: the module may be unloaded after it)
-void Shutdown(void);
 
 }
 

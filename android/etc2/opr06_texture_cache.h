@@ -2,9 +2,8 @@
  * The caches of the com.mobilerpgpack.phone build (ported from the app's Doom 3 BFG port,
  * Classic-RBDOOM-3-BFG/neo/renderer/TextureCache.cpp): blobs by a 64 bit hash of what made them, in RAM (an LRU of
  * the recent ones) and on disk (<folder>/<hash><suffix>, written by a thread of its own, the oldest evicted past the
- * size limit). Two of them:
- *   - Textures(): the ETC2 levels transcoded from DXT, by the hash of the DXT data (opr06_etc2.cpp);
- *   - Shaders(): the driver's binaries of the tile renderer's programs (src/renderer/GLES3/gles3_Programs.cpp).
+ * size limit). One of them now, Shaders(): the driver's binaries of the tile renderer's programs
+ * (src/renderer/GLES3/gles3_Programs.cpp).
  *
  * Plain C++ (no idlib): its files are read and written with stdio, the writer thread could not use the engine's file
  * system.
@@ -30,8 +29,7 @@ uint64_t opr06Hash64(const void *data, size_t size, uint64_t seed);
 
 class opr06BlobCache {
 public:
-    // never destroyed: exit() (the engine's quit) would run their destructors with the render thread using them
-    static opr06BlobCache &Textures();
+    // never destroyed: exit() (the engine's quit) would run its destructor with the render thread using it
     static opr06BlobCache &Shaders();
 
     // The folder, the disk limit, the RAM limit; started once (the first use after a GL init).

@@ -66,7 +66,7 @@ PFNWGLSETPBUFFERATTRIBARBPROC wglSetPbufferAttribARB = NULL;
 #if defined(OPR06_ANDROID_RENDERER)
 #include "AngleShaderCache.h"
 #include "SwappyController.h"
-// android/etc2: DXT transcoded to ETC2 for the GPUs without S3TC
+// android/etc2: what the GPU takes (DXT, ETC2), the driver's identity
 #include "opr06_etc2.h"
 // android/glad_gles3: the GL thread guard (gl_RenderThread.cpp)
 #include "opr06_gl_guard.h"
@@ -681,7 +681,7 @@ bool GLimp_Init(glimpParms_t parms) {
 #if defined(OPR06_ANDROID_RENDERER)
 				// ANGLE keeps its compiled programs on disk (does nothing without ANGLE)
 				angle_blobcache_install("openpr06");
-				// the GPU's own DXT and ETC2 support (gl4es reports S3TC whatever it is): DXT as it is, or ETC2
+				// the GPU's own DXT and ETC2 support, for the log and glConfig's ETC2
 				common->Printf("%s\n", opr06etc2::DetectGpu());
 #endif
 				SDL3_RecordGLContextCandidate(candidate);
@@ -828,10 +828,6 @@ bool GLimp_SetScreenParms(glimpParms_t parms) {
 
 void GLimp_Shutdown(void) {
 	s_strictSwapIntervalActive = false;
-#if defined(OPR06_ANDROID_RENDERER)
-	// the ETC2 cache's writer done and stopped: the module may be unloaded after this
-	opr06etc2::Shutdown();
-#endif
 #if defined(OPR06_GLES3)
 	// the GLES3 backend's objects go with the context; the shader cache's writer stopped
 	extern void R_GLES3_ContextShutdown(void);

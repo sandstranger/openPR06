@@ -29,11 +29,6 @@ struct opr06CacheHeader {
 };
 #pragma pack(pop)
 
-opr06BlobCache &opr06BlobCache::Textures() {
-    static opr06BlobCache *instance = new opr06BlobCache("OET2", 1, ".etc2", "ETC2 cache");
-    return *instance;
-}
-
 opr06BlobCache &opr06BlobCache::Shaders() {
     static opr06BlobCache *instance = new opr06BlobCache("OSHD", 1, ".shd", "shader cache");
     return *instance;

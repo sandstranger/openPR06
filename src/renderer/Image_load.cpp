@@ -533,8 +533,7 @@ static ID_INLINE textureFormat_t R_ETC2FormatForUsage( textureUsage_t usage, boo
 #if defined( OPR06_ANDROID_RENDERER )
 	// The com.mobilerpgpack.phone build: wherever the GPU takes ETC2, DXT in hardware or not. The GPU has no
 	// such thing as Quake 4's shipped DXT for a decoded image, and a phone's memory and bandwidth are a quarter
-	// to an eighth of the RGBA8's with it. (glConfig.textureCompressionAvailable is gl4es' S3TC, which it decodes
-	// to RGBA where the GPU has none.)
+	// to an eighth of the RGBA8's with it.
 	if ( !glConfig.etc2TextureCompressionAvailable ) {
 		return FMT_RGBA8;
 	}

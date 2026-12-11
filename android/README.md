@@ -19,10 +19,10 @@ What differs from upstream's Android build:
     batched four light stages a draw; the depth pre-pass and the shadow casters instanced and the world merged;
   - render targets from a pool, made on first use, freed when unused; no `glFinish` / `glFlush`; no write into a
     buffer the GPU may be reading (the Doom 3 BFG port's Mali rules).
-- **Textures** (`android/etc2`, from the app's Doom 3 BFG port): the GPU's own DXT and ETC2 support decides. DXT in
-  hardware: DXT goes to the GPU as it is. No DXT but ETC2: every DXT level is decoded and encoded again as ETC2 with
-  the app's etcpak (NEON), kept in a RAM cache and a disk cache (`SDL_GetAndroidCachePath()/openpr06_etc2`). The
-  textures the game decodes itself (TGA and the like) go through the engine's own ETC2 path wherever the GPU takes
+- **Textures** (`android/etc2`): the GPU's own DXT and ETC2 support decides. DXT in hardware: DXT goes to the GPU as
+  it is. No DXT: the context reports none, so the engine decodes the DDS files as it does the TGA and the like (the
+  old upload-time DXT to ETC2 transcoder of the gl4es days is gone, its `openpr06_etc2` cache folder deleted at the
+  context's creation). The textures the engine decodes go through its own ETC2 path wherever the GPU takes
   ETC2 (`R_ETC2FormatForUsage`, `image_useETC2` 2 by default: specular and diffuse, opaque ones as RGB8, bump maps
   as EAC_RG11 whose Z the programs rebuild; cube maps, the 2D/HUD/menu images and nopicmip materials keep RGBA8),
   encoded by the same etcpak and kept in the engine's generated image cache; immutable storage (`glTexStorage2D`).

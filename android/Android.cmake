@@ -122,7 +122,7 @@ target_link_libraries(openpr06 PRIVATE
     ${OPENAL_LIBRARY} ${SDL3_LIBRARY} android log dl m)
 target_link_options(openpr06 PRIVATE "LINKER:-z,relro" "LINKER:-z,now" "LINKER:-z,noexecstack")
 
-# --- DXT to ETC2 for the GPUs without S3TC (android/etc2): plain C++, no idlib, etcpak (NEON on ARM) -------------
+# --- android/etc2: what the GPU takes, etcpak (NEON on ARM), the shader cache; plain C++, no idlib ----------------
 if(NOT TARGET etcpak OR NOT DEFINED ETC_PAK_INCLUDE_DIR)
     message(FATAL_ERROR "openPR06: the app's etcpak target and ETC_PAK_INCLUDE_DIR (app/src/main/jni/etcpaksources)")
 endif()
