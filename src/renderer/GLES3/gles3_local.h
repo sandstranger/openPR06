@@ -185,6 +185,8 @@ enum gles3ProgramId_t {
 	GLES3_PROG_POST_MOTION_BLUR,	// motionblur.fs
 	GLES3_PROG_POST_CRT,			// crt.fs, in the present (PROGRAM_A: with the colour mapping)
 	GLES3_PROG_POST_SMAA,			// r_postAA: the edges, PROGRAM_A the weights, PROGRAM_B the blend
+	GLES3_PROG_POST_TEMPORAL,		// temporal AA, its upscale, SSR and SSGI: the GL module's builtin/temporal_resolve
+	GLES3_PROG_POST_TEMPORAL_PRESENT,	// its present, with contrast adaptive sharpening
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
@@ -401,8 +403,24 @@ gles3Program_t *RB_GLES3_CRTProgram( bool colorMapping, bool present, float scal
 // gles3_Post.cpp: r_postAA for the view drawing into the scene target, and its passes at the scene target's end
 bool			RB_GLES3_SMAAWanted( const viewDef_t *view );
 bool			RB_GLES3_SceneHDRWanted( void );
-bool			RB_GLES3_SMAAWeights( GLuint sceneColor, float sceneWidth, float sceneHeight, int x, int y, int width, int height );
-void			RB_GLES3_SMAABlend( GLuint sceneColor, float sceneWidth, float sceneHeight, int x, int y, int width, int height );
+bool			RB_GLES3_SMAAWeights( GLuint sceneColor, const float transform[4], int width, int height );
+void			RB_GLES3_SMAABlend( GLuint sceneColor, const float transform[4], int width, int height );
+// gles3_Post.cpp: temporal AA and the presentation tail (SSR, SSGI) at the scene target's end
+struct gles3TemporalImage_t {
+	GLuint	texture;		// what the frame shows
+	float	transform[4];	// its coordinates of view uv: xy scale, zw offset
+	float	texelWidth;		// one texel of it in view uv
+	float	texelHeight;
+	float	sharpness;		// r_temporalAASharpness when it is temporal AA's history
+	float	jitter[2];		// the view's jitter, taken back by a present of the unresolved scene
+	bool	resolved;
+};
+bool			RB_GLES3_TemporalWanted( const viewDef_t *view );
+bool			RB_GLES3_TemporalResolve( GLuint sceneColor, const float sceneTransform[4], int x, int y, int sceneWidth, int sceneHeight,
+					int outputWidth, int outputHeight, gles3TemporalImage_t &out );
+void			RB_GLES3_TemporalPresent( const gles3TemporalImage_t &image );
+void			RB_GLES3_TemporalRelease( void );
+bool			RB_GLES3_SceneTemporalActive( void );		// gles3_Targets.cpp: the scene target ends through the temporal tail
 bool			R_GLES3_FloatFrameAvailable( void );
 bool			R_GLES3_FloatFrameKnownAvailable( void );	// no GL: any thread
 // the HDR scene target (gles3_Targets.cpp): the main 3D view into it, its region into the frame at the view's end

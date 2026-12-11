@@ -301,6 +301,7 @@ static gles3FrameTarget_t	gles3Frame;
 static gles3FrameTarget_t	gles3Scene;
 static bool					gles3SceneActive = false;
 static bool					gles3SceneSMAA = false;		// r_postAA: the end of the scene target is SMAA's blend
+static bool					gles3SceneTemporal = false;	// temporal AA, SSR, SSGI: it ends through the temporal tail
 static int					gles3SceneLastFrame = 0;
 
 static void R_GLES3_SwapSurfaces( void ) {
@@ -661,13 +662,16 @@ bool RB_GLES3_BeginSceneTarget( void ) {
 	}
 	const bool hdr = RB_GLES3_SceneHDRWanted();
 	const bool smaa = RB_GLES3_SMAAWanted( backEnd.viewDef );
+	const bool temporal = RB_GLES3_TemporalWanted( backEnd.viewDef );
 	R_GLES3_SwapSurfaces();
-	if ( !R_GLES3_EnsureFrameTarget( glConfig.vidWidth, glConfig.vidHeight, true, hdr ) || ( gles3Frame.colorFormat != GL_RGBA16F && !smaa ) ) {
-		// an RGBA8 scene would only add a copy, unless the SMAA reads it
+	if ( !R_GLES3_EnsureFrameTarget( glConfig.vidWidth, glConfig.vidHeight, true, hdr )
+			|| ( gles3Frame.colorFormat != GL_RGBA16F && !smaa && !temporal ) ) {
+		// an RGBA8 scene would only add a copy, unless the SMAA or the temporal tail reads it
 		R_GLES3_SwapSurfaces();
 		return false;
 	}
 	gles3SceneSMAA = smaa;
+	gles3SceneTemporal = temporal;
 	gles3SceneActive = true;
 	gles3SceneLastFrame = backEnd.frameCount;
 	R_SetDefaultFramebufferStandIn( gles3Frame.fbo );
@@ -691,6 +695,10 @@ bool RB_GLES3_SceneTargetActive( void ) {
 	return gles3SceneActive;
 }
 
+bool RB_GLES3_SceneTemporalActive( void ) {
+	return gles3SceneActive && gles3SceneTemporal;
+}
+
 void RB_GLES3_EndSceneTarget( void ) {
 	if ( !gles3SceneActive ) {
 		return;
@@ -701,23 +709,51 @@ void RB_GLES3_EndSceneTarget( void ) {
 	const int width = view->viewport.x2 - view->viewport.x1 + 1;
 	const int height = view->viewport.y2 - view->viewport.y1 + 1;
 	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
-	static const GLenum depthStencil[1] = { GL_DEPTH_STENCIL_ATTACHMENT };
-	glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, depthStencil );
+	if ( !gles3SceneTemporal ) {
+		// nothing reads the scene's depth and stencil any more (the temporal tail copies the depth out first)
+		static const GLenum depthStencil[1] = { GL_DEPTH_STENCIL_ATTACHMENT };
+		glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, depthStencil );
+	}
 	( void )RB_GLES3_FrameReadFramebuffer( x, y, width, height );
 	const GLuint sceneColor = gles3Frame.colorTexture;
 	const float sceneWidth = static_cast<float>( gles3Frame.width );
 	const float sceneHeight = static_cast<float>( gles3Frame.height );
-	// r_postAA: the edges and their blend weights from the scene's colour, in targets of their own before the frame
-	const bool smaa = gles3SceneSMAA && RB_GLES3_SMAAWeights( sceneColor, sceneWidth, sceneHeight, x, y, width, height );
+	// the scene's region of its target: a scene drawn below the view's size (r_screenFraction) sits in its corner, which
+	// the temporal tail upscales
+	int regionWidth = width;
+	int regionHeight = height;
+	if ( gles3SceneTemporal && view->sceneResolutionScaled && backEnd.resolutionScaleWidth > 0 && backEnd.resolutionScaleHeight > 0 ) {
+		regionWidth = Min( backEnd.resolutionScaleWidth, width );
+		regionHeight = Min( backEnd.resolutionScaleHeight, height );
+	}
+	const float sceneTransform[4] = { regionWidth / sceneWidth, regionHeight / sceneHeight, x / sceneWidth, y / sceneHeight };
+
+	// temporal AA, SSR, SSGI: resolved while the scene is still bound (its depth is copied out)
+	gles3TemporalImage_t temporalImage;
+	const bool temporal = gles3SceneTemporal;
+	if ( temporal && !RB_GLES3_TemporalResolve( sceneColor, sceneTransform, x, y, regionWidth, regionHeight, width, height, temporalImage ) ) {
+		// the scene as it is, its jitter taken back
+		temporalImage.texture = sceneColor;
+		memcpy( temporalImage.transform, sceneTransform, sizeof( sceneTransform ) );
+		temporalImage.sharpness = 0.0f;
+		temporalImage.resolved = false;
+	}
+	gles3SceneTemporal = false;
+
+	// r_postAA: the edges and their blend weights from what the frame shows, in targets of their own before the frame
+	const GLuint smaaSource = temporal ? temporalImage.texture : sceneColor;
+	const float *smaaTransform = temporal ? temporalImage.transform : sceneTransform;
+	const bool smaa = gles3SceneSMAA && RB_GLES3_SMAAWeights( smaaSource, smaaTransform, width, height );
 	gles3SceneSMAA = false;
 	R_GLES3_SwapSurfaces();
 	gles3SceneActive = false;
 	R_SetDefaultFramebufferStandIn( gles3Frame.fbo );
 	idRenderTexture::BindNull();
 
-	// the view's region of the scene into the frame, its range clamped: SMAA's blend, or a blit
-	gles3Program_t *program = smaa ? NULL : R_GLES3_Program( GLES3_PROG_BLIT, 0 );
-	if ( smaa || program != NULL ) {
+	// the view's region of the scene into the frame, its range clamped: SMAA's blend, the temporal tail's present, or
+	// a blit
+	gles3Program_t *program = smaa || temporal ? NULL : R_GLES3_Program( GLES3_PROG_BLIT, 0 );
+	if ( smaa || temporal || program != NULL ) {
 		glViewport( x, y, width, height );
 		glScissor( x, y, width, height );
 		glEnable( GL_SCISSOR_TEST );
@@ -725,7 +761,9 @@ void RB_GLES3_EndSceneTarget( void ) {
 		GL_Cull( CT_TWO_SIDED );
 		glDisable( GL_STENCIL_TEST );
 		if ( smaa ) {
-			RB_GLES3_SMAABlend( sceneColor, sceneWidth, sceneHeight, x, y, width, height );
+			RB_GLES3_SMAABlend( smaaSource, smaaTransform, width, height );
+		} else if ( temporal ) {
+			RB_GLES3_TemporalPresent( temporalImage );
 		} else {
 			GL_SelectTexture( 0 );
 			R_BindTextureForDirectAccess( GL_TEXTURE_2D, sceneColor );
@@ -736,6 +774,9 @@ void RB_GLES3_EndSceneTarget( void ) {
 		}
 		glEnable( GL_STENCIL_TEST );
 		GL_Cull( CT_FRONT_SIDED );
+	}
+	if ( temporal ) {
+		RB_GLES3_TemporalRelease();
 	}
 	RB_GLES3_InvalidateGeometryState();
 	backEnd.glState.forceGlState = true;
@@ -961,6 +1002,9 @@ void RB_GLES3_ResolveSceneResolutionScale( void ) {
 		// the crop is resolved by nothing else: it stops for the frames to come
 		tr.resolutionScaleSuppressed = true;
 		return;
+	}
+	if ( RB_GLES3_SceneTemporalActive() ) {
+		return;	// the temporal tail's resolve upscales it at the scene target's end
 	}
 	const viewDef_t *view = backEnd.viewDef;
 	const int viewX = view->viewport.x1;

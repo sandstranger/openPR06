@@ -158,7 +158,8 @@ static const char *const gles3ProgramNames[GLES3_NUM_BUILTIN_PROGRAMS] = {
 	"atmosphere", "interactionLiquid",
 	"glowBlur", "shadowCaster", "interactionMulti", "shadowCacheCopy",
 	"postBloomExtract", "postDownsample", "postBlur", "postComposite", "postLuminance", "postSSAO",
-	"postDOF", "postMotionVectors", "postMotionBlur", "postCRT", "postSMAA"
+	"postDOF", "postMotionVectors", "postMotionBlur", "postCRT", "postSMAA",
+	"postTemporal", "postTemporalPresent"
 };
 
 // the programs by id and variant; on the heap, never deleted: nothing here may run a destructor at exit() (the engine

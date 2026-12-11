@@ -2812,6 +2812,353 @@ void main() {
 #endif
 )glsl";
 
+/*
+===============================================================================
+
+	postTemporal: the GL module's builtin/temporal_resolve (draw_common.cpp's RB_EnsureTemporalResolveProgram):
+	temporal AA and its upscale, and the screen space reflections and diffuse GI of the presentation tail
+	(r_rendererSSR, r_rendererSSGI). postTemporalPresent: its scene depth-aware present, with contrast adaptive
+	sharpening (r_temporalAASharpness). gles3_Post.cpp draws both at the scene target's end.
+
+===============================================================================
+*/
+static const char *const gles3PostTemporalFS = R"glsl(
+uniform highp sampler2D u_tex0;		// Scene: the scene target's colour (its scene region: sceneTransform)
+uniform highp sampler2D u_tex1;		// DepthBuffer: the scene's depth, the scene's size
+uniform highp sampler2D u_tex2;		// History: the output's size
+uniform highp sampler2D u_tex3;		// VelocityBuffer: the scene's size
+uniform vec4 rp_post0;		// xy InvSceneSize, zw OutputSize
+uniform vec4 rp_post1;		// CurrentReconstructInfo
+uniform vec4 rp_post2;		// PreviousProjectInfo
+uniform vec4 rp_post3;		// xy DepthProjection, zw CurrentJitter
+uniform vec4 rp_post4, rp_post5, rp_post6, rp_post7;		// the current view's origin and axes
+uniform vec4 rp_post8, rp_post9, rp_post10, rp_post11;		// the previous view's
+uniform vec4 rp_post12;		// TemporalParams
+uniform vec4 rp_post13;		// MotionParams
+uniform vec4 rp_post14;		// ReactiveRegion0
+uniform vec4 rp_post15;		// ReactiveRegion1
+uniform vec4 rp_user0;		// ScreenEffects0
+uniform vec4 rp_user1;		// ScreenEffects1
+uniform vec4 rp_user2;		// x PreserveFarDepth
+uniform vec4 rp_user3;		// the scene texture's coordinates of scene uv: xy scale, zw offset
+in vec2 v_texCoord;
+layout(location = 0) out vec4 fragColor;
+#define InvSceneSize rp_post0.xy
+#define OutputSize rp_post0.zw
+#define CurrentReconstructInfo rp_post1
+#define PreviousProjectInfo rp_post2
+#define DepthProjection rp_post3.xy
+#define CurrentJitter rp_post3.zw
+#define CurrentViewOrigin rp_post4
+#define CurrentViewAxis0 rp_post5
+#define CurrentViewAxis1 rp_post6
+#define CurrentViewAxis2 rp_post7
+#define PreviousViewOrigin rp_post8
+#define PreviousViewAxis0 rp_post9
+#define PreviousViewAxis1 rp_post10
+#define PreviousViewAxis2 rp_post11
+#define TemporalParams rp_post12
+#define MotionParams rp_post13
+#define ReactiveRegion0 rp_post14
+#define ReactiveRegion1 rp_post15
+#define ScreenEffects0 rp_user0
+#define ScreenEffects1 rp_user1
+#define PreserveFarDepth rp_user2.x
+// the scene region of the scene target, kept off the texels around it
+vec4 SceneTex( vec2 uv ) {
+	uv = clamp( uv, 0.5 * InvSceneSize, vec2( 1.0 ) - 0.5 * InvSceneSize );
+	return texture( u_tex0, uv * rp_user3.xy + rp_user3.zw );
+}
+float ViewZFromDepth( float depth ) {
+	float denom = depth * 2.0 - 1.0 + DepthProjection.x;
+	if ( abs( denom ) < 0.00001 ) denom = denom < 0.0 ? -0.00001 : 0.00001;
+	return -DepthProjection.y / denom;
+}
+vec3 CurrentViewToWorldDirection( vec3 viewPos ) {
+	return CurrentViewAxis0.xyz * ( -viewPos.z )
+		+ CurrentViewAxis1.xyz * ( -viewPos.x )
+		+ CurrentViewAxis2.xyz * viewPos.y;
+}
+vec3 WorldToPreviousViewDirection( vec3 worldDirection ) {
+	return vec3( -dot( worldDirection, PreviousViewAxis1.xyz ),
+		dot( worldDirection, PreviousViewAxis2.xyz ),
+		-dot( worldDirection, PreviousViewAxis0.xyz ) );
+}
+vec2 ProjectPreviousView( vec3 previousViewPosition ) {
+	float w = -previousViewPosition.z;
+	if ( abs( w ) < 0.00001 ) return vec2( -1000.0 );
+	vec2 clipXY = PreviousProjectInfo.xy * previousViewPosition.xy
+		+ PreviousProjectInfo.zw * previousViewPosition.z;
+	return clipXY / w * 0.5 + 0.5;
+}
+vec2 CameraPreviousUV( vec2 uv, float depth ) {
+	vec2 ndc = uv * 2.0 - 1.0;
+	if ( depth >= 0.99999 ) {
+		vec3 ray = vec3( -( ndc.x + CurrentReconstructInfo.z ) * CurrentReconstructInfo.x,
+			-( ndc.y + CurrentReconstructInfo.w ) * CurrentReconstructInfo.y, -1.0 );
+		return ProjectPreviousView( WorldToPreviousViewDirection( CurrentViewToWorldDirection( ray ) ) );
+	}
+	float viewZ = ViewZFromDepth( depth );
+	vec3 viewPosition = vec3( -viewZ * ( ndc.x + CurrentReconstructInfo.z ) * CurrentReconstructInfo.x,
+		-viewZ * ( ndc.y + CurrentReconstructInfo.w ) * CurrentReconstructInfo.y, viewZ );
+	vec3 delta = CurrentViewToWorldDirection( viewPosition )
+		+ ( CurrentViewOrigin.xyz - PreviousViewOrigin.xyz );
+	return ProjectPreviousView( vec3( -dot( delta, PreviousViewAxis1.xyz ),
+		dot( delta, PreviousViewAxis2.xyz ), -dot( delta, PreviousViewAxis0.xyz ) ) );
+}
+float MaxComponent( vec3 value ) { return max( value.x, max( value.y, value.z ) ); }
+float Luma( vec3 c ) { return dot( c, vec3( 0.25, 0.5, 0.25 ) ); }
+vec3 RGBToYCoCg( vec3 c ) {
+	return vec3( 0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b );
+}
+vec3 YCoCgToRGB( vec3 c ) { return vec3( c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z ); }
+vec3 SampleHistory( vec2 uv ) {
+	vec2 position = uv * OutputSize;
+	vec2 center = floor( position - 0.5 ) + 0.5;
+	vec2 f = position - center;
+	vec2 f2 = f * f;
+	vec2 f3 = f2 * f;
+	vec2 w0 = -0.5 * f3 + f2 - 0.5 * f;
+	vec2 w1 = 1.5 * f3 - 2.5 * f2 + 1.0;
+	vec2 w2 = -1.5 * f3 + 2.0 * f2 + 0.5 * f;
+	vec2 w3 = 0.5 * f3 - 0.5 * f2;
+	vec2 w12 = w1 + w2;
+	vec2 invSize = 1.0 / OutputSize;
+	vec2 tc12 = ( center + w2 / w12 ) * invSize;
+	vec2 tc0 = ( center - 1.0 ) * invSize;
+	vec2 tc3 = ( center + 2.0 ) * invSize;
+	vec3 sum = texture( u_tex2, vec2( tc12.x, tc0.y ) ).rgb * ( w12.x * w0.y )
+		+ texture( u_tex2, vec2( tc0.x, tc12.y ) ).rgb * ( w0.x * w12.y )
+		+ texture( u_tex2, tc12 ).rgb * ( w12.x * w12.y )
+		+ texture( u_tex2, vec2( tc3.x, tc12.y ) ).rgb * ( w3.x * w12.y )
+		+ texture( u_tex2, vec2( tc12.x, tc3.y ) ).rgb * ( w12.x * w3.y );
+	float weight = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+	return max( sum / max( weight, 0.0001 ), vec3( 0.0 ) );
+}
+vec3 ClipToBox( vec3 value, vec3 boxMin, vec3 boxMax ) {
+	vec3 center = 0.5 * ( boxMax + boxMin );
+	vec3 extents = 0.5 * ( boxMax - boxMin ) + vec3( 0.0001 );
+	vec3 offset = value - center;
+	vec3 units = abs( offset / extents );
+	float largest = MaxComponent( units );
+	return largest > 1.0 ? center + offset / largest : value;
+}
+bool InsideReactiveRegion( vec2 uv, vec4 region ) {
+	return region.z > region.x && region.w > region.y
+		&& uv.x >= region.x && uv.y >= region.y
+		&& uv.x < region.z && uv.y < region.w;
+}
+bool ScreenEffectEnabled( float bitValue ) {
+	return mod( floor( ScreenEffects0.x / bitValue ), 2.0 ) > 0.5;
+}
+vec3 CurrentViewPosition( vec2 uv, float depth ) {
+	vec2 ndc = uv * 2.0 - 1.0;
+	float viewZ = ViewZFromDepth( depth );
+	return vec3( -viewZ * ( ndc.x + CurrentReconstructInfo.z ) * CurrentReconstructInfo.x,
+		-viewZ * ( ndc.y + CurrentReconstructInfo.w ) * CurrentReconstructInfo.y, viewZ );
+}
+vec2 ProjectCurrentView( vec3 viewPosition ) {
+	float w = -viewPosition.z;
+	if ( w <= 0.00001 ) return vec2( -1000.0 );
+	vec2 clipXY = vec2( viewPosition.x / CurrentReconstructInfo.x,
+		viewPosition.y / CurrentReconstructInfo.y )
+		+ CurrentReconstructInfo.zw * viewPosition.z;
+	return clipXY / w * 0.5 + 0.5;
+}
+vec3 DepthNormal( vec2 uv, vec3 centerPosition ) {
+	vec2 dx = vec2( InvSceneSize.x, 0.0 );
+	vec2 dy = vec2( 0.0, InvSceneSize.y );
+	vec2 leftUV = clamp( uv - dx, vec2( 0.0 ), vec2( 1.0 ) );
+	vec2 rightUV = clamp( uv + dx, vec2( 0.0 ), vec2( 1.0 ) );
+	vec2 downUV = clamp( uv - dy, vec2( 0.0 ), vec2( 1.0 ) );
+	vec2 upUV = clamp( uv + dy, vec2( 0.0 ), vec2( 1.0 ) );
+	vec3 tangentX = CurrentViewPosition( rightUV, texture( u_tex1, rightUV ).r )
+		- CurrentViewPosition( leftUV, texture( u_tex1, leftUV ).r );
+	vec3 tangentY = CurrentViewPosition( upUV, texture( u_tex1, upUV ).r )
+		- CurrentViewPosition( downUV, texture( u_tex1, downUV ).r );
+	vec3 normalCross = cross( tangentX, tangentY );
+	float normalLengthSquared = dot( normalCross, normalCross );
+	vec3 normal = normalLengthSquared > 1.0e-12 ? normalCross * inversesqrt( normalLengthSquared ) : vec3( 0.0, 0.0, 1.0 );
+	if ( dot( normal, -centerPosition ) < 0.0 ) normal = -normal;
+	return normal;
+}
+float Luminance( vec3 color ) { return dot( color, vec3( 0.2126, 0.7152, 0.0722 ) ); }
+vec3 ApplyScreenSpaceGI( vec3 baseColor, vec2 uv, float depth, vec3 position, vec3 normal ) {
+	if ( !ScreenEffectEnabled( 4.0 ) || MotionParams.z < 0.5 || depth >= 0.99999 ) return baseColor;
+	vec3 indirect = vec3( 0.0 );
+	float totalWeight = 0.0;
+	for ( int i = 0; i < 8; ++i ) {
+		float fi = float( i );
+		float angle = fi * 2.39996323;
+		vec2 offset = vec2( cos( angle ), sin( angle ) ) * ( 2.0 + fi * 1.5 ) * InvSceneSize;
+		vec2 sampleUV = clamp( uv + offset, vec2( 0.0 ), vec2( 1.0 ) );
+		float sampleDepth = texture( u_tex1, sampleUV ).r;
+		if ( sampleDepth >= 0.99999 ) continue;
+		vec3 samplePosition = CurrentViewPosition( sampleUV, sampleDepth );
+		vec3 delta = samplePosition - position;
+		float deltaLength = length( delta );
+		if ( deltaLength <= 0.0001 ) continue;
+		float distanceWeight = 1.0 - smoothstep( 0.0, max( 24.0, abs( position.z ) * 0.18 ), deltaLength );
+		float facing = max( dot( normal, delta / deltaLength ), 0.0 );
+		float weight = distanceWeight * ( 0.20 + 0.80 * facing );
+		indirect += SceneTex( sampleUV ).rgb * weight;
+		totalWeight += weight;
+	}
+	indirect /= max( totalWeight, 0.0001 );
+	float receive = 0.08 + 0.12 * ( 1.0 - clamp( Luminance( baseColor ), 0.0, 1.0 ) );
+	return baseColor + indirect * ScreenEffects1.w * receive;
+}
+vec3 ApplyScreenSpaceReflection( vec3 baseColor, vec2 uv, float depth, vec3 position, vec3 normal ) {
+	if ( !ScreenEffectEnabled( 2.0 ) || MotionParams.z < 0.5 || depth >= 0.99999 ) return baseColor;
+	vec3 incident = normalize( position );
+	vec3 rayDirection = normalize( reflect( incident, normal ) );
+	float stepCount = clamp( floor( ScreenEffects1.z + 0.5 ), 4.0, 16.0 );
+	float stepLength = ScreenEffects1.y / stepCount;
+	vec3 rayPosition = position + normal * max( 1.0, abs( position.z ) * 0.002 );
+	vec3 hitColor = baseColor;
+	float hitWeight = 0.0;
+	for ( int i = 0; i < 16; ++i ) {
+		if ( float( i ) >= stepCount ) break;
+		rayPosition += rayDirection * stepLength;
+		if ( rayPosition.z >= -0.5 ) break;
+		vec2 rayUV = ProjectCurrentView( rayPosition );
+		if ( rayUV.x <= 0.0 || rayUV.y <= 0.0 || rayUV.x >= 1.0 || rayUV.y >= 1.0 ) break;
+		float rayDepth = texture( u_tex1, rayUV ).r;
+		if ( rayDepth >= 0.99999 ) continue;
+		float sceneZ = ViewZFromDepth( rayDepth );
+		float thickness = max( 4.0, abs( rayPosition.z ) * 0.02 );
+		float crossing = sceneZ - rayPosition.z;
+		if ( i > 0 && crossing >= 0.0 && crossing < thickness ) {
+			vec2 edge = smoothstep( vec2( 0.0 ), vec2( 0.08 ), rayUV )
+				* smoothstep( vec2( 0.0 ), vec2( 0.08 ), vec2( 1.0 ) - rayUV );
+			hitColor = SceneTex( rayUV ).rgb;
+			hitWeight = edge.x * edge.y;
+			break;
+		}
+	}
+	float facing = clamp( dot( -incident, normal ), 0.0, 1.0 );
+	float fresnel = 0.04 + 0.96 * pow( 1.0 - facing, 5.0 );
+	return mix( baseColor, hitColor, hitWeight * fresnel * ScreenEffects1.x );
+}
+void main() {
+	vec2 outputUV = v_texCoord;
+	vec2 sceneUV = clamp( outputUV - CurrentJitter * MotionParams.w, vec2( 0.0 ), vec2( 1.0 ) );
+	float centerDepth = texture( u_tex1, sceneUV ).r;
+	if ( MotionParams.w > 0.5 && MotionParams.z > 0.5 && centerDepth >= 0.99999
+			&& texture( u_tex1, outputUV ).r >= 0.99999
+			&& ( MotionParams.x < 0.5 || texture( u_tex3, sceneUV ).b <= 0.0 ) ) {
+		sceneUV = outputUV;
+	}
+	vec4 current = SceneTex( sceneUV );
+	if ( ScreenEffects0.x > 0.5 ) {
+		vec3 centerPosition = centerDepth < 0.99999 ? CurrentViewPosition( sceneUV, centerDepth ) : vec3( 0.0, 0.0, -ScreenEffects0.z );
+		vec3 centerNormal = centerDepth < 0.99999 ? DepthNormal( sceneUV, centerPosition ) : vec3( 0.0, 0.0, 1.0 );
+		current.rgb = ApplyScreenSpaceGI( current.rgb, sceneUV, centerDepth, centerPosition, centerNormal );
+		current.rgb = ApplyScreenSpaceReflection( current.rgb, sceneUV, centerDepth, centerPosition, centerNormal );
+	}
+	vec3 moment1 = vec3( 0.0 );
+	vec3 moment2 = vec3( 0.0 );
+	vec3 sampleMin = vec3( 1.0e20 );
+	vec3 sampleMax = vec3( -1.0e20 );
+	float depthMin = centerDepth;
+	float depthMax = centerDepth;
+	vec2 closestUV = sceneUV;
+	for ( int y = -1; y <= 1; ++y ) {
+		for ( int x = -1; x <= 1; ++x ) {
+			vec2 sampleUV = clamp( sceneUV + vec2( float( x ), float( y ) ) * InvSceneSize, vec2( 0.0 ), vec2( 1.0 ) );
+			vec3 sampleColor = ( x == 0 && y == 0 ) ? current.rgb : SceneTex( sampleUV ).rgb;
+			vec3 sampleYCoCg = RGBToYCoCg( sampleColor );
+			moment1 += sampleYCoCg;
+			moment2 += sampleYCoCg * sampleYCoCg;
+			sampleMin = min( sampleMin, sampleYCoCg );
+			sampleMax = max( sampleMax, sampleYCoCg );
+			float sampleDepth = texture( u_tex1, sampleUV ).r;
+			if ( sampleDepth < depthMin ) closestUV = sampleUV;
+			depthMin = min( depthMin, sampleDepth );
+			depthMax = max( depthMax, sampleDepth );
+		}
+	}
+	vec3 mean = moment1 / 9.0;
+	vec3 sigma = sqrt( max( moment2 / 9.0 - mean * mean, vec3( 0.0 ) ) );
+	float clipSigma = 1.25 * clamp( OutputSize.x * InvSceneSize.x, 1.0, 3.0 );
+	vec3 neighborhoodMin = max( mean - sigma * clipSigma, sampleMin );
+	vec3 neighborhoodMax = min( mean + sigma * clipSigma, sampleMax );
+	vec4 closestVelocity = MotionParams.x > 0.5 ? texture( u_tex3, closestUV ) : vec4( 0.0 );
+	vec4 centerVelocity = MotionParams.x > 0.5 ? texture( u_tex3, sceneUV ) : vec4( 0.0 );
+	vec4 objectVelocity = closestVelocity.a > 0.5 ? closestVelocity : centerVelocity;
+	float reactiveMask = max( closestVelocity.b, centerVelocity.b );
+	bool objectValid = objectVelocity.a > 0.5;
+	bool cameraValid = MotionParams.y > 0.5 && MotionParams.z > 0.5;
+	vec2 previousUV = cameraValid ? outputUV + ( CameraPreviousUV( sceneUV, depthMin ) - sceneUV ) : outputUV;
+	if ( objectValid ) previousUV = outputUV - objectVelocity.xy * InvSceneSize;
+	bool inside = previousUV.x >= 0.0 && previousUV.y >= 0.0 && previousUV.x <= 1.0 && previousUV.y <= 1.0;
+	bool historyUsable = TemporalParams.z > 0.5 && inside && ( objectValid || cameraValid );
+	vec3 historyRaw = historyUsable ? SampleHistory( previousUV ) : current.rgb;
+	vec3 historyClamped = YCoCgToRGB( ClipToBox( RGBToYCoCg( historyRaw ), neighborhoodMin, neighborhoodMax ) );
+	vec2 velocityPixels = ( outputUV - previousUV ) * OutputSize;
+	float speed = length( velocityPixels );
+	float depthReactive = MotionParams.z > 0.5
+		? smoothstep( 0.001, 0.02, depthMax - depthMin ) * smoothstep( 0.5, 4.0, speed ) * 0.5 : 0.0;
+	float packetReactive = ( InsideReactiveRegion( outputUV, ReactiveRegion0 )
+		|| InsideReactiveRegion( outputUV, ReactiveRegion1 ) ) ? 1.0 : 0.0;
+	float reactive = clamp( max( max( reactiveMask * TemporalParams.y, packetReactive ), depthReactive ), 0.0, 1.0 );
+	if ( !historyUsable || reactiveMask >= 0.999 ) reactive = 1.0;
+	if ( MotionParams.w < 0.5 && reactive > 0.0 && ScreenEffects0.x < 0.5 ) {
+		vec3 steady = SceneTex( clamp( outputUV - CurrentJitter, vec2( 0.0 ), vec2( 1.0 ) ) ).rgb;
+		current.rgb = mix( current.rgb, steady, reactive );
+	}
+	float feedback = TemporalParams.x * ( 1.0 - 0.3 * smoothstep( 16.0, 96.0, speed ) );
+	float sceneShare = min( 1.0, 1.0 / ( OutputSize.x * InvSceneSize.x ) );
+	feedback += ( 1.0 - feedback ) * feedback * ( 1.0 - 0.5 * sceneShare ) * ( 1.0 - smoothstep( 0.05, 0.5, speed ) );
+	float historyWeight = historyUsable ? feedback * ( 1.0 - reactive ) : 0.0;
+	float currentWeight = ( 1.0 - historyWeight ) / ( 1.0 + Luma( current.rgb ) );
+	float historyBlend = historyWeight / ( 1.0 + Luma( historyClamped ) );
+	vec3 resolved = ( current.rgb * currentWeight + historyClamped * historyBlend )
+		/ max( currentWeight + historyBlend, 0.0001 );
+	if ( TemporalParams.w > 0.5 && TemporalParams.w < 1.5 ) {
+		float magnitude = clamp( length( velocityPixels ) / 32.0, 0.0, 1.0 );
+		vec2 direction = clamp( velocityPixels / 32.0, vec2( -1.0 ), vec2( 1.0 ) );
+		resolved = vec3( direction * 0.5 + 0.5, 1.0 ) * magnitude;
+	} else if ( TemporalParams.w > 1.5 && TemporalParams.w < 2.5 ) {
+		resolved = vec3( reactive, reactive * 0.25, 0.0 );
+	} else if ( TemporalParams.w > 2.5 ) {
+		resolved = vec3( historyWeight );
+	}
+	if ( PreserveFarDepth > 0.5 && centerDepth >= 0.99999 ) discard;
+	fragColor = vec4( resolved, current.a );
+}
+)glsl";
+
+static const char *const gles3PostTemporalPresentFS = R"glsl(
+uniform highp sampler2D u_tex0;		// the image presented
+uniform vec4 rp_post0;		// xy UVOffset: the jitter a spatial present takes back
+uniform vec4 rp_post1;		// PresentParams: x CAS sharpening (0 off), zw one texel of the image in output uv
+uniform vec4 rp_post2;		// the image's coordinates of output uv: xy scale, zw offset
+in vec2 v_texCoord;
+layout(location = 0) out vec4 fragColor;
+vec4 Image( vec2 uv ) {
+	return texture( u_tex0, uv * rp_post2.xy + rp_post2.zw );
+}
+void main() {
+	vec2 uv = clamp( v_texCoord - rp_post0.xy, vec2( 0.0 ), vec2( 1.0 ) );
+	vec4 center = Image( uv );
+	if ( rp_post1.x > 0.0 ) {
+		// AMD CAS, cross pattern: sharpen less where the neighbourhood is already near black or white, so edges do
+		// not ring
+		vec3 north = Image( uv + vec2( 0.0, rp_post1.w ) ).rgb;
+		vec3 south = Image( uv - vec2( 0.0, rp_post1.w ) ).rgb;
+		vec3 east = Image( uv + vec2( rp_post1.z, 0.0 ) ).rgb;
+		vec3 west = Image( uv - vec2( rp_post1.z, 0.0 ) ).rgb;
+		vec3 lowest = min( center.rgb, min( min( north, south ), min( east, west ) ) );
+		vec3 highest = max( center.rgb, max( max( north, south ), max( east, west ) ) );
+		vec3 amount = sqrt( clamp( min( lowest, 2.0 - highest ) / max( highest, vec3( 0.0001 ) ), 0.0, 1.0 ) );
+		vec3 weight = amount * ( -1.0 / mix( 8.0, 5.0, rp_post1.x ) );
+		center.rgb = max( ( center.rgb + ( north + south + east + west ) * weight ) / ( 1.0 + 4.0 * weight ), vec3( 0.0 ) );
+	}
+	fragColor = center;
+}
+)glsl";
+
 const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 	switch ( id ) {
 		case GLES3_PROG_COLOR:			return fragment ? gles3ColorFS : gles3ColorVS;
@@ -2839,6 +3186,8 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_POST_MOTION_BLUR:	return fragment ? gles3PostMotionBlurFS : gles3BlitVS;
 		case GLES3_PROG_POST_CRT:			return fragment ? gles3PostCRTFS : gles3BlitVS;
 		case GLES3_PROG_POST_SMAA:			return fragment ? gles3PostSMAAFS : gles3BlitVS;
+		case GLES3_PROG_POST_TEMPORAL:		return fragment ? gles3PostTemporalFS : gles3BlitVS;
+		case GLES3_PROG_POST_TEMPORAL_PRESENT:	return fragment ? gles3PostTemporalPresentFS : gles3BlitVS;
 		default:						return R_GLES3_MaterialProgramSource( id, fragment );
 	}
 }

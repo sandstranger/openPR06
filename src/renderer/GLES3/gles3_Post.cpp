@@ -71,6 +71,16 @@
 	frame target's present itself, its colour mapping after it, so it costs
 	no copy of the frame.
 
+	Temporal AA and the presentation tail (r_temporalAA*, r_rendererSSR,
+	r_rendererSSGI; draw_common.cpp's RB_PresentBackendTemporalScene and
+	RB_ResolveTemporalPresentation): at the scene target's end, the scene's
+	depth copied out, the moving entities' vectors with the per pixel
+	reactive channel, the resolve into one of two persistent RGBA16F
+	histories of the view's size (or, temporal AA off, a target of the
+	pool), then presented into the frame with contrast adaptive sharpening.
+	A scene drawn below the view's size (r_screenFraction) is upscaled by
+	the resolve itself.
+
 	SMAA (r_postAA 1-4; RenderSystem.cpp's ApplyScenePostAA, which the GL
 	module draws through materials after a full window game view): the
 	view draws into the scene target (RGBA8 when nothing reads its range),
@@ -223,6 +233,29 @@ static int							gles3MotionEntitiesCurrent = 0;
 static motionBlurShutterState_t		gles3MotionShutter = { false, 0.0f };
 static gles3PostTarget_t			gles3MotionVectors;
 static gles3PostTarget_t			gles3SMAAEdges;
+static gles3PostTarget_t			gles3TemporalSpatial;		// the resolve's output with temporal AA off
+
+// temporal AA's history (draw_common.cpp's rbBackendTemporalHistory*): two RGBA16F textures of the view's size
+struct gles3TemporalHistory_t {
+	GLuint				texture[2];
+	GLuint				fbo[2];
+	int					width;
+	int					height;
+	int					readIndex;
+	int					frame;
+	int					contextGeneration;
+	unsigned int		generation;
+	unsigned long long	viewIdentity;
+	bool				valid;
+};
+static gles3TemporalHistory_t		gles3TemporalHistory = { { 0, 0 }, { 0, 0 }, 0, 0, 0, -1, -1, 0, 0, false };
+static bool							gles3TemporalNeedsReprime = false;
+static unsigned int					gles3TemporalRejectedGeneration = 0;
+static gles3MotionEntities_t		gles3TemporalEntities[2];
+static int							gles3TemporalEntitiesCurrent = 0;
+static unsigned int					gles3TemporalEntitiesGeneration = 0;
+static unsigned long long			gles3TemporalEntitiesViewIdentity = 0;
+static int							gles3TemporalEntitiesFrame = -1;
 static gles3PostTarget_t			gles3SMAAWeightsTarget;
 static bool							gles3MotionVectorsValid = false;
 
@@ -265,6 +298,7 @@ static void RB_GLES3_PostCheckContext( void ) {
 		gles3DofFocusValid = false;
 		memset( &gles3MotionVectors, 0, sizeof( gles3MotionVectors ) );
 		memset( &gles3SMAAEdges, 0, sizeof( gles3SMAAEdges ) );
+		memset( &gles3TemporalSpatial, 0, sizeof( gles3TemporalSpatial ) );
 		memset( &gles3SMAAWeightsTarget, 0, sizeof( gles3SMAAWeightsTarget ) );
 		gles3MotionVectorsValid = false;
 		gles3ExposureNext = 0;
@@ -320,6 +354,7 @@ static void RB_GLES3_PostReleaseTargets( void ) {
 		RB_GLES3_PostReleaseTarget( gles3DofTargets[i] );
 	}
 	RB_GLES3_PostReleaseTarget( gles3MotionVectors );
+	RB_GLES3_PostReleaseTarget( gles3TemporalSpatial );
 }
 
 // a pass that overwrites the whole bound target: nothing of it is loaded
@@ -395,8 +430,10 @@ bool RB_GLES3_SMAAWanted( const viewDef_t *view ) {
 		&& view->viewport.y2 >= glConfig.vidHeight - 1;
 }
 
+bool RB_GLES3_TemporalWanted( const viewDef_t *view );
+
 bool RB_GLES3_SceneTargetWanted( void ) {
-	return RB_GLES3_SceneHDRWanted() || RB_GLES3_SMAAWanted( backEnd.viewDef );
+	return RB_GLES3_SceneHDRWanted() || RB_GLES3_SMAAWanted( backEnd.viewDef ) || RB_GLES3_TemporalWanted( backEnd.viewDef );
 }
 
 // the scene's view region, as the effects read it: a texture and the scale of its texture coordinates
@@ -962,8 +999,7 @@ static int RB_GLES3_CompareMotionEntities( const void *a, const void *b ) {
 	return static_cast<const gles3MotionEntity_t *>( a )->entityIndex - static_cast<const gles3MotionEntity_t *>( b )->entityIndex;
 }
 
-static void RB_GLES3_UpdateMotionEntities( const viewDef_t *view ) {
-	gles3MotionEntities_t &next = gles3MotionEntities[ gles3MotionEntitiesCurrent ^ 1 ];
+static void RB_GLES3_CollectMotionEntities( const viewDef_t *view, gles3MotionEntities_t &next ) {
 	next.num = 0;
 	for ( int i = 0; i < view->numDrawSurfs; i++ ) {
 		const drawSurf_t *surf = view->drawSurfs[i];
@@ -995,11 +1031,14 @@ static void RB_GLES3_UpdateMotionEntities( const viewDef_t *view ) {
 		}
 		next.num = unique;
 	}
+}
+
+static void RB_GLES3_UpdateMotionEntities( const viewDef_t *view ) {
+	RB_GLES3_CollectMotionEntities( view, gles3MotionEntities[ gles3MotionEntitiesCurrent ^ 1 ] );
 	gles3MotionEntitiesCurrent ^= 1;
 }
 
-static bool RB_GLES3_FindMotionEntity( int entityIndex, float previousModelMatrix[16] ) {
-	const gles3MotionEntities_t &history = gles3MotionEntities[ gles3MotionEntitiesCurrent ];
+static bool RB_GLES3_FindMotionEntity( const gles3MotionEntities_t &history, int entityIndex, float previousModelMatrix[16] ) {
 	int low = 0;
 	int high = history.num - 1;
 	while ( low <= high ) {
@@ -1115,18 +1154,28 @@ static void RB_GLES3_MotionPreviousProjection( const viewDef_t *view, const floa
 ====================
 RB_GLES3_DrawMotionVectors
 
-draw_common.cpp's RB_RenderMotionVectorBuffer for the blur: every moving entity's surface into the vector target,
-its own motion where it is the view's visible surface. A surface with no history falls back to the camera's, but
-the view weapon is held still. True: some surface wrote a vector.
+draw_common.cpp's RB_RenderMotionVectorBuffer: every moving entity's surface into the vector target (the scene's
+size), its own motion where it is the view's visible surface (the depth image is the scene's). For the blur a surface
+with no history falls back to the camera's, but the view weapon is held still; for temporal AA (per pixel ownership)
+such a surface and every reactive one (effects, translucent, deformed, subview) mark their pixels' reactive channel
+instead, and *complete tells whether every one was drawn. True: the target holds the pass.
 ====================
 */
-static bool RB_GLES3_DrawMotionVectors( const viewDef_t *view, int viewWidth, int viewHeight, const gles3MotionViewState_t &previous ) {
+static bool RB_GLES3_DrawMotionVectors( const viewDef_t *view, int viewWidth, int viewHeight, const gles3MotionViewState_t &previous,
+		const gles3MotionEntities_t &history, bool temporal, bool *complete ) {
 	gles3MotionVectorsValid = false;
+	if ( complete != NULL ) {
+		*complete = false;
+	}
 	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_POST_MOTION_VECTORS, 0 );
 	if ( program == NULL || !RB_GLES3_PostTarget( gles3MotionVectors, viewWidth, viewHeight, GL_RGBA16F, "motion vectors" ) ) {
 		return false;
 	}
 	motionBlurStats_t &stats = R_TemporalPresentation_MotionBlurStats();
+	temporalOwnershipStats_t ownership;
+	memset( &ownership, 0, sizeof( ownership ) );
+	ownership.frameNumber = backEnd.frameCount;
+	bool missed = false;
 	RB_GLES3_InvalidateGeometryState();
 	RB_GLES3_BeginOffscreenView( viewWidth, viewHeight, false );
 	glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
@@ -1146,11 +1195,13 @@ static bool RB_GLES3_DrawMotionVectors( const viewDef_t *view, int viewWidth, in
 		}
 		const bool weaponDepthHack = surf->space->weaponDepthHack;
 		float previousModelMatrix[16];
-		if ( motion != TEMPORAL_SURFACE_MOTION_REACTIVE && !RB_GLES3_FindMotionEntity( surf->space->entityDef->index, previousModelMatrix ) ) {
+		bool noHistory = false;
+		if ( motion != TEMPORAL_SURFACE_MOTION_REACTIVE && !RB_GLES3_FindMotionEntity( history, surf->space->entityDef->index, previousModelMatrix ) ) {
 			motion = TEMPORAL_SURFACE_MOTION_REACTIVE;
+			noHistory = true;
 		}
 		bool weaponStill = false;
-		if ( motion == TEMPORAL_SURFACE_MOTION_REACTIVE ) {
+		if ( !temporal && motion == TEMPORAL_SURFACE_MOTION_REACTIVE ) {
 			if ( !weaponDepthHack ) {
 				stats.cameraFallback++;
 				continue;
@@ -1160,20 +1211,53 @@ static bool RB_GLES3_DrawMotionVectors( const viewDef_t *view, int viewWidth, in
 		}
 		const srfTriangles_t *tri = surf->geo;
 		if ( !RB_GLES3_BindDrawVerts( tri, false ) ) {
-			stats.cameraFallback++;
+			missed = true;
+			if ( temporal ) {
+				ownership.missed++;
+			} else {
+				stats.cameraFallback++;
+			}
 			continue;
 		}
-		if ( weaponStill ) {
-			stats.weaponStill++;
-		} else if ( motion == TEMPORAL_SURFACE_MOTION_PREVIOUS_POSITIONS ) {
-			stats.posed++;
+		if ( temporal ) {
+			if ( motion == TEMPORAL_SURFACE_MOTION_REACTIVE ) {
+				ownership.reactive++;
+			} else {
+				if ( motion == TEMPORAL_SURFACE_MOTION_PREVIOUS_POSITIONS ) {
+					ownership.posed++;
+				} else {
+					ownership.rigid++;
+				}
+				if ( weaponDepthHack ) {
+					ownership.weapon++;
+				}
+			}
 		} else {
-			stats.rigid++;
-		}
-		if ( weaponDepthHack && !weaponStill ) {
-			stats.weapon++;
+			if ( weaponStill ) {
+				stats.weaponStill++;
+			} else if ( motion == TEMPORAL_SURFACE_MOTION_PREVIOUS_POSITIONS ) {
+				stats.posed++;
+			} else {
+				stats.rigid++;
+			}
+			if ( weaponDepthHack && !weaponStill ) {
+				stats.weapon++;
+			}
 		}
 		const bool previousPositions = motion == TEMPORAL_SURFACE_MOTION_PREVIOUS_POSITIONS;
+		RB_GLES3_SetSurfaceSpace( surf );
+		RB_GLES3_EnterDepthHack( surf->space );
+		GL_Cull( surf->material->GetCullType() );
+		if ( motion == TEMPORAL_SURFACE_MOTION_REACTIVE ) {
+			// its pixels' history rejected: only the reactive channel
+			R_GLES3_SetParm( RP_POST_4, 2.0f, noHistory ? 1.0f : R_ScenePackets_TemporalSurfaceReactiveStrength( surf ), 0.0f, 0.0f );
+			glColorMask( GL_FALSE, GL_FALSE, GL_TRUE, GL_FALSE );
+			RB_GLES3_DrawElements( tri );
+			glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+			RB_GLES3_LeaveDepthHack( surf->space );
+			drew = true;
+			continue;
+		}
 		float previousModelViewProjection[16];
 		if ( weaponStill ) {
 			float projection[16];
@@ -1186,11 +1270,8 @@ static bool RB_GLES3_DrawMotionVectors( const viewDef_t *view, int viewWidth, in
 			myGlMultMatrix( previousModelMatrix, previous.worldModelViewMatrix, previousModelView );
 			myGlMultMatrix( previousModelView, previousProjection, previousModelViewProjection );
 		}
-		RB_GLES3_SetSurfaceSpace( surf );
-		RB_GLES3_EnterDepthHack( surf->space );
 		R_GLES3_SetMatrixRows( RP_POST_0, previousModelViewProjection );
 		R_GLES3_SetParm( RP_POST_4, previousPositions ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f );
-		GL_Cull( surf->material->GetCullType() );
 		if ( previousPositions ) {
 			RB_GLES3_BindTexCoordStream( surf->previousPositionCache, 3 );
 		}
@@ -1207,6 +1288,16 @@ static bool RB_GLES3_DrawMotionVectors( const viewDef_t *view, int viewWidth, in
 	glDisable( GL_SCISSOR_TEST );
 	backEnd.currentSpace = NULL;
 	RB_GLES3_InvalidateGeometryState();
+	if ( temporal ) {
+		// per pixel ownership: the target holds the pass even when nothing in view moves
+		ownership.complete = !missed;
+		R_TemporalPresentation_RecordOwnership( ownership );
+		if ( complete != NULL ) {
+			*complete = !missed;
+		}
+		gles3MotionVectorsValid = true;
+		return true;
+	}
 	gles3MotionVectorsValid = drew;
 	return drew;
 }
@@ -1229,7 +1320,8 @@ static bool RB_GLES3_DrawMotionBlur( const viewDef_t *view, int viewWidth, int v
 	}
 	motionBlurStats_t &stats = R_TemporalPresentation_MotionBlurStats();
 	if ( frame.objectVectors ) {
-		RB_GLES3_DrawMotionVectors( view, viewWidth, viewHeight, frame.alignedPrevious );
+		RB_GLES3_DrawMotionVectors( view, viewWidth, viewHeight, frame.alignedPrevious, gles3MotionEntities[ gles3MotionEntitiesCurrent ],
+			false, NULL );
 	} else {
 		gles3MotionVectorsValid = false;
 	}
@@ -1746,6 +1838,408 @@ gles3Program_t *RB_GLES3_CRTProgram( bool colorMapping, bool present, float scal
 /*
 ===============================================================================
 
+	Temporal AA and the presentation tail
+
+===============================================================================
+*/
+
+/*
+====================
+RB_GLES3_TemporalWanted
+
+Whether the view's end resolves through the temporal tail: a view the front end jittered for temporal AA
+(R_TemporalPresentation_PrepareView), or the main scene view with screen space reflections or GI, drawing the whole
+window into the scene target.
+====================
+*/
+bool RB_GLES3_TemporalWanted( const viewDef_t *view ) {
+	if ( view == NULL || view->viewEntitys == NULL || view->isSubview || backEnd.renderTexture != NULL || tr.vrFrame.active ) {
+		return false;
+	}
+	const bool jittered = view->temporalJitterEnabled;
+	const bool screenSpace = R_TemporalPresentation_ScreenSpaceEffectsRequested() && RB_GLES3_PostSceneView( view )
+		&& !r_skipPostProcess.GetBool();
+	if ( !jittered && !screenSpace ) {
+		return false;
+	}
+	if ( !R_GLES3_FloatFrameAvailable() ) {
+		return false;
+	}
+	return view->viewport.x1 <= 0 && view->viewport.y1 <= 0 && view->viewport.x2 >= glConfig.vidWidth - 1
+		&& view->viewport.y2 >= glConfig.vidHeight - 1;
+}
+
+static void RB_GLES3_ClearTemporalEntities( void ) {
+	gles3TemporalEntities[0].num = 0;
+	gles3TemporalEntities[1].num = 0;
+	gles3TemporalEntitiesGeneration = 0;
+	gles3TemporalEntitiesViewIdentity = 0;
+	gles3TemporalEntitiesFrame = -1;
+}
+
+static void RB_GLES3_UpdateTemporalEntities( const viewDef_t *view, unsigned int generation ) {
+	RB_GLES3_CollectMotionEntities( view, gles3TemporalEntities[ gles3TemporalEntitiesCurrent ^ 1 ] );
+	gles3TemporalEntitiesCurrent ^= 1;
+	gles3TemporalEntitiesGeneration = generation;
+	gles3TemporalEntitiesViewIdentity = view->temporalViewIdentity;
+	gles3TemporalEntitiesFrame = backEnd.frameCount;
+}
+
+static void RB_GLES3_RejectTemporalHistoryWrite( unsigned int generation, bool captureFrame ) {
+	RB_GLES3_ClearTemporalEntities();
+	if ( captureFrame ) {
+		return;
+	}
+	gles3TemporalNeedsReprime = true;
+	gles3TemporalRejectedGeneration = generation;
+}
+
+// draw_common.cpp's RB_BuildTemporalWorldModelView
+static void RB_GLES3_TemporalWorldModelView( const idVec3 &origin, const idMat3 &axis, float matrix[16] ) {
+	float viewer[16];
+	memset( viewer, 0, sizeof( viewer ) );
+	for ( int row = 0; row < 3; row++ ) {
+		viewer[row + 0] = axis[row][0];
+		viewer[row + 4] = axis[row][1];
+		viewer[row + 8] = axis[row][2];
+		viewer[row + 12] = -origin[0] * viewer[row + 0] - origin[1] * viewer[row + 4] - origin[2] * viewer[row + 8];
+	}
+	viewer[15] = 1.0f;
+	static const float flip[16] = {
+		0, 0, -1, 0,
+		-1, 0, 0, 0,
+		0, 1, 0, 0,
+		0, 0, 0, 1
+	};
+	myGlMultMatrix( viewer, flip, matrix );
+}
+
+// draw_common.cpp's RB_BuildTemporalPreviousMotionState: the previous camera as the vector pass reads it
+static bool RB_GLES3_TemporalPreviousState( const viewDef_t *view, int sceneWidth, int sceneHeight, gles3MotionViewState_t &previous ) {
+	if ( !view->temporalPreviousProjectionValid || !RB_GLES3_BuildMotionViewState( view, sceneWidth, sceneHeight, previous ) ) {
+		return false;
+	}
+	previous.viewOrigin = view->temporalPreviousViewOrigin;
+	for ( int i = 0; i < 3; i++ ) {
+		previous.viewAxis[i] = view->temporalPreviousViewAxis[i];
+	}
+	previous.projectInfo[0] = previous.projectionMatrix[0] = view->temporalPreviousProjectInfo.x;
+	previous.projectInfo[1] = previous.projectionMatrix[5] = view->temporalPreviousProjectInfo.y;
+	previous.projectInfo[2] = previous.projectionMatrix[8] = view->temporalPreviousProjectInfo.z;
+	previous.projectInfo[3] = previous.projectionMatrix[9] = view->temporalPreviousProjectInfo.w;
+	RB_GLES3_TemporalWorldModelView( previous.viewOrigin, view->temporalPreviousViewAxis, previous.worldModelViewMatrix );
+	return true;
+}
+
+static void RB_GLES3_ResetTemporalHistory( void ) {
+	gles3TemporalHistory.readIndex = 0;
+	gles3TemporalHistory.frame = -1;
+	gles3TemporalHistory.generation = 0;
+	gles3TemporalHistory.viewIdentity = 0;
+	gles3TemporalHistory.valid = false;
+}
+
+// the two history textures of the output's size, made again with it or the context; continuity kept only for the same
+// size, generation and view
+static bool RB_GLES3_EnsureTemporalHistory( int width, int height, unsigned int generation, unsigned long long viewIdentity ) {
+	gles3TemporalHistory_t &h = gles3TemporalHistory;
+	if ( h.contextGeneration != tr.glContextGeneration ) {
+		memset( h.texture, 0, sizeof( h.texture ) );
+		memset( h.fbo, 0, sizeof( h.fbo ) );
+		h.width = h.height = 0;
+		h.contextGeneration = tr.glContextGeneration;
+	}
+	if ( h.width != width || h.height != height || h.generation != generation || h.viewIdentity != viewIdentity ) {
+		RB_GLES3_ResetTemporalHistory();
+	}
+	if ( h.texture[0] == 0 || h.width != width || h.height != height ) {
+		for ( int i = 0; i < 2; i++ ) {
+			if ( h.texture[i] != 0 ) {
+				glDeleteTextures( 1, &h.texture[i] );
+			}
+			glGenTextures( 1, &h.texture[i] );
+			GL_SelectTexture( 0 );
+			R_BindTextureForDirectAccess( GL_TEXTURE_2D, h.texture[i] );
+			glTexStorage2D( GL_TEXTURE_2D, 1, GL_RGBA16F, width, height );
+			glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+			glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+			glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
+			glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
+			R_BindTextureForDirectAccess( GL_TEXTURE_2D, 0 );
+			if ( h.fbo[i] == 0 ) {
+				glGenFramebuffers( 1, &h.fbo[i] );
+			}
+			R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, h.fbo[i] );
+			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, h.texture[i], 0 );
+			if ( glCheckFramebufferStatus( GL_FRAMEBUFFER ) != GL_FRAMEBUFFER_COMPLETE ) {
+				common->Warning( "GLES3: the %dx%d temporal AA history could not be made", width, height );
+				h.width = h.height = 0;
+				return false;
+			}
+		}
+		h.width = width;
+		h.height = height;
+		RB_GLES3_ResetTemporalHistory();
+		common->Printf( "GLES3: temporal AA history %dx%d RGBA16F\n", width, height );
+	}
+	return true;
+}
+
+// the resolve pass (draw_common.cpp's RB_DrawTemporalResolvePass) into the bound target of the output's size
+static void RB_GLES3_DrawTemporalResolve( const viewDef_t *view, GLuint sceneColor, const float sceneTransform[4], int sceneWidth,
+		int sceneHeight, int outputWidth, int outputHeight, GLuint history, bool useHistory, bool useVelocity, bool captureRecenter,
+		const temporalViewMotionPolicy_t *motionPolicy, const temporalPresentationFrameState_t &frame, int debugMode ) {
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_POST_TEMPORAL, 0 );
+	if ( program == NULL ) {
+		return;
+	}
+	const bool depthValid = backEnd.currentDepthCopied;
+	const bool cameraValid = useHistory && depthValid && view->temporalPreviousProjectionValid;
+	RB_GLES3_PostBindTexture( 0, sceneColor );
+	GL_SelectTexture( 1 );
+	if ( depthValid ) {
+		globalImages->currentDepthImage->Bind();
+	} else {
+		globalImages->whiteImage->Bind();
+	}
+	RB_GLES3_PostBindTexture( 2, useHistory ? history : 0 );
+	RB_GLES3_PostBindTexture( 3, useVelocity ? gles3MotionVectors.color : 0 );
+	const float *projection = view->projectionMatrix;
+	float jitter[2];
+	R_TemporalPresentation_AppliedJitterUV( view, jitter );
+	R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
+	R_GLES3_SetParm( RP_POST_0, 1.0f / Max( 1, sceneWidth ), 1.0f / Max( 1, sceneHeight ), static_cast<float>( outputWidth ),
+		static_cast<float>( outputHeight ) );
+	R_GLES3_SetParm( RP_POST_1, 1.0f / projection[0], 1.0f / projection[5], projection[8], projection[9] );
+	R_GLES3_SetParm( RP_POST_2, view->temporalPreviousProjectInfo.x, view->temporalPreviousProjectInfo.y,
+		view->temporalPreviousProjectInfo.z, view->temporalPreviousProjectInfo.w );
+	R_GLES3_SetParm( RP_POST_3, projection[10], projection[14], jitter[0], jitter[1] );
+	R_GLES3_SetParm( RP_POST_4, view->renderView.vieworg.x, view->renderView.vieworg.y, view->renderView.vieworg.z, 0.0f );
+	R_GLES3_SetParm( RP_POST_8, view->temporalPreviousViewOrigin.x, view->temporalPreviousViewOrigin.y, view->temporalPreviousViewOrigin.z, 0.0f );
+	for ( int i = 0; i < 3; i++ ) {
+		const idVec3 &axis = view->renderView.viewaxis[i];
+		const idVec3 &previousAxis = view->temporalPreviousViewAxis[i];
+		R_GLES3_SetParm( static_cast<gles3RenderParm_t>( RP_POST_5 + i ), axis.x, axis.y, axis.z, 0.0f );
+		R_GLES3_SetParm( static_cast<gles3RenderParm_t>( RP_POST_9 + i ), previousAxis.x, previousAxis.y, previousAxis.z, 0.0f );
+	}
+	R_GLES3_SetParm( RP_POST_12, idMath::ClampFloat( 0.0f, 0.98f, frame.temporalFeedback ), idMath::ClampFloat( 0.0f, 2.0f, frame.temporalReactiveScale ),
+		useHistory ? 1.0f : 0.0f, static_cast<float>( idMath::ClampInt( 0, 3, debugMode ) ) );
+	R_GLES3_SetParm( RP_POST_13, useVelocity ? 1.0f : 0.0f, cameraValid ? 1.0f : 0.0f, depthValid ? 1.0f : 0.0f, captureRecenter ? 1.0f : 0.0f );
+	float regions[TEMPORAL_MAX_REACTIVE_REGIONS][4];
+	memset( regions, 0, sizeof( regions ) );
+	if ( motionPolicy != NULL ) {
+		const int count = idMath::ClampInt( 0, TEMPORAL_MAX_REACTIVE_REGIONS, motionPolicy->reactiveRegionCount );
+		for ( int i = 0; i < count; i++ ) {
+			const temporalReactiveRegion_t &region = motionPolicy->reactiveRegions[i];
+			regions[i][0] = idMath::ClampFloat( 0.0f, 1.0f, region.x1 );
+			regions[i][1] = idMath::ClampFloat( 0.0f, 1.0f, region.y1 );
+			regions[i][2] = idMath::ClampFloat( 0.0f, 1.0f, region.x2 );
+			regions[i][3] = idMath::ClampFloat( 0.0f, 1.0f, region.y2 );
+		}
+	}
+	R_GLES3_SetParm( RP_POST_14, regions[0] );
+	R_GLES3_SetParm( RP_POST_15, regions[1] );
+	float screenEffects[8];
+	AdvancedScreenSpaceCore_Pack( frame.advancedScreenSpace, screenEffects );
+	R_GLES3_SetParm( RP_USER_0, screenEffects );
+	R_GLES3_SetParm( RP_USER_1, screenEffects + 4 );
+	R_GLES3_SetParm( RP_USER_2, 0.0f, 0.0f, 0.0f, 0.0f );
+	R_GLES3_SetParm( RP_USER_3, sceneTransform );
+	R_GLES3_UseProgram( program );
+	RB_GLES3_DrawFullscreenTriangle();
+	for ( int unit = 3; unit >= 1; unit-- ) {
+		RB_GLES3_PostBindTexture( unit, 0 );
+	}
+	RB_GLES3_PostBindTexture( 0, 0 );
+}
+
+/*
+====================
+RB_GLES3_TemporalResolve
+
+At the scene target's end, the scene still bound and its colour resolved into sceneColor (the scene's region of it:
+sceneTransform, sceneWidth x sceneHeight at x, y): draw_common.cpp's RB_PresentBackendTemporalScene up to its
+present. The image the frame shows is left in out (its texture, transform, the sharpening and the jitter a spatial
+present takes back); false: the scene's region as it is, upscaled (r_screenFraction) by the present.
+====================
+*/
+bool RB_GLES3_TemporalResolve( GLuint sceneColor, const float sceneTransform[4], int x, int y, int sceneWidth, int sceneHeight,
+		int outputWidth, int outputHeight, gles3TemporalImage_t &out ) {
+	const viewDef_t *view = backEnd.viewDef;
+	memset( &out, 0, sizeof( out ) );
+	const temporalPresentationFrameState_t &frame = R_TemporalPresentation_GetFrameState();
+	const unsigned int generation = R_TemporalPresentation_HistoryGeneration();
+	const bool captureFrame = tr.takingScreenshot || view->temporalCaptureFrame || frame.captureFrozen || frame.captureForcedNative;
+	float jitter[2];
+	R_TemporalPresentation_AppliedJitterUV( view, jitter );
+	out.jitter[0] = jitter[0];
+	out.jitter[1] = jitter[1];
+	if ( R_GLES3_Program( GLES3_PROG_POST_TEMPORAL, 0 ) == NULL || R_GLES3_Program( GLES3_PROG_POST_TEMPORAL_PRESENT, 0 ) == NULL ) {
+		RB_GLES3_RejectTemporalHistoryWrite( generation, captureFrame );
+		R_TemporalPresentation_RecordResolve( TEMPORAL_RESOLVE_FALLBACK, "resolve program unavailable", -1 );
+		return false;
+	}
+	RB_GLES3_PostCheckContext();
+
+	// the scene's depth, the scene's size (the vector pass and the resolve read it)
+	backEnd.currentDepthCopied = RB_GLES3_CopyFrameDepthToImage( globalImages->currentDepthImage, x, y, sceneWidth, sceneHeight );
+	glDisable( GL_SCISSOR_TEST );
+	glDisable( GL_STENCIL_TEST );
+	GL_Cull( CT_TWO_SIDED );
+	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+	const int debugMode = idMath::ClampInt( 0, 3, frame.temporalDebugMode );
+
+	// a capture, or temporal AA off with the screen space effects: a spatial resolve, no history
+	const bool temporal = frame.temporalAARequested && view->temporalJitterEnabled && !captureFrame;
+	if ( !temporal ) {
+		RB_GLES3_ClearTemporalEntities();
+		if ( !backEnd.currentDepthCopied || !RB_GLES3_PostTarget( gles3TemporalSpatial, outputWidth, outputHeight,
+				RB_GLES3_FrameColorFormat() == GL_RGBA16F ? GL_RGBA16F : GL_RGBA8, "temporal spatial" ) ) {
+			R_TemporalPresentation_RecordResolve( TEMPORAL_RESOLVE_FALLBACK, "scene depth not current", -1 );
+			return false;
+		}
+		RB_GLES3_PostBeginPass( gles3TemporalSpatial );
+		RB_GLES3_DrawTemporalResolve( view, sceneColor, sceneTransform, sceneWidth, sceneHeight, outputWidth, outputHeight, 0, false,
+			false, true, NULL, frame, 0 );
+		out.texture = gles3TemporalSpatial.color;
+		out.transform[0] = out.transform[1] = 1.0f;
+		out.texelWidth = 1.0f / outputWidth;
+		out.texelHeight = 1.0f / outputHeight;
+		out.resolved = true;
+		R_TemporalPresentation_RecordResolve( captureFrame ? TEMPORAL_RESOLVE_CAPTURE : TEMPORAL_RESOLVE_SPATIAL, NULL, -1 );
+		return true;
+	}
+	if ( !backEnd.currentDepthCopied ) {
+		RB_GLES3_RejectTemporalHistoryWrite( generation, false );
+		R_TemporalPresentation_RecordResolve( TEMPORAL_RESOLVE_FALLBACK, "scene depth not current", -1 );
+		return false;
+	}
+
+	// the history: read the one written last frame, write the other
+	gles3TemporalHistory_t &h = gles3TemporalHistory;
+	bool historyContinuous = h.valid && h.generation == generation && h.viewIdentity == view->temporalViewIdentity
+		&& h.frame == backEnd.frameCount - 1 && view->temporalHistoryValid;
+	if ( !RB_GLES3_EnsureTemporalHistory( outputWidth, outputHeight, generation, view->temporalViewIdentity ) ) {
+		RB_GLES3_ClearTemporalEntities();
+		R_TemporalPresentation_RecordResolve( TEMPORAL_RESOLVE_FALLBACK, "history target unavailable", -1 );
+		return false;
+	}
+	if ( !h.valid ) {
+		historyContinuous = false;
+	}
+	bool useHistory = historyContinuous && view->temporalPreviousProjectionValid && view->temporalHistoryGeneration == generation;
+	if ( gles3TemporalNeedsReprime && gles3TemporalRejectedGeneration == generation ) {
+		useHistory = false;
+	} else if ( gles3TemporalNeedsReprime ) {
+		gles3TemporalNeedsReprime = false;
+		gles3TemporalRejectedGeneration = 0;
+	}
+	const int writeIndex = h.readIndex ^ 1;
+
+	// the moving entities' vectors and the reactive channel, against last frame's matrices
+	const bool transformHistoryMatches = useHistory && gles3TemporalEntitiesGeneration == generation
+		&& gles3TemporalEntitiesViewIdentity == view->temporalViewIdentity && gles3TemporalEntitiesFrame == backEnd.frameCount - 1;
+	if ( !transformHistoryMatches ) {
+		gles3TemporalEntities[ gles3TemporalEntitiesCurrent ].num = 0;
+	}
+	bool velocityValid = false;
+	bool velocityComplete = false;
+	const bool velocityAttempted = useHistory && transformHistoryMatches;
+	if ( velocityAttempted ) {
+		gles3MotionViewState_t previous;
+		if ( RB_GLES3_TemporalPreviousState( view, sceneWidth, sceneHeight, previous ) ) {
+			velocityValid = RB_GLES3_DrawMotionVectors( view, sceneWidth, sceneHeight, previous,
+				gles3TemporalEntities[ gles3TemporalEntitiesCurrent ], true, &velocityComplete );
+		}
+	}
+	RB_GLES3_UpdateTemporalEntities( view, generation );
+	temporalViewMotionPolicy_t motionPolicy = TemporalHistoryCore_BeginViewMotionPolicy();
+	const bool perPixelOwnership = velocityValid && velocityComplete;
+	const unsigned int exactDomains = perPixelOwnership
+		? ( TemporalHistoryCore_MotionDomainBit( TEMPORAL_MOTION_DOMAIN_RIGID ) | TemporalHistoryCore_MotionDomainBit( TEMPORAL_MOTION_DOMAIN_SKINNED )
+			| TemporalHistoryCore_MotionDomainBit( TEMPORAL_MOTION_DOMAIN_DEFORM ) | TemporalHistoryCore_MotionDomainBit( TEMPORAL_MOTION_DOMAIN_VIEW_MODEL ) )
+		: 0u;
+	if ( !R_ScenePackets_BuildTemporalViewMotionPolicy( view, exactDomains, motionPolicy, perPixelOwnership ) && useHistory ) {
+		TemporalHistoryCore_AddReactiveRegion( motionPolicy, ~0u, 0.0f, 0.0f, 1.0f, 1.0f );
+	}
+
+	// the resolve into the history written this frame
+	glDisable( GL_SCISSOR_TEST );
+	glDisable( GL_STENCIL_TEST );
+	GL_Cull( CT_TWO_SIDED );
+	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, h.fbo[writeIndex] );
+	static const GLenum color[1] = { GL_COLOR_ATTACHMENT0 };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, color );
+	glViewport( 0, 0, outputWidth, outputHeight );
+	const bool registerScene = sceneWidth != outputWidth || sceneHeight != outputHeight;
+	RB_GLES3_DrawTemporalResolve( view, sceneColor, sceneTransform, sceneWidth, sceneHeight, outputWidth, outputHeight,
+		h.texture[h.readIndex], useHistory, velocityValid, registerScene, &motionPolicy, frame, 0 );
+	h.readIndex = writeIndex;
+	h.frame = backEnd.frameCount;
+	h.generation = generation;
+	h.viewIdentity = view->temporalViewIdentity;
+	h.valid = true;
+	gles3TemporalNeedsReprime = false;
+	gles3TemporalRejectedGeneration = 0;
+	R_TemporalPresentation_RecordResolve( useHistory ? TEMPORAL_RESOLVE_HISTORY : TEMPORAL_RESOLVE_SEEDED, NULL,
+		!velocityAttempted ? -1 : ( !velocityValid ? 0 : ( velocityComplete ? 2 : 1 ) ) );
+
+	// r_temporalAADebug: the resolve's diagnostic drawn instead, from the same inputs
+	if ( debugMode > 0 && RB_GLES3_PostTarget( gles3TemporalSpatial, outputWidth, outputHeight, GL_RGBA16F, "temporal debug" ) ) {
+		RB_GLES3_PostBeginPass( gles3TemporalSpatial );
+		RB_GLES3_DrawTemporalResolve( view, sceneColor, sceneTransform, sceneWidth, sceneHeight, outputWidth, outputHeight,
+			h.texture[writeIndex ^ 1], useHistory, velocityValid, registerScene, &motionPolicy, frame, debugMode );
+		out.texture = gles3TemporalSpatial.color;
+	} else {
+		out.texture = h.texture[writeIndex];
+		out.sharpness = R_TemporalPresentation_PresentSharpness();
+	}
+	out.transform[0] = out.transform[1] = 1.0f;
+	out.texelWidth = 1.0f / outputWidth;
+	out.texelHeight = 1.0f / outputHeight;
+	out.resolved = true;
+	static bool logged = false;
+	if ( !logged ) {
+		logged = true;
+		common->Printf( "GLES3: first temporal AA resolve drew (scene %dx%d, output %dx%d, %s)\n", sceneWidth, sceneHeight,
+			outputWidth, outputHeight, velocityValid ? "with object vectors" : "camera only" );
+	}
+	return true;
+}
+
+/*
+====================
+RB_GLES3_TemporalPresent
+
+The view's region of the frame (bound, its viewport and scissor set): the image with its sharpening, or the scene's
+region (temporal AA's fallback: its jitter taken back).
+====================
+*/
+// the scene target's end done: the tail's targets back to the pool
+void RB_GLES3_TemporalRelease( void ) {
+	RB_GLES3_PostReleaseTarget( gles3TemporalSpatial );
+	RB_GLES3_PostReleaseTarget( gles3MotionVectors );
+}
+
+void RB_GLES3_TemporalPresent( const gles3TemporalImage_t &image ) {
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_POST_TEMPORAL_PRESENT, 0 );
+	if ( program == NULL ) {
+		return;
+	}
+	RB_GLES3_PostBindTexture( 0, image.texture );
+	R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
+	R_GLES3_SetParm( RP_POST_0, image.resolved ? 0.0f : image.jitter[0], image.resolved ? 0.0f : image.jitter[1], 0.0f, 0.0f );
+	R_GLES3_SetParm( RP_POST_1, idMath::ClampFloat( 0.0f, 1.0f, image.sharpness ), 0.0f, image.texelWidth, image.texelHeight );
+	R_GLES3_SetParm( RP_POST_2, image.transform );
+	R_GLES3_UseProgram( program );
+	RB_GLES3_DrawFullscreenTriangle();
+	RB_GLES3_PostBindTexture( 0, 0 );
+}
+
+/*
+===============================================================================
+
 	SMAA
 
 ===============================================================================
@@ -1766,13 +2260,13 @@ static void RB_GLES3_SMAAQuality( float quality[4] ) {
 	}
 }
 
-// the view's passes: view uv, and the scene texture's coordinates of it
-static void RB_GLES3_SMAAParms( float sceneWidth, float sceneHeight, int x, int y, int width, int height ) {
+// the view's passes: view uv, and the source texture's coordinates of it (transform: xy scale, zw offset)
+static void RB_GLES3_SMAAParms( const float transform[4], int width, int height ) {
 	float quality[4];
 	RB_GLES3_SMAAQuality( quality );
 	R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
 	R_GLES3_SetParm( RP_POST_0, 1.0f / width, 1.0f / height, static_cast<float>( width ), static_cast<float>( height ) );
-	R_GLES3_SetParm( RP_POST_1, width / sceneWidth, height / sceneHeight, x / sceneWidth, y / sceneHeight );
+	R_GLES3_SetParm( RP_POST_1, transform );
 	R_GLES3_SetParm( RP_POST_2, quality );
 	// the scene holds display referred pixels: openQ4's "legacy perceptual LDR" source
 	R_GLES3_SetParm( RP_POST_3, 0.0f, 2.2f, 0.0f, 0.0f );
@@ -1794,7 +2288,7 @@ At the scene target's end, its colour resolved: the edges, then the blend weight
 size. False: no SMAA this frame (the view is blitted into the frame).
 ====================
 */
-bool RB_GLES3_SMAAWeights( GLuint sceneColor, float sceneWidth, float sceneHeight, int x, int y, int width, int height ) {
+bool RB_GLES3_SMAAWeights( GLuint sceneColor, const float transform[4], int width, int height ) {
 	gles3Program_t *edges = R_GLES3_Program( GLES3_PROG_POST_SMAA, 0 );
 	gles3Program_t *weights = R_GLES3_Program( GLES3_PROG_POST_SMAA, GLES3_VAR_PROGRAM_A );
 	idImage *area = globalImages->GetImage( "_smaaArea" );
@@ -1818,7 +2312,7 @@ bool RB_GLES3_SMAAWeights( GLuint sceneColor, float sceneWidth, float sceneHeigh
 	}
 	RB_GLES3_PostBeginClearedPass( gles3SMAAEdges );
 	RB_GLES3_PostBindTexture( 0, sceneColor );
-	RB_GLES3_SMAAParms( sceneWidth, sceneHeight, x, y, width, height );
+	RB_GLES3_SMAAParms( transform, width, height );
 	R_GLES3_UseProgram( edges );
 	RB_GLES3_DrawFullscreenTriangle();
 
@@ -1848,12 +2342,12 @@ RB_GLES3_SMAABlend
 The view's region of the frame (bound, its viewport and scissor set): the scene blended along its edges.
 ====================
 */
-void RB_GLES3_SMAABlend( GLuint sceneColor, float sceneWidth, float sceneHeight, int x, int y, int width, int height ) {
+void RB_GLES3_SMAABlend( GLuint sceneColor, const float transform[4], int width, int height ) {
 	gles3Program_t *blend = R_GLES3_Program( GLES3_PROG_POST_SMAA, GLES3_VAR_PROGRAM_B );
 	if ( blend != NULL ) {
 		RB_GLES3_PostBindTexture( 0, sceneColor );
 		RB_GLES3_PostBindTexture( 1, gles3SMAAWeightsTarget.color );
-		RB_GLES3_SMAAParms( sceneWidth, sceneHeight, x, y, width, height );
+		RB_GLES3_SMAAParms( transform, width, height );
 		R_GLES3_UseProgram( blend );
 		RB_GLES3_DrawFullscreenTriangle();
 		RB_GLES3_PostBindTexture( 1, 0 );
