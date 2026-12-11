@@ -5,6 +5,7 @@
  * SDL_GL_GetProcAddress, which answers from the GL library the launcher gave SDL (gl4es or NG-GL4ES).
  */
 #include "opr06_glew.h"
+#include "opr06_arb_shim.h"
 
 #include <SDL3/SDL.h>
 #include <string.h>
@@ -31,6 +32,9 @@ GLenum glewInit(void) {
         glad_glInvalidateFramebuffer =
             (PFNGLINVALIDATEFRAMEBUFFERPROC)SDL_GL_GetProcAddress("glInvalidateFramebuffer");
     }
+    /* the ARB programs on GLSL of their own (android/arbglsl): its pointers in front of gl4es' again, after every
+       load */
+    opr06arb_Install();
     return GLEW_OK;
 }
 

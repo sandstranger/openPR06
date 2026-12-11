@@ -135,6 +135,15 @@ target_link_libraries(opr06_etc2 PRIVATE etcpak AndroidGraphicsLayer ${SDL3_LIBR
 # client, which links imagetools too, pulls nothing else)
 target_link_libraries(opr06_imagetools PRIVATE opr06_etc2)
 
+# --- the ARB programs on GLSL ES of their own (android/arbglsl): plain C++, no idlib (the renderer module's sources
+# get idlib's precompiled.h forced in); glad's pointers it replaces are the renderer module's (glad.c)
+add_library(opr06_arbglsl STATIC "${OPR06_ANDROID}/arbglsl/opr06_arb_glsl.cpp"
+    "${OPR06_ANDROID}/arbglsl/opr06_arb_shim.cpp")
+target_include_directories(opr06_arbglsl PUBLIC "${OPR06_ANDROID}/arbglsl"
+    PRIVATE "${OPR06_ANDROID}/glad" "${SDL3_INCLUDE_DIR}")
+set_target_properties(opr06_arbglsl PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(opr06_arbglsl PRIVATE opr06_etc2 ${SDL3_LIBRARY} log)
+
 # --- librenderer-gl_<arch>.so: the OpenGL renderer module on gl4es / NG-GL4ES ------------------------------------
 add_library(opr06_renderer_gl SHARED ${OPR06_RENDERER_GL_SOURCES} "${OPR06_ANDROID}/glad/glad.c"
     "${OPR06_ANDROID}/glad/opr06_glew.c" "${OPR06_ANDROID}/glad/opr06_gl_guard.c")
@@ -146,7 +155,7 @@ target_include_directories(opr06_renderer_gl PRIVATE "${OPR06_ANDROID}/glad" "${
 set_target_properties(opr06_renderer_gl PROPERTIES OUTPUT_NAME "renderer-gl_${OPR06_MODULE_ARCH}")
 target_link_libraries(opr06_renderer_gl PRIVATE
     "$<LINK_GROUP:RESCAN,opr06_renderer_idlib,opr06_imagetools,opr06_render_geo>"
-    opr06_etc2 ${SDL3_LIBRARY} AndroidGraphicsLayer log dl m)
+    opr06_arbglsl opr06_etc2 ${SDL3_LIBRARY} AndroidGraphicsLayer log dl m)
 target_link_options(opr06_renderer_gl PRIVATE "LINKER:-z,relro" "LINKER:-z,now" "LINKER:-z,noexecstack"
     "LINKER:--version-script=${OPR06_ROOT}/tools/build/linux_renderer_module.map")
 

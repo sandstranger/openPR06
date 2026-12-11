@@ -33,6 +33,10 @@ enum : uint32_t { ETC2_RGB8 = 0x9274, ETC2_RGBA8_EAC = 0x9278 };
 // After the GL context is made current (GLimp_Init): the GPU asked, the decision made. A line for the log.
 const char *DetectGpu(void);
 
+// The driver's vendor, renderer and version as the GLES library gl4es drives gives them (and which library), "" before
+// DetectGpu: what the program binaries it makes are good for (android/arbglsl's cache keys on it)
+const char *DriverIdentity(void);
+
 // DXT uploads are transcoded to ETC2
 bool TranscodeDxt(void);
 

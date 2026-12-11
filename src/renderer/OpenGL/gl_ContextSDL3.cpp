@@ -69,6 +69,16 @@ PFNWGLSETPBUFFERATTRIBARBPROC wglSetPbufferAttribARB = NULL;
 #include "SwappyController.h"
 // android/etc2: DXT transcoded to ETC2 for the GPUs without S3TC
 #include "opr06_etc2.h"
+// android/arbglsl: the ARB programs on GLSL ES of their own instead of gl4es' conversion
+#include "opr06_arb_shim.h"
+
+// read when a context is made (a change takes vid_restart)
+static idCVar r_arbGlsl( "r_arbGlsl", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE,
+	"Android: 1 draws the ARB vertex and fragment programs with GLSL ES of their own (cached, with the driver's "
+	"program binaries), 0 leaves them to gl4es' own conversion; takes vid_restart" );
+static idCVar r_arbGlslFastPrecision( "r_arbGlslFastPrecision", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE,
+	"Android, r_arbGlsl 1: mediump floats in the fragment programs that ask for ARB_precision_hint_fastest; "
+	"takes vid_restart" );
 #endif
 
 // opaque handles into the engine's video instance; every operation on them
@@ -671,6 +681,8 @@ bool GLimp_Init(glimpParms_t parms) {
 			// glGetString / glGetIntegerv right after this, long before its own glewInit (a desktop libGL exports
 			// those itself): load them as soon as the context is current, on every new context (renderer restarts).
 			bool gladFailed = false;
+			// the ARB programs' GLSL for this context's dialect (glewInit puts the shim in front of gl4es)
+			opr06arb::Configure(r_arbGlsl.GetBool(), candidate.major >= 3, r_arbGlslFastPrecision.GetBool());
 			if (contextReady && glewInit() != GLEW_OK) {
 				contextReady = false;
 				gladFailed = true;
@@ -682,6 +694,7 @@ bool GLimp_Init(glimpParms_t parms) {
 				angle_blobcache_install("openpr06");
 				// the GPU's own DXT and ETC2 support (gl4es reports S3TC whatever it is): DXT as it is, or ETC2
 				common->Printf("%s\n", opr06etc2::DetectGpu());
+				common->Printf("%s\n", opr06arb::Describe());
 #endif
 				SDL3_RecordGLContextCandidate(candidate);
 				selectedMultiSamples = candidateMultiSamples;
@@ -830,6 +843,8 @@ void GLimp_Shutdown(void) {
 #if defined(OPR06_ANDROID_GLAD)
 	// the ETC2 cache's writer done and stopped: the module may be unloaded after this
 	opr06etc2::Shutdown();
+	// the ARB programs' objects went with the context; the shader cache's writer stopped
+	opr06arb::Shutdown();
 #endif
 	R_DisplayPresentationShutdown();
 	const renderWindowServices_t *windowServices = s_glWindowServices != NULL ? s_glWindowServices : Sys_GetRenderWindowServices();

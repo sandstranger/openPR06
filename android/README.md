@@ -20,6 +20,16 @@ What differs from upstream's Android build:
   bump maps, cube maps, the 2D/HUD/menu images and nopicmip materials keep RGBA8), encoded by the same etcpak and
   kept in the engine's generated image cache. ETC2 levels are allocated one by one: gl4es turns `glTexStorage` of
   a format it does not know into RGBA.
+- **ARB programs** (`android/arbglsl`, `r_arbGlsl` 1 by default): the ARB2 path's vertex and fragment programs get
+  GLSL ES of their own (1.00 on gl4es, 3.00 on NG-GL4ES) instead of gl4es' generic ARB conversion and the GLSL
+  conversions behind it. glad's pointers of the ARB entry points, the draws, the enables and the program queries are
+  replaced after every glad load (`opr06_glew.c`); a draw with a pair of translated programs is a GLSL program of
+  gl4es (`// gl4es:direct` on its second line: both forks hand it to the driver as it is), its env and local
+  parameters uploaded when they changed, the fixed function's alpha test a variant of the fragment shader. Lone
+  programs, the fixed function, the renderer's GLSL programs and what it does not translate stay gl4es'. The GLSL and,
+  where gl4es takes them, the driver's program binaries are kept in a RAM cache and a disk cache
+  (`SDL_GetAndroidCachePath()/openpr06_shaders`, keyed on the driver for the binaries). The converter is plain
+  C++: a host build turns `glprogs/*.vfp` into shaders glslangValidator can check.
 - **Tile GPUs** (Mali, Adreno, PowerVR), the classic ARB2 path kept as it is, gl4es / NG-GL4ES underneath:
   - the window's render pass starts with one unscissored, unmasked clear of colour, depth and stencil
     (`RB_SetBuffer`, whatever `r_clear` says) and ends with depth and stencil invalidated before the swap

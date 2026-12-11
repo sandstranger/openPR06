@@ -1,5 +1,5 @@
 /*
- * The ETC2 texture cache: see opr06_texture_cache.h.
+ * The RAM and disk caches: see opr06_texture_cache.h.
  */
 #include "opr06_texture_cache.h"
 
@@ -17,10 +17,6 @@
 
 #define OPR06_CACHE_LOG(...) __android_log_print(ANDROID_LOG_INFO, "openPR06", __VA_ARGS__)
 
-static const char CACHE_MAGIC[4] = {'O', 'E', 'T', '2'};
-static const uint32_t CACHE_VERSION = 1;
-static const char CACHE_SUFFIX[] = ".etc2";
-
 #pragma pack(push, 1)
 struct opr06CacheHeader {
     char magic[4];
@@ -33,9 +29,85 @@ struct opr06CacheHeader {
 };
 #pragma pack(pop)
 
-opr06TextureCache &opr06TextureCache::Instance() {
-    static opr06TextureCache *instance = new opr06TextureCache;
+opr06BlobCache &opr06BlobCache::Textures() {
+    static opr06BlobCache *instance = new opr06BlobCache("OET2", 1, ".etc2", "ETC2 cache");
     return *instance;
+}
+
+opr06BlobCache &opr06BlobCache::Shaders() {
+    static opr06BlobCache *instance = new opr06BlobCache("OSHD", 1, ".shd", "shader cache");
+    return *instance;
+}
+
+opr06BlobCache::opr06BlobCache(const char *magic, const uint32_t version, const char *suffix, const char *name)
+    : m_version(version), m_suffix(suffix), m_name(name) {
+    std::memcpy(m_magic, magic, sizeof(m_magic));
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// the key: MurmurHash3's 128 bit mixing, folded to 64 bits
+// ---------------------------------------------------------------------------------------------------------------
+static inline uint64_t Rotl64(const uint64_t x, const int r) {
+    return (x << r) | (x >> (64 - r));
+}
+
+static inline uint64_t Fmix64(uint64_t k) {
+    k ^= k >> 33;
+    k *= 0xff51afd7ed558ccdULL;
+    k ^= k >> 33;
+    k *= 0xc4ceb9fe1a85ec53ULL;
+    k ^= k >> 33;
+    return k;
+}
+
+uint64_t opr06Hash64(const void *data, const size_t size, const uint64_t seed) {
+    const uint64_t c1 = 0x87c37b91114253d5ULL;
+    const uint64_t c2 = 0x4cf5ad432745937fULL;
+    uint64_t h1 = 0x9e3779b97f4a7c15ULL ^ seed;
+    uint64_t h2 = Fmix64(seed + 0x632be59bd9b4e019ULL);
+    const uint8_t *bytes = static_cast<const uint8_t *>(data);
+    size_t i = 0;
+    for (; i + 16 <= size; i += 16) {
+        uint64_t k1;
+        uint64_t k2;
+        std::memcpy(&k1, bytes + i, 8);
+        std::memcpy(&k2, bytes + i + 8, 8);
+        k1 *= c1;
+        k1 = Rotl64(k1, 31);
+        k1 *= c2;
+        h1 ^= k1;
+        h1 = Rotl64(h1, 27);
+        h1 += h2;
+        h1 = h1 * 5 + 0x52dce729;
+        k2 *= c2;
+        k2 = Rotl64(k2, 33);
+        k2 *= c1;
+        h2 ^= k2;
+        h2 = Rotl64(h2, 31);
+        h2 += h1;
+        h2 = h2 * 5 + 0x38495ab5;
+    }
+    uint8_t tail[16] = {};
+    std::memcpy(tail, bytes + i, size - i);
+    uint64_t k1;
+    uint64_t k2;
+    std::memcpy(&k1, tail, 8);
+    std::memcpy(&k2, tail + 8, 8);
+    k1 *= c1;
+    k1 = Rotl64(k1, 31);
+    k1 *= c2;
+    h1 ^= k1;
+    k2 *= c2;
+    k2 = Rotl64(k2, 33);
+    k2 *= c1;
+    h2 ^= k2;
+    h1 ^= size;
+    h2 ^= size;
+    h1 += h2;
+    h2 += h1;
+    h1 = Fmix64(h1);
+    h2 = Fmix64(h2);
+    return h1 + h2;
 }
 
 // every folder of the path made (mkdir -p)
@@ -51,13 +123,13 @@ static bool MakeDirectories(const std::string &path) {
     }
 }
 
-std::string opr06TextureCache::PathFor(const uint64_t hash) const {
+std::string opr06BlobCache::PathFor(const uint64_t hash) const {
     char name[32];
     std::snprintf(name, sizeof(name), "/%016llx", static_cast<unsigned long long>(hash));
-    return m_dir + name + CACHE_SUFFIX;
+    return m_dir + name + m_suffix;
 }
 
-void opr06TextureCache::Init(const std::string &cacheDir, const uint64_t maxDiskBytes, const size_t maxRamBytes) {
+void opr06BlobCache::Init(const std::string &cacheDir, const uint64_t maxDiskBytes, const size_t maxRamBytes) {
     if (m_initialized) {
         return;
     }
@@ -67,7 +139,7 @@ void opr06TextureCache::Init(const std::string &cacheDir, const uint64_t maxDisk
     // the pending writes' copies: dropped past this (made again the next time), never a burst of memory
     m_maxQueuedBytes = maxRamBytes / 2;
     if (!MakeDirectories(m_dir)) {
-        OPR06_CACHE_LOG("ETC2 cache: could not make %s: %s", m_dir.c_str(), std::strerror(errno));
+        OPR06_CACHE_LOG("%s: could not make %s: %s", m_name.c_str(), m_dir.c_str(), std::strerror(errno));
         return;
     }
 
@@ -84,8 +156,8 @@ void opr06TextureCache::Init(const std::string &cacheDir, const uint64_t maxDisk
                     remove(path.c_str());    // a write the process did not finish
                     continue;
                 }
-                const size_t suffixLength = sizeof(CACHE_SUFFIX) - 1;
-                if (name.size() != 16 + suffixLength || name.compare(16, suffixLength, CACHE_SUFFIX) != 0) {
+                const size_t suffixLength = m_suffix.size();
+                if (name.size() != 16 + suffixLength || name.compare(16, suffixLength, m_suffix) != 0) {
                     continue;
                 }
                 // the digits in a string of their own: end points into it, and a temporary substr() was freed
@@ -103,7 +175,7 @@ void opr06TextureCache::Init(const std::string &cacheDir, const uint64_t maxDisk
             closedir(dir);
         }
         EvictDiskIfNeeded();
-        OPR06_CACHE_LOG("ETC2 cache: %s, %zu levels, %llu MB", m_dir.c_str(), m_disk.size(),
+        OPR06_CACHE_LOG("%s: %s, %zu entries, %llu MB", m_name.c_str(), m_dir.c_str(), m_disk.size(),
                         static_cast<unsigned long long>(m_diskBytes / (1024 * 1024)));
     }
 
@@ -111,12 +183,12 @@ void opr06TextureCache::Init(const std::string &cacheDir, const uint64_t maxDisk
         std::lock_guard<std::mutex> lock(m_queueMutex);
         m_stopWriter = false;
     }
-    m_writer = std::thread(&opr06TextureCache::WriterThread, this);
+    m_writer = std::thread(&opr06BlobCache::WriterThread, this);
     SDL_AddEventWatch(LowMemoryWatch, this);
     m_initialized = true;
 }
 
-void opr06TextureCache::Shutdown() {
+void opr06BlobCache::Shutdown() {
     if (!m_initialized) {
         return;
     }
@@ -141,7 +213,7 @@ void opr06TextureCache::Shutdown() {
 // ---------------------------------------------------------------------------------------------------------------
 // RAM
 // ---------------------------------------------------------------------------------------------------------------
-bool opr06TextureCache::TryGetFromRam(const uint64_t hash, std::vector<uint8_t> &out, size_t *outSize) {
+bool opr06BlobCache::TryGetFromRam(const uint64_t hash, std::vector<uint8_t> &out, size_t *outSize) {
     std::lock_guard<std::mutex> lock(m_ramMutex);
     const auto it = m_ramIndex.find(hash);
     if (it == m_ramIndex.end()) {
@@ -157,7 +229,7 @@ bool opr06TextureCache::TryGetFromRam(const uint64_t hash, std::vector<uint8_t> 
     return true;
 }
 
-void opr06TextureCache::SaveToRam(const uint64_t hash, const void *data, const size_t size) {
+void opr06BlobCache::SaveToRam(const uint64_t hash, const void *data, const size_t size) {
     // a level bigger than a quarter of the cache would only push the others out
     if (data == nullptr || size == 0 || size > m_maxRamBytes / 4) {
         return;
@@ -175,7 +247,7 @@ void opr06TextureCache::SaveToRam(const uint64_t hash, const void *data, const s
     EvictRamIfNeeded();
 }
 
-void opr06TextureCache::EvictRamIfNeeded() {
+void opr06BlobCache::EvictRamIfNeeded() {
     while (m_ramBytes > m_maxRamBytes && !m_ramList.empty()) {
         const RamEntry &oldest = m_ramList.back();
         m_ramBytes -= oldest.data.size();
@@ -184,14 +256,14 @@ void opr06TextureCache::EvictRamIfNeeded() {
     }
 }
 
-void opr06TextureCache::ClearRam() {
+void opr06BlobCache::ClearRam() {
     std::lock_guard<std::mutex> lock(m_ramMutex);
     m_ramList.clear();
     m_ramIndex.clear();
     m_ramBytes = 0;
 }
 
-bool opr06TextureCache::TryClearRam() {
+bool opr06BlobCache::TryClearRam() {
     std::unique_lock<std::mutex> lock(m_ramMutex, std::try_to_lock);
     if (!lock.owns_lock() || m_ramList.empty()) {
         return false;
@@ -204,9 +276,9 @@ bool opr06TextureCache::TryClearRam() {
 
 // Android's onTrimMemory, as SDL raises it (on the thread that pumps the events): the RAM copies go, the disk keeps
 // them
-bool SDLCALL opr06TextureCache::LowMemoryWatch(void *userdata, SDL_Event *event) {
+bool SDLCALL opr06BlobCache::LowMemoryWatch(void *userdata, SDL_Event *event) {
     if (event != nullptr && event->type == SDL_EVENT_LOW_MEMORY) {
-        static_cast<opr06TextureCache *>(userdata)->TryClearRam();
+        static_cast<opr06BlobCache *>(userdata)->TryClearRam();
     }
     return true;
 }
@@ -214,7 +286,7 @@ bool SDLCALL opr06TextureCache::LowMemoryWatch(void *userdata, SDL_Event *event)
 // ---------------------------------------------------------------------------------------------------------------
 // disk
 // ---------------------------------------------------------------------------------------------------------------
-bool opr06TextureCache::TryGetFromDisk(const uint64_t hash, const int width, const int height, const uint32_t format,
+bool opr06BlobCache::TryGetFromDisk(const uint64_t hash, const int width, const int height, const uint32_t format,
                                        std::vector<uint8_t> &out, size_t *outSize) {
     {
         std::lock_guard<std::mutex> lock(m_diskMutex);
@@ -230,7 +302,7 @@ bool opr06TextureCache::TryGetFromDisk(const uint64_t hash, const int width, con
     }
     opr06CacheHeader header;
     bool ok = std::fread(&header, sizeof(header), 1, file) == 1 &&
-              std::memcmp(header.magic, CACHE_MAGIC, sizeof(CACHE_MAGIC)) == 0 && header.version == CACHE_VERSION &&
+              std::memcmp(header.magic, m_magic, sizeof(m_magic)) == 0 && header.version == m_version &&
               header.hash == hash && static_cast<int>(header.width) == width &&
               static_cast<int>(header.height) == height && header.format == format && header.dataSize > 0;
     if (ok) {
@@ -260,7 +332,7 @@ bool opr06TextureCache::TryGetFromDisk(const uint64_t hash, const int width, con
     return true;
 }
 
-void opr06TextureCache::SaveToDiskAsync(const uint64_t hash, const int width, const int height,
+void opr06BlobCache::SaveToDiskAsync(const uint64_t hash, const int width, const int height,
                                         const uint32_t format, const void *data, const size_t size) {
     if (!m_initialized || data == nullptr || size == 0 || size > 0xffffffffu) {
         return;
@@ -284,7 +356,26 @@ void opr06TextureCache::SaveToDiskAsync(const uint64_t hash, const int width, co
     m_queueCV.notify_one();
 }
 
-void opr06TextureCache::WriterThread() {
+void opr06BlobCache::Remove(const uint64_t hash) {
+    {
+        std::lock_guard<std::mutex> lock(m_ramMutex);
+        const auto it = m_ramIndex.find(hash);
+        if (it != m_ramIndex.end()) {
+            m_ramBytes -= it->second->data.size();
+            m_ramList.erase(it->second);
+            m_ramIndex.erase(it);
+        }
+    }
+    std::lock_guard<std::mutex> lock(m_diskMutex);
+    const auto it = m_disk.find(hash);
+    if (it != m_disk.end()) {
+        remove(PathFor(hash).c_str());
+        m_diskBytes -= it->second.size;
+        m_disk.erase(it);
+    }
+}
+
+void opr06BlobCache::WriterThread() {
     for (;;) {
         WriteJob job;
         {
@@ -301,7 +392,7 @@ void opr06TextureCache::WriterThread() {
     }
 }
 
-void opr06TextureCache::Write(const WriteJob &job) {
+void opr06BlobCache::Write(const WriteJob &job) {
     const std::string path = PathFor(job.hash);
     const std::string tempPath = path + ".tmp";
     FILE *file = std::fopen(tempPath.c_str(), "wb");
@@ -309,8 +400,8 @@ void opr06TextureCache::Write(const WriteJob &job) {
         return;
     }
     opr06CacheHeader header;
-    std::memcpy(header.magic, CACHE_MAGIC, sizeof(CACHE_MAGIC));
-    header.version = CACHE_VERSION;
+    std::memcpy(header.magic, m_magic, sizeof(m_magic));
+    header.version = m_version;
     header.hash = job.hash;
     header.width = job.width;
     header.height = job.height;
@@ -333,7 +424,7 @@ void opr06TextureCache::Write(const WriteJob &job) {
     EvictDiskIfNeeded();
 }
 
-void opr06TextureCache::EvictDiskIfNeeded() {
+void opr06BlobCache::EvictDiskIfNeeded() {
     if (m_diskBytes <= m_maxDiskBytes) {
         return;
     }

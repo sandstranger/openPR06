@@ -18,6 +18,8 @@
 #include <utility>
 #include <vector>
 
+#define OPR06_GL_VENDOR 0x1F00
+#define OPR06_GL_RENDERER 0x1F01
 #define OPR06_GL_VERSION 0x1F02
 #define OPR06_GL_EXTENSIONS 0x1F03
 #define OPR06_GL_COMPRESSED_RGB8_ETC2 0x9274
@@ -36,6 +38,7 @@ static bool s_transcode = false;
 static bool s_etc2 = false;
 static bool s_cacheStarted = false;
 static char s_description[512];
+static char s_driver[512];
 
 namespace opr06etc2 {
 
@@ -53,6 +56,7 @@ static bool HasExtension(const char *list, const char *name) {
 const char *DetectGpu(void) {
     s_transcode = false;
     s_etc2 = false;
+    s_driver[0] = '\0';
 
     // the GLES library gl4es drives (legacy gl4es and NG-GL4ES alike): its context is current on this thread
     const bool angle = angle_enabled();
@@ -67,6 +71,12 @@ const char *DetectGpu(void) {
     const char *version = getString != nullptr ? reinterpret_cast<const char *>(getString(OPR06_GL_VERSION)) : nullptr;
     const char *extensions =
             getString != nullptr ? reinterpret_cast<const char *>(getString(OPR06_GL_EXTENSIONS)) : nullptr;
+    if (version != nullptr) {
+        const char *vendor = reinterpret_cast<const char *>(getString(OPR06_GL_VENDOR));
+        const char *renderer = reinterpret_cast<const char *>(getString(OPR06_GL_RENDERER));
+        std::snprintf(s_driver, sizeof(s_driver), "%s|%s|%s|%s", vendor != nullptr ? vendor : "",
+                      renderer != nullptr ? renderer : "", version, libraryName);
+    }
     if (version == nullptr || extensions == nullptr) {
         std::snprintf(s_description, sizeof(s_description),
                       "ETC2: %s gave no version or extensions: DXT textures go to gl4es as they are", libraryName);
@@ -105,6 +115,10 @@ const char *DetectGpu(void) {
                               : "DXT textures go to gl4es, which decodes them"));
     dlclose(library);
     return s_description;
+}
+
+const char *DriverIdentity(void) {
+    return s_driver;
 }
 
 bool TranscodeDxt(void) {
@@ -203,8 +217,8 @@ static void TrimBuffer(std::vector<uint8_t> &buffer, const size_t needed) {
     }
 }
 
-static opr06TextureCache *StartedCache() {
-    opr06TextureCache &cache = opr06TextureCache::Instance();
+static opr06BlobCache *StartedCache() {
+    opr06BlobCache &cache = opr06BlobCache::Textures();
     if (!s_cacheStarted) {
         s_cacheStarted = true;    // (tried once per GL init: a folder that cannot be made is not tried per level)
         const char *cacheRoot = SDL_GetAndroidCachePath();
@@ -228,7 +242,7 @@ const uint8_t *Transcode(const void *dxt, const size_t dxtSize, const int width,
     TrimBuffer(rgba, pixels * 4);
     *outSize = size;
 
-    opr06TextureCache *cache = StartedCache();
+    opr06BlobCache *cache = StartedCache();
     const uint64_t hash = cache != nullptr ? HashLevel(dxt, dxtSize, width, height, etc2Format) : 0;
     if (cache != nullptr) {
         size_t cachedSize = 0;
@@ -260,7 +274,7 @@ const uint8_t *Transcode(const void *dxt, const size_t dxtSize, const int width,
 }
 
 void Shutdown(void) {
-    opr06TextureCache::Instance().Shutdown();
+    opr06BlobCache::Textures().Shutdown();
     s_cacheStarted = false;
 }
 
