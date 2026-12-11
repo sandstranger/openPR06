@@ -183,6 +183,7 @@ enum gles3ProgramId_t {
 	GLES3_PROG_POST_DOF,			// dof.fs: the depth of field's seven passes
 	GLES3_PROG_POST_MOTION_VECTORS,	// motionvectors.vs / .fs: the moving entities' screen motion
 	GLES3_PROG_POST_MOTION_BLUR,	// motionblur.fs
+	GLES3_PROG_POST_CRT,			// crt.fs, in the present (PROGRAM_A: with the colour mapping)
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
@@ -393,6 +394,9 @@ void			RB_GLES3_ScenePostProcess( void );
 // whether the main 3D view draws into the HDR scene target: r_hdrSceneTarget with an effect that reads its range
 bool			RB_GLES3_SceneTargetWanted( void );
 void			RB_GLES3_PrepareSSAO( void );		// gles3_Post.cpp: the world depth and the occlusion, before the view's pass
+// gles3_Post.cpp: the CRT program for a pass over the whole screen of a texture whose share of it is scaleS x scaleT,
+// its parms set; NULL when r_crt draws nothing
+gles3Program_t *RB_GLES3_CRTProgram( bool colorMapping, bool present, float scaleS, float scaleT );
 bool			R_GLES3_FloatFrameAvailable( void );
 bool			R_GLES3_FloatFrameKnownAvailable( void );	// no GL: any thread
 // the HDR scene target (gles3_Targets.cpp): the main 3D view into it, its region into the frame at the view's end

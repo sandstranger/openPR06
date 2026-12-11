@@ -2392,6 +2392,131 @@ void main() {
 }
 )glsl";
 
+/*
+===============================================================================
+
+	postCRT: the GL module's crt.fs (r_crt*): in the frame target's present (gles3_Targets.cpp), with its colour
+	mapping (PROGRAM_A), so the CRT costs no copy of the frame; drawn back over a copy of the window without a
+	frame target (RB_ApplyCRTToBackBuffer).
+
+===============================================================================
+*/
+static const char *const gles3PostCRTFS = R"glsl(
+uniform sampler2D u_tex0;		// the frame
+uniform vec4 rp_post0;			// xy invTexSize (one screen pixel of uv), zw the frame texture's share of the screen
+uniform vec4 rp_post1;			// x crtAmount, y scanlineStrength, z maskStrength, w curvature
+uniform vec4 rp_post2;			// x chromaticAberration, y timeSeconds, z 1: the present (an alpha of 1)
+uniform mediump vec4 rp_color;	// PROGRAM_A: x r_brightness, y 1 / r_gamma
+in vec2 v_texCoord;
+layout(location = 0) out vec4 fragColor;
+#define invTexSize rp_post0.xy
+#define texScale rp_post0.zw
+#define crtAmount rp_post1.x
+#define scanlineStrength rp_post1.y
+#define maskStrength rp_post1.z
+#define curvature rp_post1.w
+#define chromaticAberration rp_post2.x
+#define timeSeconds rp_post2.y
+#define PRESENT_ALPHA ( rp_post2.z > 0.5 ? 1.0 : originalSample.a )
+vec2 WarpUV( vec2 uv ) {
+	vec2 centered = uv * 2.0 - 1.0;
+	vec2 squared = centered * centered;
+	centered *= 1.0 + squared.yx * ( curvature * 1.6 );
+	centered.x *= 1.0 + squared.y * ( curvature * 0.25 );
+	centered.y *= 1.0 + squared.x * ( curvature * 0.20 );
+	return centered * 0.5 + 0.5;
+}
+
+float ScreenMask( vec2 uv ) {
+	vec2 edge = min( uv, 1.0 - uv );
+	float maskX = smoothstep( 0.0, 0.018, edge.x );
+	float maskY = smoothstep( 0.0, 0.018, edge.y );
+	return maskX * maskY;
+}
+
+vec3 SampleHorizontalBeam( vec2 uv ) {
+	vec2 texel = vec2( invTexSize.x, 0.0 );
+	vec3 sample0 = texture( u_tex0, ( uv - texel * 2.0 ) * texScale ).rgb;
+	vec3 sample1 = texture( u_tex0, ( uv - texel ) * texScale ).rgb;
+	vec3 sample2 = texture( u_tex0, ( uv ) * texScale ).rgb;
+	vec3 sample3 = texture( u_tex0, ( uv + texel ) * texScale ).rgb;
+	vec3 sample4 = texture( u_tex0, ( uv + texel * 2.0 ) * texScale ).rgb;
+	return sample0 * 0.08 + sample1 * 0.22 + sample2 * 0.40 + sample3 * 0.22 + sample4 * 0.08;
+}
+
+vec3 SampleCRTColor( vec2 uv ) {
+	vec3 beam = SampleHorizontalBeam( uv );
+	vec2 radial = uv - 0.5;
+	float spread = 1.0 + length( radial ) * 2.25;
+	vec2 chroma = vec2(
+		chromaticAberration * invTexSize.x * spread,
+		chromaticAberration * invTexSize.y * 0.35 * spread );
+
+	vec3 chromaColor;
+	chromaColor.r = texture( u_tex0, ( uv + chroma ) * texScale ).r;
+	chromaColor.g = beam.g;
+	chromaColor.b = texture( u_tex0, ( uv - chroma ) * texScale ).b;
+
+	float mixFactor = clamp( chromaticAberration * 0.35, 0.0, 0.35 );
+	return mix( beam, chromaColor, mixFactor );
+}
+
+float ScanlineFactor( float luma ) {
+	float phase = gl_FragCoord.y * 3.14159265 + sin( timeSeconds * 7.0 ) * 0.35;
+	float wave = 0.5 + 0.5 * cos( phase );
+	wave *= wave;
+
+	float darkFloor = 0.22 + luma * 0.35;
+	float lineValue = mix( darkFloor, 1.0, wave );
+	return mix( 1.0, lineValue, scanlineStrength );
+}
+
+vec3 PhosphorMask( void ) {
+	float column = mod( floor( gl_FragCoord.x ), 3.0 );
+	vec3 triad;
+	if ( column < 0.5 ) {
+		triad = vec3( 1.18, 0.80, 0.80 );
+	} else if ( column < 1.5 ) {
+		triad = vec3( 0.80, 1.18, 0.80 );
+	} else {
+		triad = vec3( 0.80, 0.80, 1.18 );
+	}
+
+	float slot = ( mod( floor( gl_FragCoord.y ), 2.0 ) < 0.5 ) ? 1.0 : 0.94;
+	return mix( vec3( 1.0 ), triad * slot, maskStrength );
+}
+
+void main() {
+	vec2 baseUV = v_texCoord;
+	vec4 originalSample = texture( u_tex0, ( baseUV ) * texScale );
+	vec2 warpedUV = WarpUV( baseUV );
+	float screenMask = ScreenMask( warpedUV );
+
+	if ( screenMask <= 0.0 ) {
+		fragColor = vec4( 0.0, 0.0, 0.0, PRESENT_ALPHA );
+		return;
+	}
+
+	vec3 crtColor = SampleCRTColor( warpedUV );
+	float luma = dot( crtColor, vec3( 0.2126, 0.7152, 0.0722 ) );
+	crtColor *= ScanlineFactor( luma );
+	crtColor *= PhosphorMask();
+
+	float edge = dot( warpedUV * 2.0 - 1.0, warpedUV * 2.0 - 1.0 );
+	float vignette = clamp( 1.0 - edge * 0.22, 0.0, 1.0 );
+	float shimmer = 0.985 + 0.015 * sin( gl_FragCoord.y * 0.35 + timeSeconds * 11.0 );
+	crtColor *= mix( 1.0, vignette * shimmer, 0.85 );
+	crtColor *= screenMask;
+
+	vec3 finalColor = clamp( mix( originalSample.rgb, crtColor, crtAmount ), 0.0, 1.0 );
+#if defined( PROGRAM_A )
+	// the present's colour mapping (r_brightness, r_gamma) after it, as the GL module's back buffer passes
+	finalColor = pow( clamp( finalColor * rp_color.x, 0.0, 1.0 ), vec3( rp_color.y ) );
+#endif
+	fragColor = vec4( finalColor, PRESENT_ALPHA );
+}
+)glsl";
+
 const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 	switch ( id ) {
 		case GLES3_PROG_COLOR:			return fragment ? gles3ColorFS : gles3ColorVS;
@@ -2417,6 +2542,7 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_POST_DOF:			return fragment ? gles3PostDOFFS : gles3BlitVS;
 		case GLES3_PROG_POST_MOTION_VECTORS:	return fragment ? gles3PostMotionVectorsFS : gles3PostMotionVectorsVS;
 		case GLES3_PROG_POST_MOTION_BLUR:	return fragment ? gles3PostMotionBlurFS : gles3BlitVS;
+		case GLES3_PROG_POST_CRT:			return fragment ? gles3PostCRTFS : gles3BlitVS;
 		default:						return R_GLES3_MaterialProgramSource( id, fragment );
 	}
 }

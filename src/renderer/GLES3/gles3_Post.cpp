@@ -67,6 +67,10 @@
 	an RGBA16F target of the view's size first; the blur into the chain or
 	over the view.
 
+	CRT (r_crt*; draw_common.cpp's RB_ApplyCRTToBackBuffer): crt.fs in the
+	frame target's present itself, its colour mapping after it, so it costs
+	no copy of the frame.
+
 ===============================================================================
 */
 
@@ -124,6 +128,12 @@ extern idCVar r_motionBlurSamples;
 extern idCVar r_motionBlurDebug;
 extern idCVar r_motionBlurObjectVectors;
 extern idCVar r_jitter;
+extern idCVar r_crt;
+extern idCVar r_crtAmount;
+extern idCVar r_crtScanlineStrength;
+extern idCVar r_crtMaskStrength;
+extern idCVar r_crtCurvature;
+extern idCVar r_crtChromatic;
 
 static const int GLES3_BLOOM_LEVELS = 5;
 // draw_common.cpp's RB_BLOOM_BASE_WEIGHTS
@@ -1653,6 +1663,41 @@ void RB_GLES3_ScenePostProcess( void ) {
 		RB_GLES3_PostBindTexture( level, 0 );
 	}
 	RB_GLES3_PostEndChain();
+}
+
+/*
+====================
+RB_GLES3_CRTProgram
+
+The CRT over the whole screen (glConfig's size) from a texture whose share of the screen is scaleS x scaleT: the
+program (with the present's colour mapping, or alone), its parms set as the GL module's; NULL when r_crt draws
+nothing.
+====================
+*/
+gles3Program_t *RB_GLES3_CRTProgram( bool colorMapping, bool present, float scaleS, float scaleT ) {
+	if ( r_skipPostProcess.GetBool() || !r_crt.GetBool() ) {
+		return NULL;
+	}
+	const float amount = idMath::ClampFloat( 0.0f, 1.0f, r_crtAmount.GetFloat() );
+	if ( amount <= 0.001f || glConfig.vidWidth <= 0 || glConfig.vidHeight <= 0 ) {
+		return NULL;
+	}
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_POST_CRT, colorMapping ? GLES3_VAR_PROGRAM_A : 0 );
+	if ( program == NULL ) {
+		return NULL;
+	}
+	R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
+	R_GLES3_SetParm( RP_POST_0, 1.0f / glConfig.vidWidth, 1.0f / glConfig.vidHeight, scaleS, scaleT );
+	R_GLES3_SetParm( RP_POST_1, amount, idMath::ClampFloat( 0.0f, 1.0f, r_crtScanlineStrength.GetFloat() ),
+		idMath::ClampFloat( 0.0f, 1.0f, r_crtMaskStrength.GetFloat() ), idMath::ClampFloat( 0.0f, 0.25f, r_crtCurvature.GetFloat() ) );
+	R_GLES3_SetParm( RP_POST_2, idMath::ClampFloat( 0.0f, 0.35f, r_crtChromatic.GetFloat() ),
+		static_cast<float>( backEnd.frameCount ) * ( 1.0f / 60.0f ), present ? 1.0f : 0.0f, 0.0f );
+	static bool logged = false;
+	if ( !logged ) {
+		logged = true;
+		common->Printf( "GLES3: first CRT pass drew (%s)\n", present ? "in the present" : "over a copy of the window" );
+	}
+	return program;
 }
 
 /*

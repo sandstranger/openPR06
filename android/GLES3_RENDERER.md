@@ -156,7 +156,7 @@ for the pass that composites over the view. An item is done when it is drawn on 
 | SMAA | `r_postAA` 1-4 | to do |
 | Temporal AA | `r_temporalAA`, `r_temporalAA*` | to do |
 | MSAA alpha to coverage | `r_msaaAlphaToCoverage` | to do |
-| CRT | `r_crt`, `r_crtAmount`, `r_crtScanlineStrength`, `r_crtMaskStrength`, `r_crtCurvature`, `r_crtChromatic` | to do |
+| CRT | `r_crt`, `r_crtAmount`, `r_crtScanlineStrength`, `r_crtMaskStrength`, `r_crtCurvature`, `r_crtChromatic` | written: crt.fs in the frame target's present with its colour mapping (no copy of the frame); over a copy of the window without a frame target (`gles3_Post.cpp`, `gles3_Targets.cpp`); unchecked |
 | Underwater view | `r_underwater`, `r_underwater*` | to do |
 | Cel shading, model outlines | `r_celShading`, `r_celShadingBands`, `r_celShadingSteps`, `r_celShadingSoftness`, `r_celShadingSpecular`, `r_celViewWeapon`, `r_celOutline*`, `r_celViewWeaponOutline*` | to do |
 | Cel shading of the world, edge outlines | `r_celShadingWorld*` | to do |

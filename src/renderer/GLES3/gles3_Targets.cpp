@@ -1042,7 +1042,11 @@ bool RB_GLES3_PresentFrame( void ) {
 	const float brightness = idMath::ClampFloat( 0.0f, 16.0f, r_brightness.GetFloat() );
 	const float gamma = Max( r_gamma.GetFloat(), 0.001f );
 	const bool neutral = idMath::Fabs( brightness - 1.0f ) <= 0.0001f && idMath::Fabs( gamma - 1.0f ) <= 0.0001f;
-	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_COLOR_MAPPING, neutral ? GLES3_VAR_PROGRAM_A : 0 );
+	const float scaleS = static_cast<float>( glConfig.vidWidth ) / gles3Frame.width;
+	const float scaleT = static_cast<float>( glConfig.vidHeight ) / gles3Frame.height;
+	// r_crt: drawn by the present itself, the colour mapping after it
+	gles3Program_t *crt = RB_GLES3_CRTProgram( !neutral, true, scaleS, scaleT );
+	gles3Program_t *program = crt != NULL ? crt : R_GLES3_Program( GLES3_PROG_COLOR_MAPPING, neutral ? GLES3_VAR_PROGRAM_A : 0 );
 	glDisable( GL_SCISSOR_TEST );
 	glViewport( 0, 0, glConfig.vidWidth, glConfig.vidHeight );
 	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK );
@@ -1051,8 +1055,9 @@ bool RB_GLES3_PresentFrame( void ) {
 	if ( program != NULL ) {
 		GL_SelectTexture( 0 );
 		R_BindTextureForDirectAccess( GL_TEXTURE_2D, gles3Frame.colorTexture );
-		R_GLES3_SetParm( RP_TEXMATRIX_S, static_cast<float>( glConfig.vidWidth ) / gles3Frame.width,
-			static_cast<float>( glConfig.vidHeight ) / gles3Frame.height, 0.0f, 0.0f );
+		if ( crt == NULL ) {
+			R_GLES3_SetParm( RP_TEXMATRIX_S, scaleS, scaleT, 0.0f, 0.0f );
+		}
 		R_GLES3_SetParm( RP_COLOR, brightness, 1.0f / gamma, 0.0f, 0.0f );
 		R_GLES3_UseProgram( program );
 		RB_GLES3_DrawFullscreenTriangle();

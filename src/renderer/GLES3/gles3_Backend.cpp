@@ -459,8 +459,48 @@ void RB_ApplyColorMappingsToBackBuffer( void ) {
 	GL_Cull( CT_FRONT_SIDED );
 }
 
-// the CRT emulation is off in every tile GPU preset (PerformancePreset.cpp)
+/*
+====================
+RB_ApplyCRTToBackBuffer
+
+r_crt: the frame target's present draws it (RB_GLES3_CRTProgram). A frame drawn straight into the window is copied
+and drawn back through the CRT, as the GL module does; the colour mapping follows.
+====================
+*/
 void RB_ApplyCRTToBackBuffer( void ) {
+	if ( RB_GLES3_FrameTargetActive() ) {
+		return;
+	}
+	const int width = glConfig.vidWidth;
+	const int height = glConfig.vidHeight;
+	idImage *sceneImage = globalImages->currentRenderImage;
+	if ( width <= 0 || height <= 0 || sceneImage == NULL || RB_GLES3_CRTProgram( false, false, 1.0f, 1.0f ) == NULL ) {
+		return;	// no CRT: no copy
+	}
+	idRenderTexture::BindNull();
+	backEnd.renderTexture = NULL;
+	glViewport( 0, 0, width, height );
+	glScissor( 0, 0, width, height );
+	GL_SelectTexture( 0 );
+	if ( !sceneImage->CopyFramebuffer( 0, 0, width, height ) ) {
+		return;
+	}
+	const float textureWidth = static_cast<float>( sceneImage->GetOpts().width );
+	const float textureHeight = static_cast<float>( sceneImage->GetOpts().height );
+	if ( textureWidth <= 0.0f || textureHeight <= 0.0f ) {
+		return;
+	}
+	gles3Program_t *program = RB_GLES3_CRTProgram( false, false, width / textureWidth, height / textureHeight );
+	if ( program == NULL ) {
+		return;
+	}
+	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK );
+	GL_Cull( CT_TWO_SIDED );
+	glDisable( GL_STENCIL_TEST );
+	sceneImage->Bind();
+	R_GLES3_UseProgram( program );
+	RB_GLES3_DrawFullscreenTriangle();
+	GL_Cull( CT_FRONT_SIDED );
 }
 
 /*
