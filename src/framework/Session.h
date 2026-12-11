@@ -201,6 +201,9 @@ extern	idSession *	session;
 // Engine-only: the GUI that menu input is routed to, which can be a retained
 // screen covering GetActiveGUI(). Platform cursor code follows this one.
 idUserInterface *	Session_MenuInputGUI( void );
+// Engine-only: the right stick scrolls or turns something on the retained view
+// that takes menu input (RetainedStickHasJob); elsewhere it moves the pointer.
+bool				Session_RightStickHasMenuJob( void );
 
 // Engine-only: stops the active game and network session for process exit
 // without re-priming main-menu resources that Shutdown() is about to destroy.

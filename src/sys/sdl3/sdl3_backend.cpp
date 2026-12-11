@@ -300,6 +300,10 @@ static idCVar in_gyroSmoothing("in_gyroSmoothing", "0", CVAR_SYSTEM | CVAR_ARCHI
 static idCVar in_gyroSpace("in_gyroSpace", "2", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER, "which controller motion turns the view: 0 yaw (spinning it flat), 1 roll (steering it), 2 player space (turning it about the real vertical however it is held; needs an accelerometer, else yaw)", 0, 2);
 static idCVar in_gyroActivation("in_gyroActivation", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER, "when the gyro aims: 0 always, 1 paused while the _gyro button is held, 2 only while the _gyro button is held, 3 only while zoomed", 0, 3);
 static idCVar in_gyroMenuPointer("in_gyroMenuPointer", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "move the menu pointer with the controller's gyro");
+static idCVar in_joystickMenuPointer("in_joystickMenuPointer", "1", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL,
+	"move the menu pointer with the look stick (the right one, the left with Southpaw); once it has moved, the confirm button clicks where it points");
+static idCVar in_joystickMenuPointerSpeed("in_joystickMenuPointerSpeed", "1.2", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_FLOAT,
+	"menu pointer speed at full look stick, in window heights per second", 0.2f, 5.0f);
 static idCVar in_gyroInvertYaw("in_gyroInvertYaw", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "invert gyro turning");
 static idCVar in_gyroInvertPitch("in_gyroInvertPitch", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL, "invert gyro looking up and down");
 static idCVar in_gyroCalibration("in_gyroCalibration", "", CVAR_SYSTEM | CVAR_ARCHIVE, "measured gyro bias for each controller, written by calibrateGyro and by the correction made while a controller rests");
@@ -2660,6 +2664,168 @@ static void SDL3_PostControllerKeyEvent(int key, bool down, int eventTime) {
 	SDL3_QueueKeyboardInput(key, down, eventTime);
 }
 
+/*
+================
+The look stick's menu pointer (in_joystickMenuPointer)
+
+In a menu (SDL3_ShouldRouteMenuMouse) the look stick moves the pointer as a
+mouse does: a pointer in window units that the stick drives, handed to the
+routed GUI, the console or the retained screens the way SDL's mouse motion is.
+Once it has moved, the confirm button clicks where it points (K_MOUSE1): the
+menus' focus does not follow a pointer, so the button pressed the focused item
+instead. The D-pad or the movement stick move the focus again, and the confirm
+button presses the focused item again. A retained page whose detail area the
+stick scrolls, or whose preview it turns, keeps the stick for that
+(Session_RightStickHasMenuJob); the menus keep the stick's sense, without the
+look inversion.
+================
+*/
+static bool s_stickPointerHasPosition = false;	// s_stickPointerX/Y is where the pointer is, in window units
+static float s_stickPointerX = 0.0f;
+static float s_stickPointerY = 0.0f;
+static bool s_stickPointerMoving = false;		// the stick moved it last cycle
+static bool s_stickPointerEngaged = false;		// the confirm button clicks where it points
+static int s_stickPointerLastTime = 0;
+static int s_stickPointerClickButton = -1;		// the SDL button whose press went out as the click
+
+static void SDL3_ForgetStickPointer(void) {
+	s_stickPointerHasPosition = false;
+	s_stickPointerMoving = false;
+	s_stickPointerEngaged = false;
+}
+
+// Where a push of the stick starts: a menu GUI's cursor, which a mouse or a
+// finger may have moved since, else the pointer's own place, else SDL's mouse
+// or the window's centre.
+static void SDL3_StartStickPointer(int windowWidth, int windowHeight) {
+	idUserInterface *gui = SDL3_GetActiveMenuGui();
+	sdl3GuiMouseTransform_t transform;
+	if (gui != NULL && !(console != NULL && console->Active()) && SDL3_BuildGuiMouseTransform(transform)) {
+		// SDL3_MapWindowMouseToGuiCursor the other way round
+		const float drawX = gui->CursorX() * transform.xScale + transform.xOffset;
+		const float drawY = gui->CursorY() * transform.yScale + transform.yOffset;
+		s_stickPointerX = (transform.drawAreaX + drawX * (transform.drawAreaWidth / transform.guiWidth)) * transform.pixelToWindowX;
+		s_stickPointerY = (transform.drawAreaY + drawY * (transform.drawAreaHeight / transform.guiHeight)) * transform.pixelToWindowY;
+	} else if (!s_stickPointerHasPosition) {
+		float mouseX = 0.0f;
+		float mouseY = 0.0f;
+		(void)SDL_GetMouseState(&mouseX, &mouseY);
+		const bool known = std::isfinite(mouseX) && std::isfinite(mouseY) && (mouseX > 0.0f || mouseY > 0.0f);
+		s_stickPointerX = known ? mouseX : windowWidth * 0.5f;
+		s_stickPointerY = known ? mouseY : windowHeight * 0.5f;
+	}
+	if (!std::isfinite(s_stickPointerX) || !std::isfinite(s_stickPointerY)) {
+		s_stickPointerX = windowWidth * 0.5f;
+		s_stickPointerY = windowHeight * 0.5f;
+	}
+	s_stickPointerHasPosition = true;
+}
+
+// The pointer's place to the menu, as SDL_EVENT_MOUSE_MOTION hands a menu one
+static void SDL3_RouteStickPointer(int eventTime) {
+	if (RetainedUI_IsOpen() && !(console != NULL && console->Active())) {
+		SDL3_QueueRetainedPointer(s_stickPointerX, s_stickPointerY, eventTime);
+		return;
+	}
+	float menuMouseX = 0.0f;
+	float menuMouseY = 0.0f;
+	if (!SDL3_MapWindowMouseToRoutedCursor(s_stickPointerX, s_stickPointerY, menuMouseX, menuMouseY)) {
+		SDL3_ResetMenuMouseTracking();
+		return;
+	}
+	int dx = 0;
+	int dy = 0;
+	(void)SDL3_UpdateRoutedMouseDelta(menuMouseX, menuMouseY, dx, dy);
+	SDL3_QueueMouseDelta(dx, dy, eventTime);
+}
+
+// Once a poll cycle, after its events
+static void SDL3_UpdateStickMenuPointer(int eventTime) {
+	const int now = Sys_Milliseconds();
+	const int gap = s_stickPointerLastTime > 0 ? now - s_stickPointerLastTime : 0;
+	s_stickPointerLastTime = now;
+
+	if (!SDL3_ShouldRouteMenuMouse()) {
+		SDL3_ForgetStickPointer();	// the next menu starts from its own cursor
+		return;
+	}
+	if (!in_joystickMenuPointer.GetBool() || !in_joystick.GetBool() || s_sdlGamepad == NULL || s_sdlWindow == NULL ||
+			!win32.activeApp || s_sdlFocusInputReleased) {
+		s_stickPointerMoving = false;
+		return;
+	}
+
+	// the movement stick steps the menus' focus (past 50 of 127, as the menus take it)
+	if (Max(idMath::Abs(SDL3_ReadJoystickAxis(AXIS_YAW)), idMath::Abs(SDL3_ReadJoystickAxis(AXIS_PITCH))) >= 50) {
+		s_stickPointerEngaged = false;
+	}
+
+	const bool southpaw = in_joystickSouthpaw.GetBool();
+	const float x = SDL3_NormalizeSignedAxisFloat(SDL_GetGamepadAxis(s_sdlGamepad, southpaw ? SDL_GAMEPAD_AXIS_LEFTX : SDL_GAMEPAD_AXIS_RIGHTX));
+	const float y = SDL3_NormalizeSignedAxisFloat(SDL_GetGamepadAxis(s_sdlGamepad, southpaw ? SDL_GAMEPAD_AXIS_LEFTY : SDL_GAMEPAD_AXIS_RIGHTY));
+	const float length = sqrtf(x * x + y * y);
+	const float deadZone = SDL3_StickDeadZone(in_joystickLookDeadZone);
+	// (asked only while the stick is pushed: it looks through the retained page's document)
+	if (!(length > deadZone) || gap <= 0 || Session_RightStickHasMenuJob()) {
+		s_stickPointerMoving = false;
+		return;
+	}
+
+	int windowWidth = 0;
+	int windowHeight = 0;
+	if (!SDL_GetWindowSize(s_sdlWindow, &windowWidth, &windowHeight) || windowWidth <= 0 || windowHeight <= 0) {
+		return;
+	}
+	if (!s_stickPointerMoving) {
+		SDL3_StartStickPointer(windowWidth, windowHeight);
+	}
+
+	// the travel past the dead zone, 0..1, squared: fine steps near the centre, a quick sweep at full stick
+	const float travel = idMath::ClampFloat(0.0f, 1.0f, (length - deadZone) / Max(1.0f - deadZone, 0.05f));
+	const float seconds = Min(gap, 100) * 0.001f;
+	const float speed = travel * travel * SDL3_ClampRange(in_joystickMenuPointerSpeed.GetFloat(), 0.2f, 5.0f) *
+		static_cast<float>(windowHeight);
+	const float step = speed * seconds / length;
+	s_stickPointerX = idMath::ClampFloat(0.0f, static_cast<float>(windowWidth - 1), s_stickPointerX + x * step);
+	s_stickPointerY = idMath::ClampFloat(0.0f, static_cast<float>(windowHeight - 1), s_stickPointerY + y * step);
+	s_stickPointerMoving = true;
+	s_stickPointerEngaged = true;
+
+	idKeyInput::NotePointerSource(false);
+	SDL3_RouteStickPointer(eventTime);
+	SDL3_QueueControllerActivity(eventTime, 127);
+}
+
+// The click the confirm button makes once the stick's pointer has moved: a
+// menu's click, not the polled mouse button a usercmd would read.
+static void SDL3_StickPointerClick(bool down, int eventTime) {
+	if (RetainedUI_IsOpen() && !(console != NULL && console->Active()) && s_stickPointerHasPosition) {
+		SDL3_QueueRetainedPointer(s_stickPointerX, s_stickPointerY, eventTime);
+	}
+	SDL3_QueueMouseButtonEvent(K_MOUSE1, down, eventTime, false);
+}
+
+// A gamepad button's key, or the click above for the confirm button
+static void SDL3_PostGamepadButton(int button, bool down, int eventTime) {
+	const int key = SDL3_MapGamepadButton(static_cast<Uint8>(button));
+	if (down) {
+		if (key >= K_JOY9 && key <= K_JOY12) {
+			s_stickPointerEngaged = false;	// the D-pad steps the focus
+		}
+		if (s_stickPointerEngaged && s_stickPointerClickButton < 0 && key != 0 &&
+				idKeyInput::MenuControllerKey(key) == K_JOY3 && SDL3_ShouldRouteMenuMouse()) {
+			s_stickPointerClickButton = button;
+			SDL3_StickPointerClick(true, eventTime);
+			return;
+		}
+	} else if (button == s_stickPointerClickButton) {
+		s_stickPointerClickButton = -1;
+		SDL3_StickPointerClick(false, eventTime);
+		return;
+	}
+	SDL3_PostControllerKeyEvent(key, down, eventTime);
+}
+
 static bool SDL3_TriggerButtonIsDown(int triggerValue, bool wasDown, int pressThreshold) {
 	if (pressThreshold <= 0) {
 		return triggerValue > 0;
@@ -3000,7 +3166,7 @@ static void SDL3_ReleaseGamepadState(int eventTime) {
 			continue;
 		}
 		s_gamepadButtonsDown[i] = false;
-		SDL3_PostControllerKeyEvent(SDL3_MapGamepadButton(static_cast<Uint8>(i)), false, eventTime);
+		SDL3_PostGamepadButton(i, false, eventTime);
 	}
 
 	if (s_gamepadLeftTriggerDown) {
@@ -7620,7 +7786,7 @@ bool Sys_SDL_PumpEvents(void) {
 							const bool down = event.gbutton.down;
 							if (s_gamepadButtonsDown[button] != down) {
 								s_gamepadButtonsDown[button] = down;
-								SDL3_PostControllerKeyEvent(SDL3_MapGamepadButton(event.gbutton.button), down, eventTime);
+								SDL3_PostGamepadButton(button, down, eventTime);
 							}
 						}
 					}
@@ -7729,6 +7895,9 @@ bool Sys_SDL_PumpEvents(void) {
 				break;
 		}
 	}
+
+	// the look stick's menu pointer, from the state this cycle's events left
+	SDL3_UpdateStickMenuPointer(Sys_Milliseconds());
 
 	// Keep render dimensions in sync even if the platform misses or coalesces resize events.
 	SDL3_ProcessPendingLifecycleEvents(Sys_Milliseconds());

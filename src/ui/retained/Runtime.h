@@ -375,6 +375,9 @@ public:
 	// container that shows, that input may reach and that holds no control,
 	// such as the pause's objectives. False when none can move.
 	bool ScrollDetail(float dp, double monotonicSeconds);
+	// Whether the view has such a detail area now, without moving it: where it
+	// has none the right stick moves the menu pointer (Session_RightStickHasMenuJob).
+	bool HasDetailArea() const;
 	// Whether the pointer is a finger (section 13.6): a touch that moves past
 	// 8 dp is no longer a tap, so its release activates nothing. In a
 	// scrolling container it drags the content, which keeps its release

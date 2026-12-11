@@ -2792,6 +2792,22 @@ idUserInterface *idSessionLocal::RetainedStickTarget() const {
 	return UI_IsRetainedPath( guiActive->Name() ) ? guiActive : NULL;
 }
 
+bool idSessionLocal::RetainedStickHasJob() const {
+#ifndef ID_DEDICATED
+	idUserInterface *gui = RetainedStickTarget();
+	if ( gui == NULL ) {
+		return false;
+	}
+	// as RetainedDetailStick: x turns Player Setup's preview, y scrolls the detail area
+	if ( gui == guiRetainedMpPage && gui->State().GetBool( "setup.open" ) ) {
+		return true;
+	}
+	return UI_RetainedHasDetailArea( gui );
+#else
+	return false;
+#endif
+}
+
 bool idSessionLocal::RetainedSystemAvailable() const {
 	return Session_RetainedSystemEnabled() && retainedStock.FindIndex( RETAINED_SYSTEM_GUI ) < 0;
 }
@@ -8901,6 +8917,10 @@ idUserInterface *idSessionLocal::MenuInputGUI() const {
 
 idUserInterface *Session_MenuInputGUI( void ) {
 	return sessLocal.MenuInputGUI();
+}
+
+bool Session_RightStickHasMenuJob( void ) {
+	return sessLocal.RetainedStickHasJob();
 }
 
 /*

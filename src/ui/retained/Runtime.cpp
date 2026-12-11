@@ -4848,6 +4848,11 @@ bool Runtime::ScrollDetail(float dp, double seconds) {
 	impl->presentationDirty = true;
 	return true;
 }
+bool Runtime::HasDetailArea() const {
+	// (a query: no Mutate, which counts a revision)
+	if (!canvas || !canvas->alive || canvas->thread != std::this_thread::get_id()) return false;
+	return impl->DetailArea() != nullptr;
+}
 void Runtime::MenuAction(MenuInput input, bool down, double seconds) {
     if(!Mutate())return;
 

@@ -357,6 +357,9 @@ public:
 	// The retained view that takes the menu input now, as MenuEvent routes it,
 	// or NULL while none does or a change between menu levels holds it.
 	idUserInterface *	RetainedStickTarget() const;
+	// Whether the right stick has a job on that view: a detail area to scroll or
+	// Player Setup's preview to turn. Elsewhere it moves the menu pointer.
+	bool				RetainedStickHasJob() const;
 	bool				RetainedHomeInputBlocked() const;
 	void				RetainedHomeFrameEvent();
 	void				DrawRetainedHome( int presentationTime );

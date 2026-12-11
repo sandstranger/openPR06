@@ -67,6 +67,8 @@ bool UI_RetainedFieldSettled(idUserInterface* gui);
 // past the rest zone in -1..1, held for `seconds`: it scrolls the detail area.
 // Whether the area moved.
 bool UI_RetainedDetailStick(idUserInterface* gui, float y, float seconds);
+// Whether the view has a detail area the right stick would scroll, without scrolling it.
+bool UI_RetainedHasDetailArea(idUserInterface* gui);
 
 // Engine adapter for explicit .rui resources. The public game ABI remains
 // idUserInterface; RmlUi, canonical nodes and device ownership stay private.
@@ -88,6 +90,7 @@ class idUserInterfaceRetained final : public idUserInterfaceManaged {
 	friend bool UI_RetainedFieldInput(idUserInterface*, int, int);
 	friend bool UI_RetainedFieldSettled(idUserInterface*);
 	friend bool UI_RetainedDetailStick(idUserInterface*, float, float);
+	friend bool UI_RetainedHasDetailArea(idUserInterface*);
 public:
 	explicit idUserInterfaceRetained(bool managed = true);
 	~idUserInterfaceRetained() override;

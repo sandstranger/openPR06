@@ -2907,6 +2907,15 @@ bool UI_RetainedDetailStick(idUserInterface* gui, float y, float seconds) {
 	return impl.Prepare() && impl.AcceptInput() && impl.DetailStick(y,seconds);
 }
 
+bool UI_RetainedHasDetailArea(idUserInterface* gui) {
+	const auto found = std::find(diagnosticViews.begin(),diagnosticViews.end(),gui);
+	if (found == diagnosticViews.end()) return false;
+	auto& impl = *(*found)->impl;
+	if (!impl.Prepare() || !impl.AcceptInput()) return false;
+	const auto* runtime = impl.RuntimeView();
+	return runtime != nullptr && runtime->HasDetailArea();
+}
+
 int UI_RetainedStateNames(idUserInterface* gui, const char* prefix, std::vector<std::string>& names) {
 	names.clear();
 	const auto found = std::find(diagnosticViews.begin(),diagnosticViews.end(),gui);
