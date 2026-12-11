@@ -120,8 +120,8 @@ static bool RB_GLES3_GlowSubviewsHaveGlowStages( const viewDef_t *viewDef, int d
 static void RB_GLES3_GlowScissor( const idScreenRect &rect, const viewDef_t *view, int width, int height ) {
 	const int viewWidth = Max( 1, view->viewport.x2 - view->viewport.x1 + 1 );
 	const int viewHeight = Max( 1, view->viewport.y2 - view->viewport.y1 + 1 );
-	const int x1 = Max( 0, rect.x1 ) * width / viewWidth;
-	const int y1 = Max( 0, rect.y1 ) * height / viewHeight;
+	const int x1 = Max( 0, static_cast<int>( rect.x1 ) ) * width / viewWidth;
+	const int y1 = Max( 0, static_cast<int>( rect.y1 ) ) * height / viewHeight;
 	const int x2 = Min( width, ( ( rect.x2 + 1 ) * width + viewWidth - 1 ) / viewWidth );
 	const int y2 = Min( height, ( ( rect.y2 + 1 ) * height + viewHeight - 1 ) / viewHeight );
 	glEnable( GL_SCISSOR_TEST );
