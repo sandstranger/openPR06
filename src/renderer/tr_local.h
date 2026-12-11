@@ -786,6 +786,7 @@ extern	frameData_t	*frameData;
 frameData_t *R_BackEndFrameData( void );
 void R_SetBackEndFrameData( frameData_t *frame );
 void R_SnapshotRenderView( viewDef_t *view );
+void R_FrameSnapshot_StopWorkers( void );
 void R_PrepareRenderFrameResources( const emptyCommand_t *commands );
 void R_RetireRenderSnapshots( frameData_t *frame );
 void R_ClearRetainedSnapshotStreams();

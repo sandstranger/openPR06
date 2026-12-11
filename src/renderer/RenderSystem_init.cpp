@@ -7152,6 +7152,7 @@ void idRenderSystemLocal::Shutdown( void ) {
 	r_initialRendererDevicePending = false;
 	common->Printf( "idRenderSystem::Shutdown()\n" );
 	R_RenderThread_Shutdown();
+	R_FrameSnapshot_StopWorkers();
 	R_RendererMetrics_ResetGpuFrameTiming( "renderer shutdown" );
 
 	R_DoneFreeType( );
