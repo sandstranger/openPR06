@@ -199,6 +199,8 @@ struct gles3Program_t;
 
 // the program for the id and variant, compiled (or loaded from the shader cache) on first use; NULL if it failed
 gles3Program_t *R_GLES3_Program( gles3ProgramId_t id, int variant );
+// A level load, with the context: builds the programs the game built before and has not built yet (gles3_Programs.cpp).
+void			R_GLES3_WarmPrograms( void );
 // in use, its samplers set, its changed parms uploaded
 void			R_GLES3_UseProgram( gles3Program_t *program );
 void			R_GLES3_CommitParms( void );

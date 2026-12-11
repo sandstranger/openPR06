@@ -21,8 +21,14 @@
 
 #include <SDL3/SDL_system.h>
 
+#include <atomic>
+#include <cstdio>
+#include <string>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
+#include <pthread.h>
 
 static idCVar r_gles3ProgramBinaries( "r_gles3ProgramBinaries", "1", CVAR_RENDERER | CVAR_BOOL,
 	"OpenGL ES 3.0 renderer: keep the driver's binaries of the compiled programs in the app's cache folder" );
@@ -157,6 +163,29 @@ static gles3ProgramMap_t &R_GLES3_ProgramMap( void ) {
 	static gles3ProgramMap_t *programs = new gles3ProgramMap_t();
 	return *programs;
 }
+
+/*
+	Program warm-up. A program is built the first time something draws with it: on the render thread, in the middle
+	of a frame, a binary read from the disk and glProgramBinary, or a compile when the cache has none (a new build, a
+	driver update). The game remembers every program it has built, by name and variant, in the app's cache folder
+	(openpr06_gles3_programs.txt); when the shader cache starts a thread reads their binaries from the disk, and a
+	level load builds whatever is not built yet behind the loading screen (R_PrecacheLevelMaterialPrograms), so no
+	effect stalls the frame that first shows it.
+*/
+struct gles3Warmup_t {
+	std::string						listPath;
+	std::vector<uint64>				known;			// id << 32 | variant, in the order first built
+	std::unordered_set<uint64>		knownSet;
+	std::thread						reader;
+	std::atomic<bool>				read{ false };	// the reader is done: blobs belongs to the thread with the context
+	std::unordered_map<uint64, std::vector<uint8_t>> blobs;	// binary key -> the cached binary
+};
+// never deleted, as the program map
+static gles3Warmup_t &R_GLES3_Warmup( void ) {
+	static gles3Warmup_t *warmup = new gles3Warmup_t();
+	return *warmup;
+}
+
 static gles3Program_t *								gles3CurrentProgram = NULL;
 static bool											gles3CacheStarted = false;
 static int											gles3Compiled = 0;
@@ -164,6 +193,15 @@ static int											gles3FromBinaries = 0;
 
 const char *R_GLES3_ProgramName( gles3ProgramId_t id ) {
 	return ( id >= 0 && id < GLES3_NUM_BUILTIN_PROGRAMS ) ? gles3ProgramNames[id] : "?";
+}
+
+static int R_GLES3_ProgramIdByName( const char *name ) {
+	for ( int i = 0; i < GLES3_NUM_BUILTIN_PROGRAMS; i++ ) {
+		if ( strcmp( gles3ProgramNames[i], name ) == 0 ) {
+			return i;
+		}
+	}
+	return -1;
 }
 
 // What every program starts with: the version, its variant's defines, precisions, the attribute locations.
@@ -227,16 +265,16 @@ static idStr R_GLES3_ProgramPrelude( int variant, bool fragment ) {
 	return prelude;
 }
 
-static void R_GLES3_StartCache( void ) {
-	if ( gles3CacheStarted ) {
-		return;
+// The sources of a program's variant: the prelude and the program's own text.
+static bool R_GLES3_ProgramSources( gles3ProgramId_t id, int variant, idStr &vs, idStr &fs ) {
+	const char *vsBody = R_GLES3_ProgramSource( id, false );
+	const char *fsBody = R_GLES3_ProgramSource( id, true );
+	if ( vsBody == NULL || fsBody == NULL ) {
+		return false;
 	}
-	gles3CacheStarted = true;	// (tried once per GL init)
-	const char *root = SDL_GetAndroidCachePath();
-	if ( root != NULL && root[0] != '\0' ) {
-		opr06BlobCache::Shaders().Init( std::string( root ) + "/openpr06_shaders", 64ull * 1024 * 1024,
-			sizeof( void * ) >= 8 ? 8u * 1024 * 1024 : 2u * 1024 * 1024 );
-	}
+	vs = R_GLES3_ProgramPrelude( variant, false ) + vsBody;
+	fs = R_GLES3_ProgramPrelude( variant, true ) + fsBody;
+	return true;
 }
 
 // the shader cache's entries of this backend: kind 16 in the width field
@@ -250,11 +288,124 @@ static uint64 R_GLES3_BinaryKey( const idStr &vs, const idStr &fs ) {
 	return opr06Hash64( driver, strlen( driver ), key );
 }
 
+// The list, written whole through a temporary file: a write cut short leaves the previous list.
+static void R_GLES3_SaveKnownPrograms( void ) {
+	gles3Warmup_t &warmup = R_GLES3_Warmup();
+	if ( warmup.listPath.empty() ) {
+		return;
+	}
+	const std::string temporary = warmup.listPath + ".new";
+	FILE *file = fopen( temporary.c_str(), "w" );
+	if ( file == NULL ) {
+		return;
+	}
+	bool written = true;
+	for ( const uint64 key : warmup.known ) {
+		written = fprintf( file, "%s %x\n", R_GLES3_ProgramName( static_cast<gles3ProgramId_t>( key >> 32 ) ),
+			static_cast<unsigned int>( key & 0xffffffffu ) ) > 0 && written;
+	}
+	written = fclose( file ) == 0 && written;
+	if ( !written || rename( temporary.c_str(), warmup.listPath.c_str() ) != 0 ) {
+		remove( temporary.c_str() );
+	}
+}
+
+// A program built for the first time: onto the list at once (the app can be killed any time). The build that
+// found it already stalled its frame far longer than this write.
+static void R_GLES3_RememberProgram( uint64 key ) {
+	gles3Warmup_t &warmup = R_GLES3_Warmup();
+	if ( warmup.listPath.empty() || !warmup.knownSet.insert( key ).second ) {
+		return;
+	}
+	warmup.known.push_back( key );
+	R_GLES3_SaveKnownPrograms();
+}
+
+// With the context, when the shader cache starts: reads the list and has a thread read the binaries of its programs.
+static void R_GLES3_StartWarmupReader( const char *root ) {
+	gles3Warmup_t &warmup = R_GLES3_Warmup();
+	if ( warmup.reader.joinable() ) {
+		warmup.reader.join();
+	}
+	warmup.listPath = std::string( root ) + "/openpr06_gles3_programs.txt";
+	warmup.known.clear();
+	warmup.knownSet.clear();
+	warmup.blobs.clear();
+	warmup.read.store( false, std::memory_order_relaxed );
+	bool unknown = false;
+	if ( FILE *file = fopen( warmup.listPath.c_str(), "r" ) ) {
+		char name[64];
+		unsigned int variant = 0;
+		while ( fscanf( file, "%63s %x", name, &variant ) == 2 ) {
+			const int id = R_GLES3_ProgramIdByName( name );
+			if ( id < 0 ) {
+				unknown = true;		// a program this build does not have
+				continue;
+			}
+			const uint64 key = ( static_cast<uint64>( id ) << 32 ) | variant;
+			if ( warmup.knownSet.insert( key ).second ) {
+				warmup.known.push_back( key );
+			}
+		}
+		fclose( file );
+	}
+	if ( unknown ) {
+		R_GLES3_SaveKnownPrograms();
+	}
+	std::vector<uint64> keys;
+	if ( r_gles3ProgramBinaries.GetBool() && opr06etc2::DriverIdentity()[0] != '\0' && opr06BlobCache::Shaders().IsInitialized() ) {
+		for ( const uint64 program : warmup.known ) {
+			idStr vs, fs;
+			if ( R_GLES3_ProgramSources( static_cast<gles3ProgramId_t>( program >> 32 ), static_cast<int>( program & 0xffffffffu ), vs, fs ) ) {
+				keys.push_back( R_GLES3_BinaryKey( vs, fs ) );
+			}
+		}
+	}
+	if ( keys.empty() ) {
+		warmup.read.store( true, std::memory_order_release );
+		return;
+	}
+	warmup.reader = std::thread( []( std::vector<uint64> wanted ) {
+		pthread_setname_np( pthread_self(), "R_ProgramRead" );
+		gles3Warmup_t &warmup = R_GLES3_Warmup();
+		opr06BlobCache &cache = opr06BlobCache::Shaders();
+		for ( const uint64 key : wanted ) {
+			std::vector<uint8_t> blob;
+			size_t size = 0;
+			if ( cache.TryGetFromDisk( key, GLES3_CACHE_KIND_BINARY, GLES3_CACHE_VERSION, 0, blob, &size ) ) {
+				blob.resize( size );
+				warmup.blobs[key].swap( blob );
+			}
+		}
+		warmup.read.store( true, std::memory_order_release );
+	}, std::move( keys ) );
+}
+
+static void R_GLES3_StartCache( void ) {
+	if ( gles3CacheStarted ) {
+		return;
+	}
+	gles3CacheStarted = true;	// (tried once per GL init)
+	const char *root = SDL_GetAndroidCachePath();
+	if ( root != NULL && root[0] != '\0' ) {
+		opr06BlobCache::Shaders().Init( std::string( root ) + "/openpr06_shaders", 64ull * 1024 * 1024,
+			sizeof( void * ) >= 8 ? 8u * 1024 * 1024 : 2u * 1024 * 1024 );
+		R_GLES3_StartWarmupReader( root );
+	}
+}
+
+
 static bool R_GLES3_LoadBinary( GLuint program, uint64 key ) {
 	opr06BlobCache &cache = opr06BlobCache::Shaders();
 	std::vector<uint8_t> blob;
 	size_t size = 0;
-	if ( !cache.TryGetFromRam( key, blob, &size ) ) {
+	gles3Warmup_t &warmup = R_GLES3_Warmup();
+	const auto read = warmup.read.load( std::memory_order_acquire ) ? warmup.blobs.find( key ) : warmup.blobs.end();
+	if ( read != warmup.blobs.end() ) {
+		blob.swap( read->second );
+		size = blob.size();
+		warmup.blobs.erase( read );
+	} else if ( !cache.TryGetFromRam( key, blob, &size ) ) {
 		if ( !cache.TryGetFromDisk( key, GLES3_CACHE_KIND_BINARY, GLES3_CACHE_VERSION, 0, blob, &size ) ) {
 			return false;
 		}
@@ -339,14 +490,11 @@ static void R_GLES3_FindUniforms( gles3Program_t &prog ) {
 
 static bool R_GLES3_BuildProgram( gles3Program_t &prog ) {
 	const char *name = R_GLES3_ProgramName( prog.id );
-	const char *vsBody = R_GLES3_ProgramSource( prog.id, false );
-	const char *fsBody = R_GLES3_ProgramSource( prog.id, true );
-	if ( vsBody == NULL || fsBody == NULL ) {
+	idStr vs, fs;
+	if ( !R_GLES3_ProgramSources( prog.id, prog.variant, vs, fs ) ) {
 		common->Warning( "GLES3: program %s has no source", name );
 		return false;
 	}
-	const idStr vs = R_GLES3_ProgramPrelude( prog.variant, false ) + vsBody;
-	const idStr fs = R_GLES3_ProgramPrelude( prog.variant, true ) + fsBody;
 
 	prog.program = glCreateProgram();
 	const bool binaries = r_gles3ProgramBinaries.GetBool() && opr06etc2::DriverIdentity()[0] != '\0';
@@ -412,8 +560,54 @@ gles3Program_t *R_GLES3_Program( gles3ProgramId_t id, int variant ) {
 		slot->committedAt = 0;
 		slot->slotsLocation = -1;
 		slot->failed = !R_GLES3_BuildProgram( *slot );
+		if ( !slot->failed ) {
+			R_GLES3_RememberProgram( key );
+		}
 	}
 	return slot->failed ? NULL : slot;
+}
+
+/*
+==================
+R_GLES3_WarmPrograms
+
+A level load, with the context: builds every program the game has built before that is not built yet, from the
+binaries the reader took off the disk meanwhile.
+==================
+*/
+void R_GLES3_WarmPrograms( void ) {
+	R_GLES3_StartCache();
+	gles3Warmup_t &warmup = R_GLES3_Warmup();
+	if ( warmup.reader.joinable() ) {
+		warmup.reader.join();
+	}
+	const int start = Sys_Milliseconds();
+	const int compiledBefore = gles3Compiled;
+	const int binariesBefore = gles3FromBinaries;
+	int built = 0, failed = 0;
+	for ( size_t i = 0; i < warmup.known.size(); ) {
+		const uint64 key = warmup.known[i];
+		const gles3ProgramMap_t &programs = R_GLES3_ProgramMap();
+		if ( programs.find( key ) != programs.end() ) {
+			i++;
+			continue;
+		}
+		built++;
+		if ( R_GLES3_Program( static_cast<gles3ProgramId_t>( key >> 32 ), static_cast<int>( key & 0xffffffffu ) ) == NULL ) {
+			// a variant this build no longer makes: off the list
+			warmup.knownSet.erase( key );
+			warmup.known.erase( warmup.known.begin() + i );
+			R_GLES3_SaveKnownPrograms();
+			failed++;
+			continue;
+		}
+		i++;
+	}
+	warmup.blobs.clear();	// what no program took: a binary the driver refused, a program built already
+	if ( built > 0 ) {
+		common->Printf( "GLES3: %d programs built ahead in %d msec: %d from the driver's binaries, %d compiled, %d failed\n",
+			built, Sys_Milliseconds() - start, gles3FromBinaries - binariesBefore, gles3Compiled - compiledBefore, failed );
+	}
 }
 
 void R_GLES3_UseProgram( gles3Program_t *program ) {
@@ -459,6 +653,11 @@ void R_GLES3_Programs_Init( void ) {
 }
 
 void R_GLES3_Programs_Shutdown( void ) {
+	gles3Warmup_t &warmup = R_GLES3_Warmup();
+	if ( warmup.reader.joinable() ) {
+		warmup.reader.join();
+	}
+	warmup.blobs.clear();
 	for ( auto &entry : R_GLES3_ProgramMap() ) {
 		delete entry.second;
 	}

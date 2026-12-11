@@ -479,7 +479,20 @@ bool RB_GLES3_DrawInteractionProgramStage( const drawInteraction_t *din, const s
 void R_LoadARBProgramsForStartup( void ) {
 }
 
+bool GLimp_EnsureActiveContext( const char *operation );	// gl_ContextSDL3.cpp
+
+// Level load, the main thread: the programs the game has built before, built behind the loading screen rather than
+// in the frame that first draws with them (gles3_Programs.cpp). The context comes to this thread the way the level
+// load's uploads take it: the frame in flight completes and the render thread hands it over.
 void R_PrecacheLevelMaterialPrograms( void ) {
+	if ( !glConfig.isInitialized ) {
+		return;
+	}
+	R_RenderThread_Sync( "program warm-up" );
+	if ( !GLimp_EnsureActiveContext( "program warm-up" ) ) {
+		return;
+	}
+	R_GLES3_WarmPrograms();
 }
 
 void R_ReloadARBPrograms_f( const idCmdArgs &args ) {
