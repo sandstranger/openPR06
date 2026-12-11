@@ -182,6 +182,11 @@ idCVar com_forceGenericSIMD( "com_forceGenericSIMD", "0", CVAR_BOOL | CVAR_SYSTE
 idCVar com_developer( "developer", "0", CVAR_BOOL|CVAR_SYSTEM|CVAR_NOCHEAT, "developer mode" );
 idCVar con_allowConsole( "con_allowConsole", "1", CVAR_BOOL | CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_NOCHEAT, "allow toggling the console with the tilde key; set to 0 to require Ctrl+Alt+Tilde" );
 idCVar com_speeds( "com_speeds", "0", CVAR_BOOL|CVAR_SYSTEM|CVAR_NOCHEAT, "show engine timings" );
+#if defined( __ANDROID__ ) && defined( USE_SDL3 )
+// Set once the saved ui_retainedTextScale has been put back to 100 % (InitGame).
+static idCVar ui_androidTextScaleReset( "ui_androidTextScaleReset", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL,
+	"Android: the retained text scale saved while the phone default was 150 % has been reset to 100 %" );
+#endif
 idCVar com_showFPS( "com_showFPS", "0", CVAR_INTEGER | CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_NOCHEAT, "show frames rendered per second: 1 = in-game only, 2 = legacy always on", 0, 2, idCmdSystem::ArgCompletion_Integer<0,2> );
 idCVar com_maxfps( "com_maxfps", "240", CVAR_INTEGER | CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_NOCHEAT, "presentation frame cap, 0 = uncapped", 0, 1000, idCmdSystem::ArgCompletion_Integer<0,1000> );
 static idCVar com_preciseFrameWait( "com_preciseFrameWait", "1", CVAR_BOOL | CVAR_SYSTEM | CVAR_NOCHEAT, "frame cap wait: 1 = sleep on the high-resolution timer and spin only its measured wake-up error, 0 = whole-millisecond sleeps and a fixed spin" );
@@ -9193,12 +9198,12 @@ void idCommonLocal::InitGame( void ) {
 		cmdSystem->BufferCommandText( CMD_EXEC_APPEND, va( "exec %s\n", platformProfileConfig.c_str() ) );
 	}
 #if defined( __ANDROID__ ) && defined( USE_SDL3 )
-	// openQ4: the device class's text size (docs/dev/ui/interface-variants.md).
-	// The retained menus' 720 dp canvas spans the view rather than following
-	// the platform's density, so a phone starts at 150 % and a tablet at 125 %.
-	// A default only, as a platform profile's: the saved config executed below
-	// and Android's interface setup keep the player's choice.
-	cvarSystem->SetCVarFloat( "ui_retainedTextScale", SDL_IsTablet() ? 1.25f : 1.5f );
+	// com.mobilerpgpack.phone: text at the size the retained screens were laid
+	// out for. ui_retainedTextScale grows the text and not the rows, boxes and
+	// columns around it, and the 150 % (phone) and 125 % (tablet) this started
+	// at drew every label past its row: cut off at the row's bottom, the long
+	// ones cut short. The player can still raise it in Settings.
+	cvarSystem->SetCVarFloat( "ui_retainedTextScale", 1.0f );
 #endif
 
 	const char *legacyConfigNameToMigrate = NULL;
@@ -9244,6 +9249,14 @@ void idCommonLocal::InitGame( void ) {
 
 	// run cfg execution
 	cmdSystem->ExecuteCommandBuffer();
+#if defined( __ANDROID__ ) && defined( USE_SDL3 )
+	// A config saved while the phone default was 150 % carries that default as
+	// if it were the player's choice: put it back to 100 % once.
+	if ( !ui_androidTextScaleReset.GetBool() ) {
+		cvarSystem->SetCVarFloat( "ui_retainedTextScale", 1.0f );
+		ui_androidTextScaleReset.SetBool( true );
+	}
+#endif
 	if ( legacyConfigNameToMigrate != NULL ) {
 		Printf( "Migrating settings to %s\n", CONFIG_FILE );
 		openPR06_NormalizeConfigFilenameCase( legacyConfigNameToMigrate );
