@@ -120,6 +120,8 @@ enum gles3RenderParm_t {
 	RP_POST_12, RP_POST_13, RP_POST_14, RP_POST_15,
 	// r_celShading: x bands on, y the band count, z the hard specular, w the softness (material_interaction.fs' uCelParams)
 	RP_CEL_PARAMS,
+	// r_enhancedMaterials: x the normal's XY scale, y the specular boost, z the fresnel
+	RP_ENHANCED_PARAMS,
 
 	RP_COUNT
 };
@@ -219,6 +221,7 @@ enum {
 	GLES3_VAR_CEL = 1 << 16,			// r_celShading's bands in the stock interactions (CelShading.cpp, rp_celParams)
 	GLES3_VAR_SOFT_PARTICLE = 1 << 17,	// r_softParticles: the stage faded against the scene's depth (u_tex1)
 	GLES3_VAR_ALPHA_COVERAGE = 1 << 18,	// r_msaaAlphaToCoverage: a perforated depth fill's alpha as its samples' coverage
+	GLES3_VAR_ENHANCED = 1 << 19,		// r_enhancedMaterials: material_interaction.fs' enhanced normal and specular (rp_enhancedParms)
 };
 
 // the NORMAL_RG bit for the normal map an interaction or material program reads on unit 1
@@ -434,6 +437,7 @@ void			RB_GLES3_TemporalPresent( const gles3TemporalImage_t &image );
 void			RB_GLES3_TemporalRelease( void );
 void			RB_GLES3_Underwater( void );		// gles3_Post.cpp: the underwater view, after the glow
 bool			RB_GLES3_SetCelParms( const drawSurf_t *surf );	// gles3_Cel.cpp: r_celShading's bands for a stock interaction
+int				RB_GLES3_EnhancedVariant( void );		// gles3_Cel.cpp: r_enhancedMaterials' variant bit, its parms set
 void			RB_GLES3_DrawShellEffects( drawSurf_t **drawSurfs, int numDrawSurfs );	// gles3_Cel.cpp: outlines, rim light, bright skin
 void			RB_GLES3_PrepareCelWorldDepth( void );	// gles3_Post.cpp: the world alone, before the view's pass
 void			RB_GLES3_CelWorldOutline( void );		// gles3_Post.cpp: the world's cel edges, after the bloom

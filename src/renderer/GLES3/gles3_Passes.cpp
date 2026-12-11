@@ -1726,7 +1726,7 @@ static void RB_GLES3_DrawInteraction( const drawInteraction_t *din ) {
 	const bool cel = RB_GLES3_SetCelParms( din->surf );
 	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_INTERACTION, ( alphaTest ? GLES3_VAR_ALPHA_TEST : 0 )
 		| RB_GLES3_InteractionShadowVariant( din->surf->space ) | R_GLES3_NormalMapVariant( din->bumpImage )
-		| ( instanced ? GLES3_VAR_INSTANCED : 0 ) | ( cel ? GLES3_VAR_CEL : 0 ) );
+		| ( instanced ? GLES3_VAR_INSTANCED : 0 ) | ( cel ? GLES3_VAR_CEL : 0 ) | RB_GLES3_EnhancedVariant() );
 	if ( program == NULL ) {
 		return;
 	}

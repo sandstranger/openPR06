@@ -89,6 +89,7 @@ static const char *const rp_names[RP_COUNT] = {
 	"rp_post6", "rp_post7", "rp_post8", "rp_post9", "rp_post10", "rp_post11",
 	"rp_post12", "rp_post13", "rp_post14", "rp_post15",
 	"rp_celParams",
+	"rp_enhancedParms",
 };
 
 static float		rp_values[RP_COUNT][4];
@@ -249,6 +250,9 @@ static idStr R_GLES3_ProgramPrelude( int variant, bool fragment ) {
 	if ( variant & GLES3_VAR_ALPHA_COVERAGE ) {
 		prelude += "#define ALPHA_COVERAGE 1\n";
 	}
+	if ( variant & GLES3_VAR_ENHANCED ) {
+		prelude += "#define ENHANCED 1\n";
+	}
 	static const char *const programSwitches[4] = { "PROGRAM_A", "PROGRAM_B", "PROGRAM_C", "PROGRAM_D" };
 	for ( int i = 0; i < 4; i++ ) {
 		if ( variant & ( GLES3_VAR_PROGRAM_A << i ) ) {
@@ -264,6 +268,30 @@ static idStr R_GLES3_ProgramPrelude( int variant, bool fragment ) {
 		// highp where the GPU has it (every ES 3.0 one does): texture coordinates and light vectors need it,
 		// the colour math is mediump in the programs themselves
 		prelude += "precision highp float;\nprecision highp int;\nprecision lowp sampler2D;\nprecision lowp samplerCube;\n";
+		if ( variant & GLES3_VAR_ENHANCED ) {
+			// material_interaction.fs' DecodeLocalNormal and EnhancedSpecularTerm
+			prelude += "uniform mediump vec4 rp_enhancedParms;\n"
+				"vec3 EnhancedNormal( vec4 bump ) {\n"
+				"	vec2 xy = vec2( bump.a, bump.g ) * 2.0 - 1.0;\n"
+				"	xy *= max( rp_enhancedParms.x, 0.0 );\n"
+				"	float lengthSq = dot( xy, xy );\n"
+				"	if ( lengthSq > 1.0 ) {\n"
+				"		xy *= inversesqrt( lengthSq );\n"
+				"		lengthSq = 1.0;\n"
+				"	}\n"
+				"	float encodedZ = max( bump.b * 2.0 - 1.0, 0.0 );\n"
+				"	float rebuiltZ = sqrt( max( 1.0 - lengthSq, 0.0 ) );\n"
+				"	vec3 n = vec3( xy, mix( encodedZ, rebuiltZ, 0.75 ) );\n"
+				"	return n * inversesqrt( max( dot( n, n ), 1.0e-8 ) );\n"
+				"}\n"
+				"float EnhancedSpecular( vec3 h, vec3 v, vec3 n, vec3 specularSample ) {\n"
+				"	float ndoth = max( dot( h, n ), 0.0 );\n"
+				"	float ndotv = max( dot( v, n ), 0.0 );\n"
+				"	float gloss = clamp( max( max( specularSample.r, specularSample.g ), specularSample.b ), 0.0, 1.0 );\n"
+				"	float fresnel = 1.0 + pow( 1.0 - ndotv, 5.0 ) * 2.0 * clamp( rp_enhancedParms.z, 0.0, 1.0 );\n"
+				"	return pow( ndoth, mix( 10.0, 40.0, gloss ) ) * max( rp_enhancedParms.y, 0.0 ) * fresnel;\n"
+				"}\n";
+		}
 		if ( variant & GLES3_VAR_CEL ) {
 			// material_interaction.fs' cel ladder (CelShading.cpp's R_CelQuantizeUnitValue on the CPU side)
 			prelude += "#define CEL 1\n"

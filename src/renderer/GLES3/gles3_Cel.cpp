@@ -30,6 +30,10 @@
 #include "../CelShading.h"
 
 extern idCVar r_celShadingSpecular;
+extern idCVar r_enhancedMaterials;
+extern idCVar r_enhancedMaterialNormalScale;
+extern idCVar r_enhancedMaterialSpecularBoost;
+extern idCVar r_enhancedMaterialFresnel;
 extern idCVar r_skipPlayerVisibilityEffects;
 extern idCVar r_playerRimlightPower;
 extern idCVar r_playerRimlightFloor;
@@ -53,6 +57,23 @@ bool RB_GLES3_SetCelParms( const drawSurf_t *surf ) {
 	R_GLES3_SetParm( RP_CEL_PARAMS, 1.0f, static_cast<float>( R_CelBandCount() ), r_celShadingSpecular.GetBool() ? 1.0f : 0.0f,
 		R_CelBandSoftness() );
 	return true;
+}
+
+/*
+====================
+RB_GLES3_EnhancedVariant
+
+r_enhancedMaterials: draw_arb2.cpp's enhanced GLSL interaction shading of the stock materials (the normal's XY scale,
+a gloss driven specular with its boost and fresnel), the stock interactions' ENHANCED variant.
+====================
+*/
+int RB_GLES3_EnhancedVariant( void ) {
+	if ( !r_enhancedMaterials.GetBool() ) {
+		return 0;
+	}
+	R_GLES3_SetParm( RP_ENHANCED_PARAMS, idMath::ClampFloat( 0.5f, 2.0f, r_enhancedMaterialNormalScale.GetFloat() ),
+		r_enhancedMaterialSpecularBoost.GetFloat(), r_enhancedMaterialFresnel.GetFloat(), 0.0f );
+	return GLES3_VAR_ENHANCED;
 }
 
 /*
