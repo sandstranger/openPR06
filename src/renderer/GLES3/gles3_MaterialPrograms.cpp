@@ -397,7 +397,7 @@ bool RB_GLES3_DrawInteractionProgramStage( const drawInteraction_t *din, const s
 		R_GLES3_ReportMissingProgram( newStage->fragmentProgram );
 		return false;
 	}
-	int variant = fragmentDef->variant;
+	int variant = fragmentDef->variant | RB_GLES3_InteractionShadowVariant( din->surf->space );
 	if ( newStage->vertexProgram != 0 && newStage->vertexProgram != newStage->fragmentProgram ) {
 		const gles3MaterialProgramDef_t *vertexDef = R_GLES3_FindMaterialProgramDef( R_GLES3_MaterialProgramName( newStage->vertexProgram ) );
 		if ( vertexDef != NULL && vertexDef->kind == GLES3_INTERACTION_VERTEX ) {

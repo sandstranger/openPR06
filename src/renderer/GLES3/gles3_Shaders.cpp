@@ -29,6 +29,7 @@
 #pragma hdrstop
 
 #include "gles3_local.h"
+#include "gles3_ShadowGLSL.h"
 
 // the transform every vertex shader draws with
 #define GLES3_GLSL_TRANSFORM \
@@ -265,7 +266,7 @@ void main() {
 
 ===============================================================================
 */
-static const char *const gles3InteractionVS = GLES3_GLSL_TRANSFORM R"glsl(
+static const char *const gles3InteractionVS = GLES3_GLSL_TRANSFORM GLES3_GLSL_SHADOW_VS R"glsl(
 ATTR_POSITION vec4 a_position;
 ATTR_TEXCOORD vec4 a_texCoord;
 ATTR_NORMAL vec3 a_normal;
@@ -314,10 +315,11 @@ void main() {
 	v_lightFalloff = vec2( dot( a_position, rp_lightFalloffS ), 0.5 );
 
 	v_color = a_color * rp_vertexColorModulate + rp_vertexColorAdd;
+	ShadowVertex( a_position, a_normal );
 }
 )glsl";
 
-static const char *const gles3InteractionFS = R"glsl(
+static const char *const gles3InteractionFS = GLES3_GLSL_SHADOW_FS R"glsl(
 uniform sampler2D u_tex1;		// bump
 uniform sampler2D u_tex2;		// light falloff
 uniform sampler2D u_tex3;		// light projection
@@ -361,7 +363,7 @@ void main() {
 		* texture( u_tex5, v_specular ).rgb;
 
 	mediump vec3 color = ( diffuseMap.rgb * rp_diffuseColor.rgb + specular ) * light * v_color.rgb;
-	fragColor = vec4( max( color, vec3( 0.0 ) ), 1.0 );
+	fragColor = vec4( max( color, vec3( 0.0 ) ) * ShadowVisibility(), 1.0 );
 }
 )glsl";
 
@@ -479,6 +481,88 @@ void main() {
 /*
 ===============================================================================
 
+	shadowCaster: a shadow map's caster (gles3_Shadows.cpp), the GL module's
+	shadow_proj_caster / shadow_point_caster: a projected light's falloff
+	coordinate (rp_shadowDepthRow, the caster's own plane), or with PROGRAM_B a
+	point light's distance over its far distance, written as the depth with the
+	slope scaled caster offset (rp_shadowCasterOffset: x the slope factor, y one
+	depth step); ALPHA_TEST cuts perforated casters as their stage does
+
+===============================================================================
+*/
+static const char *const gles3ShadowCasterVS = GLES3_GLSL_TRANSFORM R"glsl(
+ATTR_POSITION vec4 a_position;
+ATTR_TEXCOORD vec4 a_texCoord;
+uniform vec4 rp_texMatrixS;
+uniform vec4 rp_texMatrixT;
+#if defined( PROGRAM_B )
+uniform vec4 rp_modelX;
+uniform vec4 rp_modelY;
+uniform vec4 rp_modelZ;
+uniform vec4 rp_shadowLightOrigin;
+out vec3 v_lightVector;
+#else
+uniform vec4 rp_shadowDepthRow;
+out float v_depth;
+#endif
+out vec2 v_texCoord;
+void main() {
+	gl_Position = TRANSFORM_POSITION( a_position );
+#if defined( PROGRAM_B )
+	v_lightVector = vec3( dot( a_position, rp_modelX ), dot( a_position, rp_modelY ), dot( a_position, rp_modelZ ) )
+		- rp_shadowLightOrigin.xyz;
+#else
+	v_depth = dot( a_position, rp_shadowDepthRow );
+#endif
+	vec4 tc = vec4( a_texCoord.xy, 0.0, 1.0 );
+#if defined( TEXMATRIX )
+	v_texCoord = vec2( dot( tc, rp_texMatrixS ), dot( tc, rp_texMatrixT ) );
+#else
+	v_texCoord = tc.xy;
+#endif
+}
+)glsl";
+
+static const char *const gles3ShadowCasterFS = R"glsl(
+uniform sampler2D u_tex0;
+uniform mediump vec4 rp_alphaTest;	// x the reference, y the test as the stage program's
+uniform vec4 rp_shadowCasterOffset;
+#if defined( PROGRAM_B )
+uniform vec4 rp_shadowPoint;
+in vec3 v_lightVector;
+#else
+in float v_depth;
+#endif
+in vec2 v_texCoord;
+void main() {
+#if defined( ALPHA_TEST )
+	mediump float alpha = texture( u_tex0, v_texCoord ).a;
+	mediump float mode = rp_alphaTest.y;
+	bool pass = mode < 1.5 ? ( alpha > rp_alphaTest.x )
+		: mode < 2.5 ? ( alpha >= rp_alphaTest.x )
+		: mode < 3.5 ? ( alpha < rp_alphaTest.x )
+		: ( abs( alpha - 1.0 ) <= 0.5 / 255.0 );
+	if ( !pass ) {
+		discard;
+	}
+#endif
+#if defined( PROGRAM_B )
+	float depth = length( v_lightVector ) * rp_shadowPoint.x;
+#else
+	float depth = v_depth;
+	// apex side geometry cannot shadow anything inside the light
+	if ( depth <= 0.0 ) {
+		discard;
+	}
+#endif
+	float slope = max( abs( dFdx( depth ) ), abs( dFdy( depth ) ) );
+	gl_FragDepth = clamp( depth + rp_shadowCasterOffset.x * slope + rp_shadowCasterOffset.y, 0.0, 1.0 );
+}
+)glsl";
+
+/*
+===============================================================================
+
 	glowBlur: retail PREY's glow blur along one axis (draw_common.cpp's
 	RB_GlowBlurPass, its taps as one pass): the source at full weight, then
 	each tap pair at +-k texels as the quad drawn with colour a under a
@@ -560,6 +644,7 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_COLOR_MAPPING:	return fragment ? gles3ColorMappingFS : gles3BlitVS;
 		case GLES3_PROG_FILL:			return fragment ? gles3ColorFS : gles3BlitVS;
 		case GLES3_PROG_GLOW_BLUR:		return fragment ? gles3GlowBlurFS : gles3BlitVS;
+		case GLES3_PROG_SHADOW_CASTER:	return fragment ? gles3ShadowCasterFS : gles3ShadowCasterVS;
 		default:						return R_GLES3_MaterialProgramSource( id, fragment );
 	}
 }

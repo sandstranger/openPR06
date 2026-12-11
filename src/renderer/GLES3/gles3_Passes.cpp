@@ -824,6 +824,31 @@ void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void ( *DrawIntera
 	RB_GLES3_LeaveDepthHack( surf->space );
 }
 
+/*
+====================
+The shadow map of the interactions being drawn
+
+RB_GLES3_DrawInteractions binds the light's map of the receivers it draws
+(gles3_Shadows.cpp); every interaction program draws with its variant, its
+rows localized to each surface's space.
+====================
+*/
+static int					gles3InteractionShadowVariant = 0;
+static const viewEntity_t *	gles3ShadowRowsSpace = NULL;
+
+int RB_GLES3_InteractionShadowVariant( const viewEntity_t *space ) {
+	if ( gles3InteractionShadowVariant == GLES3_VAR_PROGRAM_A && space != gles3ShadowRowsSpace ) {
+		RB_GLES3_SetSurfaceShadowRows( space );
+		gles3ShadowRowsSpace = space;
+	}
+	return gles3InteractionShadowVariant;
+}
+
+static void RB_GLES3_SetInteractionShadows( const viewLight_t *vLight, bool localReceivers, bool mapped ) {
+	gles3InteractionShadowVariant = mapped ? RB_GLES3_BindLightShadowMap( vLight, localReceivers ) : 0;
+	gles3ShadowRowsSpace = NULL;
+}
+
 static void RB_GLES3_BindInteractionImage( int unit, idImage *image ) {
 	GL_SelectTexture( unit );
 	( image != NULL ? image : globalImages->blackImage )->Bind();
@@ -834,7 +859,8 @@ static void RB_GLES3_DrawInteraction( const drawInteraction_t *din ) {
 	// stage's own program may have drawn with its own blend before)
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | backEnd.depthFunc );
 	const bool alphaTest = din->alphaTestThreshold > 0.0f;
-	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_INTERACTION, alphaTest ? GLES3_VAR_ALPHA_TEST : 0 );
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_INTERACTION, ( alphaTest ? GLES3_VAR_ALPHA_TEST : 0 )
+		| RB_GLES3_InteractionShadowVariant( din->surf->space ) );
 	if ( program == NULL ) {
 		return;
 	}
@@ -1002,8 +1028,14 @@ void RB_GLES3_DrawInteractions( void ) {
 		if ( !vLight->localInteractions && !vLight->globalInteractions && !vLight->translucentInteractions ) {
 			continue;
 		}
+		// a light with shadow maps (gles3_Shadows.cpp): the stencil holds only the volumes of the casters its maps
+		// lack (the front end's supplements)
+		const bool mapped = RB_GLES3_LightShadowMapped( vLight );
+		const drawSurf_t *globalVolumes = mapped ? vLight->globalShadowMapStencilSupplements : vLight->globalShadows;
+		const drawSurf_t *localVolumes = mapped ? vLight->localShadowMapStencilSupplements : vLight->localShadows;
+
 		// the stencil to 128 inside the light's scissor where shadows will be drawn
-		if ( ( vLight->globalShadows || vLight->localShadows ) && r_shadows.GetBool() ) {
+		if ( ( globalVolumes || localVolumes ) && r_shadows.GetBool() ) {
 			backEnd.currentScissor = vLight->scissorRect;
 			if ( r_useScissor.GetBool() ) {
 				glScissor( RB_TileOffsetX() + backEnd.viewDef->viewport.x1 + backEnd.currentScissor.x1,
@@ -1017,12 +1049,15 @@ void RB_GLES3_DrawInteractions( void ) {
 			glStencilFunc( GL_ALWAYS, 128, 255 );
 		}
 
-		RB_GLES3_StencilShadowPass( vLight->globalShadows );
+		RB_GLES3_StencilShadowPass( globalVolumes );
+		RB_GLES3_SetInteractionShadows( vLight, true, mapped );
 		RB_GLES3_CreateDrawInteractions( vLight->localInteractions );
-		RB_GLES3_StencilShadowPass( vLight->localShadows );
+		RB_GLES3_StencilShadowPass( localVolumes );
+		RB_GLES3_SetInteractionShadows( vLight, false, mapped );
 		RB_GLES3_CreateDrawInteractions( vLight->globalInteractions );
 
 		// translucent surfaces never get stencil shadowed, and are not in the depth buffer
+		RB_GLES3_SetInteractionShadows( vLight, false, false );
 		if ( r_skipTranslucent.GetBool() ) {
 			continue;
 		}

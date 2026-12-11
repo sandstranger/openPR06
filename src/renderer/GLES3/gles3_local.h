@@ -99,6 +99,20 @@ enum gles3RenderParm_t {
 	// the heat haze's scene depth test: xy the depth image's share of the view, z the bias
 	RP_HAZE_DEPTH,
 
+	// shadow maps (gles3_Shadows.cpp, gles3_ShadowGLSL.h): a projected light's four rows per cascade, localized
+	RP_SHADOW_PROJ_0, RP_SHADOW_PROJ_1, RP_SHADOW_PROJ_2, RP_SHADOW_PROJ_3,
+	RP_SHADOW_PROJ_4, RP_SHADOW_PROJ_5, RP_SHADOW_PROJ_6, RP_SHADOW_PROJ_7,
+	RP_SHADOW_PROJ_8, RP_SHADOW_PROJ_9, RP_SHADOW_PROJ_10, RP_SHADOW_PROJ_11,
+	RP_SHADOW_PROJ_12, RP_SHADOW_PROJ_13, RP_SHADOW_PROJ_14, RP_SHADOW_PROJ_15,
+	RP_SHADOW_RECT_0, RP_SHADOW_RECT_1, RP_SHADOW_RECT_2, RP_SHADOW_RECT_3,	// each cascade's atlas rectangle (min, max)
+	RP_SHADOW_SPLITS, RP_SHADOW_BIAS, RP_SHADOW_NORMAL_OFFSET,
+	RP_SHADOW_PARMS,			// x cascades, y one atlas texel, z lookups, w constant bias
+	RP_SHADOW_POINT,			// x 1 / far, y texel depth bias, z normal offset per distance, w normal bias
+	RP_SHADOW_FACE_0, RP_SHADOW_FACE_1, RP_SHADOW_FACE_2, RP_SHADOW_FACE_3, RP_SHADOW_FACE_4, RP_SHADOW_FACE_5,
+	RP_SHADOW_DEPTH_ROW,		// a projected caster's falloff plane, localized
+	RP_SHADOW_CASTER_OFFSET,	// x the slope factor, y one depth step
+	RP_SHADOW_LIGHT_ORIGIN,		// a point caster's light, in world space
+
 	RP_COUNT
 };
 
@@ -150,6 +164,7 @@ enum gles3ProgramId_t {
 	GLES3_PROG_INT_ATMOSPHERE,
 	GLES3_PROG_INT_LIQUID,
 	GLES3_PROG_GLOW_BLUR,			// PREY's glow blur along one axis (gles3_Glow.cpp)
+	GLES3_PROG_SHADOW_CASTER,		// a shadow map's caster; PROGRAM_B a point light's (gles3_Shadows.cpp)
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
@@ -288,6 +303,19 @@ bool			RB_GLES3_CopyFrameToImage( idImage *image, int x, int y, int width, int h
 bool			RB_GLES3_CopyFrameDepthToImage( idImage *image, int x, int y, int width, int height );
 void			RB_GLES3_CopyRender( const copyRenderCommand_t *cmd );
 void			RB_GLES3_ResolveSceneResolutionScale( void );
+
+// shadow maps (gles3_Shadows.cpp): every map of the view drawn before it, in one atlas pass
+void			RB_GLES3_ShadowAtlasPass( void );
+// the light has a map this view; false: its shadows are the stencil volumes'
+bool			RB_GLES3_LightShadowMapped( const viewLight_t *vLight );
+// the map of the light's receivers of that ownership bound (unit 8) and its parms set; the program variant bits
+int				RB_GLES3_BindLightShadowMap( const viewLight_t *vLight, bool localReceivers );
+// the surface's localized shadow rows, after RB_GLES3_BindLightShadowMap
+void			RB_GLES3_SetSurfaceShadowRows( const viewEntity_t *space );
+// the shadow variant bits of the interaction being drawn, its rows set for the space (gles3_Passes.cpp)
+int				RB_GLES3_InteractionShadowVariant( const viewEntity_t *space );
+void			R_GLES3_Shadows_PurgeGL( void );
+void			R_GLES3_Shadows_Shutdown( void );
 
 // PREY's glow (gles3_Glow.cpp): the glow view drawn small, blurred and added over the view
 void			RB_GLES3_GlowOverlay( void );

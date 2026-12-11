@@ -43,6 +43,7 @@
 #pragma hdrstop
 
 #include "gles3_local.h"
+#include "gles3_ShadowGLSL.h"
 
 #define GLES3_MAT_TRANSFORM \
 	"uniform vec4 rp_mvpX;\nuniform vec4 rp_mvpY;\nuniform vec4 rp_mvpZ;\nuniform vec4 rp_mvpW;\n" \
@@ -492,7 +493,7 @@ void main() {
 
 ===============================================================================
 */
-static const char *const gles3PreyInteractionVS = GLES3_MAT_TRANSFORM R"glsl(
+static const char *const gles3PreyInteractionVS = GLES3_MAT_TRANSFORM GLES3_GLSL_SHADOW_VS R"glsl(
 ATTR_POSITION vec4 a_position;
 ATTR_TEXCOORD vec4 a_texCoord;
 ATTR_NORMAL vec3 a_normal;
@@ -529,10 +530,11 @@ void main() {
 	vec3 toViewer = rp_localViewOrigin.xyz - a_position.xyz;
 	v_toViewer = vec4( dot( a_tangent0, toViewer ), dot( a_tangent1, toViewer ), dot( a_normal, toViewer ), 1.0 );
 	v_color = a_color * rp_vertexColorModulate + rp_vertexColorAdd;
+	ShadowVertex( a_position, a_normal );
 }
 )glsl";
 
-#define GLES3_PREY_INTERACTION_IN \
+#define GLES3_PREY_INTERACTION_IN GLES3_GLSL_SHADOW_FS \
 	"in vec4 v_toLight;\nin vec4 v_texCoord1;\nin vec4 v_falloff;\nin vec4 v_lightProjection;\nin vec4 v_toViewer;\n" \
 	"in mediump vec4 v_color;\nuniform vec4 rp_env0;\nlayout(location = 0) out vec4 fragColor;\n" \
 	"vec4 NormalizeAll( vec4 v ) { return v * inversesqrt( dot( v.xyz, v.xyz ) ); }\n" \
@@ -596,6 +598,8 @@ void main() {
 	color *= LightFalloffAndImage( u_tex2, u_tex3 );
 	color *= dot( texture( u_tex7, v_texCoord1.xy ), rp_user0 );
 	fragColor = color * rp_env0;
+	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor.rgb *= ShadowVisibility();
 }
 )glsl";
 
@@ -622,6 +626,8 @@ void main() {
 	color = light * color * rp_env0;
 	color *= dot( texture( u_tex7, v_texCoord1.xy ), rp_user0 );
 	fragColor = vec4( color.xyz * v_color.xyz, color.w * v_color.w );
+	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor.rgb *= ShadowVisibility();
 }
 )glsl";
 
@@ -656,6 +662,8 @@ void main() {
 	color *= LightFalloffAndImage( u_tex2, u_tex3 );
 	color *= dot( texture( u_tex6, v_texCoord1.xy ), rp_user0 );
 	fragColor = vec4( color.xyz * rp_env0.xyz, color.w );
+	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor.rgb *= ShadowVisibility();
 }
 )glsl";
 
@@ -697,6 +705,8 @@ void main() {
 	color *= LightFalloffAndImage( u_tex2, u_tex3 );
 	color *= dot( texture( u_tex7, v_texCoord1.xy ), rp_user0 );
 	fragColor = color * rp_env0 * 0.75;
+	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor.rgb *= ShadowVisibility();
 }
 )glsl";
 
@@ -726,6 +736,8 @@ void main() {
 	color = spec * texture( u_tex5, newTexCoord.xy ) * 2.0 + color;
 	color = light * color * rp_env0;
 	fragColor = vec4( color.xyz * v_color.xyz, color.w * v_color.w );
+	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor.rgb *= ShadowVisibility();
 }
 )glsl";
 
@@ -756,6 +768,8 @@ void main() {
 	float spec = pow( clamp( dot( halfAngle, localNormal.xyz ), 0.0, 1.0 ), rp_user2.x );
 	color = spec * texture( u_tex5, newTexCoord.xy ) * 2.0 + color;
 	fragColor = light * color * rp_env0 * v_color;
+	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor.rgb *= ShadowVisibility();
 }
 )glsl";
 
@@ -785,6 +799,8 @@ void main() {
 	color = spec * texture( u_tex5, newTexCoord.xy ) * 2.0 + color;
 	color = light * color;
 	fragColor = vec4( color.xyz * rp_env0.xyz, color.w );
+	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor.rgb *= ShadowVisibility();
 }
 )glsl";
 
@@ -811,6 +827,8 @@ void main() {
 	color = spec * ( specular + specular ) + color;
 	color = light * color * rp_env0;
 	fragColor = vec4( color.xyz * v_color.xyz, color.w * v_color.w );
+	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor.rgb *= ShadowVisibility();
 }
 )glsl";
 
@@ -832,6 +850,8 @@ void main() {
 	color = toViewer.z * toLight.z * rp_user2 + color;
 	color *= LightFalloffAndImage( u_tex2, u_tex3 );
 	fragColor = color * rp_env0;
+	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor.rgb *= ShadowVisibility();
 }
 )glsl";
 
@@ -862,6 +882,8 @@ void main() {
 	float spec = pow( clamp( dot( halfAngle, localNormal.xyz ), 0.0, 1.0 ), rp_user0.x );
 	color = spec * texture( u_tex5, v_texCoord1.xy ) * 2.0 + color;
 	fragColor = light * color * rp_env0 * v_color;
+	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor.rgb *= ShadowVisibility();
 }
 )glsl";
 

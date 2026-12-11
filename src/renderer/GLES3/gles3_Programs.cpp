@@ -66,6 +66,18 @@ static const char *const rp_names[RP_COUNT] = {
 	"rp_env8", "rp_env9", "rp_env10", "rp_env11", "rp_env12", "rp_env13", "rp_env14", "rp_env15",
 	"rp_vertexParm0", "rp_vertexParm1",
 	"rp_hazeDepth",
+	"rp_shadowProj0", "rp_shadowProj1", "rp_shadowProj2", "rp_shadowProj3",
+	"rp_shadowProj4", "rp_shadowProj5", "rp_shadowProj6", "rp_shadowProj7",
+	"rp_shadowProj8", "rp_shadowProj9", "rp_shadowProj10", "rp_shadowProj11",
+	"rp_shadowProj12", "rp_shadowProj13", "rp_shadowProj14", "rp_shadowProj15",
+	"rp_shadowRect0", "rp_shadowRect1", "rp_shadowRect2", "rp_shadowRect3",
+	"rp_shadowSplits", "rp_shadowBias", "rp_shadowNormalOffset",
+	"rp_shadowParms",
+	"rp_shadowPoint",
+	"rp_shadowFace0", "rp_shadowFace1", "rp_shadowFace2", "rp_shadowFace3", "rp_shadowFace4", "rp_shadowFace5",
+	"rp_shadowDepthRow",
+	"rp_shadowCasterOffset",
+	"rp_shadowLightOrigin",
 };
 
 static float		rp_values[RP_COUNT][4];
@@ -129,7 +141,7 @@ static const char *const gles3ProgramNames[GLES3_NUM_BUILTIN_PROGRAMS] = {
 	"radialBlur", "screenProcess",
 	"skin", "interactionMasked", "cloth", "hair", "parallaxExp", "deformInteraction", "parallax", "interactionExp",
 	"atmosphere", "interactionLiquid",
-	"glowBlur"
+	"glowBlur", "shadowCaster"
 };
 
 static std::unordered_map<uint64, gles3Program_t *>	gles3Programs;
@@ -299,7 +311,7 @@ static void R_GLES3_FindUniforms( gles3Program_t &prog ) {
 	}
 	// the samplers' units, once: they are part of the program's state
 	glUseProgram( prog.program );
-	for ( int unit = 0; unit < 8; unit++ ) {
+	for ( int unit = 0; unit < 10; unit++ ) {	// 8: the shadow atlas (an untracked unit)
 		const GLint location = glGetUniformLocation( prog.program, va( "u_tex%d", unit ) );
 		if ( location >= 0 ) {
 			glUniform1i( location, unit );

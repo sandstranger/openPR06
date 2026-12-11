@@ -55,6 +55,7 @@ void R_ARB2_Init( void ) {
 // the context is still there: its objects are deleted
 void RB_ShutdownScenePostProcess( void ) {
 	if ( glConfig.isInitialized ) {
+		R_GLES3_Shadows_PurgeGL();
 		R_GLES3_Targets_PurgeGL();
 		R_GLES3_Programs_PurgeGL();
 	}
@@ -62,6 +63,7 @@ void RB_ShutdownScenePostProcess( void ) {
 
 // GLimp_Shutdown: the context goes, its objects with it; the shader cache's writer stopped
 void R_GLES3_ContextShutdown( void ) {
+	R_GLES3_Shadows_Shutdown();
 	R_GLES3_Targets_Shutdown();
 	R_GLES3_Programs_Shutdown();
 	R_GLES3_Geometry_Shutdown();
@@ -239,6 +241,8 @@ static void RB_GLES3_DrawView( void ) {
 	}
 
 	RB_GLES3_InvalidateGeometryState();
+	// every shadow map of the view first, in passes of their own: the view's pass then stays on its tiles
+	RB_GLES3_ShadowAtlasPass();
 	RB_GLES3_BeginDrawingView();
 	RB_DetermineLightScale();
 
@@ -837,8 +841,6 @@ void RB_HDRPrintGfxInfo( void ) {
 bool RB_DepthOfFieldAvailable( void ) { return false; }
 bool RB_UnderwaterViewAvailable( void ) { return false; }
 bool RB_ShadowMapBuildArb2ParityState( const viewLight_t *, const viewDef_t *, int, shadowMapArb2ParityState_t & ) { return false; }
-bool RB_ShadowMapResourcesKnownGood( bool ) { return false; }
-bool RB_ShadowMapPointPoolHasRoom( void ) { return false; }
 bool RB_ShadowMapTextureBindings( rendererShadowTextureBindings_t & ) { return false; }
 void RB_ShutdownShadowMapResources( void ) { }
 bool RB_ShadowMapArb2ReceiverFallbackSelfTest( void ) { return false; }
