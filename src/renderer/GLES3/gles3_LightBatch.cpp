@@ -72,6 +72,9 @@ static int					gles3NumBatchedLights = 0;
 static const viewDef_t *	gles3BatchView = NULL;
 
 static bool RB_GLES3_LightBatchable( const viewLight_t *vLight ) {
+	if ( RB_GLES3_ShadowDebugMode() != 0 ) {
+		return false;	// r_shadowMapDebugMode's views are the single light programs'
+	}
 	const idMaterial *lightShader = vLight->lightShader;
 	if ( lightShader == NULL || lightShader->IsFogLight() || lightShader->IsBlendLight() || lightShader->IsAmbientLight()
 			|| lightShader->Spectrum() != 0 ) {
@@ -317,8 +320,7 @@ static void RB_GLES3_DrawSlots( const drawSurf_t *surf, const drawInteraction_t 
 			R_GLES3_SetParm( RP_VERTEX_COLOR_ADD, 1.0f, 1.0f, 1.0f, 1.0f );
 			break;
 	}
-	R_GLES3_SetParm( RP_USER_0, static_cast<float>( count ), RB_GLES3_ShadowAtlasTexel( 0 ), RB_GLES3_ShadowAtlasTexel( 1 ),
-		RB_GLES3_ShadowLookups() );
+	R_GLES3_SetParm( RP_USER_0, static_cast<float>( count ), RB_GLES3_ShadowAtlasTexel( 0 ), RB_GLES3_ShadowAtlasTexel( 1 ), 0.0f );
 	R_GLES3_SetParm( RP_USER_1, RB_GLES3_ShadowAtlasTexel( 2 ), 0.0f, 0.0f, 0.0f );
 
 	GL_SelectTexture( 0 );

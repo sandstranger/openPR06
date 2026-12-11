@@ -85,6 +85,9 @@ static const char *const rp_names[RP_COUNT] = {
 	"rp_shadowDepthRow",
 	"rp_shadowCasterOffset",
 	"rp_shadowLightOrigin",
+	"rp_shadowFilter", "rp_shadowFilter2", "rp_shadowScalarBias", "rp_shadowBiasScale", "rp_shadowStep", "rp_shadowSun",
+	"rp_shadowMoment", "rp_shadowMoment2", "rp_shadowMomentRect0", "rp_shadowMomentRect1", "rp_shadowMomentRect2",
+	"rp_shadowMomentRect3", "rp_shadowMomentRect4", "rp_shadowMomentRect5", "rp_shadowDebug",
 	"rp_post0", "rp_post1", "rp_post2", "rp_post3", "rp_post4", "rp_post5",
 	"rp_post6", "rp_post7", "rp_post8", "rp_post9", "rp_post10", "rp_post11",
 	"rp_post12", "rp_post13", "rp_post14", "rp_post15",
@@ -162,7 +165,7 @@ static const char *const gles3ProgramNames[GLES3_NUM_BUILTIN_PROGRAMS] = {
 	"postBloomExtract", "postDownsample", "postBlur", "postComposite", "postLuminance", "postSSAO",
 	"postDOF", "postMotionVectors", "postMotionBlur", "postCRT", "postSMAA",
 	"postTemporal", "postTemporalPresent", "postUnderwater", "postOutline", "postRimlight", "postCelWorldOutline",
-	"postResolutionScale", "postVolumetricInject", "postVolumetricComposite"
+	"postResolutionScale", "postVolumetricInject", "postVolumetricComposite", "shadowTranslucent", "shadowOverlay"
 };
 
 // the programs by id and variant; on the heap, never deleted: nothing here may run a destructor at exit() (the engine
@@ -252,6 +255,9 @@ static idStr R_GLES3_ProgramPrelude( int variant, bool fragment ) {
 	}
 	if ( variant & GLES3_VAR_ENHANCED ) {
 		prelude += "#define ENHANCED 1\n";
+	}
+	if ( variant & GLES3_VAR_SHADOW_DEBUG ) {
+		prelude += "#define SHADOW_DEBUG 1\n";
 	}
 	static const char *const programSwitches[4] = { "PROGRAM_A", "PROGRAM_B", "PROGRAM_C", "PROGRAM_D" };
 	for ( int i = 0; i < 4; i++ ) {
@@ -554,7 +560,7 @@ static void R_GLES3_FindUniforms( gles3Program_t &prog ) {
 	// the samplers' units, once: they are part of the program's state
 	glUseProgram( prog.program );
 	prog.slotsLocation = glGetUniformLocation( prog.program, "u_slots" );
-	for ( int unit = 0; unit < 15; unit++ ) {	// 8 and up: untracked units (the shadow atlases and cache, the slots' falloffs)
+	for ( int unit = 0; unit < 16; unit++ ) {	// 8 and up: untracked units (the shadow atlases and cache, the slots' falloffs, PCSS's raw depth)
 		const GLint location = glGetUniformLocation( prog.program, va( "u_tex%d", unit ) );
 		if ( location >= 0 ) {
 			glUniform1i( location, unit );

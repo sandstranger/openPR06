@@ -107,12 +107,25 @@ enum gles3RenderParm_t {
 	RP_SHADOW_PROJ_12, RP_SHADOW_PROJ_13, RP_SHADOW_PROJ_14, RP_SHADOW_PROJ_15,
 	RP_SHADOW_RECT_0, RP_SHADOW_RECT_1, RP_SHADOW_RECT_2, RP_SHADOW_RECT_3,	// each cascade's atlas rectangle (min, max)
 	RP_SHADOW_SPLITS, RP_SHADOW_BIAS, RP_SHADOW_NORMAL_OFFSET,
-	RP_SHADOW_PARMS,			// x cascades, y one atlas texel, z lookups, w constant bias
+	RP_SHADOW_PARMS,			// x cascades, y one atlas texel, z 1 when unit 15 reads the atlas raw (PCSS), w constant bias
 	RP_SHADOW_POINT,			// x 1 / far, y texel depth bias, z normal offset per distance, w normal bias
 	RP_SHADOW_FACE_0, RP_SHADOW_FACE_1, RP_SHADOW_FACE_2, RP_SHADOW_FACE_3, RP_SHADOW_FACE_4, RP_SHADOW_FACE_5,
 	RP_SHADOW_DEPTH_ROW,		// a projected caster's falloff plane, localized
 	RP_SHADOW_CASTER_OFFSET,	// x the slope factor, y one depth step
 	RP_SHADOW_LIGHT_ORIGIN,		// a point caster's light, in world space
+	// the receivers' filters (gles3_ShadowGLSL.h): the GL module's r_shadowMapFilter*, r_shadowMapPCSS*, r_shadowMapPoint*
+	RP_SHADOW_FILTER,			// projected: x mode, y taps, z radius in texels, w PCSS light radius; point: w one face texel
+	RP_SHADOW_FILTER2,			// x PCSS max radius, y the cascades' blend band, z receiver plane bias, w the whole light cascade + 1
+	RP_SHADOW_SCALAR_BIAS,		// x r_shadowMapBias, y r_shadowMapNormalBias
+	RP_SHADOW_BIAS_SCALE,		// each cascade's scale of the scalar bias
+	RP_SHADOW_STEP,				// each cascade's texel depth step (the taps' footprint bias)
+	RP_SHADOW_SUN,				// each cascade's sun penumbra scale
+	// r_shadowMapTranslucentMoments' receivers
+	RP_SHADOW_MOMENT,			// x 1 with moments, y density, z the filter's reach in moment uv, w the least variance
+	RP_SHADOW_MOMENT2,			// x bleed reduction, y one moment texel
+	RP_SHADOW_MOMENT_RECT_0, RP_SHADOW_MOMENT_RECT_1, RP_SHADOW_MOMENT_RECT_2,	// projected: each cascade's rectangle (min,
+	RP_SHADOW_MOMENT_RECT_3, RP_SHADOW_MOMENT_RECT_4, RP_SHADOW_MOMENT_RECT_5,	// max); point: each face's (corner, size)
+	RP_SHADOW_DEBUG,			// x r_shadowMapDebugMode, y the receiver's reason (0 the map, 2 stencil, 3 no shadow, 4 translucent)
 
 	// the scene's post process (gles3_Post.cpp): an effect's uniform block (the GL module's dofParams[10], ...)
 	RP_POST_0, RP_POST_1, RP_POST_2, RP_POST_3, RP_POST_4, RP_POST_5,
@@ -198,6 +211,8 @@ enum gles3ProgramId_t {
 	GLES3_PROG_POST_RESOLUTION_SCALE,	// resolutionscale.fs: r_resolutionScaleMode 2's sharpened upscale
 	GLES3_PROG_POST_VOLUMETRIC_INJECT,	// draw_volumetric.cpp's march (PROGRAM_A projected, PROGRAM_B point shadow)
 	GLES3_PROG_POST_VOLUMETRIC_COMPOSITE,	// and its composite
+	GLES3_PROG_SHADOW_TRANSLUCENT,	// r_shadowMapTranslucentMoments' casters into the moments atlas; PROGRAM_B a point light's
+	GLES3_PROG_SHADOW_OVERLAY,		// r_shadowMapDebugOverlay: a tile of a shadow atlas, its depth as grey
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
@@ -222,6 +237,7 @@ enum {
 	GLES3_VAR_SOFT_PARTICLE = 1 << 17,	// r_softParticles: the stage faded against the scene's depth (u_tex1)
 	GLES3_VAR_ALPHA_COVERAGE = 1 << 18,	// r_msaaAlphaToCoverage: a perforated depth fill's alpha as its samples' coverage
 	GLES3_VAR_ENHANCED = 1 << 19,		// r_enhancedMaterials: material_interaction.fs' enhanced normal and specular (rp_enhancedParms)
+	GLES3_VAR_SHADOW_DEBUG = 1 << 20,	// r_shadowMapDebugMode's views in the receivers (gles3_ShadowGLSL.h, rp_shadowDebug)
 };
 
 // the NORMAL_RG bit for the normal map an interaction or material program reads on unit 1
@@ -509,6 +525,22 @@ void			RB_GLES3_ShadowAtlasPass( void );
 bool			RB_GLES3_LightShadowMapped( const viewLight_t *vLight );
 // the map of the light's receivers of that ownership bound (unit 8) and its parms set; the program variant bits
 int				RB_GLES3_BindLightShadowMap( const viewLight_t *vLight, bool localReceivers );
+int				RB_GLES3_ShadowDebugMode( void );
+// r_shadowMapDebugOverlay (draw_arb2.cpp's RB_ShadowMapDebugOverlayDraw): the light the overlay shows, r_singleLight's
+// or the view's largest mapped one, its tiles in its atlas and the stats lines
+struct gles3ShadowOverlay_t {
+	bool		valid;
+	bool		point;
+	GLuint		atlas;
+	int			tiles;				// the cascades, or the six faces
+	int			atlasDiv;			// tiles per row of the panel
+	float		rect[6][4];			// each tile's rectangle of the atlas (min, max)
+	char		lines[4][96];
+};
+void			RB_GLES3_ShadowOverlayInfo( gles3ShadowOverlay_t &overlay );
+GLuint			RB_GLES3_ShadowRawSamplerObject( void );
+void			RB_GLES3_RestoreViewProjection( void );
+int				RB_GLES3_ShadowDebugReason( float reason );
 // the surface's localized shadow rows, after RB_GLES3_BindLightShadowMap
 void			RB_GLES3_SetSurfaceShadowRows( const viewEntity_t *space );
 // the shadow variant bits of the interaction being drawn, its rows set for the space (gles3_Passes.cpp)
@@ -521,7 +553,6 @@ void			RB_GLES3_SetWorldShadowRows( void );
 // the frame's projected atlas, its point atlas, the shadow cache: 0, 1, 2
 GLuint			RB_GLES3_ShadowAtlasTexture( int atlas );
 float			RB_GLES3_ShadowAtlasTexel( int atlas );
-float			RB_GLES3_ShadowLookups( void );
 void			R_GLES3_Shadows_PurgeGL( void );
 void			R_GLES3_Shadows_Shutdown( void );
 

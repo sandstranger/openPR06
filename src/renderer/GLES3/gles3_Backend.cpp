@@ -276,6 +276,7 @@ static bool RB_GLES3_DrawSurfIsOrdered2D( const drawSurf_t *surf ) {
 }
 
 static void RB_GLES3_RenderDebugTools( void );
+static void RB_GLES3_ShadowDebugOverlay( void );
 
 // the root 3D view of a loaded map: the one gfxInfo's MSAA report describes
 static bool RB_GLES3_IsMainSceneView( const viewDef_t *viewDef ) {
@@ -386,6 +387,7 @@ static void RB_GLES3_DrawView( void ) {
 		RB_GLES3_Underwater();
 	}
 	RB_GLES3_RenderDebugTools();
+	RB_GLES3_ShadowDebugOverlay();
 	RB_GLES3_ResolveSceneResolutionScale();
 	RB_GLES3_ShowGroups();
 	RB_GLES3_EndViewTargets();
@@ -778,6 +780,142 @@ static void RB_GLES3_DebugText( idList<gles3StreamVert_t> &verts, const gles3Deb
 		}
 		org -= t.viewAxis[1] * ( spacing * t.scale );
 	}
+}
+
+/*
+====================
+RB_GLES3_ShadowDebugOverlay
+
+r_shadowMapDebugOverlay (draw_arb2.cpp's RB_ShadowMapDebugOverlayDraw): the top left of the view, the chosen light's map
+tiles (raw depth as grey) over a dark panel, each tile's index and the stats lines in the simplex strokes
+====================
+*/
+static void RB_GLES3_ScreenText( idList<gles3StreamVert_t> &verts, float x, float y, float scale, const idVec4 &color,
+		const char *text ) {
+	for ( ; text != NULL && *text; text++ ) {
+		const int charIndex = *text - 32;
+		if ( charIndex < 0 || charIndex >= NUM_SIMPLEX_CHARS ) {
+			continue;
+		}
+		const int num = simplex[charIndex][0] * 2;
+		int index = 2;
+		while ( index - 2 < num ) {
+			if ( simplex[charIndex][index] < 0 ) {
+				index++;
+				continue;
+			}
+			const idVec3 p1( x + simplex[charIndex][index] * scale, y + simplex[charIndex][index + 1] * scale, 0.0f );
+			index += 2;
+			if ( simplex[charIndex][index] < 0 ) {
+				index++;
+				continue;
+			}
+			const idVec3 p2( x + simplex[charIndex][index] * scale, y + simplex[charIndex][index + 1] * scale, 0.0f );
+			RB_GLES3_DebugVert( verts, p1, color );
+			RB_GLES3_DebugVert( verts, p2, color );
+		}
+		x += simplex[charIndex][1] * scale;
+	}
+}
+
+static void RB_GLES3_ShadowDebugOverlay( void ) {
+	if ( !r_shadowMapDebugOverlay.GetBool() || backEnd.viewDef->viewEntitys == NULL || backEnd.viewDef->isSubview ) {
+		return;
+	}
+	gles3ShadowOverlay_t info;
+	RB_GLES3_ShadowOverlayInfo( info );
+	const int viewX = RB_TileOffsetX() + backEnd.viewDef->viewport.x1;
+	const int viewY = RB_TileOffsetY() + backEnd.viewDef->viewport.y1;
+	const int viewWidth = backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1;
+	const int viewHeight = backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
+	// the desktop's 192 pixel panel at 540 lines, larger on a denser screen
+	const float unit = Max( 1.0f, static_cast<float>( viewHeight ) / 540.0f );
+	const int margin = idMath::Ftoi( 8.0f * unit );
+	const int panelW = idMath::Ftoi( 192.0f * unit );
+	const int panelH = idMath::Ftoi( ( info.point ? 128.0f : 192.0f ) * unit );
+	const int statsH = idMath::Ftoi( 52.0f * unit );
+	const int left = viewX + margin;
+	const int top = viewY + viewHeight - margin;
+	const int panelBottom = top - panelH;
+
+	// the panel: a clear of its rectangle
+	glEnable( GL_SCISSOR_TEST );
+	glScissor( left - margin / 2, panelBottom - statsH - margin / 2, panelW + margin, panelH + statsH + margin );
+	glClearColor( 0.04f, 0.04f, 0.05f, 1.0f );
+	glClear( GL_COLOR_BUFFER_BIT );
+	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK );
+	GL_Cull( CT_TWO_SIDED );
+	glDisable( GL_STENCIL_TEST );
+
+	// the tiles
+	gles3Program_t *tileProgram = info.valid && info.atlas != 0 ? R_GLES3_Program( GLES3_PROG_SHADOW_OVERLAY, 0 ) : NULL;
+	if ( tileProgram != NULL ) {
+		const int rows = ( info.tiles + info.atlasDiv - 1 ) / info.atlasDiv;
+		const int tileW = panelW / info.atlasDiv;
+		const int tileH = panelH / Max( 1, rows );
+		GL_SelectTexture( 0 );
+		R_BindTextureForDirectAccess( GL_TEXTURE_2D, info.atlas );
+		glBindSampler( 0, RB_GLES3_ShadowRawSamplerObject() );
+		R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
+		R_GLES3_UseProgram( tileProgram );
+		for ( int i = 0; i < info.tiles; i++ ) {
+			const int x = left + ( i % info.atlasDiv ) * tileW;
+			const int y = top - ( i / info.atlasDiv + 1 ) * tileH;
+			glViewport( x + 1, y + 1, tileW - 2, tileH - 2 );
+			glScissor( x + 1, y + 1, tileW - 2, tileH - 2 );
+			R_GLES3_SetParm( RP_USER_0, info.rect[i] );
+			R_GLES3_UseProgram( tileProgram );
+			RB_GLES3_DrawFullscreenTriangle();
+		}
+		glBindSampler( 0, 0 );
+		R_BindTextureForDirectAccess( GL_TEXTURE_2D, 0 );
+	}
+
+	// the labels and stats, in the view's pixels
+	gles3Program_t *lineProgram = R_GLES3_Program( GLES3_PROG_STAGE, GLES3_VAR_VERTEX_COLOR );
+	if ( lineProgram != NULL ) {
+		glViewport( viewX, viewY, viewWidth, viewHeight );
+		glScissor( viewX, viewY, viewWidth, viewHeight );
+		float ortho[16] = {};
+		ortho[0] = 2.0f / viewWidth;				// x: 2 x / width - 1
+		ortho[12] = -1.0f - 2.0f * ( viewX - RB_TileOffsetX() - backEnd.viewDef->viewport.x1 ) / viewWidth;
+		ortho[5] = 2.0f / viewHeight;
+		ortho[13] = -1.0f;
+		ortho[15] = 1.0f;
+		static const float identity[16] = { 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f };
+		R_GLES3_SetMatrixRows( RP_VP_X, ortho );
+		R_GLES3_SetMatrixRows( RP_MODEL_X, identity, 3 );
+		R_GLES3_SetParm( RP_COLOR, 1.0f, 1.0f, 1.0f, 1.0f );
+		R_GLES3_SetParm( RP_VERTEX_COLOR_MODULATE, 1.0f, 1.0f, 1.0f, 1.0f );
+		R_GLES3_SetParm( RP_VERTEX_COLOR_ADD, 0.0f, 0.0f, 0.0f, 0.0f );
+		R_GLES3_UseProgram( lineProgram );
+		idList<gles3StreamVert_t> verts;
+		const idVec4 labelColor( 0.95f, 0.95f, 0.95f, 1.0f );
+		const float glyph = 0.3f * unit;		// a simplex glyph is about 30 units tall: ten pixels at 540 lines
+		const int localLeft = left - viewX;
+		const int localTop = top - viewY;
+		if ( info.valid ) {
+			const int rows = ( info.tiles + info.atlasDiv - 1 ) / info.atlasDiv;
+			const int tileW = panelW / info.atlasDiv;
+			const int tileH = panelH / Max( 1, rows );
+			for ( int i = 0; i < info.tiles; i++ ) {
+				const float x = static_cast<float>( localLeft + ( i % info.atlasDiv ) * tileW ) + 4.0f * unit;
+				const float y = static_cast<float>( localTop - ( i / info.atlasDiv ) * tileH ) - 14.0f * unit;
+				RB_GLES3_ScreenText( verts, x, y, glyph, labelColor, va( "%d", i ) );
+			}
+		}
+		for ( int line = 0; line < 4; line++ ) {
+			const float y = static_cast<float>( localTop - panelH ) - ( 12.0f + 12.0f * line ) * unit;
+			RB_GLES3_ScreenText( verts, static_cast<float>( localLeft ), y, glyph * 0.8f, labelColor, info.lines[line] );
+		}
+		RB_GLES3_DrawStreamVerts( verts.Ptr(), verts.Num(), GL_LINES );
+		RB_GLES3_RestoreViewProjection();
+	}
+	glViewport( viewX, viewY, viewWidth, viewHeight );
+	glScissor( viewX + backEnd.viewDef->scissor.x1, viewY + backEnd.viewDef->scissor.y1,
+		backEnd.viewDef->scissor.x2 - backEnd.viewDef->scissor.x1 + 1, backEnd.viewDef->scissor.y2 - backEnd.viewDef->scissor.y1 + 1 );
+	backEnd.currentScissor = backEnd.viewDef->scissor;
+	backEnd.glState.forceGlState = true;
 }
 
 static void RB_GLES3_RenderDebugTools( void ) {

@@ -484,6 +484,7 @@ void main() {
 
 	mediump vec3 color = ( diffuseMap.rgb * rp_diffuseColor.rgb + specular ) * light * v_color.rgb;
 	fragColor = vec4( max( color, vec3( 0.0 ) ) * ShadowVisibility(), 1.0 );
+	ShadowDebugApply( fragColor );
 }
 )glsl";
 
@@ -673,7 +674,7 @@ void main() {
 }
 )glsl";
 
-static const char *const gles3InteractionMultiFS = GLES3_GLSL_BUMP R"glsl(
+static const char *const gles3InteractionMultiFS = GLES3_GLSL_BUMP GLES3_GLSL_SHADOW_FILTER R"glsl(
 #define SLOT_VEC4S 20
 uniform sampler2D u_tex0;		// bump
 uniform sampler2D u_tex1;		// diffuse
@@ -710,75 +711,77 @@ in vec2 v_specular;
 in mediump vec4 v_color;
 layout(location = 0) out mediump vec4 fragColor;
 
-float ShadowLookups( highp sampler2DShadow atlas, vec2 uv, float depth, vec4 rect, float texel ) {
-	vec4 inner = rect + vec4( 0.5, 0.5, -0.5, -0.5 ) * texel;
-	if ( rp_user0.w < 2.0 ) {
-		return texture( atlas, vec3( clamp( uv, inner.xy, inner.zw ), depth ) );
-	}
-	float o = 0.5 * texel;
-	float s = texture( atlas, vec3( clamp( uv + vec2( -o, -o ), inner.xy, inner.zw ), depth ) );
-	s += texture( atlas, vec3( clamp( uv + vec2( o, -o ), inner.xy, inner.zw ), depth ) );
-	s += texture( atlas, vec3( clamp( uv + vec2( -o, o ), inner.xy, inner.zw ), depth ) );
-	s += texture( atlas, vec3( clamp( uv + vec2( o, o ), inner.xy, inner.zw ), depth ) );
-	return s * 0.25;
-}
+// the receiver's position gradients, taken in main() before any branch: the receiver plane of both kinds
+vec4 g_dPosX;
+vec4 g_dPosY;
 
-// a projected map (one cascade): gles3_ShadowGLSL.h's; in the frame atlas or the cache
+// a projected slot (one cascade) in the frame atlas or the cache: the single light's filter in modes 0 and 1
+// (gles3_ShadowGLSL.h; a light in PCSS draws alone, its blocker search reads unit 15)
+// u_slots: 6 the rectangle, 7 x texel bias y normal offset, 8..11 the rows, 12 x mode y taps z radius w texel depth
+// step, 13 x the scalar bias y the normal bias (both times the cascade's scale) z receiver plane bias
 float ProjectedShadow( int base, vec3 n, vec3 toLight, bool cached ) {
-	float cosT = clamp( dot( n, normalize( toLight ) ), 0.05, 1.0 );
+	float cosT = clamp( dot( n, normalize( toLight ) ), 0.2, 1.0 );
 	float sinT = sqrt( 1.0 - cosT * cosT );
 	float slope = min( sinT / cosT, 4.0 );
 	vec4 parms = u_slots[base + 7];
+	vec4 kernel = u_slots[base + 12];
+	vec4 scalar = u_slots[base + 13];
+	vec4 r2 = u_slots[base + 10];
 	vec4 r3 = u_slots[base + 11];
 	float offset = parms.y < 0.0 ? -parms.y * max( dot( v_position, r3 ), 0.0 ) : parms.y;
 	vec4 p = vec4( v_position.xyz + n * ( offset * sinT ), 1.0 );
-	vec4 sc = vec4( dot( p, u_slots[base + 8] ), dot( p, u_slots[base + 9] ), dot( p, u_slots[base + 10] ), dot( p, r3 ) );
-	if ( sc.w <= 0.00001 || sc.z >= 1.0 ) {
+	vec4 sc = vec4( dot( p, u_slots[base + 8] ), dot( p, u_slots[base + 9] ), dot( p, r2 ), dot( p, r3 ) );
+	if ( !( sc.w > 0.00001 ) || sc.z <= 0.0 || sc.z >= 1.0 ) {
 		return 1.0;
 	}
 	vec2 local = sc.xy / sc.w * 0.5 + 0.5;
-	if ( any( lessThan( local, vec2( 0.0 ) ) ) || any( greaterThan( local, vec2( 1.0 ) ) ) ) {
+	if ( any( lessThanEqual( local, vec2( 0.0 ) ) ) || any( greaterThanEqual( local, vec2( 1.0 ) ) ) ) {
 		return 1.0;
 	}
 	vec4 rect = u_slots[base + 6];
-	float bias = max( parms.z, parms.x * ( 1.0 + slope ) );
-	vec2 uv = mix( rect.xy, rect.zw, local );
-	return cached ? ShadowLookups( u_tex14, uv, sc.z - bias, rect, rp_user1.x )
-		: ShadowLookups( u_tex12, uv, sc.z - bias, rect, rp_user0.y );
+	float texel = cached ? rp_user1.x : rp_user0.y;
+	float guard = max( 0.5, kernel.z + 0.75 ) * texel;
+	vec4 box = vec4( rect.xy + guard, rect.zw - guard );
+	box.xy = min( box.xy, box.zw );
+	vec2 uv = clamp( mix( rect.xy, rect.zw, local ), box.xy, box.zw );
+	float planeBias = scalar.z > 0.5 ? ( abs( dot( g_dPosX, r2 ) ) + abs( dot( g_dPosY, r2 ) ) ) * max( kernel.z, 1.0 ) : 0.0;
+	float depth = sc.z - max( max( scalar.x + scalar.y * sinT, 0.0 ), max( parms.x * ( 1.0 + slope ), planeBias ) );
+	float tapBias = max( kernel.w, 0.0 ) * slope * kernel.z;
+	vec2 tileTexels = floor( abs( rect.zw - rect.xy ) / texel + 0.5 );
+	vec2 guardTexels = vec2( guard / texel );
+	vec2 tileTexel = clamp( local * tileTexels, guardTexels, max( tileTexels - guardTexels, guardTexels ) );
+	mat2 rot = ShadowKernelRotation( kernel.x, vec3( floor( tileTexel ), floor( sc.z * 1024.0 ) ) );
+	return cached ? ShadowPCF( u_tex14, uv, depth, box, texel, kernel.z, kernel.y, rot, tapBias )
+		: ShadowPCF( u_tex12, uv, depth, box, texel, kernel.z, kernel.y, rot, tapBias );
 }
 
-// a point light's faces: gles3_ShadowGLSL.h's; in the frame atlas or the cache
+// a point light's faces in the frame atlas or the cache: gles3_ShadowGLSL.h's filter
+// u_slots: 6 x the constant bias, 7 x 1 / far y texel depth bias z normal offset w normal bias, 8 the filter (mode,
+// taps, radius, one face texel), 12..17 the faces
 float PointShadow( int base, vec3 n, vec3 toLight, bool cached ) {
-	float cosT = clamp( dot( n, normalize( toLight ) ), 0.05, 1.0 );
+	float cosT = clamp( dot( n, normalize( toLight ) ), 0.2, 1.0 );
 	float sinT = sqrt( 1.0 - cosT * cosT );
 	float slope = min( sinT / cosT, 4.0 );
 	vec4 parms = u_slots[base + 7];
 	vec3 lv = -toLight;
 	vec3 v = vec3( dot( rp_modelX.xyz, lv ), dot( rp_modelY.xyz, lv ), dot( rp_modelZ.xyz, lv ) );
+	// the receiver's own plane in world space: the position's gradients through the model rows
+	vec3 dx = vec3( dot( rp_modelX.xyz, g_dPosX.xyz ), dot( rp_modelY.xyz, g_dPosX.xyz ), dot( rp_modelZ.xyz, g_dPosX.xyz ) );
+	vec3 dy = vec3( dot( rp_modelX.xyz, g_dPosY.xyz ), dot( rp_modelY.xyz, g_dPosY.xyz ), dot( rp_modelZ.xyz, g_dPosY.xyz ) );
+	vec3 planeNormal = cross( dx, dy );
+	planeNormal *= inversesqrt( max( dot( planeNormal, planeNormal ), 1.0e-20 ) );
+	vec4 plane = vec4( planeNormal, dot( planeNormal, v ) * parms.x );
 	vec3 wn = vec3( dot( rp_modelX.xyz, n ), dot( rp_modelY.xyz, n ), dot( rp_modelZ.xyz, n ) );
 	v += wn * ( parms.z * length( v ) * sinT );
 	float depth = length( v ) * parms.x;
 	if ( depth >= 1.0 ) {
 		return 1.0;
 	}
-	vec3 a = abs( v );
-	vec2 st;
-	int face;
-	if ( a.x >= a.y && a.x >= a.z ) {
-		if ( v.x > 0.0 ) { st = vec2( v.z, v.y ) / a.x; face = 0; }
-		else { st = vec2( -v.z, v.y ) / a.x; face = 1; }
-	} else if ( a.y >= a.z ) {
-		if ( v.y > 0.0 ) { st = vec2( v.x, v.z ) / a.y; face = 2; }
-		else { st = vec2( v.x, -v.z ) / a.y; face = 3; }
-	} else {
-		if ( v.z > 0.0 ) { st = vec2( -v.x, v.y ) / a.z; face = 4; }
-		else { st = vec2( v.x, v.y ) / a.z; face = 5; }
-	}
-	vec4 f = u_slots[base + 12 + face];
+	vec4 faces[6] = vec4[6]( u_slots[base + 12], u_slots[base + 13], u_slots[base + 14], u_slots[base + 15],
+		u_slots[base + 16], u_slots[base + 17] );
 	float bias = max( u_slots[base + 6].x + parms.w * sinT, parms.y * ( 1.0 + slope ) );
-	vec2 uv = f.xy + ( st * 0.5 + 0.5 ) * f.zw;
-	return cached ? ShadowLookups( u_tex14, uv, depth - bias, vec4( f.xy, f.xy + f.zw ), rp_user1.x )
-		: ShadowLookups( u_tex13, uv, depth - bias, vec4( f.xy, f.xy + f.zw ), rp_user0.z );
+	return cached ? PointShadowFilter( u_tex14, faces, rp_user1.x, v, depth, bias, plane, u_slots[base + 8] )
+		: PointShadowFilter( u_tex13, faces, rp_user0.z, v, depth, bias, plane, u_slots[base + 8] );
 }
 
 // one slot's light on the pixel: the interaction program's, clamped at zero
@@ -824,6 +827,8 @@ mediump vec3 SlotLight( int base, sampler2D lightImage, sampler2D lightFalloff, 
 }
 
 void main() {
+	g_dPosX = dFdx( v_position );
+	g_dPosY = dFdy( v_position );
 	mediump vec4 diffuseMap = texture( u_tex1, v_bumpDiffuse.zw );
 #if defined( ALPHA_TEST )
 	if ( diffuseMap.a < rp_alphaTest.x ) {
@@ -861,7 +866,9 @@ void main() {
 	coordinate (rp_shadowDepthRow, the world plane), or with PROGRAM_B a
 	point light's distance over its far distance, written as the depth with the
 	slope scaled caster offset (rp_shadowCasterOffset: x the slope factor, y one
-	depth step); ALPHA_TEST cuts perforated casters as their stage does
+	depth step); ALPHA_TEST cuts perforated casters as their stage does, or with
+	r_shadowMapHashedAlpha (rp_alphaTest.z: 1 by the pixel, 2 stable by the
+	world position) keeps their coverage above the reference against a hash
 
 ===============================================================================
 */
@@ -878,8 +885,14 @@ uniform vec4 rp_shadowDepthRow;
 out float v_depth;
 #endif
 out vec2 v_texCoord;
+#if defined( ALPHA_TEST )
+out vec3 v_hashCoord;
+#endif
 void main() {
 	gl_Position = TRANSFORM_POSITION( a_position );
+#if defined( ALPHA_TEST )
+	v_hashCoord = vec3( dot( a_position, MODEL_X ), dot( a_position, MODEL_Y ), dot( a_position, MODEL_Z ) );
+#endif
 #if defined( PROGRAM_B )
 	v_lightVector = vec3( dot( a_position, MODEL_X ), dot( a_position, MODEL_Y ), dot( a_position, MODEL_Z ) )
 		- rp_shadowLightOrigin.xyz;
@@ -927,14 +940,28 @@ in vec3 v_lightVector;
 in float v_depth;
 #endif
 in vec2 v_texCoord;
+#if defined( ALPHA_TEST )
+in vec3 v_hashCoord;
+#endif
 void main() {
 #if defined( ALPHA_TEST )
 	mediump float alpha = texture( u_tex0, v_texCoord ).a;
 	mediump float mode = rp_alphaTest.y;
-	bool pass = mode < 1.5 ? ( alpha > rp_alphaTest.x )
-		: mode < 2.5 ? ( alpha >= rp_alphaTest.x )
-		: mode < 3.5 ? ( alpha < rp_alphaTest.x )
-		: ( abs( alpha - 1.0 ) <= 0.5 / 255.0 );
+	bool pass;
+	if ( rp_alphaTest.z > 0.5 && mode < 2.5 ) {
+		// shadow_proj_caster.fs' hashed alpha: the coverage past the reference against a hash of the pixel or, stable,
+		// of the world position, so the filter turns a soft edge into a partial shadow
+		float reference = clamp( rp_alphaTest.x, 0.0, 0.9999 );
+		float coverage = clamp( ( clamp( alpha, 0.0, 1.0 ) - reference ) / max( 1.0 - reference, 1.0e-4 ), 0.0, 1.0 );
+		vec3 key = rp_alphaTest.z > 1.5 ? floor( v_hashCoord * 0.5 ) : vec3( floor( gl_FragCoord.xy ), 0.0 );
+		float threshold = fract( 52.9829189 * fract( key.x * 0.06711056 + key.y * 0.00583715 + key.z * 0.01327111 ) );
+		pass = coverage > threshold;
+	} else {
+		pass = mode < 1.5 ? ( alpha > rp_alphaTest.x )
+			: mode < 2.5 ? ( alpha >= rp_alphaTest.x )
+			: mode < 3.5 ? ( alpha < rp_alphaTest.x )
+			: ( abs( alpha - 1.0 ) <= 0.5 / 255.0 );
+	}
 	if ( !pass ) {
 		discard;
 	}
@@ -950,6 +977,141 @@ void main() {
 #endif
 	float slope = max( abs( dFdx( depth ) ), abs( dFdy( depth ) ) );
 	gl_FragDepth = clamp( depth + rp_shadowCasterOffset.x * slope + rp_shadowCasterOffset.y, 0.0, 1.0 );
+}
+)glsl";
+
+/*
+===============================================================================
+
+	shadowTranslucent: r_shadowMapTranslucentMoments' casters, the GL module's
+	shadow_proj_translucent_caster / shadow_point_translucent_caster: a
+	blended surface's optical depth by colour and its moments over the light's
+	depth, all three channels in one pass into the moments atlas' three
+	targets (additive, on the tile); PROGRAM_B a point light's face
+	u_tex0 the stage's image, u_tex1 the coverage stage's
+	rp_texMatrixS/T the stage's texture matrix, rp_user0/1 the coverage stage's
+	rp_user2: xy the stage's vertex alpha (scale, bias), zw the coverage stage's
+	rp_user3: the stage colour; rp_user4: the coverage stage colour
+	rp_user5: x the opacity's source (0 the texture's alpha blend, 1 additive,
+	2 the colour alone), y the vertex colour (0 none, 1, 2 inverse), z the
+	coverage (0 none, 1 alpha, 2 alpha or luma), w its vertex colour
+	rp_user6: x the coverage's alpha test reference, y its test (as
+	rp_alphaTest.y), z 1 with the test, w the least absorption
+
+===============================================================================
+*/
+static const char *const gles3ShadowTranslucentVS = GLES3_GLSL_TRANSFORM R"glsl(
+ATTR_POSITION vec4 a_position;
+ATTR_TEXCOORD vec4 a_texCoord;
+ATTR_COLOR vec4 a_color;
+uniform vec4 rp_texMatrixS;
+uniform vec4 rp_texMatrixT;
+uniform vec4 rp_user0;
+uniform vec4 rp_user1;
+uniform vec4 rp_user2;
+#if defined( PROGRAM_B )
+uniform vec4 rp_shadowLightOrigin;
+out vec3 v_lightVector;
+#else
+uniform vec4 rp_shadowDepthRow;
+out float v_depth;
+#endif
+out vec4 v_texCoord;
+out mediump vec4 v_color;
+out vec2 v_alpha;
+void main() {
+	gl_Position = TRANSFORM_POSITION( a_position );
+	vec3 world = vec3( dot( a_position, MODEL_X ), dot( a_position, MODEL_Y ), dot( a_position, MODEL_Z ) );
+#if defined( PROGRAM_B )
+	v_lightVector = world - rp_shadowLightOrigin.xyz;
+#else
+	v_depth = dot( vec4( world, 1.0 ), rp_shadowDepthRow );
+#endif
+	vec4 st = vec4( a_texCoord.xy, 0.0, 1.0 );
+	v_texCoord = vec4( dot( st, rp_texMatrixS ), dot( st, rp_texMatrixT ), dot( st, rp_user0 ), dot( st, rp_user1 ) );
+	v_color = a_color;
+	v_alpha = clamp( vec2( a_color.a ) * rp_user2.xz + rp_user2.yw, 0.0, 1.0 );
+}
+)glsl";
+
+static const char *const gles3ShadowTranslucentFS = R"glsl(
+uniform sampler2D u_tex0;
+uniform sampler2D u_tex1;
+uniform vec4 rp_user3;
+uniform vec4 rp_user4;
+uniform vec4 rp_user5;
+uniform vec4 rp_user6;
+#if defined( PROGRAM_B )
+uniform vec4 rp_shadowPoint;
+in vec3 v_lightVector;
+#else
+in float v_depth;
+#endif
+in vec4 v_texCoord;
+in mediump vec4 v_color;
+in vec2 v_alpha;
+layout(location = 0) out vec4 o_red;
+layout(location = 1) out vec4 o_green;
+layout(location = 2) out vec4 o_blue;
+vec3 VertexRgb( float mode ) {
+	return mode > 1.5 ? vec3( 1.0 ) - v_color.rgb : mode > 0.5 ? v_color.rgb : vec3( 1.0 );
+}
+void main() {
+#if defined( PROGRAM_B )
+	float depth = length( v_lightVector ) * rp_shadowPoint.x;
+#else
+	float depth = v_depth;
+#endif
+	if ( depth <= 0.0 || depth >= 1.0 ) {
+		discard;
+	}
+	// CoverageAmount
+	float coverage = 1.0;
+	if ( rp_user5.z > 0.5 ) {
+		vec4 c = texture( u_tex1, v_texCoord.zw );
+		vec3 tint = clamp( c.rgb * rp_user4.rgb * VertexRgb( rp_user5.w ), 0.0, 1.0 );
+		float a = c.a * rp_user4.a * v_alpha.y;
+		if ( rp_user6.z > 0.5 ) {
+			float mode = rp_user6.y;
+			bool pass = mode < 1.5 ? ( a > rp_user6.x ) : mode < 2.5 ? ( a >= rp_user6.x )
+				: mode < 3.5 ? ( a < rp_user6.x ) : ( abs( a - 1.0 ) <= 0.5 / 255.0 );
+			if ( !pass ) {
+				discard;
+			}
+		}
+		if ( rp_user5.z > 1.5 ) {
+			a = max( a, dot( tint, vec3( 0.2126, 0.7152, 0.0722 ) ) * v_alpha.y );
+		}
+		coverage = clamp( a, 0.0, 1.0 );
+	}
+	// StageAbsorption: what the stage's colour does not let through
+	vec3 transmission = rp_user3.rgb * VertexRgb( rp_user5.y );
+	if ( rp_user5.x < 1.5 ) {
+		transmission *= texture( u_tex0, v_texCoord.xy ).rgb;
+	}
+	vec3 absorption = clamp( ( vec3( 1.0 ) - clamp( transmission, 0.0, 1.0 ) ) * coverage * v_alpha.x, 0.0, 0.999 );
+	if ( max( absorption.r, max( absorption.g, absorption.b ) ) <= rp_user6.w ) {
+		discard;
+	}
+	vec3 tau = -log( max( vec3( 1.0 ) - absorption, vec3( 1.0e-4 ) ) );
+	float depth2 = depth * depth;
+	vec4 powers = vec4( 1.0, depth, depth2, depth2 * depth );
+	o_red = tau.r * powers;
+	o_green = tau.g * powers;
+	o_blue = tau.b * powers;
+}
+)glsl";
+
+// shadowOverlay: r_shadowMapDebugOverlay's tile of a shadow atlas (read raw, a sampler object without the compare), its
+// depth as grey; rp_user0 the tile's rectangle (min, max)
+static const char *const gles3ShadowOverlayFS = R"glsl(
+uniform highp sampler2D u_tex0;
+uniform vec4 rp_user0;
+in vec2 v_texCoord;
+layout(location = 0) out vec4 fragColor;
+void main() {
+	float depth = texture( u_tex0, mix( rp_user0.xy, rp_user0.zw, v_texCoord ) ).r;
+	fragColor = vec4( vec3( depth ), 1.0 );
 }
 )glsl";
 
@@ -4149,6 +4311,8 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_POST_RESOLUTION_SCALE:	return fragment ? gles3PostResolutionScaleFS : gles3BlitVS;
 		case GLES3_PROG_POST_VOLUMETRIC_INJECT:	return fragment ? gles3PostVolumetricInjectFS : gles3BlitVS;
 		case GLES3_PROG_POST_VOLUMETRIC_COMPOSITE:	return fragment ? gles3PostVolumetricCompositeFS : gles3BlitVS;
+		case GLES3_PROG_SHADOW_TRANSLUCENT:	return fragment ? gles3ShadowTranslucentFS : gles3ShadowTranslucentVS;
+		case GLES3_PROG_SHADOW_OVERLAY:	return fragment ? gles3ShadowOverlayFS : gles3BlitVS;
 		default:						return R_GLES3_MaterialProgramSource( id, fragment );
 	}
 }

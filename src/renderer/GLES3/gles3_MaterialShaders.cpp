@@ -613,6 +613,7 @@ void main() {
 	fragColor = color * rp_env0;
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
 	fragColor.rgb *= ShadowVisibility();
+	ShadowDebugApply( fragColor );
 }
 )glsl";
 
@@ -642,6 +643,7 @@ void main() {
 	fragColor = vec4( color.xyz * v_color.xyz, color.w * v_color.w );
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
 	fragColor.rgb *= ShadowVisibility();
+	ShadowDebugApply( fragColor );
 }
 )glsl";
 
@@ -679,6 +681,7 @@ void main() {
 	fragColor = vec4( color.xyz * rp_env0.xyz, color.w );
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
 	fragColor.rgb *= ShadowVisibility();
+	ShadowDebugApply( fragColor );
 }
 )glsl";
 
@@ -723,6 +726,7 @@ void main() {
 	fragColor = color * rp_env0 * 0.75;
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
 	fragColor.rgb *= ShadowVisibility();
+	ShadowDebugApply( fragColor );
 }
 )glsl";
 
@@ -755,6 +759,7 @@ void main() {
 	fragColor = vec4( color.xyz * v_color.xyz, color.w * v_color.w );
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
 	fragColor.rgb *= ShadowVisibility();
+	ShadowDebugApply( fragColor );
 }
 )glsl";
 
@@ -788,6 +793,7 @@ void main() {
 	fragColor = light * color * rp_env0 * v_color;
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
 	fragColor.rgb *= ShadowVisibility();
+	ShadowDebugApply( fragColor );
 }
 )glsl";
 
@@ -820,6 +826,7 @@ void main() {
 	fragColor = vec4( color.xyz * rp_env0.xyz, color.w );
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
 	fragColor.rgb *= ShadowVisibility();
+	ShadowDebugApply( fragColor );
 }
 )glsl";
 
@@ -849,6 +856,7 @@ void main() {
 	fragColor = vec4( color.xyz * v_color.xyz, color.w * v_color.w );
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
 	fragColor.rgb *= ShadowVisibility();
+	ShadowDebugApply( fragColor );
 }
 )glsl";
 
@@ -872,6 +880,7 @@ void main() {
 	fragColor = color * rp_env0;
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
 	fragColor.rgb *= ShadowVisibility();
+	ShadowDebugApply( fragColor );
 }
 )glsl";
 
@@ -905,6 +914,7 @@ void main() {
 	fragColor = light * color * rp_env0 * v_color;
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
 	fragColor.rgb *= ShadowVisibility();
+	ShadowDebugApply( fragColor );
 }
 )glsl";
 

@@ -54,6 +54,12 @@ static void RB_GLES3_UpdateViewProjection( void ) {
 	R_GLES3_SetMatrixRows( RP_PROJECTION_X, gles3Projection );
 }
 
+// after a pass that drew in a space of its own (the shadow overlay's screen): the view's again
+void RB_GLES3_RestoreViewProjection( void ) {
+	RB_GLES3_UpdateViewProjection();
+	backEnd.currentSpace = NULL;
+}
+
 void RB_GLES3_SetSpaceMatrices( const viewEntity_t *space ) {
 	R_GLES3_SetMatrixRows( RP_MODELVIEW_X, space->modelViewMatrix );
 	R_GLES3_SetMatrixRows( RP_MODEL_X, RB_GLES3_ViewIs2D() ? space->modelViewMatrix : space->modelMatrix, 3 );
@@ -1732,8 +1738,10 @@ int RB_GLES3_InteractionShadowVariant( const viewEntity_t *space ) {
 	return gles3InteractionShadowVariant;
 }
 
-static void RB_GLES3_SetInteractionShadows( const viewLight_t *vLight, bool localReceivers, bool mapped ) {
-	gles3InteractionShadowVariant = mapped ? RB_GLES3_BindLightShadowMap( vLight, localReceivers ) : 0;
+// unmapped: the reason r_shadowMapDebugMode 13 and 14 show (2 stencil volumes, 3 no shadow, 4 an unshadowed translucent)
+static void RB_GLES3_SetInteractionShadows( const viewLight_t *vLight, bool localReceivers, bool mapped, float reason ) {
+	gles3InteractionShadowVariant = mapped ? RB_GLES3_BindLightShadowMap( vLight, localReceivers )
+		: ( RB_GLES3_ShadowDebugMode() >= SHADOWMAP_DEBUGMODE_RECEIVER_ELIGIBILITY ? RB_GLES3_ShadowDebugReason( reason ) : 0 );
 	gles3ShadowRowsSpace = NULL;
 }
 
@@ -2039,14 +2047,16 @@ void RB_GLES3_DrawInteractions( void ) {
 		}
 
 		RB_GLES3_StencilShadowPass( globalVolumes );
-		RB_GLES3_SetInteractionShadows( vLight, true, mapped );
+		const float unmappedReason = ( globalVolumes != NULL || localVolumes != NULL ) && r_shadows.GetBool() ? 2.0f : 3.0f;
+		RB_GLES3_SetInteractionShadows( vLight, true, mapped, unmappedReason );
 		RB_GLES3_CreateDrawInteractions( vLight, vLight->localInteractions );
 		RB_GLES3_StencilShadowPass( localVolumes );
-		RB_GLES3_SetInteractionShadows( vLight, false, mapped );
+		RB_GLES3_SetInteractionShadows( vLight, false, mapped, unmappedReason );
 		RB_GLES3_CreateDrawInteractions( vLight, vLight->globalInteractions );
 
-		// translucent surfaces never get stencil shadowed, and are not in the depth buffer
-		RB_GLES3_SetInteractionShadows( vLight, false, false );
+		// translucent surfaces never get stencil shadowed, and are not in the depth buffer; with
+		// r_shadowMapTranslucentReceivers they read the global receivers' map
+		RB_GLES3_SetInteractionShadows( vLight, false, mapped && r_shadowMapTranslucentReceivers.GetBool(), 4.0f );
 		if ( r_skipTranslucent.GetBool() ) {
 			continue;
 		}

@@ -67,8 +67,6 @@
 #include "../ShadowMapClassification.h"
 #include "../ShadowMapProjected.h"
 
-idCVar r_gles3ShadowFilter( "r_gles3ShadowFilter", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
-	"OpenGL ES 3.0 renderer's shadow maps: 0 = one hardware filtered lookup (2 x 2), 1 = four (softer edges)", 0, 1 );
 idCVar r_gles3PointShadowAtlasSize( "r_gles3PointShadowAtlasSize", "4096", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
 	"largest edge of the point lights' frame shadow atlas: the view's faces shrink from r_shadowMapPointSize until they all fit", 1024, 8192 );
 idCVar r_gles3ShadowCache( "r_gles3ShadowCache", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
@@ -114,6 +112,11 @@ struct gles3ShadowMap_t {
 	int		readY[6];
 	int		readFaceSize;		// point
 	shadowMapPointReceiverSettings_t pointSettings;
+	// r_shadowMapTranslucentMoments: its moments in the moments atlas ([0] a projected block, a point light's faces)
+	bool	moments;
+	int		momentX[6];
+	int		momentY[6];
+	int		momentEdge;
 };
 
 struct gles3ShadowLight_t {
@@ -141,6 +144,10 @@ static GLuint		gles3ShadowAtlas[GLES3_NUM_ATLASES];
 static int			gles3ShadowAtlasSize[GLES3_NUM_ATLASES];
 static GLuint		gles3ShadowFbo[GLES3_NUM_ATLASES];
 static GLuint		gles3ShadowCopySampler = 0;			// the cache read as plain depth: no compare
+static GLuint		gles3MomentTexture[3];				// r_shadowMapTranslucentMoments' atlas: R, G, B
+static GLuint		gles3MomentFbo = 0;
+static int			gles3MomentSize = 0;
+static int			gles3MomentMaps = 0;				// the view's maps with moments
 static int			gles3ShadowGeneration = -1;
 static int			gles3ShadowResourcesGoodRestart = -1;	// tr.videoRestartCount an atlas was made in
 
@@ -193,6 +200,9 @@ static void R_GLES3_ShadowCheckContext( void ) {
 		memset( gles3ShadowAtlasSize, 0, sizeof( gles3ShadowAtlasSize ) );
 		memset( gles3ShadowFbo, 0, sizeof( gles3ShadowFbo ) );
 		gles3ShadowCopySampler = 0;
+		memset( gles3MomentTexture, 0, sizeof( gles3MomentTexture ) );
+		gles3MomentFbo = 0;
+		gles3MomentSize = 0;
 		gles3ShadowGeneration = tr.glContextGeneration;
 		R_GLES3_ShadowCacheReset( 0 );
 	}
@@ -556,7 +566,9 @@ static bool RB_GLES3_LightWantsShadowMap( const viewLight_t *vLight ) {
 			|| lightShader->IsAmbientLight() || !lightShader->LightCastsShadows() ) {
 		return false;
 	}
-	if ( vLight->localInteractions == NULL && vLight->globalInteractions == NULL ) {
+	// r_shadowMapTranslucentReceivers: the translucent surfaces read the global receivers' map (ClassicInteractionDomain)
+	const bool translucentReceivers = r_shadowMapTranslucentReceivers.GetBool() && vLight->translucentInteractions != NULL;
+	if ( vLight->localInteractions == NULL && vLight->globalInteractions == NULL && !translucentReceivers ) {
 		return false;
 	}
 	if ( vLight->shadowBudgetRejected ) {
@@ -584,7 +596,8 @@ static void RB_GLES3_GatherShadowLights( void ) {
 			: static_cast<float>( vLight->scissorRect.x2 - vLight->scissorRect.x1 + 1 )
 				* static_cast<float>( vLight->scissorRect.y2 - vLight->scissorRect.y1 + 1 ) / viewArea;
 		const bool localReceivers = vLight->localInteractions != NULL;
-		const bool globalReceivers = vLight->globalInteractions != NULL;
+		const bool globalReceivers = vLight->globalInteractions != NULL
+			|| ( r_shadowMapTranslucentReceivers.GetBool() && vLight->translucentInteractions != NULL );
 		const bool localCasters = vLight->localShadowMapCasters != NULL || vLight->localShadowMapDynamicCasters != NULL;
 		if ( localReceivers && globalReceivers && localCasters ) {
 			light.numMaps = 2;
@@ -1001,7 +1014,9 @@ static int RB_GLES3_SetCasterAlphaStage( const drawSurf_t *surf, const shaderSta
 		case GL_LEQUAL:	mode = 3.0f; break;
 		default:		mode = 1.0f; break;
 	}
-	R_GLES3_SetParm( RP_ALPHA_TEST, surf->shaderRegisters[ alphaStage->alphaTestRegister ], mode, 0.0f, 0.0f );
+	// r_shadowMapHashedAlpha, r_shadowMapStableAlphaHash: 0 the stage's test, 1 hashed by the pixel, 2 by the world
+	const float hash = !r_shadowMapHashedAlpha.GetBool() ? 0.0f : r_shadowMapStableAlphaHash.GetBool() ? 2.0f : 1.0f;
+	R_GLES3_SetParm( RP_ALPHA_TEST, surf->shaderRegisters[ alphaStage->alphaTestRegister ], mode, hash, 0.0f );
 	GL_SelectTexture( 0 );
 	alphaStage->texture.image->Bind();
 	return variant;
@@ -1129,8 +1144,10 @@ static void RB_GLES3_BeginCasterState( void ) {
 	glDisable( GL_STENCIL_TEST );
 	glFrontFace( GL_CCW );
 	gles3CasterCullApplied = -1;
-	const float factor = r_shadowMapPolygonFactor.GetFloat();
-	const float units = r_shadowMapPolygonOffset.GetFloat() / 65536.0f;		// one step of DEPTH_COMPONENT16
+	// r_shadowMapDebugMode 10: the casters without their offset
+	const bool offsetOff = RB_GLES3_ShadowDebugMode() == SHADOWMAP_DEBUGMODE_CASTER_OFFSET_OFF;
+	const float factor = offsetOff ? 0.0f : r_shadowMapPolygonFactor.GetFloat();
+	const float units = offsetOff ? 0.0f : r_shadowMapPolygonOffset.GetFloat() / 65536.0f;		// one step of DEPTH_COMPONENT16
 	R_GLES3_SetParm( RP_SHADOW_CASTER_OFFSET, factor, units, 0.0f, 0.0f );
 }
 
@@ -1161,11 +1178,8 @@ The cached depth of one block into the frame tile, before its dynamic casters
 cache, its compare mode overridden by a sampler object.
 ====================
 */
-static void RB_GLES3_DrawCacheCopy( int cacheX, int cacheY, int frameX, int frameY, int size ) {
-	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_SHADOW_CACHE_COPY, 0 );
-	if ( program == NULL ) {
-		return;
-	}
+// a depth atlas read as plain depth: the compare off, nearest (the cache copy, PCSS's blocker search on unit 15)
+static GLuint RB_GLES3_ShadowRawSampler( void ) {
 	if ( gles3ShadowCopySampler == 0 ) {
 		glGenSamplers( 1, &gles3ShadowCopySampler );
 		glSamplerParameteri( gles3ShadowCopySampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
@@ -1174,6 +1188,15 @@ static void RB_GLES3_DrawCacheCopy( int cacheX, int cacheY, int frameX, int fram
 		glSamplerParameteri( gles3ShadowCopySampler, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
 		glSamplerParameteri( gles3ShadowCopySampler, GL_TEXTURE_COMPARE_MODE, GL_NONE );
 	}
+	return gles3ShadowCopySampler;
+}
+
+static void RB_GLES3_DrawCacheCopy( int cacheX, int cacheY, int frameX, int frameY, int size ) {
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_SHADOW_CACHE_COPY, 0 );
+	if ( program == NULL ) {
+		return;
+	}
+	RB_GLES3_ShadowRawSampler();
 	RB_GLES3_SetTile( frameX, frameY, size );
 	// depth writes with the test off: the copy is the first thing in the tile
 	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_COLORMASK | GLS_ALPHAMASK );
@@ -1615,6 +1638,395 @@ static void RB_GLES3_SetReadPlacements( int cacheFaceSize ) {
 }
 
 /*
+===============================================================================
+
+	Translucent shadow moments (r_shadowMapTranslucentMoments)
+
+	The GL module's translucent casters (the front end's translucent caster
+	chains) made for the tile: one atlas of three RGBA16F targets, a channel's
+	optical depth and its moments over the light's depth in each, every map's
+	casters drawn in one pass (one clear, the blend on the tile, one store) at
+	a quarter of its depth map's edge (soft by nature, and the depth maps'
+	size would be hundreds of megabytes); the receivers read them with the
+	filter on units 9, 10 and 11, and a light with them draws alone.
+
+===============================================================================
+*/
+
+idCVar r_gles3TranslucentShadowAtlasSize( "r_gles3TranslucentShadowAtlasSize", "1024", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
+	"OpenGL ES 3.0 renderer: the edge of r_shadowMapTranslucentMoments' atlas (three RGBA16F targets); a map takes a quarter "
+	"of its depth map's edge, the maps that do not fit cast no translucent shadow", 256, 4096 );
+
+
+static void R_GLES3_ReleaseMomentAtlas( void ) {
+	for ( int i = 0; i < 3; i++ ) {
+		if ( gles3MomentTexture[i] != 0 ) {
+			R_GLES3_ReleaseTarget( gles3MomentTexture[i], false );
+			gles3MomentTexture[i] = 0;
+		}
+	}
+	gles3MomentSize = 0;
+}
+
+static bool R_GLES3_EnsureMomentAtlas( int size ) {
+	if ( gles3MomentFbo == 0 ) {
+		glGenFramebuffers( 1, &gles3MomentFbo );
+	}
+	if ( gles3MomentTexture[0] != 0 && gles3MomentSize == size ) {
+		return true;
+	}
+	R_GLES3_ReleaseMomentAtlas();
+	static const char *const owners[3] = { "translucent shadow moments R", "translucent shadow moments G", "translucent shadow moments B" };
+	for ( int i = 0; i < 3; i++ ) {
+		const gles3TargetDesc_t desc = { false, size, size, GL_RGBA16F, 0, false, true };
+		gles3MomentTexture[i] = R_GLES3_AcquireTarget( desc, owners[i] );
+		if ( gles3MomentTexture[i] == 0 ) {
+			R_GLES3_ReleaseMomentAtlas();
+			return false;
+		}
+	}
+	gles3MomentSize = size;
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3MomentFbo );
+	for ( int i = 0; i < 3; i++ ) {
+		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, gles3MomentTexture[i], 0 );
+	}
+	static const GLenum buffers[3] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
+	glDrawBuffers( 3, buffers );
+	if ( glCheckFramebufferStatus( GL_FRAMEBUFFER ) != GL_FRAMEBUFFER_COMPLETE ) {
+		static bool warned = false;
+		if ( !warned ) {
+			warned = true;
+			common->Printf( "GLES3: no translucent shadow moments: three RGBA16F targets are not a complete framebuffer here\n" );
+		}
+		R_GLES3_ReleaseMomentAtlas();
+		return false;
+	}
+	return true;
+}
+
+static bool RB_GLES3_MomentsWanted( void ) {
+	return r_shadowMapTranslucentMoments.GetBool() && R_GLES3_FloatFrameAvailable();
+}
+
+// draw_arb2.cpp's translucent stage modes
+enum gles3TranslucentStageMode_t {
+	GLES3_TRANSLUCENT_NONE,
+	GLES3_TRANSLUCENT_ALPHA,		// blend (or its premultiplied form) of an image: its alpha and colour
+	GLES3_TRANSLUCENT_ADDITIVE,		// add of an image
+	GLES3_TRANSLUCENT_CUBE_ADDITIVE	// add of a reflection cube: its colour alone
+};
+
+static bool RB_GLES3_StageHasImage( const shaderStage_t *pStage ) {
+	return pStage->texture.image != NULL || pStage->texture.cinematic != NULL;
+}
+
+static gles3TranslucentStageMode_t RB_GLES3_TranslucentStageMode( const shaderStage_t *pStage ) {
+	if ( pStage == NULL || pStage->newStage != NULL ) {
+		return GLES3_TRANSLUCENT_NONE;
+	}
+	const int blend = pStage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS );
+	if ( blend == ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA ) || blend == ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA ) ) {
+		return RB_GLES3_StageHasImage( pStage ) && pStage->texture.texgen == TG_EXPLICIT ? GLES3_TRANSLUCENT_ALPHA : GLES3_TRANSLUCENT_NONE;
+	}
+	if ( blend == ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE ) && RB_GLES3_StageHasImage( pStage ) ) {
+		if ( pStage->texture.texgen == TG_EXPLICIT ) {
+			return GLES3_TRANSLUCENT_ADDITIVE;
+		}
+		if ( pStage->texture.texgen == TG_REFLECT_CUBE ) {
+			return GLES3_TRANSLUCENT_CUBE_ADDITIVE;
+		}
+	}
+	return GLES3_TRANSLUCENT_NONE;
+}
+
+static bool RB_GLES3_TranslucentCoverageCapable( const shaderStage_t *pStage, const float *regs ) {
+	return pStage != NULL && pStage->newStage == NULL && regs[ pStage->conditionRegister ] != 0.0f
+		&& RB_GLES3_StageHasImage( pStage ) && pStage->texture.texgen == TG_EXPLICIT;
+}
+
+// draw_arb2.cpp's RB_FindTranslucentShadowCoverageStage: the stage whose alpha best says where the surface is
+static const shaderStage_t *RB_GLES3_TranslucentCoverageStage( const idMaterial *shader, const float *regs ) {
+	const shaderStage_t *best = NULL;
+	int bestPriority = -1;
+	for ( int i = 0; i < shader->GetNumStages(); i++ ) {
+		const shaderStage_t *pStage = shader->GetStage( i );
+		if ( !RB_GLES3_TranslucentCoverageCapable( pStage, regs ) ) {
+			continue;
+		}
+		int priority = 100 + ( pStage->hasAlphaTest ? 400 : 0 );
+		const gles3TranslucentStageMode_t mode = RB_GLES3_TranslucentStageMode( pStage );
+		priority += mode == GLES3_TRANSLUCENT_ALPHA ? 300 : mode == GLES3_TRANSLUCENT_ADDITIVE ? 150 : 0;
+		priority += pStage->lighting == SL_AMBIENT ? 20 : 0;
+		if ( priority > bestPriority ) {
+			bestPriority = priority;
+			best = pStage;
+		}
+	}
+	return best;
+}
+
+static float RB_GLES3_TranslucentOpacityScale( const shaderStage_t *pStage, const float *regs, gles3TranslucentStageMode_t mode ) {
+	const float luma = regs[ pStage->color.registers[0] ] * 0.2126f + regs[ pStage->color.registers[1] ] * 0.7152f
+		+ regs[ pStage->color.registers[2] ] * 0.0722f;
+	if ( mode == GLES3_TRANSLUCENT_ALPHA ) {
+		return regs[ pStage->color.registers[3] ];
+	}
+	if ( mode == GLES3_TRANSLUCENT_CUBE_ADDITIVE ) {
+		return Max( 0.0f, 1.0f - idMath::ClampFloat( 0.0f, 1.0f, luma ) );
+	}
+	return Max( regs[ pStage->color.registers[3] ], luma );
+}
+
+static float RB_GLES3_TranslucentCoverageScale( const shaderStage_t *pStage, const float *regs ) {
+	if ( pStage == NULL ) {
+		return 1.0f;
+	}
+	const gles3TranslucentStageMode_t mode = RB_GLES3_TranslucentStageMode( pStage );
+	return mode != GLES3_TRANSLUCENT_NONE ? RB_GLES3_TranslucentOpacityScale( pStage, regs, mode )
+		: Max( regs[ pStage->color.registers[3] ], 0.0f );
+}
+
+static float RB_GLES3_TranslucentVertexColorMode( const shaderStage_t *pStage ) {
+	return pStage == NULL ? 0.0f : pStage->vertexColor == SVC_MODULATE ? 1.0f : pStage->vertexColor == SVC_INVERSE_MODULATE ? 2.0f : 0.0f;
+}
+
+// a stage's vertex alpha as scale and bias: none (1), modulate, inverse
+static void RB_GLES3_TranslucentVertexAlpha( const shaderStage_t *pStage, float &scale, float &bias ) {
+	scale = 0.0f;
+	bias = 1.0f;
+	if ( pStage != NULL && pStage->vertexColor == SVC_MODULATE ) {
+		scale = 1.0f;
+		bias = 0.0f;
+	} else if ( pStage != NULL && pStage->vertexColor == SVC_INVERSE_MODULATE ) {
+		scale = -1.0f;
+		bias = 1.0f;
+	}
+}
+
+static float RB_GLES3_AlphaTestModeValue( int alphaTestMode ) {
+	switch ( alphaTestMode ) {
+		case GL_GEQUAL:	return 2.0f;
+		case GL_LESS:
+		case GL_LEQUAL:	return 3.0f;
+		default:		return 1.0f;
+	}
+}
+
+// a texture stage's matrix as two rows into parm (and parm + 1), the identity without one
+static void RB_GLES3_SetStageRows( gles3RenderParm_t parm, const shaderStage_t *pStage, const float *regs ) {
+	if ( pStage != NULL && pStage->texture.hasMatrix ) {
+		float matrix[16];
+		RB_GetShaderTextureMatrix( regs, &pStage->texture, matrix );
+		R_GLES3_SetMatrixRows( parm, matrix, 2 );
+	} else {
+		R_GLES3_SetParm( parm, 1.0f, 0.0f, 0.0f, 0.0f );
+		R_GLES3_SetParm( static_cast<gles3RenderParm_t>( parm + 1 ), 0.0f, 1.0f, 0.0f, 0.0f );
+	}
+}
+
+// draw_arb2.cpp's RB_ShadowMapDrawTranslucentCasterChain: every supported stage of each caster, its absorption added
+static void RB_GLES3_DrawTranslucentChain( const drawSurf_t *surf, bool point ) {
+	const float minAlpha = r_shadowMapTranslucentMinAlpha.GetFloat();
+	for ( ; surf != NULL; surf = surf->nextOnLight ) {
+		const idMaterial *shader = surf->material;
+		const float *regs = surf->shaderRegisters;
+		if ( shader == NULL || regs == NULL || surf->space == NULL || surf->geo == NULL || !surf->geo->numIndexes ) {
+			continue;
+		}
+		if ( !RB_GLES3_BindDrawVerts( surf->geo, false ) ) {
+			continue;
+		}
+		R_GLES3_SetMatrixRows( RP_MODEL_X, surf->space->modelMatrix, 3 );
+		RB_GLES3_SetCasterCull( RB_GLES3_CasterCullFace( surf ) );
+		const shaderStage_t *coverageStage = RB_GLES3_TranslucentCoverageStage( shader, regs );
+		for ( int i = 0; i < shader->GetNumStages(); i++ ) {
+			const shaderStage_t *pStage = shader->GetStage( i );
+			const gles3TranslucentStageMode_t mode = RB_GLES3_TranslucentStageMode( pStage );
+			if ( mode == GLES3_TRANSLUCENT_NONE || regs[ pStage->conditionRegister ] == 0.0f ) {
+				continue;
+			}
+			const shaderStage_t *coverage = RB_GLES3_TranslucentCoverageCapable( pStage, regs ) ? pStage : coverageStage;
+			if ( RB_GLES3_TranslucentOpacityScale( pStage, regs, mode ) * RB_GLES3_TranslucentCoverageScale( coverage, regs ) <= minAlpha ) {
+				continue;
+			}
+			gles3Program_t *program = R_GLES3_Program( GLES3_PROG_SHADOW_TRANSLUCENT, point ? GLES3_VAR_PROGRAM_B : 0 );
+			if ( program == NULL ) {
+				return;
+			}
+			RB_GLES3_SetStageRows( RP_TEXMATRIX_S, mode == GLES3_TRANSLUCENT_CUBE_ADDITIVE ? NULL : pStage, regs );
+			RB_GLES3_SetStageRows( RP_USER_0, coverage, regs );
+			float stageScale, stageBias, coverageScale, coverageBias;
+			RB_GLES3_TranslucentVertexAlpha( pStage, stageScale, stageBias );
+			RB_GLES3_TranslucentVertexAlpha( coverage, coverageScale, coverageBias );
+			R_GLES3_SetParm( RP_USER_2, stageScale, stageBias, coverageScale, coverageBias );
+			R_GLES3_SetParm( RP_USER_3, regs[ pStage->color.registers[0] ], regs[ pStage->color.registers[1] ],
+				regs[ pStage->color.registers[2] ], regs[ pStage->color.registers[3] ] );
+			if ( coverage != NULL ) {
+				R_GLES3_SetParm( RP_USER_4, regs[ coverage->color.registers[0] ], regs[ coverage->color.registers[1] ],
+					regs[ coverage->color.registers[2] ], regs[ coverage->color.registers[3] ] );
+			} else {
+				R_GLES3_SetParm( RP_USER_4, 1.0f, 1.0f, 1.0f, 1.0f );
+			}
+			const float coverageSource = coverage == NULL ? 0.0f
+				: ( coverage->hasAlphaTest || RB_GLES3_TranslucentStageMode( coverage ) == GLES3_TRANSLUCENT_ALPHA ) ? 1.0f : 2.0f;
+			R_GLES3_SetParm( RP_USER_5, mode == GLES3_TRANSLUCENT_ADDITIVE ? 1.0f : mode == GLES3_TRANSLUCENT_CUBE_ADDITIVE ? 2.0f : 0.0f,
+				RB_GLES3_TranslucentVertexColorMode( pStage ), coverageSource, RB_GLES3_TranslucentVertexColorMode( coverage ) );
+			const bool coverageTest = coverage != NULL && coverage->hasAlphaTest;
+			R_GLES3_SetParm( RP_USER_6, coverageTest ? regs[ coverage->alphaTestRegister ] : 0.0f,
+				coverageTest ? RB_GLES3_AlphaTestModeValue( coverage->alphaTestMode ) : 1.0f, coverageTest ? 1.0f : 0.0f, minAlpha );
+			GL_SelectTexture( 0 );
+			if ( mode == GLES3_TRANSLUCENT_CUBE_ADDITIVE ) {
+				globalImages->whiteImage->Bind();	// the colour alone: the shader reads no image
+			} else {
+				RB_BindVariableStageImage( &pStage->texture, regs );
+			}
+			GL_SelectTexture( 1 );
+			if ( coverage != NULL ) {
+				RB_BindVariableStageImage( &coverage->texture, regs );
+			} else {
+				globalImages->whiteImage->Bind();
+			}
+			GL_SelectTexture( 0 );
+			R_GLES3_UseProgram( program );
+			RB_GLES3_DrawElements( surf->geo );
+			gles3ShadowStats.casterDraws++;
+		}
+	}
+}
+
+// the chains a map's moments hold: the global translucent casters, the noSelfShadow ones where the map has its casters
+static bool RB_GLES3_MapHasTranslucentCasters( const gles3ShadowLight_t &light, const gles3ShadowMap_t &smap ) {
+	return light.vLight->globalTranslucentShadowMapCasters != NULL
+		|| ( smap.localCasters && light.vLight->localTranslucentShadowMapCasters != NULL );
+}
+
+static void RB_GLES3_DrawTranslucentChains( const gles3ShadowLight_t &light, const gles3ShadowMap_t &smap, bool point ) {
+	RB_GLES3_DrawTranslucentChain( light.vLight->globalTranslucentShadowMapCasters, point );
+	if ( smap.localCasters ) {
+		RB_GLES3_DrawTranslucentChain( light.vLight->localTranslucentShadowMapCasters, point );
+	}
+}
+
+// places the maps' moments in the atlas, in rows (a map that does not fit casts no translucent shadow)
+static void RB_GLES3_PlanMoments( void ) {
+	gles3MomentMaps = 0;
+	for ( int i = 0; i < gles3NumShadowLights; i++ ) {
+		for ( int map = 0; map < 2; map++ ) {
+			gles3ShadowLights[i].maps[map].moments = false;
+		}
+	}
+	if ( !RB_GLES3_MomentsWanted() ) {
+		return;
+	}
+	int size = 256;
+	while ( size * 2 <= r_gles3TranslucentShadowAtlasSize.GetInteger() ) {
+		size *= 2;
+	}
+	int x = 0, y = 0, rowHeight = 0;
+	for ( int i = 0; i < gles3NumShadowLights; i++ ) {
+		gles3ShadowLight_t &light = gles3ShadowLights[i];
+		if ( !light.valid ) {
+			continue;
+		}
+		for ( int map = 0; map < light.numMaps; map++ ) {
+			gles3ShadowMap_t &smap = light.maps[map];
+			if ( !RB_GLES3_MapHasTranslucentCasters( light, smap ) ) {
+				continue;
+			}
+			const int edge = light.point ? Max( 16, gles3PointFaceSize / 4 ) : Max( 32, light.blockEdge / 4 );
+			const int blocks = light.point ? 6 : 1;
+			bool placed = true;
+			for ( int b = 0; b < blocks && placed; b++ ) {
+				if ( x + edge > size ) {
+					x = 0;
+					y += rowHeight;
+					rowHeight = 0;
+				}
+				if ( y + edge > size ) {
+					placed = false;
+					break;
+				}
+				smap.momentX[b] = x;
+				smap.momentY[b] = y;
+				x += edge;
+				rowHeight = Max( rowHeight, edge );
+			}
+			if ( placed ) {
+				smap.moments = true;
+				smap.momentEdge = edge;
+				gles3MomentMaps++;
+			}
+		}
+	}
+	if ( gles3MomentMaps > 0 && !R_GLES3_EnsureMomentAtlas( size ) ) {
+		for ( int i = 0; i < gles3NumShadowLights; i++ ) {
+			for ( int map = 0; map < 2; map++ ) {
+				gles3ShadowLights[i].maps[map].moments = false;
+			}
+		}
+		gles3MomentMaps = 0;
+	}
+}
+
+// every map's moments in one pass: the atlas cleared on the tile, the casters added, stored once
+static void RB_GLES3_DrawMoments( void ) {
+	if ( gles3MomentMaps == 0 ) {
+		return;
+	}
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3MomentFbo );
+	static const GLenum colors[3] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 3, colors );
+	glDisable( GL_SCISSOR_TEST );
+	glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+	glClear( GL_COLOR_BUFFER_BIT );
+	glEnable( GL_SCISSOR_TEST );
+	backEnd.glState.forceGlState = true;
+	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_ALWAYS );
+	glDisable( GL_STENCIL_TEST );
+	glFrontFace( GL_CCW );
+	gles3CasterCullApplied = -1;
+	for ( int i = 0; i < gles3NumShadowLights; i++ ) {
+		const gles3ShadowLight_t &light = gles3ShadowLights[i];
+		if ( !light.valid ) {
+			continue;
+		}
+		RB_GLES3_BeginLightCasters( light );
+		for ( int map = 0; map < light.numMaps; map++ ) {
+			const gles3ShadowMap_t &smap = light.maps[map];
+			if ( !smap.moments ) {
+				continue;
+			}
+			if ( light.point ) {
+				const idVec3 &origin = light.vLight->globalLightOrigin;
+				for ( int face = 0; face < 6; face++ ) {
+					RB_GLES3_SetTile( smap.momentX[face], smap.momentY[face], smap.momentEdge );
+					const idPlane s( gles3PointFaceS[face].x, gles3PointFaceS[face].y, gles3PointFaceS[face].z, -( gles3PointFaceS[face] * origin ) );
+					const idPlane t( gles3PointFaceT[face].x, gles3PointFaceT[face].y, gles3PointFaceT[face].z, -( gles3PointFaceT[face] * origin ) );
+					const idPlane f( gles3PointFaceF[face].x, gles3PointFaceF[face].y, gles3PointFaceF[face].z, -( gles3PointFaceF[face] * origin ) );
+					float worldClip[16];
+					RB_GLES3_PlanesToMatrix( s, t, f, worldClip );
+					R_GLES3_SetMatrixRows( RP_VP_X, worldClip );
+					RB_GLES3_DrawTranslucentChains( light, smap, true );
+				}
+			} else {
+				const shadowMapProjectedLightState_t &state = gles3ShadowStates[i];
+				for ( int cascade = 0; cascade < state.cascadeCount; cascade++ ) {
+					const idVec4 &rect = state.atlasRect[cascade];
+					RB_GLES3_SetTile( smap.momentX[0] + idMath::Ftoi( rect.x * smap.momentEdge ),
+						smap.momentY[0] + idMath::Ftoi( rect.y * smap.momentEdge ), idMath::Ftoi( ( rect.z - rect.x ) * smap.momentEdge ) );
+					float worldClip[16];
+					RB_GLES3_PlanesToMatrix( state.clipPlanes[cascade][0], state.clipPlanes[cascade][1], state.clipPlanes[cascade][3], worldClip );
+					R_GLES3_SetMatrixRows( RP_VP_X, worldClip );
+					R_GLES3_SetParm( RP_SHADOW_DEPTH_ROW, state.clipPlanes[cascade][2].ToFloatPtr() );
+					RB_GLES3_DrawTranslucentChains( light, smap, false );
+				}
+			}
+		}
+	}
+	GL_State( GLS_DEPTHFUNC_LESS );
+}
+
+/*
 ====================
 RB_GLES3_ShadowAtlasPass
 
@@ -1698,6 +2110,8 @@ void RB_GLES3_ShadowAtlasPass( void ) {
 		RB_GLES3_DrawFrameMaps( true );
 	}
 	RB_GLES3_SetReadPlacements( cacheFaceSize );
+	RB_GLES3_PlanMoments();
+	RB_GLES3_DrawMoments();
 
 	gles3FrameStats.shadowLights += gles3ShadowStats.lights;
 	gles3FrameStats.shadowMaps += gles3ShadowStats.maps;
@@ -1716,7 +2130,7 @@ void RB_GLES3_ShadowAtlasPass( void ) {
 	}
 
 	// back to the view's target
-	if ( anyRebuild || projected || point ) {
+	if ( anyRebuild || projected || point || gles3MomentMaps > 0 ) {
 		if ( backEnd.renderTexture != NULL ) {
 			backEnd.renderTexture->MakeCurrent();
 		} else {
@@ -1761,6 +2175,132 @@ static float RB_GLES3_AtlasTexel( int atlas ) {
 	return gles3ShadowAtlasSize[atlas] > 0 ? 1.0f / gles3ShadowAtlasSize[atlas] : 0.0f;
 }
 
+// a point light's filter (draw_arb2.cpp's point receiver uniforms): x mode, y taps, z radius in texels, w one face
+// texel in face coordinates
+static void RB_GLES3_PointShadowFilter( int faceSize, float filter[4] ) {
+	filter[0] = static_cast<float>( idMath::ClampInt( 0, 1, r_shadowMapPointFilterMode.GetInteger() ) );
+	filter[1] = static_cast<float>( idMath::ClampInt( 1, 13, r_shadowMapPointFilterTaps.GetInteger() ) );
+	filter[2] = Max( 0.0f, r_shadowMapPointFilterRadius.GetFloat() );
+	filter[3] = faceSize > 0 ? 2.0f / static_cast<float>( faceSize ) : 0.0f;
+}
+
+GLuint RB_GLES3_ShadowRawSamplerObject( void ) {
+	return RB_GLES3_ShadowRawSampler();
+}
+
+void RB_GLES3_ShadowOverlayInfo( gles3ShadowOverlay_t &overlay ) {
+	memset( &overlay, 0, sizeof( overlay ) );
+	const gles3ShadowLight_t *chosen = NULL;
+	const int singleLight = r_singleLight.GetInteger();
+	if ( gles3ShadowViewDef == backEnd.viewDef ) {
+		for ( int i = 0; i < gles3NumShadowLights; i++ ) {
+			const gles3ShadowLight_t &light = gles3ShadowLights[i];
+			if ( !light.valid ) {
+				continue;
+			}
+			const int index = light.vLight->lightDef != NULL ? light.vLight->lightDef->index : -1;
+			if ( singleLight >= 0 ? index == singleLight : ( chosen == NULL || light.priority > chosen->priority ) ) {
+				chosen = &light;
+			}
+		}
+	}
+	int mappedLights = 0;
+	int totalLights = 0;
+	for ( const viewLight_t *vLight = backEnd.viewDef->viewLights; vLight != NULL; vLight = vLight->next ) {
+		totalLights++;
+		mappedLights += RB_GLES3_LightShadowMapped( vLight ) ? 1 : 0;
+	}
+	idStr::snPrintf( overlay.lines[2], sizeof( overlay.lines[2] ), "SUP %d/%d MAP %d FB %d", gles3ShadowStats.lights, totalLights,
+		mappedLights, gles3ShadowStats.fallbacks );
+	if ( chosen == NULL ) {
+		idStr::Copynz( overlay.lines[0], "NO MAP", sizeof( overlay.lines[0] ) );
+		idStr::Copynz( overlay.lines[3], "NO CAST", sizeof( overlay.lines[3] ) );
+		return;
+	}
+	const viewLight_t *vLight = chosen->vLight;
+	const gles3ShadowMap_t &smap = chosen->maps[0];
+	overlay.valid = true;
+	overlay.point = chosen->point;
+	overlay.atlas = gles3ShadowAtlas[ smap.readAtlas ];
+	const float texel = RB_GLES3_AtlasTexel( smap.readAtlas );
+	if ( chosen->point ) {
+		overlay.tiles = 6;
+		overlay.atlasDiv = 3;
+		for ( int face = 0; face < 6; face++ ) {
+			overlay.rect[face][0] = smap.readX[face] * texel;
+			overlay.rect[face][1] = smap.readY[face] * texel;
+			overlay.rect[face][2] = ( smap.readX[face] + smap.readFaceSize ) * texel;
+			overlay.rect[face][3] = ( smap.readY[face] + smap.readFaceSize ) * texel;
+		}
+	} else {
+		const shadowMapProjectedLightState_t &state = gles3ShadowStates[ chosen - gles3ShadowLights ];
+		overlay.tiles = Min( 4, state.cascadeCount );
+		overlay.atlasDiv = overlay.tiles > 1 ? 2 : 1;
+		for ( int cascade = 0; cascade < overlay.tiles; cascade++ ) {
+			const idVec4 &rect = state.atlasRect[cascade];
+			overlay.rect[cascade][0] = ( smap.readX[0] + rect.x * chosen->blockEdge ) * texel;
+			overlay.rect[cascade][1] = ( smap.readY[0] + rect.y * chosen->blockEdge ) * texel;
+			overlay.rect[cascade][2] = ( smap.readX[0] + rect.z * chosen->blockEdge ) * texel;
+			overlay.rect[cascade][3] = ( smap.readY[0] + rect.w * chosen->blockEdge ) * texel;
+		}
+	}
+	idStr::snPrintf( overlay.lines[0], sizeof( overlay.lines[0] ), "%s %c L%d %c%d MAP %s", chosen->point ? "POINT" : "PROJ",
+		chosen->numMaps == 2 ? 'L' : 'G', vLight->lightDef != NULL ? vLight->lightDef->index : -1, chosen->point ? 'F' : 'C',
+		overlay.tiles, smap.readAtlas == GLES3_ATLAS_CACHE ? "CACHE" : "FRAME" );
+	idStr::snPrintf( overlay.lines[1], sizeof( overlay.lines[1] ), "CAST %d STATIC %d DYN %d", vLight->shadowMapCasterCount,
+		vLight->shadowMapStaticCasterCount, vLight->shadowMapDynamicCasterCount );
+	idStr::snPrintf( overlay.lines[3], sizeof( overlay.lines[3] ), "A %d T %d R %d E %d", vLight->shadowMapAlphaCasterCount,
+		vLight->shadowMapTranslucentCasterCount, vLight->shadowMapRejectedCasterCount, vLight->shadowMapExpandedCasterCount );
+}
+
+// r_shadowMapDebugMode (draw_arb2.cpp's RB_ShadowMapDebugMode), 0 when off
+int RB_GLES3_ShadowDebugMode( void ) {
+	return idMath::ClampInt( 0, SHADOWMAP_DEBUGMODE_COUNT - 1, r_shadowMapDebugMode.GetInteger() );
+}
+
+// a receiver's debug view (rp_shadowDebug): the variant bit, 0 when off
+int RB_GLES3_ShadowDebugReason( float reason ) {
+	const int mode = RB_GLES3_ShadowDebugMode();
+	if ( mode == 0 ) {
+		return 0;
+	}
+	R_GLES3_SetParm( RP_SHADOW_DEBUG, static_cast<float>( mode ), reason, 0.0f, 0.0f );
+	return GLES3_VAR_SHADOW_DEBUG;
+}
+
+// r_shadowMapTranslucentMoments at the receivers: the atlas on units 9 to 11, the map's rectangles in it, the filter's
+// reach (r_shadowMapTranslucentFilterRadius, else the opaque radius, in the depth map's texels: a quarter there)
+static void RB_GLES3_BindMoments( const gles3ShadowLight_t *light, const gles3ShadowMap_t &smap, float opaqueRadius ) {
+	if ( !smap.moments || gles3MomentSize <= 0 ) {
+		R_GLES3_SetParm( RP_SHADOW_MOMENT, 0.0f, 0.0f, 0.0f, 0.0f );
+		return;
+	}
+	for ( int i = 0; i < 3; i++ ) {
+		R_BindUntrackedTextureUnit( 9 + i, GL_TEXTURE_2D, gles3MomentTexture[i] );
+	}
+	const float texel = 1.0f / static_cast<float>( gles3MomentSize );
+	const float radius = r_shadowMapTranslucentFilterRadius.GetFloat() >= 0.0f ? r_shadowMapTranslucentFilterRadius.GetFloat() : opaqueRadius;
+	const int depthEdge = light->point ? Max( 1, gles3PointFaceSize ) : Max( 1, light->blockEdge );
+	const float reach = radius > 0.0f ? Max( radius, 0.5f ) * static_cast<float>( smap.momentEdge ) / static_cast<float>( depthEdge ) * texel : 0.0f;
+	R_GLES3_SetParm( RP_SHADOW_MOMENT, 1.0f, r_shadowMapTranslucentDensity.GetFloat(), reach, r_shadowMapTranslucentMinVariance.GetFloat() );
+	R_GLES3_SetParm( RP_SHADOW_MOMENT2, r_shadowMapTranslucentBleedReduction.GetFloat(), texel, 0.0f, 0.0f );
+	if ( light->point ) {
+		const float edge = smap.momentEdge * texel;
+		for ( int face = 0; face < 6; face++ ) {
+			R_GLES3_SetParm( static_cast<gles3RenderParm_t>( RP_SHADOW_MOMENT_RECT_0 + face ), smap.momentX[face] * texel,
+				smap.momentY[face] * texel, edge, edge );
+		}
+		return;
+	}
+	const shadowMapProjectedLightState_t &state = gles3ShadowStates[ light - gles3ShadowLights ];
+	for ( int cascade = 0; cascade < state.cascadeCount && cascade < 4; cascade++ ) {
+		const idVec4 &rect = state.atlasRect[cascade];
+		R_GLES3_SetParm( static_cast<gles3RenderParm_t>( RP_SHADOW_MOMENT_RECT_0 + cascade ),
+			( smap.momentX[0] + rect.x * smap.momentEdge ) * texel, ( smap.momentY[0] + rect.y * smap.momentEdge ) * texel,
+			( smap.momentX[0] + rect.z * smap.momentEdge ) * texel, ( smap.momentY[0] + rect.w * smap.momentEdge ) * texel );
+	}
+}
+
 int RB_GLES3_BindLightShadowMap( const viewLight_t *vLight, bool localReceivers ) {
 	const gles3ShadowLight_t *light = RB_GLES3_FindShadowLight( vLight );
 	gles3BoundShadowLight = light;
@@ -1772,23 +2312,56 @@ int RB_GLES3_BindLightShadowMap( const viewLight_t *vLight, bool localReceivers 
 	const gles3ShadowMap_t &smap = light->maps[map];
 	const float texel = RB_GLES3_AtlasTexel( smap.readAtlas );
 	R_BindUntrackedTextureUnit( 8, GL_TEXTURE_2D, gles3ShadowAtlas[ smap.readAtlas ] );
-	const float lookups = r_gles3ShadowFilter.GetInteger() > 0 ? 4.0f : 1.0f;
 	if ( light->point ) {
 		const shadowMapPointReceiverSettings_t &settings = smap.pointSettings;
-		R_GLES3_SetParm( RP_SHADOW_PARMS, 0.0f, texel, lookups, settings.constantBias );
+		R_GLES3_SetParm( RP_SHADOW_PARMS, 0.0f, texel, 0.0f, settings.constantBias );
 		// per distance: a face spans twice the distance across its texels
 		R_GLES3_SetParm( RP_SHADOW_POINT, 1.0f / light->pointFar, settings.texelBiasScale / smap.readFaceSize,
 			2.0f * settings.normalOffsetScale / smap.readFaceSize, settings.normalBias );
+		float filter[4];
+		RB_GLES3_PointShadowFilter( smap.readFaceSize, filter );
+		R_GLES3_SetParm( RP_SHADOW_FILTER, filter );
+		RB_GLES3_BindMoments( light, smap, filter[2] );
+		if ( RB_GLES3_ShadowDebugMode() == SHADOWMAP_DEBUGMODE_COMPARE_DELTA ) {
+			R_BindUntrackedTextureUnit( 15, GL_TEXTURE_2D, gles3ShadowAtlas[ smap.readAtlas ] );
+			glBindSampler( 15, RB_GLES3_ShadowRawSampler() );
+		}
 		const float faceUv = smap.readFaceSize * texel;
 		for ( int face = 0; face < 6; face++ ) {
 			R_GLES3_SetParm( static_cast<gles3RenderParm_t>( RP_SHADOW_FACE_0 + face ), smap.readX[face] * texel,
 				smap.readY[face] * texel, faceUv, faceUv );
 		}
-		return GLES3_VAR_PROGRAM_B;
+		return GLES3_VAR_PROGRAM_B | RB_GLES3_ShadowDebugReason( 0.0f );
 	}
 	const int index = static_cast<int>( light - gles3ShadowLights );
 	const shadowMapProjectedLightState_t &state = gles3ShadowStates[index];
-	R_GLES3_SetParm( RP_SHADOW_PARMS, static_cast<float>( state.cascadeCount ), texel, lookups, 0.0f );
+	// draw_arb2.cpp's projected receiver: the filter by its mode, taps and radius, PCSS (mode 2) with its blocker search
+	// on the raw depth: unit 15 holds the same atlas through the sampler object without the compare
+	const shadowMapProjectedFilterSettings_t filter = R_ShadowMapProjectedFilterSettings( vLight );
+	const bool pcss = filter.filterMode == 2;
+	const int debugMode = RB_GLES3_ShadowDebugMode();
+	if ( pcss || debugMode == SHADOWMAP_DEBUGMODE_ATLAS || debugMode == SHADOWMAP_DEBUGMODE_COMPARE_DELTA ) {
+		R_BindUntrackedTextureUnit( 15, GL_TEXTURE_2D, gles3ShadowAtlas[ smap.readAtlas ] );
+		glBindSampler( 15, RB_GLES3_ShadowRawSampler() );
+	}
+	R_GLES3_SetParm( RP_SHADOW_PARMS, static_cast<float>( state.cascadeCount ), texel, pcss ? 1.0f : 0.0f, 0.0f );
+	R_GLES3_SetParm( RP_SHADOW_FILTER, static_cast<float>( filter.filterMode ), static_cast<float>( filter.filterTaps ),
+		filter.filterRadius, filter.pcssLightRadius );
+	R_GLES3_SetParm( RP_SHADOW_FILTER2, filter.pcssMaxRadius, idMath::ClampFloat( 0.0f, 0.5f, r_shadowMapCascadeBlend.GetFloat() ),
+		r_shadowMapReceiverPlaneBias.GetBool() ? 1.0f : 0.0f, static_cast<float>( state.wholeLightCascade + 1 ) );
+	R_GLES3_SetParm( RP_SHADOW_SCALAR_BIAS, r_shadowMapBias.GetFloat(), r_shadowMapNormalBias.GetFloat(), 0.0f, 0.0f );
+	float biasScale[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+	float steps[SHADOWMAP_PROJECTED_MAX_CASCADES];
+	float sun[SHADOWMAP_PROJECTED_MAX_CASCADES];
+	R_ShadowMapProjectedTexelDepthSteps( state, steps );
+	R_ShadowMapProjectedSunPenumbraScales( state, filter.sunPenumbraTan, sun );
+	for ( int cascade = 0; cascade < 4; cascade++ ) {
+		biasScale[cascade] = cascade < state.cascadeCount ? state.biasScale[cascade] : 1.0f;
+	}
+	R_GLES3_SetParm( RP_SHADOW_BIAS_SCALE, biasScale );
+	R_GLES3_SetParm( RP_SHADOW_STEP, steps );
+	R_GLES3_SetParm( RP_SHADOW_SUN, sun );
+	RB_GLES3_BindMoments( light, smap, filter.filterRadius );
 	float splits[4] = { idMath::INFINITY, idMath::INFINITY, idMath::INFINITY, idMath::INFINITY };
 	float bias[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
 	float normalOffset[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -1806,7 +2379,7 @@ int RB_GLES3_BindLightShadowMap( const viewLight_t *vLight, bool localReceivers 
 	R_GLES3_SetParm( RP_SHADOW_SPLITS, splits );
 	R_GLES3_SetParm( RP_SHADOW_BIAS, bias );
 	R_GLES3_SetParm( RP_SHADOW_NORMAL_OFFSET, normalOffset );
-	return GLES3_VAR_PROGRAM_A;
+	return GLES3_VAR_PROGRAM_A | RB_GLES3_ShadowDebugReason( 0.0f );
 }
 
 // the projected rows localized to the surface (point lights read the model rows the space sets)
@@ -1853,7 +2426,22 @@ bool RB_GLES3_LightShadowSlotCompatible( const viewLight_t *vLight ) {
 	if ( light == NULL ) {
 		return false;
 	}
-	return light->point || gles3ShadowStates[ light - gles3ShadowLights ].cascadeCount <= 1;
+	if ( RB_GLES3_ShadowDebugMode() != 0 ) {
+		return false;	// the debug views are the single light programs'
+	}
+	// a light with translucent moments reads them on units 9 to 11, which are the slots' falloffs: it draws alone
+	for ( int map = 0; map < light->numMaps; map++ ) {
+		if ( light->maps[map].moments ) {
+			return false;
+		}
+	}
+	if ( light->point ) {
+		return true;
+	}
+	// cascades, and PCSS (its blocker search reads the raw depth on unit 15, which the slots' program has no room
+	// for: 12 of its units are the slots' images), draw alone
+	return gles3ShadowStates[ light - gles3ShadowLights ].cascadeCount <= 1
+		&& R_ShadowMapProjectedFilterSettings( vLight ).filterMode != 2;
 }
 
 /*
@@ -1882,6 +2470,9 @@ int RB_GLES3_ShadowSlot( const viewLight_t *vLight, bool localReceivers, const v
 		for ( int face = 0; face < 6; face++ ) {
 			slot[6 + face].Set( smap.readX[face] * texel, smap.readY[face] * texel, faceUv, faceUv );
 		}
+		float filter[4];
+		RB_GLES3_PointShadowFilter( smap.readFaceSize, filter );
+		slot[2].Set( filter[0], filter[1], filter[2], filter[3] );
 		return cached ? 4 : 2;
 	}
 	const shadowMapProjectedLightState_t &state = gles3ShadowStates[ light - gles3ShadowLights ];
@@ -1896,6 +2487,13 @@ int RB_GLES3_ShadowSlot( const viewLight_t *vLight, bool localReceivers, const v
 		R_GlobalPlaneToLocal( space->modelMatrix, state.clipPlanes[0][row], local );
 		slot[2 + row].Set( local[0], local[1], local[2], local[3] );
 	}
+	// the filter (modes 0 and 1: a light in PCSS is not slot compatible) and the scalar biases with the cascade's scale
+	const shadowMapProjectedFilterSettings_t filter = R_ShadowMapProjectedFilterSettings( vLight );
+	float steps[SHADOWMAP_PROJECTED_MAX_CASCADES];
+	R_ShadowMapProjectedTexelDepthSteps( state, steps );
+	slot[6].Set( static_cast<float>( filter.filterMode ), static_cast<float>( filter.filterTaps ), filter.filterRadius, steps[0] );
+	slot[7].Set( r_shadowMapBias.GetFloat() * state.biasScale[0], r_shadowMapNormalBias.GetFloat() * state.biasScale[0],
+		r_shadowMapReceiverPlaneBias.GetBool() ? 1.0f : 0.0f, 0.0f );
 	return cached ? 3 : 1;
 }
 
@@ -1912,10 +2510,6 @@ GLuint RB_GLES3_ShadowAtlasTexture( int atlas ) {
 
 float RB_GLES3_ShadowAtlasTexel( int atlas ) {
 	return atlas >= 0 && atlas < GLES3_NUM_ATLASES ? RB_GLES3_AtlasTexel( atlas ) : 0.0f;
-}
-
-float RB_GLES3_ShadowLookups( void ) {
-	return r_gles3ShadowFilter.GetInteger() > 0 ? 4.0f : 1.0f;
 }
 
 /*
@@ -1939,6 +2533,12 @@ void R_GLES3_Shadows_PurgeGL( void ) {
 		if ( gles3ShadowCopySampler != 0 ) {
 			glDeleteSamplers( 1, &gles3ShadowCopySampler );
 		}
+		if ( gles3MomentFbo != 0 ) {
+			R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, 0 );
+			glDeleteFramebuffers( 1, &gles3MomentFbo );
+			R_GLStateCache().NotifyFramebufferDeleted( gles3MomentFbo );
+		}
+		R_GLES3_ReleaseMomentAtlas();
 	}
 	R_GLES3_Shadows_Shutdown();
 }
@@ -1948,6 +2548,10 @@ void R_GLES3_Shadows_Shutdown( void ) {
 	memset( gles3ShadowAtlasSize, 0, sizeof( gles3ShadowAtlasSize ) );
 	memset( gles3ShadowFbo, 0, sizeof( gles3ShadowFbo ) );
 	gles3ShadowCopySampler = 0;
+	memset( gles3MomentTexture, 0, sizeof( gles3MomentTexture ) );
+	gles3MomentFbo = 0;
+	gles3MomentSize = 0;
+	gles3MomentMaps = 0;
 	R_GLES3_ShadowCacheReset( 0 );
 	gles3NumShadowLights = 0;
 	gles3ShadowViewDef = NULL;
