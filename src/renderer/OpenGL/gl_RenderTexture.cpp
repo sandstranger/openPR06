@@ -761,6 +761,14 @@ idRenderTexture *R_GetDefaultRenderTarget( void ) {
 	return r_defaultRenderTarget;
 }
 
+#if defined( OPR06_GLES3 )
+void R_SetDefaultFramebufferStandIn( unsigned int framebuffer ) {
+	R_SetDefaultRenderTargetPremultiplied( false );
+	r_defaultRenderTarget = NULL;
+	r_defaultFramebuffer = framebuffer;
+}
+#endif
+
 unsigned int R_DefaultFramebufferHandle( void ) {
 	return r_defaultFramebuffer;
 }

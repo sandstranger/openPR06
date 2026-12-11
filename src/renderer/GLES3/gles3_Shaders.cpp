@@ -463,9 +463,11 @@ void main() {
 /*
 ===============================================================================
 
-	colorMapping: r_brightness and r_gamma over the finished frame, as the GL
-	module's program (draw_common.cpp): pow( clamp( c * brightness ), 1 / gamma ).
-	rp_color: x brightness, y 1 / gamma.
+	colorMapping: the frame into the window (gles3_Targets.cpp), r_brightness
+	and r_gamma as the GL module's program (draw_common.cpp) applies them:
+	pow( clamp( c * brightness ), 1 / gamma ); rp_color: x brightness, y 1 /
+	gamma; PROGRAM_A: both neutral. The window's alpha is written 1 (an alpha
+	the compositor would honour is the frame's business, not the window's).
 
 ===============================================================================
 */
@@ -476,7 +478,12 @@ in vec2 v_texCoord;
 layout(location = 0) out mediump vec4 fragColor;
 void main() {
 	mediump vec4 c = texture( u_tex0, v_texCoord );
-	fragColor = vec4( pow( clamp( c.rgb * rp_color.x, 0.0, 1.0 ), vec3( rp_color.y ) ), c.a );
+#if defined( PROGRAM_A )
+	// neutral: the frame as it is
+	fragColor = vec4( c.rgb, 1.0 );
+#else
+	fragColor = vec4( pow( clamp( c.rgb * rp_color.x, 0.0, 1.0 ), vec3( rp_color.y ) ), 1.0 );
+#endif
 }
 )glsl";
 

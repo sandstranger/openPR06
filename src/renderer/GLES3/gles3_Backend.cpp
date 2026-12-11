@@ -48,21 +48,21 @@ void R_ARB2_Init( void ) {
 	glConfig.allowARB2Path = false;
 	R_GLES3_Programs_Init();
 	R_GLES3_Geometry_Init();
+	R_GLES3_Targets_Init();
 	common->Printf( "GLES3: PREY's OpenGL ES 3.0 tile renderer, GLSL ES 3.00 programs\n" );
 }
 
-static void RB_GLES3_DestroyResolutionScaleTarget( void );
-
 // the context is still there: its objects are deleted
 void RB_ShutdownScenePostProcess( void ) {
-	RB_GLES3_DestroyResolutionScaleTarget();
 	if ( glConfig.isInitialized ) {
+		R_GLES3_Targets_PurgeGL();
 		R_GLES3_Programs_PurgeGL();
 	}
 }
 
 // GLimp_Shutdown: the context goes, its objects with it; the shader cache's writer stopped
 void R_GLES3_ContextShutdown( void ) {
+	R_GLES3_Targets_Shutdown();
 	R_GLES3_Programs_Shutdown();
 	R_GLES3_Geometry_Shutdown();
 }
@@ -208,7 +208,6 @@ static bool RB_GLES3_DrawSurfIsOrdered2D( const drawSurf_t *surf ) {
 }
 
 static void RB_GLES3_RenderDebugTools( void );
-void RB_GLES3_ResolveSceneResolutionScale( void );
 
 // the root 3D view of a loaded map: the one gfxInfo's MSAA report describes
 static bool RB_GLES3_IsMainSceneView( const viewDef_t *viewDef ) {
@@ -230,12 +229,13 @@ static void RB_GLES3_DrawView( void ) {
 	backEnd.depthFunc = GLS_DEPTHFUNC_EQUAL;
 
 	if ( RB_GLES3_IsMainSceneView( backEnd.viewDef ) && !tr.takingScreenshot && tr.tiledViewport[0] == 0 ) {
-		idRenderTexture *sceneTarget = backEnd.renderTexture != NULL ? backEnd.renderTexture : R_GetDefaultRenderTarget();
+		idRenderTexture *sceneTarget = backEnd.renderTexture;
 		const idImage *sceneColor = sceneTarget != NULL && sceneTarget->GetNumColorImages() > 0
 			? sceneTarget->GetColorImage( 0 ) : NULL;
 		backEnd.mainSceneTargetContext = tr.glContextGeneration;
-		backEnd.mainSceneTargetIsWindow = ( sceneTarget == NULL );
-		backEnd.mainSceneTargetSamples = sceneColor != NULL ? Max( 0, sceneColor->GetOpts().numMSAASamples ) : 0;
+		backEnd.mainSceneTargetIsWindow = sceneTarget == NULL && !RB_GLES3_FrameTargetActive();
+		backEnd.mainSceneTargetSamples = sceneColor != NULL ? Max( 0, sceneColor->GetOpts().numMSAASamples )
+			: RB_GLES3_FrameSamples();
 	}
 
 	RB_GLES3_InvalidateGeometryState();
@@ -301,127 +301,7 @@ void RB_DrawSpecialEffects( const void *data ) {
 	( void )data;
 }
 
-/*
-===============================================================================
-
-	r_screenFraction: the cropped scene put back over the view, as upstream's
-	GLES module does it (two blits through a target of the cropped size: a blit
-	between overlapping regions of one framebuffer is undefined in ES 3.0)
-
-===============================================================================
-*/
-
-static const int RB_RESOLUTION_SCALE_MODE_NEAREST = 3;
-static GLuint gles3ScaleFbo = 0;
-static GLuint gles3ScaleColor = 0;
-static int gles3ScaleWidth = 0;
-static int gles3ScaleHeight = 0;
-static int gles3ScaleContextGeneration = -1;
-static bool gles3ScaleUnavailable = false;
-
-static void RB_GLES3_DestroyResolutionScaleTarget( void ) {
-	const bool canDelete = glConfig.isInitialized && gles3ScaleContextGeneration == tr.glContextGeneration;
-	if ( gles3ScaleFbo != 0 && canDelete ) {
-		glDeleteFramebuffers( 1, &gles3ScaleFbo );
-	}
-	if ( gles3ScaleColor != 0 && canDelete ) {
-		glDeleteRenderbuffers( 1, &gles3ScaleColor );
-	}
-	gles3ScaleFbo = 0;
-	gles3ScaleColor = 0;
-	gles3ScaleWidth = 0;
-	gles3ScaleHeight = 0;
-	gles3ScaleContextGeneration = -1;
-	gles3ScaleUnavailable = false;
-}
-
-// refusing to resolve the crop must stop the front end pushing it: the scene would stay in the corner
-static void RB_GLES3_AbandonResolutionScale( void ) {
-	gles3ScaleUnavailable = true;
-	tr.resolutionScaleSuppressed = true;
-}
-
-static bool RB_GLES3_EnsureResolutionScaleTarget( int width, int height ) {
-	if ( gles3ScaleContextGeneration != tr.glContextGeneration ) {
-		gles3ScaleFbo = 0;
-		gles3ScaleColor = 0;
-		gles3ScaleWidth = 0;
-		gles3ScaleHeight = 0;
-		gles3ScaleContextGeneration = tr.glContextGeneration;
-	}
-	if ( gles3ScaleFbo != 0 && gles3ScaleWidth == width && gles3ScaleHeight == height ) {
-		return true;
-	}
-	const bool unavailable = gles3ScaleUnavailable;
-	RB_GLES3_DestroyResolutionScaleTarget();
-	gles3ScaleUnavailable = unavailable;
-	gles3ScaleContextGeneration = tr.glContextGeneration;
-	glGenRenderbuffers( 1, &gles3ScaleColor );
-	glBindRenderbuffer( GL_RENDERBUFFER, gles3ScaleColor );
-	glRenderbufferStorage( GL_RENDERBUFFER, GL_RGBA8, width, height );
-	glBindRenderbuffer( GL_RENDERBUFFER, 0 );
-	glGenFramebuffers( 1, &gles3ScaleFbo );
-	glBindFramebuffer( GL_FRAMEBUFFER, gles3ScaleFbo );
-	glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, gles3ScaleColor );
-	const GLenum status = glCheckFramebufferStatus( GL_FRAMEBUFFER );
-	glBindFramebuffer( GL_FRAMEBUFFER, 0 );
-	if ( status != GL_FRAMEBUFFER_COMPLETE ) {
-		common->Warning( "r_screenFraction: %ix%i upscale target incomplete (0x%04x); scaling disabled.", width, height, status );
-		RB_GLES3_DestroyResolutionScaleTarget();
-		return false;
-	}
-	gles3ScaleWidth = width;
-	gles3ScaleHeight = height;
-	return true;
-}
-
-void RB_GLES3_ResolveSceneResolutionScale( void ) {
-	if ( gles3ScaleUnavailable || backEnd.viewDef == NULL || backEnd.viewDef->viewEntitys == NULL
-			|| backEnd.viewDef->isSubview || !backEnd.viewDef->sceneResolutionScaled
-			|| ( backEnd.viewDef->renderFlags & RF_PORTAL_SKY ) != 0 ) {
-		return;
-	}
-	const int displayWidth = glConfig.vidWidth;
-	const int displayHeight = glConfig.vidHeight;
-	const int sourceWidth = Min( backEnd.resolutionScaleWidth, displayWidth );
-	const int sourceHeight = Min( backEnd.resolutionScaleHeight, displayHeight );
-	if ( sourceWidth <= 0 || sourceHeight <= 0 || ( sourceWidth == displayWidth && sourceHeight == displayHeight ) ) {
-		return;
-	}
-	GLint previousFbo = 0;
-	glGetIntegerv( GL_FRAMEBUFFER_BINDING, &previousFbo );
-	GLint sampleBuffers = 0;
-	glGetIntegerv( GL_SAMPLE_BUFFERS, &sampleBuffers );
-	if ( sampleBuffers > 0 ) {
-		common->Warning( "r_screenFraction: the scene target is multisampled, which cannot receive a blit on ES; scaling disabled." );
-		RB_GLES3_AbandonResolutionScale();
-		return;
-	}
-	if ( !RB_GLES3_EnsureResolutionScaleTarget( sourceWidth, sourceHeight ) ) {
-		RB_GLES3_AbandonResolutionScale();
-		glBindFramebuffer( GL_FRAMEBUFFER, (GLuint)previousFbo );
-		return;
-	}
-	glDisable( GL_SCISSOR_TEST );
-	glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
-	const GLenum sourceReadBuffer = previousFbo == 0 ? GL_BACK : GL_COLOR_ATTACHMENT0;
-	glBindFramebuffer( GL_READ_FRAMEBUFFER, (GLuint)previousFbo );
-	glReadBuffer( sourceReadBuffer );
-	glBindFramebuffer( GL_DRAW_FRAMEBUFFER, gles3ScaleFbo );
-	glBlitFramebuffer( 0, 0, sourceWidth, sourceHeight, 0, 0, sourceWidth, sourceHeight, GL_COLOR_BUFFER_BIT, GL_NEAREST );
-	const GLenum upscaleFilter = r_resolutionScaleMode.GetInteger() == RB_RESOLUTION_SCALE_MODE_NEAREST ? GL_NEAREST : GL_LINEAR;
-	glBindFramebuffer( GL_READ_FRAMEBUFFER, gles3ScaleFbo );
-	glReadBuffer( GL_COLOR_ATTACHMENT0 );
-	glBindFramebuffer( GL_DRAW_FRAMEBUFFER, (GLuint)previousFbo );
-	glBlitFramebuffer( 0, 0, sourceWidth, sourceHeight, 0, 0, displayWidth, displayHeight, GL_COLOR_BUFFER_BIT, upscaleFilter );
-	glBindFramebuffer( GL_READ_FRAMEBUFFER, (GLuint)previousFbo );
-	glReadBuffer( sourceReadBuffer );
-	glEnable( GL_SCISSOR_TEST );
-	glBindFramebuffer( GL_FRAMEBUFFER, (GLuint)previousFbo );
-	backEnd.glState.forceGlState = true;
-}
-
-// the scene view resolves its own crop (above), ahead of the HUD
+// the scene view resolves its own crop (gles3_Targets.cpp), ahead of the HUD
 void RB_ApplyResolutionScaleToBackBuffer( void ) {
 }
 
@@ -429,11 +309,17 @@ void RB_ApplyResolutionScaleToBackBuffer( void ) {
 ====================
 RB_ApplyColorMappingsToBackBuffer
 
-r_brightness and r_gamma (ES has no gamma ramps): the frame copied and drawn
-back through the colour mapping program, as the GL module does.
+The present of the frame target, r_brightness and r_gamma with it (ES has no
+gamma ramps). A frame drawn straight into the window (r_gles3FrameTarget 0)
+is copied and drawn back through the colour mapping program, as the GL module
+does.
 ====================
 */
 void RB_ApplyColorMappingsToBackBuffer( void ) {
+	// the frame target's present applies them as it draws the frame into the window
+	if ( RB_GLES3_PresentFrame() ) {
+		return;
+	}
 	const float brightness = idMath::ClampFloat( 0.0f, 16.0f, r_brightness.GetFloat() );
 	const float gamma = Max( r_gamma.GetFloat(), 0.001f );
 	if ( idMath::Fabs( brightness - 1.0f ) <= 0.0001f && idMath::Fabs( gamma - 1.0f ) <= 0.0001f ) {

@@ -170,22 +170,20 @@ static bool RB_GLES3_ImageIsCube( const idImage *image ) {
 	return image != NULL && image->GetOpts().textureType == TT_CUBIC;
 }
 
+// the view's region of the frame into _currentRender / _currentDepth (gles3_Targets.cpp)
 void RB_GLES3_CaptureCurrentRender( void ) {
 	const int width = backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1;
 	const int height = backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
-	GL_SelectTexture( 0 );
-	globalImages->currentRenderImage->CopyFramebuffer( RB_TileOffsetX() + backEnd.viewDef->viewport.x1,
-		RB_TileOffsetY() + backEnd.viewDef->viewport.y1, width, height );
+	RB_GLES3_CopyFrameToImage( globalImages->currentRenderImage, RB_TileOffsetX() + backEnd.viewDef->viewport.x1,
+		RB_TileOffsetY() + backEnd.viewDef->viewport.y1, width, height, 0 );
 	backEnd.currentRenderCopied = true;
 }
 
 void RB_GLES3_CaptureCurrentDepth( void ) {
 	const int width = backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1;
 	const int height = backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
-	GL_SelectTexture( 0 );
-	globalImages->currentDepthImage->CopyDepthbuffer( RB_TileOffsetX() + backEnd.viewDef->viewport.x1,
-		RB_TileOffsetY() + backEnd.viewDef->viewport.y1, width, height );
-	backEnd.currentDepthCopied = true;
+	backEnd.currentDepthCopied = RB_GLES3_CopyFrameDepthToImage( globalImages->currentDepthImage,
+		RB_TileOffsetX() + backEnd.viewDef->viewport.x1, RB_TileOffsetY() + backEnd.viewDef->viewport.y1, width, height );
 }
 
 static bool RB_GLES3_StageUsesImage( const shaderStage_t *pStage, const idImage *image ) {

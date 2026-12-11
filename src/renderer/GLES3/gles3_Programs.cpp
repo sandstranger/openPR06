@@ -160,6 +160,15 @@ static idStr R_GLES3_ProgramPrelude( int variant, bool fragment ) {
 	if ( variant & GLES3_VAR_DECAL_COLOR ) {
 		prelude += "#define DECAL_COLOR 1\n";
 	}
+	if ( variant & GLES3_VAR_DEPTH_EXPLICIT_ST ) {
+		prelude += "#define DEPTH_EXPLICIT_ST 1\n";
+	}
+	static const char *const programSwitches[4] = { "PROGRAM_A", "PROGRAM_B", "PROGRAM_C", "PROGRAM_D" };
+	for ( int i = 0; i < 4; i++ ) {
+		if ( variant & ( GLES3_VAR_PROGRAM_A << i ) ) {
+			prelude += va( "#define %s 1\n", programSwitches[i] );
+		}
+	}
 	// the texgen_t values (Material.h) the stage program tests
 	prelude += va( "#define TG_EXPLICIT %d\n#define TG_DIFFUSE_CUBE %d\n#define TG_REFLECT_CUBE %d\n"
 		"#define TG_SKYBOX_CUBE %d\n#define TG_WOBBLESKY_CUBE %d\n#define TG_POT_CORRECTION %d\n#define TG_SCREEN %d\n"

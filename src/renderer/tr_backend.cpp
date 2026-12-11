@@ -1140,6 +1140,14 @@ static void	RB_SetBuffer( const void *data ) {
 
 	backEnd.frameCount = cmd->frameCount;
 
+#if defined( OPR06_GLES3 )
+	// the frame draws into the tile renderer's frame target, which starts cleared (GLES3/gles3_Targets.cpp)
+	extern bool RB_GLES3_BeginFrame( GLenum drawBuffer );
+	if ( RB_GLES3_BeginFrame( (GLenum)cmd->buffer ) ) {
+		return;
+	}
+#endif
+
 	glDrawBuffer( cmd->buffer );
 
 #if defined( OPR06_ANDROID_RENDERER )
@@ -1226,6 +1234,13 @@ static void RB_ForceOpaquePresentAlpha( void ) {
 	if ( glConfig.alphaBits <= 0 ) {
 		return;
 	}
+#if defined( OPR06_GLES3 )
+	// the tile renderer's present drew the frame into the window with an alpha of 1
+	extern bool RB_GLES3_FramePresentedOpaque( void );
+	if ( RB_GLES3_FramePresentedOpaque() ) {
+		return;
+	}
+#endif
 
 	// The DEFAULT framebuffer specifically. Whatever the frame left bound is
 	// not necessarily it, and clearing a render texture's alpha here would
@@ -1333,6 +1348,13 @@ const void	RB_CopyRender( const void *data ) {
 	}
 
     RB_LogComment( "***************** RB_CopyRender *****************\n" );
+
+#if defined( OPR06_GLES3 )
+	// out of the tile renderer's frame target (GLES3/gles3_Targets.cpp)
+	extern void RB_GLES3_CopyRender( const copyRenderCommand_t *cmd );
+	RB_GLES3_CopyRender( cmd );
+	return;
+#endif
 
 	if (cmd->image) {
 		if ( cmd->copyDepth ) {

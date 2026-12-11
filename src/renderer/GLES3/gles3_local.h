@@ -136,6 +136,11 @@ enum {
 	GLES3_VAR_CUBE_SAMPLER = 1 << 8,	// u_tex0 is a cube map (the cube texgens)
 	GLES3_VAR_DECAL_COLOR = 1 << 9,		// the vertex colour attribute is the decal's stage colour stream
 	GLES3_VAR_DEPTH_EXPLICIT_ST = 1 << 10,
+	// a program's own switches (PROGRAM_A .. PROGRAM_D in its GLSL)
+	GLES3_VAR_PROGRAM_A = 1 << 11,
+	GLES3_VAR_PROGRAM_B = 1 << 12,
+	GLES3_VAR_PROGRAM_C = 1 << 13,
+	GLES3_VAR_PROGRAM_D = 1 << 14,
 };
 
 struct gles3Program_t;
@@ -212,6 +217,46 @@ void			RB_GLES3_CaptureCurrentRender( void );
 void			RB_GLES3_CaptureCurrentDepth( void );
 // a colour over the viewport, the current GL_State's blend
 void			RB_GLES3_FillViewport( const float color[4] );
+
+/*
+===============================================================================
+
+	Render targets (gles3_Targets.cpp)
+
+===============================================================================
+*/
+struct gles3TargetDesc_t {
+	bool	renderbuffer;		// else a 2D texture of one level
+	int		width;
+	int		height;
+	GLenum	internalFormat;
+	int		samples;			// renderbuffers: multisampled storage
+	bool	msrtt;				// renderbuffers: EXT_multisampled_render_to_texture's storage (samples on the tile)
+	bool	linear;				// textures: linear filtering (depth formats are always nearest)
+};
+// a texture or renderbuffer of the description, made on first use, held until released
+GLuint			R_GLES3_AcquireTarget( const gles3TargetDesc_t &desc, const char *owner );
+void			R_GLES3_ReleaseTarget( GLuint name, bool renderbuffer );
+void			R_GLES3_Targets_Init( void );
+void			R_GLES3_Targets_PurgeGL( void );
+void			R_GLES3_Targets_Shutdown( void );
+
+// the frame target that stands in for the window
+bool			RB_GLES3_BeginFrame( GLenum drawBuffer );
+bool			RB_GLES3_PresentFrame( void );
+bool			RB_GLES3_FramePresentedOpaque( void );
+bool			RB_GLES3_FrameTargetActive( void );
+int				RB_GLES3_FrameSamples( void );
+GLuint			RB_GLES3_FrameFramebuffer( void );
+// reads of the frame
+bool			RB_GLES3_CopyFrameToImage( idImage *image, int x, int y, int width, int height, int cubeFace );
+bool			RB_GLES3_CopyFrameDepthToImage( idImage *image, int x, int y, int width, int height );
+void			RB_GLES3_CopyRender( const copyRenderCommand_t *cmd );
+void			RB_GLES3_ResolveSceneResolutionScale( void );
+
+// RenderSystem_init.cpp
+void			R_PublishMainSceneSamples( int samples );
+void			R_CountMSAAResolve( bool depth );
 
 #endif /* OPR06_GLES3 */
 

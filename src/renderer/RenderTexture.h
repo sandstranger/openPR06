@@ -123,5 +123,11 @@ void				R_SetDefaultDrawAndReadBuffers( void );
 // separately) while the default target is bound.
 void				R_SetDefaultRenderTargetPremultiplied( bool premultiplied );
 bool				R_PremultipliedDefaultTargetBound( void );
+#if defined( OPR06_GLES3 )
+// The OpenGL ES 3.0 tile renderer's frame target (GLES3/gles3_Targets.cpp), a
+// framebuffer of its own rather than a render texture, stands in for the
+// window from RB_SetBuffer to the present; 0 gives the window back.
+void				R_SetDefaultFramebufferStandIn( unsigned int framebuffer );
+#endif
 
 #endif //!__RENDERTEXTURE_H__

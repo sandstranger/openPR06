@@ -868,7 +868,12 @@ r_glWindowMultisample says so.
 ==================
 */
 int R_WindowMultiSamplesForNewDevice( void ) {
-#if defined( __ANDROID__ )
+#if defined( OPR06_GLES3 )
+	// the tile renderer draws into a frame target of its own, multisampled on the tile (GLES3/gles3_Targets.cpp),
+	// and draws it into the window once: a window's samples would be paid for and never seen
+	r_windowCarriesMultisampling = false;
+	return 0;
+#elif defined( __ANDROID__ )
 	r_windowCarriesMultisampling = true;
 #else
 	r_windowCarriesMultisampling = r_glesContext.GetBool() || r_glWindowMultisample.GetBool();
