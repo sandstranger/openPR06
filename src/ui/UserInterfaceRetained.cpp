@@ -532,7 +532,8 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		// Its Video tab, page by page. The lists the session builds, the
 		// preset, Full Screen and Apply Changes are session verbs.
 		{"r_screenFraction",{0,10,200,true,{},{10,25,50,75,85,100,125,150,200}}},{"r_swapInterval",{0,0,1,true,{},{0,1}}},
-		{"r_brightness",{0,0.5,2,false}},{"r_gamma",{0,0.5,2,false}},
+		// the menus' sliders: brightness and gamma to 4, contrast to 6 (twice the stock ranges)
+		{"r_brightness",{0,0.5,4,false}},{"r_gamma",{0,0.5,4,false}},
 		{"r_renderApi",{2,0,0,false,{"best","gl","vulkan"}}},{"r_fullscreenDesktop",{1}},{"r_borderless",{1}},{"r_multiScreen",{0,0,1,true,{},{0,1}}},
 		{"r_windowWidth",{0,320,16384,true}},{"r_windowHeight",{0,240,16384,true}},
 		{"r_customWidth",{0,320,16384,true}},{"r_customHeight",{0,240,16384,true}},
@@ -543,7 +544,7 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"r_bloomIntensity",{0,0,2,false}},{"r_crt",{1}},{"r_hdrToneMap",{1}},{"r_hdrExposure",{0,0.25,3,false}},{"r_motionBlur",{1}},
 		{"r_msaaAlphaToCoverage",{1}},{"r_ssaoRadius",{0,4,256,false}},{"r_ssaoIntensity",{0,0,4,false}},
 		{"r_bloomRadius",{0,0.1,8,false}},{"r_hdrWhitePoint",{0,1,16,false}},{"r_hdrSaturation",{0,0,2,false}},
-		{"r_hdrContrast",{0,0.5,3,false}},{"r_crtAmount",{0,0,1,false}},{"r_crtChromatic",{0,0,0.35,false}},
+		{"r_hdrContrast",{0,0.5,6,false}},{"r_crtAmount",{0,0,1,false}},{"r_crtChromatic",{0,0,0.35,false}},
 		{"g_crosshair",{0,0,8,true,{},{0,1,2,3,4,5,6,7,8}}},
 		// openPR06: the rows the retained Options page adds to the stock
 		// tree (tools/ui/retained_options_tree.py), tab by tab.
@@ -553,7 +554,7 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"ui_chatScale",{0,0.75,2,false}},{"ui_chatLines",{0,2,16,true}},{"ui_chatAlpha",{0,0,1,false}},{"ui_chatTime",{0,0,60,false}},
 		{"ui_subtitleUntranscribed",{1}},{"g_doubleVision",{1}},{"r_underwater",{1}},{"ui_retainedReducedMotion",{1}},
 		{"gui_textBackground",{0,0,1,false}},{"ui_menuScene",{1}},{"com_skipLogoVideos",{1}},{"com_updateCheck",{1}},
-		{"r_shadowMapSize",{0,512,4096,true,{},{512,1024,2048,4096}}},{"r_shadowMapFilterMode",{0,0,2,true,{},{0,1,2}}},
+		{"r_shadowMapSize",{0,256,4096,true,{},{256,512,1024,2048,4096}}},{"r_shadowMapFilterMode",{0,0,2,true,{},{0,1,2}}},
 		// Soft Particles: -1 automatic (on from the Performance preset up), 0 off, 1 on.
 		{"r_softParticles",{0,-1,1,true,{},{-1,0,1}}},{"r_temporalAA",{0,0,2,true,{},{0,1,2}}},{"r_resolutionScaleMode",{0,0,3,true,{},{0,1,2,3}}},
 		{"r_resolutionScaleSharpness",{0,0,1.5,false}},{"r_bloomThreshold",{0,0,16,false}},{"r_motionBlurStrength",{0,0,2,false}},
