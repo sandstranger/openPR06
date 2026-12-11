@@ -129,6 +129,8 @@ struct gles3ShadowLight_t {
 	// projected
 	int					tileSize;
 	int					blockEdge;
+	shadowMapProjectedFilterSettings_t	filter;		// the light's filter (R_ShadowMapProjectedFilterSettings), once a view
+	float				texelDepthSteps[SHADOWMAP_PROJECTED_MAX_CASCADES];
 	// point
 	float				pointFar;
 };
@@ -636,6 +638,9 @@ static void RB_GLES3_GatherShadowLights( void ) {
 			if ( light.blockEdge <= 0 || light.blockEdge > rootEdge ) {
 				continue;
 			}
+			// the receivers' filter: classified once here, not for every surface's slot
+			light.filter = R_ShadowMapProjectedFilterSettings( vLight );
+			R_ShadowMapProjectedTexelDepthSteps( state, light.texelDepthSteps );
 		}
 		light.valid = true;
 		gles3NumShadowLights++;
@@ -2337,7 +2342,7 @@ int RB_GLES3_BindLightShadowMap( const viewLight_t *vLight, bool localReceivers 
 	const shadowMapProjectedLightState_t &state = gles3ShadowStates[index];
 	// draw_arb2.cpp's projected receiver: the filter by its mode, taps and radius, PCSS (mode 2) with its blocker search
 	// on the raw depth: unit 15 holds the same atlas through the sampler object without the compare
-	const shadowMapProjectedFilterSettings_t filter = R_ShadowMapProjectedFilterSettings( vLight );
+	const shadowMapProjectedFilterSettings_t &filter = light->filter;
 	const bool pcss = filter.filterMode == 2;
 	const int debugMode = RB_GLES3_ShadowDebugMode();
 	if ( pcss || debugMode == SHADOWMAP_DEBUGMODE_ATLAS || debugMode == SHADOWMAP_DEBUGMODE_COMPARE_DELTA ) {
@@ -2351,9 +2356,8 @@ int RB_GLES3_BindLightShadowMap( const viewLight_t *vLight, bool localReceivers 
 		r_shadowMapReceiverPlaneBias.GetBool() ? 1.0f : 0.0f, static_cast<float>( state.wholeLightCascade + 1 ) );
 	R_GLES3_SetParm( RP_SHADOW_SCALAR_BIAS, r_shadowMapBias.GetFloat(), r_shadowMapNormalBias.GetFloat(), 0.0f, 0.0f );
 	float biasScale[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-	float steps[SHADOWMAP_PROJECTED_MAX_CASCADES];
 	float sun[SHADOWMAP_PROJECTED_MAX_CASCADES];
-	R_ShadowMapProjectedTexelDepthSteps( state, steps );
+	const float *steps = light->texelDepthSteps;
 	R_ShadowMapProjectedSunPenumbraScales( state, filter.sunPenumbraTan, sun );
 	for ( int cascade = 0; cascade < 4; cascade++ ) {
 		biasScale[cascade] = cascade < state.cascadeCount ? state.biasScale[cascade] : 1.0f;
@@ -2441,7 +2445,7 @@ bool RB_GLES3_LightShadowSlotCompatible( const viewLight_t *vLight ) {
 	// cascades, and PCSS (its blocker search reads the raw depth on unit 15, which the slots' program has no room
 	// for: 12 of its units are the slots' images), draw alone
 	return gles3ShadowStates[ light - gles3ShadowLights ].cascadeCount <= 1
-		&& R_ShadowMapProjectedFilterSettings( vLight ).filterMode != 2;
+		&& light->filter.filterMode != 2;
 }
 
 /*
@@ -2488,10 +2492,9 @@ int RB_GLES3_ShadowSlot( const viewLight_t *vLight, bool localReceivers, const v
 		slot[2 + row].Set( local[0], local[1], local[2], local[3] );
 	}
 	// the filter (modes 0 and 1: a light in PCSS is not slot compatible) and the scalar biases with the cascade's scale
-	const shadowMapProjectedFilterSettings_t filter = R_ShadowMapProjectedFilterSettings( vLight );
-	float steps[SHADOWMAP_PROJECTED_MAX_CASCADES];
-	R_ShadowMapProjectedTexelDepthSteps( state, steps );
-	slot[6].Set( static_cast<float>( filter.filterMode ), static_cast<float>( filter.filterTaps ), filter.filterRadius, steps[0] );
+	const shadowMapProjectedFilterSettings_t &filter = light->filter;
+	slot[6].Set( static_cast<float>( filter.filterMode ), static_cast<float>( filter.filterTaps ), filter.filterRadius,
+		light->texelDepthSteps[0] );
 	slot[7].Set( r_shadowMapBias.GetFloat() * state.biasScale[0], r_shadowMapNormalBias.GetFloat() * state.biasScale[0],
 		r_shadowMapReceiverPlaneBias.GetBool() ? 1.0f : 0.0f, 0.0f );
 	return cached ? 3 : 1;
