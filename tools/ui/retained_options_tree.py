@@ -254,7 +254,7 @@ VIDEO = [
         slider("r_resolutionScaleSharpness", "#str_122198", 0, 1.5, 0.05),
         heading("#str_122199"),
         slider("r_brightness", "#str_20290", 0.5, 4, 0.1),
-        slider("r_gamma", "#str_20291", 0.5, 2, 0.1),
+        slider("r_gamma", "#str_20291", 0.5, 4, 0.1),
     ]),
     side("#str_122178", name="quality", apply=True, left=[
         detect(),
