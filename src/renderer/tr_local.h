@@ -790,6 +790,7 @@ void R_FrameSnapshot_StopWorkers( void );
 void R_PrepareRenderFrameResources( const emptyCommand_t *commands );
 void R_RetireRenderSnapshots( frameData_t *frame );
 void R_ClearRetainedSnapshotStreams();
+void R_ReleaseRetainedSnapshotLeases();
 
 
 //=======================================================================

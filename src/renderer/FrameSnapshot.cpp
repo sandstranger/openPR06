@@ -792,13 +792,25 @@ void R_RetireRenderSnapshots( frameData_t *frame ) {
 
 // Frame shutdown, and every teardown that frees or purges what the cached
 // versions were keyed by (vertex-cache purge on a video restart, world free):
-// those entries could only age out under pressure. Submitted leases stay.
+// those entries could only age out under pressure.
+//
+// The leases stay: they belong to the frames, the one on the render thread and
+// the one being built, whose views frozen so far draw from them, and a frame
+// releases its own when it retires. A GUI render window rebuilds its world in
+// the middle of building a frame (idRenderWindow::PreRender -> InitFromMap ->
+// FreeWorld): releasing every lease there freed the index versions the menu's
+// earlier views had taken, and the render thread read them freed
+// (RB_GLES3_MarkTriangleLights, a crash within seconds of a start).
 void R_ClearRetainedSnapshotStreams() {
-	for ( int slot = 0; slot < 2; ++slot ) ReleaseRetainedLeases( slot, true );
 	ClearRetainedIndexes();
 	ClearRetainedStreams();
 	snapshotGeometry.Release(); snapshotCaches.Release(); snapshotSurfaces.Release(); snapshotEntities.Release();
 	snapshotStreams.table.Release();
+}
+
+// Frame shutdown: the frames go, and the leases they held with them.
+void R_ReleaseRetainedSnapshotLeases() {
+	for ( int slot = 0; slot < 2; ++slot ) ReleaseRetainedLeases( slot, true );
 }
 
 // Renderer shutdown: the resolve threads run this module's code.

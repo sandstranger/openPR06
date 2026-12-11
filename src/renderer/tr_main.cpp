@@ -342,6 +342,7 @@ R_ShutdownFrameData
 void R_ShutdownFrameData( void ) {
 	R_RenderThread_Sync( "frame shutdown" );
 	R_ClearRetainedSnapshotStreams();
+	R_ReleaseRetainedSnapshotLeases();
 	R_FreeDeferredFrameSurfaces();
 	frameData = NULL;
 	R_SetBackEndFrameData( NULL );

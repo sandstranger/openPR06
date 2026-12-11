@@ -121,6 +121,11 @@ Every step above is written; none was run on a device before it was committed (t
 - Textures: ETC2 where the GPU takes it, bump maps as EAC_RG11 (Z rebuilt by the programs), immutable storage.
 - The GL thread guard (`android/glad_gles3/opr06_gl_guard.c`, generated from glad.h by `gen_gl_guard.py`): a GL call
   on a thread without the context takes it over (r_glRenderThread 2 by default).
+- The snapshot the render thread draws (`renderer/FrameSnapshot.cpp`) freezes a view on the main thread, then
+  resolves its geometry streams in parallel: the retained versions are split into eight shards by source address,
+  and `r_snapshotWorkers` threads (-1: half the cores less one, at most three) and the main thread validate, lease
+  and copy one shard each; the copies' pointer fields are written last. The leases belong to the frames: clearing
+  the caches (a world freed, a GUI render window rebuilding its world in the middle of a frame) keeps them.
 - Programs (`gles3_Programs.cpp`): every program the game builds is listed, by name and variant, in the app's cache
   folder (`openpr06_gles3_programs.txt`); when the shader cache starts a thread reads their binaries off the disk,
   and a level load builds those not built yet behind the loading screen (`R_PrecacheLevelMaterialPrograms`), so an
