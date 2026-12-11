@@ -193,6 +193,7 @@ enum gles3ProgramId_t {
 	GLES3_PROG_POST_OUTLINE,		// player_outline: the cel and multiplayer outline shells
 	GLES3_PROG_POST_RIMLIGHT,		// player_rimlight
 	GLES3_PROG_POST_CEL_WORLD_OUTLINE,	// celoutline.fs
+	GLES3_PROG_POST_RESOLUTION_SCALE,	// resolutionscale.fs: r_resolutionScaleMode 2's sharpened upscale
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 

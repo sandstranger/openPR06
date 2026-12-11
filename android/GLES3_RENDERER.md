@@ -144,7 +144,7 @@ for the pass that composites over the view. An item is done when it is drawn on 
 | Effect | Settings | State |
 |---|---|---|
 | PREY's glow | `r_glowStrength`, `r_glowSteps`, `r_glowAlpha*` | drawn (`gles3_Glow.cpp`) |
-| Resolution scale | `r_screenFraction`, `r_resolutionScaleMode` | drawn (`gles3_Targets.cpp`); `r_resolutionScaleSharpness` not yet |
+| Resolution scale | `r_screenFraction`, `r_resolutionScaleMode`, `r_resolutionScaleSharpness` | drawn (`gles3_Targets.cpp`); mode 2's resolutionscale.fs unsharp mask written, unchecked; under temporal AA the resolve upscales |
 | Bloom | `r_bloom`, `r_bloomThreshold`, `r_bloomSoftKnee`, `r_bloomIntensity`, `r_bloomRadius`, `r_bloomMipCount` | written (`gles3_Post.cpp`), unchecked on the phone |
 | Tone mapping and colour | `r_hdrToneMap`, `r_hdrExposure`, `r_hdrWhitePoint`, `r_hdrLift`, `r_hdrPostGamma`, `r_hdrGain`, `r_hdrVibrance`, `r_hdrSaturation`, `r_hdrContrast`, `r_hdrHighlightDesaturation`, `r_hdrGamutCompression`, `r_hdrDebugView` | written (`gles3_Post.cpp`), unchecked |
 | HDR scene target | `r_hdrSceneTarget` | written: the main 3D view in an RGBA16F target with the frame's samples while bloom or tone mapping reads it, into the RGBA8 frame at the view's end (`gles3_Targets.cpp`); unchecked |

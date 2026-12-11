@@ -3652,6 +3652,80 @@ void main() {
 }
 )glsl";
 
+/*
+===============================================================================
+
+	postResolutionScale: the GL module's resolutionscale.fs (r_resolutionScaleMode 2, r_resolutionScaleSharpness):
+	the scene drawn below the view's size, upscaled bilinearly with a 3x3 unsharp mask (gles3_Targets.cpp).
+
+===============================================================================
+*/
+static const char *const gles3PostResolutionScaleFS = R"glsl(
+uniform mediump sampler2D u_tex0;		// Scene: the scene drawn below the view's size
+uniform vec4 rp_post0;		// xy invTexSize, zw invLowResSize
+uniform vec4 rp_post1;		// x sharpenAmount
+in vec2 v_texCoord;
+layout(location = 0) out vec4 fragColor;
+#define invTexSize rp_post0.xy
+#define invLowResSize rp_post0.zw
+#define sharpenAmount rp_post1.x
+vec3 SampleLowRes( vec2 uv ) {
+	vec2 lowInv = max( invLowResSize, vec2( 0.000001, 0.000001 ) );
+	vec2 lowSize = 1.0 / lowInv;
+
+	vec2 p = uv * lowSize - vec2( 0.5, 0.5 );
+	vec2 i = floor( p );
+	vec2 f = p - i;
+
+	vec2 uv00 = ( i + vec2( 0.5, 0.5 ) ) * lowInv;
+	vec2 uv10 = uv00 + vec2( lowInv.x, 0.0 );
+	vec2 uv01 = uv00 + vec2( 0.0, lowInv.y );
+	vec2 uv11 = uv00 + lowInv;
+
+	uv00 = clamp( uv00, vec2( 0.0, 0.0 ), vec2( 1.0, 1.0 ) );
+	uv10 = clamp( uv10, vec2( 0.0, 0.0 ), vec2( 1.0, 1.0 ) );
+	uv01 = clamp( uv01, vec2( 0.0, 0.0 ), vec2( 1.0, 1.0 ) );
+	uv11 = clamp( uv11, vec2( 0.0, 0.0 ), vec2( 1.0, 1.0 ) );
+
+	vec3 c00 = texture( u_tex0, uv00 ).rgb;
+	vec3 c10 = texture( u_tex0, uv10 ).rgb;
+	vec3 c01 = texture( u_tex0, uv01 ).rgb;
+	vec3 c11 = texture( u_tex0, uv11 ).rgb;
+
+	vec3 c0 = mix( c00, c10, f.x );
+	vec3 c1 = mix( c01, c11, f.x );
+	return mix( c0, c1, f.y );
+}
+
+void main() {
+	vec2 uv = v_texCoord;
+	vec4 scene = texture( u_tex0, uv );
+
+	vec3 center = SampleLowRes( uv );
+	if ( sharpenAmount <= 0.0001 ) {
+		fragColor = vec4( center, scene.a );
+		return;
+	}
+
+	vec3 north = SampleLowRes( uv + vec2( 0.0, invTexSize.y ) );
+	vec3 south = SampleLowRes( uv - vec2( 0.0, invTexSize.y ) );
+	vec3 east = SampleLowRes( uv + vec2( invTexSize.x, 0.0 ) );
+	vec3 west = SampleLowRes( uv - vec2( invTexSize.x, 0.0 ) );
+	vec3 northEast = SampleLowRes( uv + vec2( invTexSize.x, invTexSize.y ) );
+	vec3 northWest = SampleLowRes( uv + vec2( -invTexSize.x, invTexSize.y ) );
+	vec3 southEast = SampleLowRes( uv + vec2( invTexSize.x, -invTexSize.y ) );
+	vec3 southWest = SampleLowRes( uv + vec2( -invTexSize.x, -invTexSize.y ) );
+
+	vec3 blur = ( center * 4.0 +
+		( north + south + east + west ) * 2.0 +
+		( northEast + northWest + southEast + southWest ) ) * ( 1.0 / 16.0 );
+
+	vec3 sharpened = center + ( center - blur ) * sharpenAmount;
+	sharpened = clamp( sharpened, 0.0, 1.0 );
+	fragColor = vec4( sharpened, scene.a );
+}
+)glsl";
+
 const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 	switch ( id ) {
 		case GLES3_PROG_COLOR:			return fragment ? gles3ColorFS : gles3ColorVS;
@@ -3685,6 +3759,7 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_POST_OUTLINE:		return fragment ? gles3ColorFS : gles3PostOutlineVS;
 		case GLES3_PROG_POST_RIMLIGHT:		return fragment ? gles3PostRimlightFS : gles3PostRimlightVS;
 		case GLES3_PROG_POST_CEL_WORLD_OUTLINE:	return fragment ? gles3PostCelWorldOutlineFS : gles3BlitVS;
+		case GLES3_PROG_POST_RESOLUTION_SCALE:	return fragment ? gles3PostResolutionScaleFS : gles3BlitVS;
 		default:						return R_GLES3_MaterialProgramSource( id, fragment );
 	}
 }

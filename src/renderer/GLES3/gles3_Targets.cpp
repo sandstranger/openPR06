@@ -989,6 +989,7 @@ void RB_GLES3_CopyRender( const copyRenderCommand_t *cmd ) {
 ===============================================================================
 */
 
+static const int RB_RESOLUTION_SCALE_MODE_SHARPEN = 2;
 static const int RB_RESOLUTION_SCALE_MODE_NEAREST = 3;
 static GLuint gles3ScaleTexture = 0;
 static gles3TargetDesc_t gles3ScaleDesc;
@@ -1039,8 +1040,15 @@ void RB_GLES3_ResolveSceneResolutionScale( void ) {
 	glFramebufferTexture2D( GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0 );
 	idRenderTexture::BindNull();
 
-	// drawn over the whole view
-	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_BLIT, 0 );
+	// drawn over the whole view: bilinear, nearest, or (r_resolutionScaleMode 2) with resolutionscale.fs' unsharp mask
+	const bool sharpen = r_resolutionScaleMode.GetInteger() == RB_RESOLUTION_SCALE_MODE_SHARPEN;
+	gles3Program_t *program = sharpen ? R_GLES3_Program( GLES3_PROG_POST_RESOLUTION_SCALE, 0 ) : NULL;
+	if ( program != NULL ) {
+		R_GLES3_SetParm( RP_POST_0, 1.0f / sourceWidth, 1.0f / sourceHeight, 1.0f / sourceWidth, 1.0f / sourceHeight );
+		R_GLES3_SetParm( RP_POST_1, idMath::ClampFloat( 0.0f, 1.5f, r_resolutionScaleSharpness.GetFloat() ), 0.0f, 0.0f, 0.0f );
+	} else {
+		program = R_GLES3_Program( GLES3_PROG_BLIT, 0 );
+	}
 	if ( program != NULL ) {
 		glViewport( viewX, viewY, viewWidth, viewHeight );
 		GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK );
