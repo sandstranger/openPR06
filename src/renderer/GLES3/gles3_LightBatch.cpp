@@ -278,8 +278,9 @@ static void RB_GLES3_DrawSlots( const drawSurf_t *surf, const drawInteraction_t 
 			R_GLES3_SetParm( RP_VERTEX_COLOR_ADD, 1.0f, 1.0f, 1.0f, 1.0f );
 			break;
 	}
-	R_GLES3_SetParm( RP_USER_0, static_cast<float>( count ), RB_GLES3_ShadowAtlasTexel( false ), RB_GLES3_ShadowAtlasTexel( true ),
+	R_GLES3_SetParm( RP_USER_0, static_cast<float>( count ), RB_GLES3_ShadowAtlasTexel( 0 ), RB_GLES3_ShadowAtlasTexel( 1 ),
 		RB_GLES3_ShadowLookups() );
+	R_GLES3_SetParm( RP_USER_1, RB_GLES3_ShadowAtlasTexel( 2 ), 0.0f, 0.0f, 0.0f );
 
 	GL_SelectTexture( 0 );
 	din.bumpImage->Bind();
@@ -299,8 +300,9 @@ static void RB_GLES3_DrawSlots( const drawSurf_t *surf, const drawInteraction_t 
 		}
 		R_BindUntrackedTextureUnit( 8 + i, GL_TEXTURE_2D, falloff->GetDeviceHandle() );
 	}
-	R_BindUntrackedTextureUnit( 12, GL_TEXTURE_2D, RB_GLES3_ShadowAtlasTexture( false ) );
-	R_BindUntrackedTextureUnit( 13, GL_TEXTURE_2D, RB_GLES3_ShadowAtlasTexture( true ) );
+	R_BindUntrackedTextureUnit( 12, GL_TEXTURE_2D, RB_GLES3_ShadowAtlasTexture( 0 ) );
+	R_BindUntrackedTextureUnit( 13, GL_TEXTURE_2D, RB_GLES3_ShadowAtlasTexture( 1 ) );
+	R_BindUntrackedTextureUnit( 14, GL_TEXTURE_2D, RB_GLES3_ShadowAtlasTexture( 2 ) );
 	GL_SelectTexture( 0 );
 
 	R_GLES3_UseProgram( program );

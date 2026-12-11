@@ -167,6 +167,7 @@ enum gles3ProgramId_t {
 	GLES3_PROG_GLOW_BLUR,			// PREY's glow blur along one axis (gles3_Glow.cpp)
 	GLES3_PROG_SHADOW_CASTER,		// a shadow map's caster; PROGRAM_B a point light's (gles3_Shadows.cpp)
 	GLES3_PROG_INTERACTION_MULTI,	// up to four light stages of lights without stencil (gles3_LightBatch.cpp)
+	GLES3_PROG_SHADOW_CACHE_COPY,	// the shadow cache's depth into a frame atlas tile (gles3_Shadows.cpp)
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
@@ -349,8 +350,9 @@ int				RB_GLES3_InteractionShadowVariant( const viewEntity_t *space );
 // a light slot's shadow for the multi light interactions: 0 none, 1 projected, 2 point; slot[0..11] are its vec4s 6..17
 int				RB_GLES3_ShadowSlot( const viewLight_t *vLight, bool localReceivers, const viewEntity_t *space, idVec4 *slot );
 bool			RB_GLES3_LightShadowSlotCompatible( const viewLight_t *vLight );		// mapped in one cascade, or point
-GLuint			RB_GLES3_ShadowAtlasTexture( bool point );
-float			RB_GLES3_ShadowAtlasTexel( bool point );
+// the frame's projected atlas, its point atlas, the shadow cache: 0, 1, 2
+GLuint			RB_GLES3_ShadowAtlasTexture( int atlas );
+float			RB_GLES3_ShadowAtlasTexel( int atlas );
 float			RB_GLES3_ShadowLookups( void );
 void			R_GLES3_Shadows_PurgeGL( void );
 void			R_GLES3_Shadows_Shutdown( void );

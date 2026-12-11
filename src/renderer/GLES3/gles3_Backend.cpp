@@ -49,10 +49,21 @@
 static idCVar r_gles3ShadowMapsDefaulted( "r_gles3ShadowMapsDefaulted", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"set once the OpenGL ES 3.0 renderer has turned r_useShadowMap on, its default" );
 
+// MSAA lives on the tile with EXT_multisampled_render_to_texture (gles3_Targets.cpp) and costs next to nothing
+// there: the tile renderer turns 4x on once where the driver has it, and the player's choice stands after that
+static idCVar r_gles3MsaaDefaulted( "r_gles3MsaaDefaulted", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+	"set once the OpenGL ES 3.0 renderer has turned 4x MSAA on the tile on, its default" );
+
 void R_ARB2_Init( void ) {
 	if ( !r_gles3ShadowMapsDefaulted.GetBool() ) {
 		r_useShadowMap.SetBool( true );
 		r_gles3ShadowMapsDefaulted.SetBool( true );
+	}
+	if ( !r_gles3MsaaDefaulted.GetBool() && GLAD_GL_EXT_multisampled_render_to_texture && glFramebufferTexture2DMultisampleEXT != NULL ) {
+		if ( r_multiSamples.GetInteger() < 4 ) {
+			r_multiSamples.SetInteger( 4 );
+		}
+		r_gles3MsaaDefaulted.SetBool( true );
 	}
 	glConfig.allowARB2Path = false;
 	R_GLES3_Programs_Init();

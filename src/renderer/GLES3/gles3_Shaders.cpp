@@ -498,15 +498,16 @@ void main() {
 	light vectors, projections and falloffs never pass through varyings.
 	u_slots: GLES3_LIGHT_SLOT_VEC4S vec4s a slot: 0..3 the light's S, T, Q and
 	falloff planes (localized, the light stage's texture matrix baked in), 4 the
-	light's local origin (w: its shadow, 0 none, 1 projected, 2 point), 5 its
+	light's local origin (w: its shadow, 0 none, 1 projected, 2 point in the frame
+	atlases, 3 projected, 4 point in the shadow cache), 5 its
 	colour, 6 the projected map's atlas rectangle or the point light's
 	constant bias, 7 the map's parms (projected: texel bias, normal offset,
 	constant bias; point: 1 / far, texel bias, normal offset per distance,
 	normal bias), 8..11 the projected rows (localized), 12..17 the point faces.
 	Units: 0 bump, 1 diffuse, 2 specular, 3 specular table, 4..7 the slots'
 	light images, 8..11 their falloffs, 12 the projected atlas, 13 the point
-	atlas. rp_user0: x slots, y a projected atlas texel, z a point atlas texel,
-	w lookups.
+	atlas, 14 the shadow cache. rp_user0: x slots, y a projected atlas texel, z
+	a point atlas texel, w lookups; rp_user1.x a shadow cache texel.
 
 ===============================================================================
 */
@@ -566,6 +567,7 @@ uniform sampler2D u_tex10;
 uniform sampler2D u_tex11;
 uniform highp sampler2DShadow u_tex12;
 uniform highp sampler2DShadow u_tex13;
+uniform highp sampler2DShadow u_tex14;
 uniform mediump vec4 rp_diffuseColor;		// the stage's: each slot's light colour multiplies it
 uniform mediump vec4 rp_specularColor;		// the stage's, doubled
 uniform mediump vec4 rp_specularParms;
@@ -574,6 +576,7 @@ uniform vec4 rp_modelX;
 uniform vec4 rp_modelY;
 uniform vec4 rp_modelZ;
 uniform vec4 rp_user0;
+uniform vec4 rp_user1;
 uniform vec4 u_slots[80];
 in vec4 v_position;
 in vec3 v_tangent0;
@@ -598,8 +601,8 @@ float ShadowLookups( highp sampler2DShadow atlas, vec2 uv, float depth, vec4 rec
 	return s * 0.25;
 }
 
-// a projected map (one cascade): gles3_ShadowGLSL.h's
-float ProjectedShadow( int base, vec3 n, vec3 toLight ) {
+// a projected map (one cascade): gles3_ShadowGLSL.h's; in the frame atlas or the cache
+float ProjectedShadow( int base, vec3 n, vec3 toLight, bool cached ) {
 	float cosT = clamp( dot( n, normalize( toLight ) ), 0.05, 1.0 );
 	float sinT = sqrt( 1.0 - cosT * cosT );
 	float slope = min( sinT / cosT, 4.0 );
@@ -617,11 +620,13 @@ float ProjectedShadow( int base, vec3 n, vec3 toLight ) {
 	}
 	vec4 rect = u_slots[base + 6];
 	float bias = max( parms.z, parms.x * ( 1.0 + slope ) );
-	return ShadowLookups( u_tex12, mix( rect.xy, rect.zw, local ), sc.z - bias, rect, rp_user0.y );
+	vec2 uv = mix( rect.xy, rect.zw, local );
+	return cached ? ShadowLookups( u_tex14, uv, sc.z - bias, rect, rp_user1.x )
+		: ShadowLookups( u_tex12, uv, sc.z - bias, rect, rp_user0.y );
 }
 
-// a point light's faces: gles3_ShadowGLSL.h's
-float PointShadow( int base, vec3 n, vec3 toLight ) {
+// a point light's faces: gles3_ShadowGLSL.h's; in the frame atlas or the cache
+float PointShadow( int base, vec3 n, vec3 toLight, bool cached ) {
 	float cosT = clamp( dot( n, normalize( toLight ) ), 0.05, 1.0 );
 	float sinT = sqrt( 1.0 - cosT * cosT );
 	float slope = min( sinT / cosT, 4.0 );
@@ -649,7 +654,9 @@ float PointShadow( int base, vec3 n, vec3 toLight ) {
 	}
 	vec4 f = u_slots[base + 12 + face];
 	float bias = max( u_slots[base + 6].x + parms.w * sinT, parms.y * ( 1.0 + slope ) );
-	return ShadowLookups( u_tex13, f.xy + ( st * 0.5 + 0.5 ) * f.zw, depth - bias, vec4( f.xy, f.xy + f.zw ), rp_user0.z );
+	vec2 uv = f.xy + ( st * 0.5 + 0.5 ) * f.zw;
+	return cached ? ShadowLookups( u_tex14, uv, depth - bias, vec4( f.xy, f.xy + f.zw ), rp_user1.x )
+		: ShadowLookups( u_tex13, uv, depth - bias, vec4( f.xy, f.xy + f.zw ), rp_user0.z );
 }
 
 // one slot's light on the pixel: the interaction program's, clamped at zero
@@ -672,10 +679,14 @@ mediump vec3 SlotLight( int base, sampler2D lightImage, sampler2D lightFalloff, 
 	mediump vec3 specular = mix( specularTable, vec3( corrected ), rp_specularParms.z ) * rp_specularColor.rgb * specularMap;
 	mediump vec3 color = ( diffuse * rp_diffuseColor.rgb + specular ) * lightTex * dot( l, n ) * u_slots[base + 5].rgb;
 	color = max( color, vec3( 0.0 ) );
-	if ( origin.w > 1.5 ) {
-		color *= PointShadow( base, normalize( v_normal ), toLight );
+	if ( origin.w > 3.5 ) {
+		color *= PointShadow( base, normalize( v_normal ), toLight, true );
+	} else if ( origin.w > 2.5 ) {
+		color *= ProjectedShadow( base, normalize( v_normal ), toLight, true );
+	} else if ( origin.w > 1.5 ) {
+		color *= PointShadow( base, normalize( v_normal ), toLight, false );
 	} else if ( origin.w > 0.5 ) {
-		color *= ProjectedShadow( base, normalize( v_normal ), toLight );
+		color *= ProjectedShadow( base, normalize( v_normal ), toLight, false );
 	}
 	return color;
 }
@@ -747,6 +758,25 @@ void main() {
 #else
 	v_texCoord = tc.xy;
 #endif
+}
+)glsl";
+
+/*
+===============================================================================
+
+	shadowCacheCopy: a block of the shadow cache into a frame atlas tile, its
+	depth written as it is (gles3_Shadows.cpp: the dynamic casters are drawn
+	over it). The cache is bound with a sampler object that turns its compare
+	mode off, so texelFetch reads the depth.
+	rp_user0: xy the cache texel of the tile's first, less the frame's
+
+===============================================================================
+*/
+static const char *const gles3ShadowCacheCopyFS = R"glsl(
+uniform highp sampler2D u_tex0;
+uniform vec4 rp_user0;
+void main() {
+	gl_FragDepth = texelFetch( u_tex0, ivec2( gl_FragCoord.xy + rp_user0.xy ), 0 ).r;
 }
 )glsl";
 
@@ -873,6 +903,7 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_GLOW_BLUR:		return fragment ? gles3GlowBlurFS : gles3BlitVS;
 		case GLES3_PROG_SHADOW_CASTER:	return fragment ? gles3ShadowCasterFS : gles3ShadowCasterVS;
 		case GLES3_PROG_INTERACTION_MULTI:	return fragment ? gles3InteractionMultiFS : gles3InteractionMultiVS;
+		case GLES3_PROG_SHADOW_CACHE_COPY:	return fragment ? gles3ShadowCacheCopyFS : gles3BlitVS;
 		default:						return R_GLES3_MaterialProgramSource( id, fragment );
 	}
 }

@@ -52,7 +52,7 @@
 
 idCVar r_gles3FrameTarget( "r_gles3FrameTarget", "1", CVAR_RENDERER | CVAR_BOOL,
 	"the frame draws into a target of its own and is presented to the window at the swap (MSAA on the tile, captures without the window); 0 = straight into the window, without MSAA" );
-idCVar r_gles3MsaaPath( "r_gles3MsaaPath", "0", CVAR_RENDERER | CVAR_INTEGER,
+idCVar r_gles3MsaaPath( "r_gles3MsaaPath", "1", CVAR_RENDERER | CVAR_INTEGER,
 	"MSAA of the frame target (r_multiSamples): 0 = EXT_multisampled_render_to_texture where the driver has it, else multisampled renderbuffers resolved by blits; 1 = only the extension; 2 = only renderbuffers", 0, 2 );
 idCVar r_gles3TargetAge( "r_gles3TargetAge", "10", CVAR_RENDERER | CVAR_INTEGER,
 	"frames a render target nobody holds stays cached before it is deleted", 1, 600 );

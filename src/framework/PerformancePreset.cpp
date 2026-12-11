@@ -215,18 +215,21 @@ bool BoundedName(const char* text) noexcept {
 const std::array<ShadowQuality,ShadowQualityCount>& ShadowQualities() noexcept{return ShadowLevels;}
 #if defined( OPR06_APP_LAUNCHER )
 // The com.mobilerpgpack.phone build runs on tile GPUs (Mali, Adreno, PowerVR). Every preset there keeps each 3D
-// view in one render pass: stencil shadows (retail's) instead of shadow maps, whose framebuffer switches between a
-// light's draws make the GPU write the whole screen back and load it again, and none of the passes that copy the
-// depth or the scene out of the window's pass (the light grid, bloom, SSAO, tone mapping and its HDR target,
-// motion blur, depth of field, CRT, post AA). Applying, the system check and the menu all expand presets here,
-// so they agree; what the player sets by hand afterwards still applies. (The performancePresetSelfTest console
-// command, which checks the desktop tables, reports these as differences.)
+// view in one render pass: none of the passes that copy the depth or the scene out of the window's pass (the light
+// grid, bloom, SSAO, tone mapping and its HDR target, motion blur, depth of field, CRT, post AA). Shadow maps stay
+// the shadow ladder's: the OpenGL ES 3.0 renderer draws them all before the view, in passes of their own, and keeps
+// the static casters' maps between frames. MSAA is 4x at least: it lives on the tile and is resolved as the tiles
+// are written (EXT_multisampled_render_to_texture), costing next to nothing. Applying, the system check and the
+// menu all expand presets here, so they agree; what the player sets by hand afterwards still applies. (The
+// performancePresetSelfTest console command, which checks the desktop tables, reports these as differences.)
 static void TileGpuPresetOverrides(PerformancePresetAssignments& assignments) noexcept {
- static const char* const off[]={"r_useShadowMap","r_useLightGrid","r_bloom","r_ssao","r_hdrToneMap",
+ static const char* const off[]={"r_useLightGrid","r_bloom","r_ssao","r_hdrToneMap",
   "r_hdrSceneTarget","r_motionBlur","r_depthOfField","r_crt","r_postAA"};
  for(auto& assignment:assignments){
   if(assignment.key==nullptr)continue;
   for(const char* key:off)if(EqualAscii(assignment.key,key)){assignment.value=0;break;}
+  if(EqualAscii(assignment.key,"r_multiSamples")&&std::holds_alternative<int>(assignment.value)&&
+     std::get<int>(assignment.value)<4)assignment.value=4;
  }
 }
 #endif

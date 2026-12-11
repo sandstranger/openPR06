@@ -147,7 +147,7 @@ static const char *const gles3ProgramNames[GLES3_NUM_BUILTIN_PROGRAMS] = {
 	"radialBlur", "screenProcess",
 	"skin", "interactionMasked", "cloth", "hair", "parallaxExp", "deformInteraction", "parallax", "interactionExp",
 	"atmosphere", "interactionLiquid",
-	"glowBlur", "shadowCaster", "interactionMulti"
+	"glowBlur", "shadowCaster", "interactionMulti", "shadowCacheCopy"
 };
 
 static std::unordered_map<uint64, gles3Program_t *>	gles3Programs;
@@ -321,7 +321,7 @@ static void R_GLES3_FindUniforms( gles3Program_t &prog ) {
 	// the samplers' units, once: they are part of the program's state
 	glUseProgram( prog.program );
 	prog.slotsLocation = glGetUniformLocation( prog.program, "u_slots" );
-	for ( int unit = 0; unit < 14; unit++ ) {	// 8 and up: untracked units (the shadow atlases, the slots' falloffs)
+	for ( int unit = 0; unit < 15; unit++ ) {	// 8 and up: untracked units (the shadow atlases and cache, the slots' falloffs)
 		const GLint location = glGetUniformLocation( prog.program, va( "u_tex%d", unit ) );
 		if ( location >= 0 ) {
 			glUniform1i( location, unit );

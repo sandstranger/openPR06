@@ -536,13 +536,11 @@ static void Common_MigratePreyRendererDefaults( void ) {
 			common->Printf( "Migrating legacy renderer config: r_useTrueTypeFonts 0 -> 1 (scalable GUI text)\n" );
 			cvarSystem->SetCVarBool( "r_useTrueTypeFonts", true, CVAR_ARCHIVE );
 		}
-#if !defined( OPR06_APP_LAUNCHER )	// the com.mobilerpgpack.phone build keeps stencil shadows (tile GPUs, r_useShadowMap)
 		const bool drawsShadows = cvarSystem->GetCVarString( "r_shadows" )[0] == '\0' || cvarSystem->GetCVarBool( "r_shadows" );
 		if ( drawsShadows && cvarSystem->GetCVarString( "r_useShadowMap" )[0] != '\0' && !cvarSystem->GetCVarBool( "r_useShadowMap" ) ) {
 			common->Printf( "Migrating legacy renderer config: r_useShadowMap 0 -> 1 (shadow maps are the default shadow technique)\n" );
 			cvarSystem->SetCVarBool( "r_useShadowMap", true, CVAR_ARCHIVE );
 		}
-#endif
 	}
 	r_preyDefaultsMigrated.SetInteger( OPENPR06_RENDERER_DEFAULTS_MIGRATION_STEPS );
 }
@@ -4111,12 +4109,11 @@ static int Common_PreyPerformancePresetExtraTargets( const char *presetName, ope
 	// shadows, not only from Enhanced up as in the shared table: Prey's stencil
 	// volumes are the retail fallback, used per light when a map cannot be
 	// built. Each recipe keeps the table's map size, filter and update budget.
-#if !defined( OPR06_APP_LAUNCHER )	// the com.mobilerpgpack.phone build keeps stencil shadows on every recipe:
-									// a map renders out of the window's pass on tile GPUs (TileGpuPresetOverrides)
+	// The com.mobilerpgpack.phone build too: its OpenGL ES 3.0 renderer draws every map before the view, in passes
+	// of their own, so the view stays in one render pass on tile GPUs.
 	if ( extras->shadowMaps ) {
 		targets[count++] = { "r_useShadowMap", 1, 1, true };
 	}
-#endif
 	return count;
 }
 
