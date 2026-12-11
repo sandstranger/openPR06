@@ -1,0 +1,485 @@
+// Copyright (C) 2026 DarkMatter Productions
+// PREY's own OpenGL ES 3.0 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
+//
+/*
+===============================================================================
+
+	GLSL ES 3.00 of the GLES3 backend's built-in programs.
+
+	Every program gets a prelude first (gles3_Programs.cpp): #version 300 es,
+	its variant's #defines (TEXGEN, TEXMATRIX, VERTEX_COLOR, ALPHA_TEST, ...),
+	the texgen_t values as TG_*, precisions, and the ATTR_* attribute
+	locations of gles3_local.h.
+
+	Every vertex shader computes gl_Position with the same expression
+	(TRANSFORM_POSITION) and declares it invariant: the interaction and
+	material passes draw with GL_EQUAL against the depth pre-pass, so their
+	positions must match it bit for bit whatever program drew them.
+
+	Tile GPUs: discard only in the ALPHA_TEST variants (a fragment shader
+	that may discard keeps the GPU from culling hidden fragments early), the
+	colour math in mediump, coordinates and light vectors in highp.
+
+===============================================================================
+*/
+
+#if defined( OPR06_GLES3 )
+
+#include "../../idlib/precompiled.h"
+#pragma hdrstop
+
+#include "gles3_local.h"
+
+// the transform every vertex shader draws with
+#define GLES3_GLSL_TRANSFORM \
+	"uniform vec4 rp_mvpX;\nuniform vec4 rp_mvpY;\nuniform vec4 rp_mvpZ;\nuniform vec4 rp_mvpW;\n" \
+	"invariant gl_Position;\n" \
+	"vec4 TRANSFORM_POSITION( vec4 p ) {\n" \
+	"	return vec4( dot( p, rp_mvpX ), dot( p, rp_mvpY ), dot( p, rp_mvpZ ), dot( p, rp_mvpW ) );\n" \
+	"}\n"
+
+/*
+===============================================================================
+
+	color: flat colour
+
+===============================================================================
+*/
+static const char *const gles3ColorVS = GLES3_GLSL_TRANSFORM R"glsl(
+ATTR_POSITION vec4 a_position;
+void main() {
+	gl_Position = TRANSFORM_POSITION( a_position );
+}
+)glsl";
+
+static const char *const gles3ColorFS = R"glsl(
+uniform mediump vec4 rp_color;
+layout(location = 0) out mediump vec4 fragColor;
+void main() {
+	fragColor = rp_color;
+}
+)glsl";
+
+/*
+===============================================================================
+
+	stage: a material stage without a program of its own (the fixed function
+	path of the ARB2 backend: texgens, texture matrix, vertex colour, stage
+	colour, alpha test)
+
+	RP_VERTEX_COLOR_MODULATE / _ADD: vertex colour * modulate + add, so
+	inverse modulate is (-1, -1, -1, 1) / (1, 1, 1, 0); the decal colour
+	stream (DECAL_COLOR) is the stage's baked colours, read the same way.
+	The screen texgens are clip x, y, w as S, T, Q (rows 0, 1, 3 of the MVP,
+	as the object-plane texgen of the GL path), the texture matrix applied to
+	(S, T, 0, Q): its translation multiplies Q.
+
+===============================================================================
+*/
+static const char *const gles3StageVS = GLES3_GLSL_TRANSFORM R"glsl(
+ATTR_POSITION vec4 a_position;
+ATTR_TEXCOORD vec4 a_texCoord;
+ATTR_NORMAL vec3 a_normal;
+ATTR_COLOR vec4 a_color;
+uniform vec4 rp_texMatrixS;
+uniform vec4 rp_texMatrixT;
+uniform vec4 rp_localViewOrigin;
+uniform vec4 rp_modelX;
+uniform vec4 rp_modelY;
+uniform vec4 rp_modelZ;
+uniform mediump vec4 rp_vertexColorModulate;
+uniform mediump vec4 rp_vertexColorAdd;
+uniform mediump vec4 rp_color;
+out vec4 v_texCoord;
+out mediump vec4 v_color;
+void main() {
+	gl_Position = TRANSFORM_POSITION( a_position );
+#if defined( TEXGEN ) && ( TEXGEN == TG_SCREEN || TEXGEN == TG_SCREEN2 || TEXGEN == TG_GLASSWARP )
+	vec4 tc = vec4( gl_Position.x, gl_Position.y, 0.0, gl_Position.w );
+#elif defined( TEXGEN ) && TEXGEN == TG_DIFFUSE_CUBE
+	vec4 tc = vec4( a_normal, 1.0 );
+#elif defined( TEXGEN ) && TEXGEN == TG_REFLECT_CUBE
+	// GL's reflection map in eye space, its texture matrix the view's rotation back to world space: the reflection
+	// in the surface's space, turned to world space by the model's rotation
+	vec3 toEye = normalize( rp_localViewOrigin.xyz - a_position.xyz );
+	vec3 r = reflect( -toEye, normalize( a_normal ) );
+	vec4 tc = vec4( dot( rp_modelX.xyz, r ), dot( rp_modelY.xyz, r ), dot( rp_modelZ.xyz, r ), 1.0 );
+#elif defined( TEXGEN ) && ( TEXGEN == TG_SKYBOX_CUBE || TEXGEN == TG_WOBBLESKY_CUBE )
+	vec4 tc = vec4( a_texCoord.xyz, 1.0 );
+#else
+	vec4 tc = vec4( a_texCoord.xy, 0.0, 1.0 );
+#endif
+#if defined( TEXMATRIX )
+	tc = vec4( dot( tc, rp_texMatrixS ), dot( tc, rp_texMatrixT ), tc.z, tc.w );
+#endif
+	v_texCoord = tc;
+#if defined( VERTEX_COLOR )
+	v_color = ( a_color * rp_vertexColorModulate + rp_vertexColorAdd ) * rp_color;
+#else
+	v_color = rp_color;
+#endif
+}
+)glsl";
+
+static const char *const gles3StageFS = R"glsl(
+#if defined( CUBE_SAMPLER )
+uniform samplerCube u_tex0;
+#else
+uniform sampler2D u_tex0;
+#endif
+// x: the reference, y: 1 greater, 2 greater or equal, 3 less, 4 equal (to 255)
+uniform mediump vec4 rp_alphaTest;
+in vec4 v_texCoord;
+in mediump vec4 v_color;
+layout(location = 0) out mediump vec4 fragColor;
+void main() {
+#if !defined( TEXGEN )
+	mediump vec4 t = vec4( 1.0 );
+#elif defined( CUBE_SAMPLER )
+	mediump vec4 t = texture( u_tex0, v_texCoord.xyz );
+#elif TEXGEN == TG_SCREEN || TEXGEN == TG_SCREEN2 || TEXGEN == TG_GLASSWARP
+	mediump vec4 t = textureProj( u_tex0, v_texCoord.xyw );
+#else
+	mediump vec4 t = texture( u_tex0, v_texCoord.xy );
+#endif
+	mediump vec4 c = t * v_color;
+#if defined( ALPHA_TEST )
+	mediump float mode = rp_alphaTest.y;
+	bool pass = mode < 1.5 ? ( c.a > rp_alphaTest.x )
+		: mode < 2.5 ? ( c.a >= rp_alphaTest.x )
+		: mode < 3.5 ? ( c.a < rp_alphaTest.x )
+		: ( abs( c.a - 1.0 ) <= 0.5 / 255.0 );
+	if ( !pass ) {
+		discard;
+	}
+#endif
+	fragColor = c;
+}
+)glsl";
+
+/*
+===============================================================================
+
+	depth: the depth pre-pass (colour writes off), alpha tested surfaces
+	sampling their alpha
+
+===============================================================================
+*/
+static const char *const gles3DepthVS = GLES3_GLSL_TRANSFORM R"glsl(
+ATTR_POSITION vec4 a_position;
+ATTR_TEXCOORD vec4 a_texCoord;
+uniform vec4 rp_texMatrixS;
+uniform vec4 rp_texMatrixT;
+out vec2 v_texCoord;
+void main() {
+	gl_Position = TRANSFORM_POSITION( a_position );
+#if defined( ALPHA_TEST )
+	vec4 tc = vec4( a_texCoord.xy, 0.0, 1.0 );
+#if defined( TEXMATRIX )
+	v_texCoord = vec2( dot( tc, rp_texMatrixS ), dot( tc, rp_texMatrixT ) );
+#else
+	v_texCoord = tc.xy;
+#endif
+#else
+	v_texCoord = vec2( 0.0 );
+#endif
+}
+)glsl";
+
+static const char *const gles3DepthFS = R"glsl(
+uniform sampler2D u_tex0;
+uniform mediump vec4 rp_alphaTest;
+uniform mediump vec4 rp_color;
+in vec2 v_texCoord;
+layout(location = 0) out mediump vec4 fragColor;
+void main() {
+#if defined( ALPHA_TEST )
+	if ( texture( u_tex0, v_texCoord ).a * rp_color.a <= rp_alphaTest.x ) {
+		discard;
+	}
+#endif
+	fragColor = vec4( 0.0 );
+}
+)glsl";
+
+/*
+===============================================================================
+
+	shadowVolume: shadowCache_t positions, w 0 the ones projected away from
+	the light (to infinity: the projection's far plane is infinite)
+
+===============================================================================
+*/
+static const char *const gles3ShadowVolumeVS = GLES3_GLSL_TRANSFORM R"glsl(
+ATTR_POSITION vec4 a_position;
+uniform vec4 rp_localLightOrigin;
+void main() {
+	vec4 p = a_position.w > 0.5 ? vec4( a_position.xyz, 1.0 ) : vec4( a_position.xyz - rp_localLightOrigin.xyz, 0.0 );
+	gl_Position = TRANSFORM_POSITION( p );
+}
+)glsl";
+
+static const char *const gles3ShadowVolumeFS = R"glsl(
+layout(location = 0) out mediump vec4 fragColor;
+void main() {
+	fragColor = vec4( 0.0 );
+}
+)glsl";
+
+/*
+===============================================================================
+
+	interaction: the mod's glprogs/interaction.vfp (content/basepr/pak0, over
+	retail's), with the engine's zero floor
+
+	The light vector (texcoord 0), the half angle (6) and the view vector (7)
+	in the surface's tangent space, the light vector normalised per fragment
+	(retail looks it up in a normalisation cube map); the bump map's X in its
+	alpha (PREY's normal maps, and the images the loader gives an X copy
+	there), renormalised when rp_specularParms.w (r_normalizebumpmap); N.L
+	unclamped times the light's projection and falloff images; the diffuse
+	map times the diffuse colour, its alpha cut below rp_alphaTest.x
+	(ALPHA_TEST variants only); the specular table at N.H, or with
+	rp_specularParms.z (r_correctspecular) PREY's corrected specular,
+	pow( N.H', exponent ) * brightness with H' from the view and light vectors
+	of the fragment; times the specular colour (doubled by the backend, as
+	the ARB2 path passes it) and the specular map; times the vertex colour,
+	floored at zero.
+
+===============================================================================
+*/
+static const char *const gles3InteractionVS = GLES3_GLSL_TRANSFORM R"glsl(
+ATTR_POSITION vec4 a_position;
+ATTR_TEXCOORD vec4 a_texCoord;
+ATTR_NORMAL vec3 a_normal;
+ATTR_TANGENT0 vec3 a_tangent0;
+ATTR_TANGENT1 vec3 a_tangent1;
+ATTR_COLOR vec4 a_color;
+uniform vec4 rp_localLightOrigin;
+uniform vec4 rp_localViewOrigin;
+uniform vec4 rp_lightProjectS;
+uniform vec4 rp_lightProjectT;
+uniform vec4 rp_lightProjectQ;
+uniform vec4 rp_lightFalloffS;
+uniform vec4 rp_bumpMatrixS;
+uniform vec4 rp_bumpMatrixT;
+uniform vec4 rp_diffuseMatrixS;
+uniform vec4 rp_diffuseMatrixT;
+uniform vec4 rp_specularMatrixS;
+uniform vec4 rp_specularMatrixT;
+uniform mediump vec4 rp_vertexColorModulate;
+uniform mediump vec4 rp_vertexColorAdd;
+out vec3 v_lightVector;
+out vec3 v_halfAngle;
+out vec3 v_viewVector;
+out vec4 v_bumpDiffuse;			// xy bump, zw diffuse
+out vec2 v_specular;
+out vec3 v_lightProjection;		// s, t, q
+out vec2 v_lightFalloff;
+out mediump vec4 v_color;
+void main() {
+	gl_Position = TRANSFORM_POSITION( a_position );
+
+	vec3 toLight = rp_localLightOrigin.xyz - a_position.xyz;
+	vec3 toView = rp_localViewOrigin.xyz - a_position.xyz;
+	v_lightVector = vec3( dot( a_tangent0, toLight ), dot( a_tangent1, toLight ), dot( a_normal, toLight ) );
+	v_viewVector = vec3( dot( a_tangent0, toView ), dot( a_tangent1, toView ), dot( a_normal, toView ) );
+	vec3 h = normalize( toLight ) + normalize( toView );
+	v_halfAngle = vec3( dot( a_tangent0, h ), dot( a_tangent1, h ), dot( a_normal, h ) );
+
+	vec4 st = vec4( a_texCoord.xy, 0.0, 1.0 );
+	v_bumpDiffuse = vec4( dot( st, rp_bumpMatrixS ), dot( st, rp_bumpMatrixT ),
+		dot( st, rp_diffuseMatrixS ), dot( st, rp_diffuseMatrixT ) );
+	v_specular = vec2( dot( st, rp_specularMatrixS ), dot( st, rp_specularMatrixT ) );
+
+	v_lightProjection = vec3( dot( a_position, rp_lightProjectS ), dot( a_position, rp_lightProjectT ),
+		dot( a_position, rp_lightProjectQ ) );
+	v_lightFalloff = vec2( dot( a_position, rp_lightFalloffS ), 0.5 );
+
+	v_color = a_color * rp_vertexColorModulate + rp_vertexColorAdd;
+}
+)glsl";
+
+static const char *const gles3InteractionFS = R"glsl(
+uniform sampler2D u_tex1;		// bump
+uniform sampler2D u_tex2;		// light falloff
+uniform sampler2D u_tex3;		// light projection
+uniform sampler2D u_tex4;		// diffuse
+uniform sampler2D u_tex5;		// specular
+uniform sampler2D u_tex6;		// specular table
+uniform mediump vec4 rp_diffuseColor;
+uniform mediump vec4 rp_specularColor;
+uniform mediump vec4 rp_specularParms;	// x exponent, y brightness, z corrected specular, w renormalise the bump
+uniform mediump vec4 rp_alphaTest;		// x: the diffuse alpha below which the fragment is cut
+in vec3 v_lightVector;
+in vec3 v_halfAngle;
+in vec3 v_viewVector;
+in vec4 v_bumpDiffuse;
+in vec2 v_specular;
+in vec3 v_lightProjection;
+in vec2 v_lightFalloff;
+in mediump vec4 v_color;
+layout(location = 0) out mediump vec4 fragColor;
+void main() {
+	mediump vec4 diffuseMap = texture( u_tex4, v_bumpDiffuse.zw );
+#if defined( ALPHA_TEST )
+	if ( diffuseMap.a < rp_alphaTest.x ) {
+		discard;
+	}
+#endif
+	mediump vec4 bump = texture( u_tex1, v_bumpDiffuse.xy );
+	mediump vec3 n = vec3( bump.a, bump.g, bump.b ) * 2.0 - 1.0;
+	n = mix( n, n * inversesqrt( max( dot( n, n ), 0.00000001 ) ), rp_specularParms.w );
+	vec3 l = normalize( v_lightVector );
+
+	// N.L unclamped, as retail's DP3: the zero floor at the end keeps the result from going negative
+	mediump vec3 light = dot( l, n ) * textureProj( u_tex3, v_lightProjection ).rgb
+		* texture( u_tex2, v_lightFalloff ).rgb;
+
+	mediump float nh = clamp( dot( normalize( v_halfAngle ), n ), 0.0, 1.0 );
+	mediump vec3 specularTable = texture( u_tex6, vec2( nh, nh ) ).rgb;
+	vec3 h = normalize( normalize( v_viewVector ) + l );
+	mediump float corrected = pow( max( clamp( dot( h, n ), 0.0, 1.0 ), 0.000001 ), rp_specularParms.x ) * rp_specularParms.y;
+	mediump vec3 specular = mix( specularTable, vec3( corrected ), rp_specularParms.z ) * rp_specularColor.rgb
+		* texture( u_tex5, v_specular ).rgb;
+
+	mediump vec3 color = ( diffuseMap.rgb * rp_diffuseColor.rgb + specular ) * light * v_color.rgb;
+	fragColor = vec4( max( color, vec3( 0.0 ) ), 1.0 );
+}
+)glsl";
+
+/*
+===============================================================================
+
+	fog: the fog image (distance) times the fog enter image (the fog plane),
+	the fog colour's alpha the result
+
+===============================================================================
+*/
+static const char *const gles3FogVS = GLES3_GLSL_TRANSFORM R"glsl(
+ATTR_POSITION vec4 a_position;
+uniform vec4 rp_texGen0S;
+uniform vec4 rp_texGen0T;
+uniform vec4 rp_texGen1S;
+uniform vec4 rp_texGen1T;
+out vec2 v_fog;
+out vec2 v_fogEnter;
+void main() {
+	gl_Position = TRANSFORM_POSITION( a_position );
+	v_fog = vec2( dot( a_position, rp_texGen0S ), dot( a_position, rp_texGen0T ) );
+	v_fogEnter = vec2( dot( a_position, rp_texGen1S ), dot( a_position, rp_texGen1T ) );
+}
+)glsl";
+
+static const char *const gles3FogFS = R"glsl(
+uniform sampler2D u_tex0;
+uniform sampler2D u_tex1;
+uniform mediump vec4 rp_fogColor;
+in vec2 v_fog;
+in vec2 v_fogEnter;
+layout(location = 0) out mediump vec4 fragColor;
+void main() {
+	fragColor = rp_fogColor * texture( u_tex0, v_fog ) * texture( u_tex1, v_fogEnter );
+}
+)glsl";
+
+/*
+===============================================================================
+
+	blendLight: the light's projected image times its falloff, the stage
+	colour
+
+===============================================================================
+*/
+static const char *const gles3BlendLightVS = GLES3_GLSL_TRANSFORM R"glsl(
+ATTR_POSITION vec4 a_position;
+uniform vec4 rp_texGen0S;
+uniform vec4 rp_texGen0T;
+uniform vec4 rp_texGen0Q;
+uniform vec4 rp_texGen1S;
+out vec3 v_projection;
+out vec2 v_falloff;
+void main() {
+	gl_Position = TRANSFORM_POSITION( a_position );
+	v_projection = vec3( dot( a_position, rp_texGen0S ), dot( a_position, rp_texGen0T ), dot( a_position, rp_texGen0Q ) );
+	v_falloff = vec2( dot( a_position, rp_texGen1S ), 0.5 );
+}
+)glsl";
+
+static const char *const gles3BlendLightFS = R"glsl(
+uniform sampler2D u_tex0;
+uniform sampler2D u_tex1;
+uniform mediump vec4 rp_color;
+in vec3 v_projection;
+in vec2 v_falloff;
+layout(location = 0) out mediump vec4 fragColor;
+void main() {
+	fragColor = rp_color * textureProj( u_tex0, v_projection ) * texture( u_tex1, v_falloff );
+}
+)glsl";
+
+/*
+===============================================================================
+
+	blit: a texture over the viewport (a full screen triangle from
+	gl_VertexID), rp_texMatrixS / T scale and offset its coordinates
+
+===============================================================================
+*/
+static const char *const gles3BlitVS = R"glsl(
+uniform vec4 rp_texMatrixS;		// xy scale, zw offset of the texture coordinates
+out vec2 v_texCoord;
+void main() {
+	vec2 p = vec2( float( ( gl_VertexID << 1 ) & 2 ), float( gl_VertexID & 2 ) );
+	gl_Position = vec4( p * 2.0 - 1.0, 0.0, 1.0 );
+	v_texCoord = p * rp_texMatrixS.xy + rp_texMatrixS.zw;
+}
+)glsl";
+
+static const char *const gles3BlitFS = R"glsl(
+uniform sampler2D u_tex0;
+in vec2 v_texCoord;
+layout(location = 0) out mediump vec4 fragColor;
+void main() {
+	fragColor = texture( u_tex0, v_texCoord );
+}
+)glsl";
+
+/*
+===============================================================================
+
+	colorMapping: brightness and gamma over the finished frame, through the
+	gamma ramp (u_tex1: 256 x 1, the red, green and blue ramps)
+
+===============================================================================
+*/
+static const char *const gles3ColorMappingFS = R"glsl(
+uniform sampler2D u_tex0;
+uniform sampler2D u_tex1;
+in vec2 v_texCoord;
+layout(location = 0) out mediump vec4 fragColor;
+void main() {
+	mediump vec4 c = texture( u_tex0, v_texCoord );
+	// the ramp's texel centres: 256 entries
+	mediump vec3 i = clamp( c.rgb, 0.0, 1.0 ) * ( 255.0 / 256.0 ) + 0.5 / 256.0;
+	fragColor = vec4( texture( u_tex1, vec2( i.r, 0.5 ) ).r, texture( u_tex1, vec2( i.g, 0.5 ) ).g,
+		texture( u_tex1, vec2( i.b, 0.5 ) ).b, 1.0 );
+}
+)glsl";
+
+const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
+	switch ( id ) {
+		case GLES3_PROG_COLOR:			return fragment ? gles3ColorFS : gles3ColorVS;
+		case GLES3_PROG_STAGE:			return fragment ? gles3StageFS : gles3StageVS;
+		case GLES3_PROG_DEPTH:			return fragment ? gles3DepthFS : gles3DepthVS;
+		case GLES3_PROG_SHADOW_VOLUME:	return fragment ? gles3ShadowVolumeFS : gles3ShadowVolumeVS;
+		case GLES3_PROG_INTERACTION:	return fragment ? gles3InteractionFS : gles3InteractionVS;
+		case GLES3_PROG_FOG:			return fragment ? gles3FogFS : gles3FogVS;
+		case GLES3_PROG_BLENDLIGHT:		return fragment ? gles3BlendLightFS : gles3BlendLightVS;
+		case GLES3_PROG_BLIT:			return fragment ? gles3BlitFS : gles3BlitVS;
+		case GLES3_PROG_COLOR_MAPPING:	return fragment ? gles3ColorMappingFS : gles3BlitVS;
+		default:						return NULL;
+	}
+}
+
+#endif /* OPR06_GLES3 */

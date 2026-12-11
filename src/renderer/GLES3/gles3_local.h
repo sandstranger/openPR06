@@ -1,0 +1,203 @@
+// Copyright (C) 2026 DarkMatter Productions
+// PREY's own OpenGL ES 3.0 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
+//
+/*
+===============================================================================
+
+	The GLES3 backend's own declarations.
+
+	Programs: GLSL ES 3.00 written for this backend (gles3_Shaders.cpp), each
+	compiled per variant (a bit mask of #defines) on first use, its driver
+	binary kept in the shader cache (opr06BlobCache::Shaders, keyed on the
+	sources and the driver). Their uniforms are "render parms": vec4 values
+	the backend sets by name (rp_*); a program gets only the parms it reads,
+	and only those changed since it last drew (change serials, as the app's
+	Doom 3 BFG port does).
+
+	Vertex attributes sit at fixed locations (layout(location) in every
+	program), samplers at fixed units (u_tex0 .. u_tex7).
+
+===============================================================================
+*/
+
+#ifndef __GLES3_LOCAL_H__
+#define __GLES3_LOCAL_H__
+
+#if defined( OPR06_GLES3 )
+
+#include "../tr_local.h"
+
+/*
+===============================================================================
+
+	Vertex attributes
+
+===============================================================================
+*/
+enum gles3Attrib_t {
+	GLES3_ATTRIB_POSITION = 0,		// idDrawVert::xyz, or shadowCache_t's xyzw
+	GLES3_ATTRIB_TEXCOORD = 1,		// idDrawVert::st, or a texgen's own coordinates
+	GLES3_ATTRIB_NORMAL = 2,
+	GLES3_ATTRIB_TANGENT0 = 3,
+	GLES3_ATTRIB_TANGENT1 = 4,
+	GLES3_ATTRIB_COLOR = 5,			// idDrawVert::color, or a decal's stage colours
+	GLES3_ATTRIB_COLOR2 = 6,
+	GLES3_ATTRIB_INSTANCE0 = 7,		// per-instance data: GLES3_INSTANCE_VEC4S vec4s from here
+	GLES3_NUM_ATTRIBS = 16			// the least an ES 3.0 driver offers
+};
+
+static const int GLES3_INSTANCE_VEC4S = 8;
+
+/*
+===============================================================================
+
+	Render parms: the uniforms of every program, by name
+
+===============================================================================
+*/
+enum gles3RenderParm_t {
+	// transforms (rows)
+	RP_MVP_X, RP_MVP_Y, RP_MVP_Z, RP_MVP_W,
+	RP_MODELVIEW_X, RP_MODELVIEW_Y, RP_MODELVIEW_Z, RP_MODELVIEW_W,
+	RP_PROJECTION_X, RP_PROJECTION_Y, RP_PROJECTION_Z, RP_PROJECTION_W,
+	RP_MODEL_X, RP_MODEL_Y, RP_MODEL_Z,				// local to world (3 rows)
+
+	// material stages
+	RP_COLOR,						// the stage colour
+	RP_VERTEX_COLOR_MODULATE,		// vertex colour weights: colour = vertexColor * modulate + add
+	RP_VERTEX_COLOR_ADD,
+	RP_TEXMATRIX_S, RP_TEXMATRIX_T,	// the stage's texture matrix rows
+	RP_TEXGEN_S, RP_TEXGEN_T, RP_TEXGEN_Q,	// object planes of the screen texgens
+	RP_WOBBLESKY_X, RP_WOBBLESKY_Y, RP_WOBBLESKY_Z,
+	RP_ALPHA_TEST,					// x: the reference, as GL_GREATER
+	RP_LOCAL_VIEW_ORIGIN,
+	RP_LOCAL_LIGHT_ORIGIN,
+	RP_SCREEN_SCALE,				// fragment coordinates to the 0..1 of the current render images
+	RP_OVERBRIGHT,
+
+	// interactions
+	RP_LIGHT_PROJECT_S, RP_LIGHT_PROJECT_T, RP_LIGHT_PROJECT_Q, RP_LIGHT_FALLOFF_S,
+	RP_BUMP_MATRIX_S, RP_BUMP_MATRIX_T,
+	RP_DIFFUSE_MATRIX_S, RP_DIFFUSE_MATRIX_T,
+	RP_SPECULAR_MATRIX_S, RP_SPECULAR_MATRIX_T,
+	RP_DIFFUSE_COLOR, RP_SPECULAR_COLOR,
+	RP_SPECULAR_PARMS,				// x: exponent, y: brightness
+	RP_FLAT_DIFFUSE,
+
+	// fog and blend lights
+	RP_FOG_COLOR,
+	RP_TEXGEN_0_S, RP_TEXGEN_0_T, RP_TEXGEN_0_Q,
+	RP_TEXGEN_1_S, RP_TEXGEN_1_T,
+
+	// a material's program: its local parameters (vertex / fragment parms)
+	RP_USER_0, RP_USER_1, RP_USER_2, RP_USER_3, RP_USER_4, RP_USER_5, RP_USER_6, RP_USER_7,
+	// and environment parameters the ARB programs read (program.env[n]: n 0..15)
+	RP_ENV_0, RP_ENV_1, RP_ENV_2, RP_ENV_3, RP_ENV_4, RP_ENV_5, RP_ENV_6, RP_ENV_7,
+	RP_ENV_8, RP_ENV_9, RP_ENV_10, RP_ENV_11, RP_ENV_12, RP_ENV_13, RP_ENV_14, RP_ENV_15,
+
+	RP_COUNT
+};
+
+void			R_GLES3_SetParm( gles3RenderParm_t parm, const float value[4] );
+void			R_GLES3_SetParm( gles3RenderParm_t parm, float x, float y, float z, float w );
+// four rows from a column-major GL matrix (m[ col * 4 + row ])
+void			R_GLES3_SetMatrixRows( gles3RenderParm_t firstRow, const float glMatrix[16], int numRows = 4 );
+const float *	R_GLES3_GetParm( gles3RenderParm_t parm );
+
+/*
+===============================================================================
+
+	Programs
+
+===============================================================================
+*/
+enum gles3ProgramId_t {
+	GLES3_PROG_COLOR,				// flat colour (debug geometry, clears of a region)
+	GLES3_PROG_STAGE,				// a material stage without a program of its own
+	GLES3_PROG_DEPTH,				// depth fill, alpha tested or not
+	GLES3_PROG_SHADOW_VOLUME,		// stencil shadow volumes (shadowCache_t, w 0 = projected to the light)
+	GLES3_PROG_INTERACTION,
+	GLES3_PROG_FOG,
+	GLES3_PROG_BLENDLIGHT,
+	GLES3_PROG_BLIT,				// a texture over the viewport (resolution scale, captures)
+	GLES3_PROG_COLOR_MAPPING,		// gamma / brightness over the finished frame
+	GLES3_NUM_BUILTIN_PROGRAMS
+};
+
+// Variant bits of GLES3_PROG_STAGE (and those of the others that share them)
+enum {
+	GLES3_VAR_TEXGEN_SHIFT = 0,		// 4 bits: texgen_t + 1, 0 = no texture
+	GLES3_VAR_TEXGEN_MASK = 0xF,
+	GLES3_VAR_TEXMATRIX = 1 << 4,
+	GLES3_VAR_VERTEX_COLOR = 1 << 5,	// vertex colour weighted by RP_VERTEX_COLOR_MODULATE / _ADD
+	GLES3_VAR_ALPHA_TEST = 1 << 6,		// discard below RP_ALPHA_TEST.x
+	GLES3_VAR_INSTANCED = 1 << 7,		// the model matrix per instance
+	GLES3_VAR_CUBE_SAMPLER = 1 << 8,	// u_tex0 is a cube map (the cube texgens)
+	GLES3_VAR_DECAL_COLOR = 1 << 9,		// the vertex colour attribute is the decal's stage colour stream
+	GLES3_VAR_DEPTH_EXPLICIT_ST = 1 << 10,
+};
+
+struct gles3Program_t;
+
+// the program for the id and variant, compiled (or loaded from the shader cache) on first use; NULL if it failed
+gles3Program_t *R_GLES3_Program( gles3ProgramId_t id, int variant );
+// in use, its samplers set, its changed parms uploaded
+void			R_GLES3_UseProgram( gles3Program_t *program );
+void			R_GLES3_CommitParms( void );
+void			R_GLES3_UnbindProgram( void );
+const char *	R_GLES3_ProgramName( gles3ProgramId_t id );
+void			R_GLES3_Programs_Init( void );
+void			R_GLES3_Programs_Shutdown( void );		// the context is gone: nothing is deleted through GL
+void			R_GLES3_Programs_PurgeGL( void );		// deletes every program (renderer restart with the context)
+void			R_GLES3_ListPrograms_f( const idCmdArgs &args );
+
+// the GLSL of a built-in program (gles3_Shaders.cpp)
+const char *	R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment );
+
+/*
+===============================================================================
+
+	Geometry
+
+===============================================================================
+*/
+void			R_GLES3_Geometry_Init( void );
+void			R_GLES3_Geometry_Shutdown( void );
+// the idDrawVert arrays of the triangle's ambient cache; false: nothing to draw
+bool			RB_GLES3_BindDrawVerts( const srfTriangles_t *tri, bool needsLighting );
+// a texgen's coordinates (dynamicTexCoords) as the texcoord attribute, 3 floats a vertex
+void			RB_GLES3_BindTexCoordStream( vertCache_t *cache, int components );
+void			RB_GLES3_RestoreTexCoordStream( void );
+// the decal stage colours of drawSurf_t::decalColorCache as the colour attribute
+bool			RB_GLES3_BindDecalColors( const drawSurf_t *surf, int stage );
+void			RB_GLES3_RestoreColorStream( void );
+// the shadow volume (shadowCache_t xyzw) of the surface
+bool			RB_GLES3_BindShadowVerts( const srfTriangles_t *tri );
+void			RB_GLES3_DrawElements( const srfTriangles_t *tri, int numIndexes = -1 );
+void			RB_GLES3_DrawShadowElements( const drawSurf_t *surf, int numIndexes );
+void			RB_GLES3_InvalidateGeometryState( void );
+
+/*
+===============================================================================
+
+	View helpers (gles3_Backend.cpp)
+
+===============================================================================
+*/
+// the surface's space and scissor in GL; the MVP and modelview parms follow the space
+void			RB_GLES3_SetSurfaceSpace( const drawSurf_t *surf );
+void			RB_GLES3_SetScissor( const idScreenRect &rect );
+void			RB_GLES3_EnterDepthHack( const viewEntity_t *space );
+void			RB_GLES3_LeaveDepthHack( const viewEntity_t *space );
+void			RB_GLES3_SetSpaceMatrices( const viewEntity_t *space );
+
+// the passes (gles3_Passes.cpp)
+void			RB_GLES3_FillDepthBuffer( drawSurf_t **drawSurfs, int numDrawSurfs );
+int				RB_GLES3_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs, bool postProcessOnly );
+void			RB_GLES3_DrawInteractions( void );
+void			RB_GLES3_FogAllLights( void );
+void			RB_GLES3_RenderShaderPassesForSurf( const drawSurf_t *surf );
+
+#endif /* OPR06_GLES3 */
+
+#endif /* __GLES3_LOCAL_H__ */

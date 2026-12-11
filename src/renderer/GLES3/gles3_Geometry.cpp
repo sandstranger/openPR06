@@ -1,0 +1,355 @@
+// Copyright (C) 2026 DarkMatter Productions
+// PREY's own OpenGL ES 3.0 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
+//
+/*
+===============================================================================
+
+	Geometry of the GLES3 backend: one vertex array object, the attribute
+	pointers set again only when the buffer or the offset of what is drawn
+	changes, and the draws.
+
+	ES 3.0 reads client memory arrays only with vertex array object 0, so the
+	backend draws from buffers alone: what the vertex cache still keeps in
+	CPU memory (a cache without buffers, CPU indexes) goes through a stream
+	of the backend's own. Written the way the BFG port found right on Mali:
+	appended with glMapBufferRange( WRITE | UNSYNCHRONIZED ) into storage no
+	earlier draw of it reads, orphaned with glBufferData( NULL ) when full,
+	never GL_MAP_INVALIDATE_BUFFER_BIT.
+
+===============================================================================
+*/
+
+#if defined( OPR06_GLES3 )
+
+#include "../../idlib/precompiled.h"
+#pragma hdrstop
+
+#include "gles3_local.h"
+// (VertexCache.h comes with tr_local.h)
+
+#if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
+bool R_CreatePackedSurfaceFrameCaches( srfTriangles_t *tri, bool needsLighting, bool createIndexCache );
+#endif
+
+enum gles3VertexLayout_t {
+	GLES3_LAYOUT_NONE,
+	GLES3_LAYOUT_DRAWVERT,
+	GLES3_LAYOUT_SHADOW
+};
+
+static GLuint	gles3Vao = 0;
+
+// what the attribute pointers hold
+static struct {
+	gles3VertexLayout_t	layout;
+	GLuint				vbo;
+	uintptr_t			offset;
+	bool				texCoordOverridden;
+	bool				colorOverridden;
+} gles3Bound;
+
+/*
+===============================================================================
+
+	The backend's own stream
+
+===============================================================================
+*/
+static const int GLES3_STREAM_BYTES = 2 * 1024 * 1024;
+
+struct gles3Stream_t {
+	GLenum	target;
+	GLuint	buffer;
+	int		used;
+};
+
+static gles3Stream_t gles3Streams[2] = { { GL_ARRAY_BUFFER, 0, 0 }, { GL_ELEMENT_ARRAY_BUFFER, 0, 0 } };
+
+// The data in the stream of its target, bound there; its offset, -1 if it does not fit
+static int R_GLES3_Stream( gles3Stream_t &stream, const void *data, int bytes ) {
+	if ( bytes <= 0 || bytes > GLES3_STREAM_BYTES ) {
+		return -1;
+	}
+	if ( stream.target == GL_ARRAY_BUFFER ) {
+		idVertexCache::BindArrayBuffer( stream.buffer );
+	} else {
+		idVertexCache::BindIndexBuffer( stream.buffer );
+	}
+	const int offset = ( stream.used + 15 ) & ~15;
+	if ( stream.buffer == 0 || offset + bytes > GLES3_STREAM_BYTES ) {
+		if ( stream.buffer == 0 ) {
+			glGenBuffers( 1, &stream.buffer );
+			if ( stream.target == GL_ARRAY_BUFFER ) {
+				idVertexCache::BindArrayBuffer( stream.buffer );
+			} else {
+				idVertexCache::BindIndexBuffer( stream.buffer );
+			}
+		}
+		// fresh storage: the draws of the old one keep it until they are done
+		glBufferData( stream.target, GLES3_STREAM_BYTES, NULL, GL_STREAM_DRAW );
+		stream.used = 0;
+		return R_GLES3_Stream( stream, data, bytes );
+	}
+	void *mapped = glMapBufferRange( stream.target, offset, bytes, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT );
+	if ( mapped == NULL ) {
+		glBufferSubData( stream.target, offset, bytes, data );
+	} else {
+		memcpy( mapped, data, bytes );
+		glUnmapBuffer( stream.target );
+	}
+	stream.used = offset + bytes;
+	return offset;
+}
+
+/*
+===============================================================================
+
+	Attributes
+
+===============================================================================
+*/
+void R_GLES3_Geometry_Init( void ) {
+	if ( gles3Vao == 0 ) {
+		glGenVertexArrays( 1, &gles3Vao );
+	}
+	glBindVertexArray( gles3Vao );
+	memset( &gles3Bound, 0, sizeof( gles3Bound ) );
+	for ( int i = 0; i < GLES3_NUM_ATTRIBS; i++ ) {
+		glDisableVertexAttribArray( i );
+	}
+	// a buffer the element binding of the array object may still name from before
+	idVertexCache::InvalidateBufferBindings();
+}
+
+void R_GLES3_Geometry_Shutdown( void ) {
+	// the context is gone with its objects
+	gles3Vao = 0;
+	gles3Streams[0].buffer = gles3Streams[1].buffer = 0;
+	gles3Streams[0].used = gles3Streams[1].used = 0;
+	memset( &gles3Bound, 0, sizeof( gles3Bound ) );
+}
+
+void RB_GLES3_InvalidateGeometryState( void ) {
+	memset( &gles3Bound, 0, sizeof( gles3Bound ) );
+	if ( gles3Vao != 0 ) {
+		glBindVertexArray( gles3Vao );
+	}
+	idVertexCache::InvalidateBufferBindings();
+}
+
+static void RB_GLES3_PointDrawVerts( GLuint vbo, uintptr_t offset ) {
+	const GLsizei stride = sizeof( idDrawVert );
+	const void *base = reinterpret_cast<const void *>( offset );
+	if ( gles3Bound.layout != GLES3_LAYOUT_DRAWVERT ) {
+		glEnableVertexAttribArray( GLES3_ATTRIB_POSITION );
+		glEnableVertexAttribArray( GLES3_ATTRIB_TEXCOORD );
+		glEnableVertexAttribArray( GLES3_ATTRIB_NORMAL );
+		glEnableVertexAttribArray( GLES3_ATTRIB_TANGENT0 );
+		glEnableVertexAttribArray( GLES3_ATTRIB_TANGENT1 );
+		glEnableVertexAttribArray( GLES3_ATTRIB_COLOR );
+		glEnableVertexAttribArray( GLES3_ATTRIB_COLOR2 );
+	}
+	glVertexAttribPointer( GLES3_ATTRIB_POSITION, 3, GL_FLOAT, GL_FALSE, stride, RB_DrawVertAttributePointer( base, DRAWVERT_XYZ_OFFSET ) );
+	glVertexAttribPointer( GLES3_ATTRIB_TEXCOORD, 2, GL_FLOAT, GL_FALSE, stride, RB_DrawVertAttributePointer( base, offsetof( idDrawVert, st ) ) );
+	glVertexAttribPointer( GLES3_ATTRIB_NORMAL, 3, GL_FLOAT, GL_FALSE, stride, RB_DrawVertAttributePointer( base, DRAWVERT_NORMAL_OFFSET ) );
+	glVertexAttribPointer( GLES3_ATTRIB_TANGENT0, 3, GL_FLOAT, GL_FALSE, stride, RB_DrawVertAttributePointer( base, DRAWVERT_TANGENT0_OFFSET ) );
+	glVertexAttribPointer( GLES3_ATTRIB_TANGENT1, 3, GL_FLOAT, GL_FALSE, stride, RB_DrawVertAttributePointer( base, DRAWVERT_TANGENT1_OFFSET ) );
+	glVertexAttribPointer( GLES3_ATTRIB_COLOR, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, RB_DrawVertAttributePointer( base, DRAWVERT_COLOR_OFFSET ) );
+	glVertexAttribPointer( GLES3_ATTRIB_COLOR2, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, RB_DrawVertAttributePointer( base, DRAWVERT_COLOR2_OFFSET ) );
+	gles3Bound.layout = GLES3_LAYOUT_DRAWVERT;
+	gles3Bound.vbo = vbo;
+	gles3Bound.offset = offset;
+	gles3Bound.texCoordOverridden = false;
+	gles3Bound.colorOverridden = false;
+}
+
+bool RB_GLES3_BindDrawVerts( const srfTriangles_t *tri, bool needsLighting ) {
+	if ( tri == NULL || tri->numIndexes <= 0 ) {
+		return false;
+	}
+#if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
+	if ( tri->primBatchMesh != NULL ) {
+		srfTriangles_t *mutableTri = const_cast<srfTriangles_t *>( tri );
+		if ( mutableTri->ambientCache == NULL || ( mutableTri->indexCache == NULL && tri->numIndexes > 0 ) ) {
+			if ( !R_CreatePackedSurfaceFrameCaches( mutableTri, needsLighting, true ) ) {
+				return false;
+			}
+		}
+	}
+#else
+	( void )needsLighting;
+#endif
+	vertCache_t *cache = tri->ambientCache;
+	if ( cache == NULL ) {
+		if ( tri->verts == NULL || tri->numVerts <= 0 ) {
+			return false;
+		}
+		// no cache at all: the verts through the stream
+		const int offset = R_GLES3_Stream( gles3Streams[0], tri->verts, tri->numVerts * sizeof( idDrawVert ) );
+		if ( offset < 0 ) {
+			return false;
+		}
+		RB_GLES3_PointDrawVerts( gles3Streams[0].buffer, static_cast<uintptr_t>( offset ) );
+		return true;
+	}
+	if ( cache->vbo == 0 ) {
+		const int offset = R_GLES3_Stream( gles3Streams[0], vertexCache.Position( cache ), tri->numVerts * sizeof( idDrawVert ) );
+		if ( offset < 0 ) {
+			return false;
+		}
+		RB_GLES3_PointDrawVerts( gles3Streams[0].buffer, static_cast<uintptr_t>( offset ) );
+		return true;
+	}
+	if ( gles3Bound.layout == GLES3_LAYOUT_DRAWVERT && gles3Bound.vbo == cache->vbo
+			&& gles3Bound.offset == static_cast<uintptr_t>( cache->offset )
+			&& !gles3Bound.texCoordOverridden && !gles3Bound.colorOverridden ) {
+		return true;	// the pointers hold it already
+	}
+	const uintptr_t offset = reinterpret_cast<uintptr_t>( vertexCache.Position( cache ) );	// binds GL_ARRAY_BUFFER
+	RB_GLES3_PointDrawVerts( cache->vbo, offset );
+	return true;
+}
+
+void RB_GLES3_BindTexCoordStream( vertCache_t *cache, int components ) {
+	if ( cache == NULL ) {
+		return;
+	}
+	const void *pointer = vertexCache.Position( cache );
+	if ( cache->vbo == 0 ) {
+		const int offset = R_GLES3_Stream( gles3Streams[0], pointer, cache->size );
+		if ( offset < 0 ) {
+			return;
+		}
+		pointer = reinterpret_cast<const void *>( static_cast<uintptr_t>( offset ) );
+	}
+	glVertexAttribPointer( GLES3_ATTRIB_TEXCOORD, components, GL_FLOAT, GL_FALSE, components * sizeof( float ), pointer );
+	gles3Bound.texCoordOverridden = true;
+}
+
+void RB_GLES3_RestoreTexCoordStream( void ) {
+	if ( gles3Bound.texCoordOverridden && gles3Bound.layout == GLES3_LAYOUT_DRAWVERT ) {
+		idVertexCache::BindArrayBuffer( gles3Bound.vbo );
+		glVertexAttribPointer( GLES3_ATTRIB_TEXCOORD, 2, GL_FLOAT, GL_FALSE, sizeof( idDrawVert ),
+			RB_DrawVertAttributePointer( reinterpret_cast<const void *>( gles3Bound.offset ), offsetof( idDrawVert, st ) ) );
+		gles3Bound.texCoordOverridden = false;
+	}
+}
+
+bool RB_GLES3_BindDecalColors( const drawSurf_t *surf, int stage ) {
+	if ( surf->decalColorCache == NULL || stage < 0 || stage >= surf->decalColorStageCount || surf->decalColorStride <= 0 ) {
+		return false;
+	}
+	const int byteOffset = surf->decalColorOffset + stage * surf->decalColorStride;
+	const void *pointer = RB_DrawVertAttributePointer( vertexCache.Position( surf->decalColorCache ), byteOffset );
+	if ( surf->decalColorCache->vbo == 0 ) {
+		const int offset = R_GLES3_Stream( gles3Streams[0], pointer, surf->decalColorStride );
+		if ( offset < 0 ) {
+			return false;
+		}
+		pointer = reinterpret_cast<const void *>( static_cast<uintptr_t>( offset ) );
+	}
+	glVertexAttribPointer( GLES3_ATTRIB_COLOR, 4, GL_UNSIGNED_BYTE, GL_TRUE, 4, pointer );
+	gles3Bound.colorOverridden = true;
+	return true;
+}
+
+void RB_GLES3_RestoreColorStream( void ) {
+	if ( gles3Bound.colorOverridden && gles3Bound.layout == GLES3_LAYOUT_DRAWVERT ) {
+		idVertexCache::BindArrayBuffer( gles3Bound.vbo );
+		glVertexAttribPointer( GLES3_ATTRIB_COLOR, 4, GL_UNSIGNED_BYTE, GL_TRUE, sizeof( idDrawVert ),
+			RB_DrawVertAttributePointer( reinterpret_cast<const void *>( gles3Bound.offset ), DRAWVERT_COLOR_OFFSET ) );
+		gles3Bound.colorOverridden = false;
+	}
+}
+
+bool RB_GLES3_BindShadowVerts( const srfTriangles_t *tri ) {
+	if ( tri == NULL || tri->shadowCache == NULL ) {
+		return false;
+	}
+	vertCache_t *cache = tri->shadowCache;
+	const void *pointer = vertexCache.Position( cache );
+	GLuint vbo = cache->vbo;
+	if ( vbo == 0 ) {
+		const int offset = R_GLES3_Stream( gles3Streams[0], pointer, cache->size );
+		if ( offset < 0 ) {
+			return false;
+		}
+		vbo = gles3Streams[0].buffer;
+		pointer = reinterpret_cast<const void *>( static_cast<uintptr_t>( offset ) );
+	}
+	if ( gles3Bound.layout != GLES3_LAYOUT_SHADOW ) {
+		for ( int i = GLES3_ATTRIB_TEXCOORD; i <= GLES3_ATTRIB_COLOR2; i++ ) {
+			glDisableVertexAttribArray( i );
+		}
+		glEnableVertexAttribArray( GLES3_ATTRIB_POSITION );
+	}
+	glVertexAttribPointer( GLES3_ATTRIB_POSITION, 4, GL_FLOAT, GL_FALSE, sizeof( shadowCache_t ), pointer );
+	gles3Bound.layout = GLES3_LAYOUT_SHADOW;
+	gles3Bound.vbo = vbo;
+	gles3Bound.offset = reinterpret_cast<uintptr_t>( pointer );
+	return true;
+}
+
+/*
+===============================================================================
+
+	Draws
+
+===============================================================================
+*/
+static void RB_GLES3_DrawIndexes( const srfTriangles_t *tri, int numIndexes ) {
+	if ( r_singleTriangle.GetBool() ) {
+		numIndexes = 3;
+	}
+	if ( tri->indexCache != NULL && tri->indexCache->vbo != 0 ) {
+		const void *offset = vertexCache.Position( tri->indexCache );	// binds GL_ELEMENT_ARRAY_BUFFER
+		glDrawElements( GL_TRIANGLES, numIndexes, GL_INDEX_TYPE, offset );
+		backEnd.pc.c_vboIndexes += numIndexes;
+		return;
+	}
+	const void *indexes = tri->indexCache != NULL ? vertexCache.Position( tri->indexCache ) : tri->indexes;
+	if ( indexes == NULL ) {
+		return;
+	}
+	const int offset = R_GLES3_Stream( gles3Streams[1], indexes, numIndexes * sizeof( glIndex_t ) );
+	if ( offset < 0 ) {
+		return;
+	}
+	glDrawElements( GL_TRIANGLES, numIndexes, GL_INDEX_TYPE, reinterpret_cast<const void *>( static_cast<uintptr_t>( offset ) ) );
+}
+
+void RB_GLES3_DrawElements( const srfTriangles_t *tri, int numIndexes ) {
+	if ( numIndexes < 0 ) {
+		numIndexes = tri->numIndexes;
+	}
+	if ( numIndexes <= 0 ) {
+		return;
+	}
+	backEnd.pc.c_drawElements++;
+	backEnd.pc.c_drawIndexes += numIndexes;
+	backEnd.pc.c_drawVertexes += tri->numVerts;
+	if ( tri->ambientSurface != NULL ) {
+		if ( tri->indexes == tri->ambientSurface->indexes ) {
+			backEnd.pc.c_drawRefIndexes += numIndexes;
+		}
+		if ( tri->verts == tri->ambientSurface->verts ) {
+			backEnd.pc.c_drawRefVertexes += tri->numVerts;
+		}
+	}
+	R_GLES3_CommitParms();
+	RB_GLES3_DrawIndexes( tri, numIndexes );
+}
+
+void RB_GLES3_DrawShadowElements( const drawSurf_t *surf, int numIndexes ) {
+	const srfTriangles_t *tri = surf->geo;
+	if ( numIndexes <= 0 ) {
+		return;
+	}
+	backEnd.pc.c_shadowElements++;
+	backEnd.pc.c_shadowIndexes += numIndexes;
+	backEnd.pc.c_shadowVertexes += tri->numVerts;
+	R_GLES3_CommitParms();
+	RB_GLES3_DrawIndexes( tri, numIndexes );
+}
+
+#endif /* OPR06_GLES3 */
