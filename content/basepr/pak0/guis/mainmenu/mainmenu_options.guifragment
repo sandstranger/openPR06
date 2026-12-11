@@ -2747,7 +2747,7 @@
 									forecolor	EDITABLE_FORECOLOR_COMMA
 									hovercolor	EDITABLE_HOVERCOLOR_COMMA
 									low			0.5
-									high		2.0
+									high		4.0
 									step		0.1
 									thumbShader	"guis/assets/sliderbutton.tga"
 									cvar		"r_brightness"
@@ -4424,7 +4424,7 @@
 									forecolor	EDITABLE_FORECOLOR_COMMA
 									hovercolor	EDITABLE_HOVERCOLOR_COMMA
 									low			0.5
-									high		3.0
+									high		6.0
 									step		0.05
 									thumbShader	"guis/assets/sliderbutton.tga"
 									cvar		"r_hdrContrast"

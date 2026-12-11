@@ -704,6 +704,58 @@ static textureFormat_t R_ImageOpaqueSplitFormat( textureFormat_t format, texture
 	return FMT_NONE;
 }
 
+/*
+========================
+R_InitRendererMemoryBudget / R_RendererMemoryLimits / R_ApplyRendererMemoryLimits
+
+DeviceMemoryClass.h's renderer budget for this device, made when the GL context names its renderer
+(RenderSystem_init.cpp): the device's memory (sysconf's), the process' pointer size and ANGLE from GL_RENDERER,
+on an ARMv7 and an ARM64 phone alike. Its image limits are applied where the image sizes are read
+(R_ReadImageDownsizeInputs), its shadow and upload limits to their cvars once a frame (R_CheckCvars), its render
+target and point atlas limits in the GLES3 module.
+========================
+*/
+static DeviceRendererLimits rendererMemoryLimits = DeviceRendererLimitsFor( 0 );
+
+void R_InitRendererMemoryBudget() {
+#if defined( OPR06_ANDROID_RENDERER )
+	const long pages = sysconf( _SC_PHYS_PAGES );
+	const long pageSize = sysconf( _SC_PAGE_SIZE );
+	const int ramMB = pages > 0 && pageSize > 0 ?
+		static_cast<int>( static_cast<unsigned long long>( pages ) * static_cast<unsigned long long>( pageSize ) / ( 1024ULL * 1024ULL ) ) : 0;
+	const bool angle = glConfig.renderer_string != NULL && idStr::FindText( glConfig.renderer_string, "ANGLE" ) != -1;
+	rendererMemoryLimits = DeviceRendererLimitsFor( DeviceRendererBudgetMB( true, ramMB, angle ) );
+	const DeviceRendererLimits &limits = rendererMemoryLimits;
+	common->Printf( "renderer memory budget %d MB (%d MB of memory, %d-bit process%s): textures %d, bump %d, specular %d, "
+		"shadow maps %d, shadow atlas %d, point faces %d, render targets %d MB, uploads %d MB x %d (0: no limit)\n",
+		limits.budgetMB, ramMB, static_cast<int>( sizeof( void * ) * 8 ), angle ? ", ANGLE" : "",
+		limits.textureSize, limits.bumpSize, limits.specularSize, limits.shadowMapSize, limits.shadowAtlasSize,
+		limits.pointShadowSize, limits.targetMB, limits.uploadMegs, limits.uploadBuffers );
+#endif
+}
+
+const DeviceRendererLimits &R_RendererMemoryLimits() {
+	return rendererMemoryLimits;
+}
+
+static void R_CapCvarToBudget( idCVar &cvar, int limit ) {
+	if ( limit > 0 && cvar.GetInteger() > limit ) {
+		cvar.SetInteger( limit );
+	}
+}
+
+void R_ApplyRendererMemoryLimits() {
+	const DeviceRendererLimits &limits = rendererMemoryLimits;
+	if ( limits.budgetMB <= 0 ) {
+		return;
+	}
+	R_CapCvarToBudget( r_shadowMapSize, limits.shadowMapSize );
+	R_CapCvarToBudget( r_shadowMapAtlasSize, limits.shadowAtlasSize );
+	R_CapCvarToBudget( r_shadowMapPointSize, limits.pointShadowSize );
+	R_CapCvarToBudget( r_rendererUploadMegs, limits.uploadMegs );
+	R_CapCvarToBudget( r_rendererUploadFrameBuffers, limits.uploadBuffers );
+}
+
 #if defined( OPR06_ANDROID_RENDERER )
 /*
 ========================

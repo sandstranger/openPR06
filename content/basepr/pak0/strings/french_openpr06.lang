@@ -176,7 +176,7 @@
 	"#str_122178"	"Qualité"
 	"#str_122179"	"Éclairage"
 	"#str_122180"	"Taille des ombres"
-	"#str_122181"	"512;1024;2048;4096"
+	"#str_122181"	"256;512;1024;2048;4096"
 	"#str_122182"	"Filtrage des ombres"
 	"#str_122183"	"Net;Lissé;Doux"
 	"#str_122184"	"Surfaces"

@@ -253,7 +253,7 @@ VIDEO = [
         choice("r_resolutionScaleMode", "#str_122196", "#str_122197", [0, 1, 2, 3]),
         slider("r_resolutionScaleSharpness", "#str_122198", 0, 1.5, 0.05),
         heading("#str_122199"),
-        slider("r_brightness", "#str_20290", 0.5, 2, 0.1),
+        slider("r_brightness", "#str_20290", 0.5, 4, 0.1),
         slider("r_gamma", "#str_20291", 0.5, 2, 0.1),
     ]),
     side("#str_122178", name="quality", apply=True, left=[
@@ -264,7 +264,7 @@ VIDEO = [
         choice("r_shaderLevel", "#str_20298", "#str_20299", [0, 1, 2, 3]),
         toggle("r_shadows", "#str_20300"),
         toggle("r_useShadowMap", "#str_122040"),
-        choice("r_shadowMapSize", "#str_122180", "#str_122181", [512, 1024, 2048, 4096]),
+        choice("r_shadowMapSize", "#str_122180", "#str_122181", [256, 512, 1024, 2048, 4096]),
         choice("r_shadowMapFilterMode", "#str_122182", "#str_122183", [0, 1, 2]),
     ], right=[
         heading("#str_122184"),
@@ -298,7 +298,7 @@ VIDEO = [
         slider("r_hdrExposure", "#str_122013", 0.25, 3, 0.05),
         slider("r_hdrWhitePoint", "#str_122018", 1, 16, 0.25),
         slider("r_hdrSaturation", "#str_122019", 0, 2, 0.05),
-        slider("r_hdrContrast", "#str_122020", 0.5, 3, 0.05),
+        slider("r_hdrContrast", "#str_122020", 0.5, 6, 0.05),
     ]),
     side("#str_122004", name="effects", apply=True, left=[
         heading("#str_122041"),

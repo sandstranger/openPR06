@@ -176,7 +176,7 @@
 	"#str_122178"	"Qualità"
 	"#str_122179"	"Illuminazione"
 	"#str_122180"	"Risoluzione ombre"
-	"#str_122181"	"512;1024;2048;4096"
+	"#str_122181"	"256;512;1024;2048;4096"
 	"#str_122182"	"Filtro ombre"
 	"#str_122183"	"Nitido;Morbido;Sfumato"
 	"#str_122184"	"Superfici"

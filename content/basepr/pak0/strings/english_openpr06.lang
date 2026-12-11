@@ -176,7 +176,7 @@
 	"#str_122178"	"Quality"
 	"#str_122179"	"Lighting"
 	"#str_122180"	"Shadow Map Size"
-	"#str_122181"	"512;1024;2048;4096"
+	"#str_122181"	"256;512;1024;2048;4096"
 	"#str_122182"	"Shadow Filtering"
 	"#str_122183"	"Sharp;Smooth;Soft"
 	"#str_122184"	"Surfaces"

@@ -730,6 +730,9 @@ static void R_CheckCvars( void ) {
 	// Prey shader levels are chosen while a material is parsed
 	R_CheckShaderLevelCvars();
 
+	// the device's renderer budget: the shadow maps and the upload stream at most its sizes
+	R_ApplyRendererMemoryLimits();
+
 	// gamma stuff
 	if ( r_gamma.IsModified() || r_brightness.IsModified() ) {
 		r_gamma.ClearModified();

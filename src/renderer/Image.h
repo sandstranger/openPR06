@@ -39,6 +39,7 @@ No texture is ever used that does not have a corresponding idImage.
 */
 
 #include "RendererConsumedPolicy.h"
+#include "../framework/DeviceMemoryClass.h"
 
 static const int	MAX_TEXTURE_LEVELS = 14;
 
@@ -133,6 +134,12 @@ unsigned int R_ResolveMaterialNoMipFlags( const materialQualityInputs_t& inputs,
 
 // Reduces width/height in place. Safe for non power of two and degenerate sizes.
 void R_ApplyImageDownsizePolicy( const imageDownsizePolicy_t &policy, int &width, int &height );
+
+// The device's renderer memory budget (DeviceMemoryClass.h), made once the GL context names its renderer
+// (Image_load.cpp); the cvars it caps are brought under it every frame (R_CheckCvars).
+void R_InitRendererMemoryBudget();
+const DeviceRendererLimits &R_RendererMemoryLimits();
+void R_ApplyRendererMemoryLimits();
 #if defined( OPR06_ANDROID_RENDERER )
 class idImage;
 // FMT_ETC2_RGBA8 or FMT_RGBA8 for the atlases the engine fills at runtime: the

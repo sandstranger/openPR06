@@ -266,8 +266,10 @@ static int R_GLES3_ProjectedAtlasSize( void ) {
 }
 
 static int R_GLES3_PointAtlasLimit( void ) {
-	return Min( R_ShadowMapAtlasRootEdge( r_gles3PointShadowAtlasSize.GetInteger() ),
-		glConfig.maxTextureSize > 0 ? glConfig.maxTextureSize : 4096 );
+	// the device's renderer budget (DeviceMemoryClass.h) caps it as r_shadowMapAtlasSize
+	const int budgetLimit = R_RendererMemoryLimits().shadowAtlasSize;
+	const int wanted = budgetLimit > 0 ? Min( r_gles3PointShadowAtlasSize.GetInteger(), budgetLimit ) : r_gles3PointShadowAtlasSize.GetInteger();
+	return Min( R_ShadowMapAtlasRootEdge( wanted ), glConfig.maxTextureSize > 0 ? glConfig.maxTextureSize : 4096 );
 }
 
 // the point faces' edge the cache keeps: r_shadowMapPointSize, a power of two

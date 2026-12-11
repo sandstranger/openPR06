@@ -316,12 +316,31 @@ is derived from it, so a cvar change always produces a cache miss rather than a
 stale texture at the previous size.
 ===============
 */
+// a reduction at most the budget's limit, on whatever the cvars asked
+static void R_CapImageSizeToBudget( int &enabled, int &limit, int budgetLimit ) {
+    if ( budgetLimit <= 0 ) {
+        return;
+    }
+    limit = enabled != 0 && limit > 0 ? Min( limit, budgetLimit ) : budgetLimit;
+    enabled = 1;
+}
+
 imageDownsizeInputs_t R_ReadImageDownsizeInputs() {
-    return {image_downSize.GetInteger(), image_downSizeLimit.GetInteger(),
+    imageDownsizeInputs_t inputs = {image_downSize.GetInteger(), image_downSizeLimit.GetInteger(),
         image_downSizeSpecular.GetInteger(), image_downSizeSpecularLimit.GetInteger(),
         image_downSizeBump.GetInteger(), image_downSizeBumpLimit.GetInteger(),
         image_picmip.GetInteger(), image_picmipFilter.GetInteger(), image_picmipMinSize.GetInteger(),
         image_useHighRes.GetBool() ? 1 : 0};
+    // the device's renderer budget (DeviceMemoryClass.h): every kind at most its size, the high resolution
+    // sources too; the cache key is made from these, so a budget of another size reloads
+    const DeviceRendererLimits &limits = R_RendererMemoryLimits();
+    if ( limits.budgetMB > 0 && limits.textureSize > 0 ) {
+        R_CapImageSizeToBudget( inputs.downSize, inputs.downSizeLimit, limits.textureSize );
+        R_CapImageSizeToBudget( inputs.downSizeSpecular, inputs.downSizeSpecularLimit, limits.specularSize );
+        R_CapImageSizeToBudget( inputs.downSizeBump, inputs.downSizeBumpLimit, limits.bumpSize );
+        inputs.useHighRes = 0;
+    }
+    return inputs;
 }
 void R_GetImageDownsizePolicy( const char* name, textureUsage_t usage, bool allowDownSize, imageDownsizePolicy_t& policy ) {
     const imageDownsizeInputs_t inputs = R_ReadImageDownsizeInputs();

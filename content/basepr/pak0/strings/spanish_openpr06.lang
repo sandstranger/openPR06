@@ -176,7 +176,7 @@
 	"#str_122178"	"Calidad"
 	"#str_122179"	"Iluminación"
 	"#str_122180"	"Resolución de sombras"
-	"#str_122181"	"512;1024;2048;4096"
+	"#str_122181"	"256;512;1024;2048;4096"
 	"#str_122182"	"Filtrado de sombras"
 	"#str_122183"	"Nítido;Suave;Difuso"
 	"#str_122184"	"Superficies"

@@ -180,6 +180,39 @@ static GLuint R_GLES3_CreateTarget( const gles3TargetDesc_t &desc ) {
 	return name;
 }
 
+// a target's memory: its texels, every sample kept in memory counted
+static int64 R_GLES3_TargetBytes( const gles3TargetDesc_t &desc ) {
+	return static_cast<int64>( desc.width ) * desc.height * R_GLES3_FormatBytes( desc.internalFormat )
+		* ( desc.samples > 1 && !desc.msrtt ? desc.samples : 1 );
+}
+
+// the device's renderer budget (DeviceMemoryClass.h's targetMB): while the pool, with `adding` bytes more, passes
+// it, the target nobody held for longest is deleted; the held ones stay
+static void R_GLES3_TrimTargetPool( int64 adding ) {
+	const int limitMB = R_RendererMemoryLimits().targetMB;
+	if ( limitMB <= 0 ) {
+		return;
+	}
+	const int64 limit = static_cast<int64>( limitMB ) * 1024 * 1024;
+	int64 total = adding;
+	for ( int i = 0; i < gles3NumTargets; i++ ) {
+		total += gles3Targets[i].bytes;
+	}
+	while ( total > limit ) {
+		int oldest = -1;
+		for ( int i = 0; i < gles3NumTargets; i++ ) {
+			if ( !gles3Targets[i].held && ( oldest < 0 || gles3Targets[i].lastUsedFrame < gles3Targets[oldest].lastUsedFrame ) ) {
+				oldest = i;
+			}
+		}
+		if ( oldest < 0 ) {
+			return;
+		}
+		total -= gles3Targets[oldest].bytes;
+		R_GLES3_RemoveTarget( oldest );
+	}
+}
+
 GLuint R_GLES3_AcquireTarget( const gles3TargetDesc_t &desc, const char *owner ) {
 	R_GLES3_PoolCheckContext();
 	for ( int i = 0; i < gles3NumTargets; i++ ) {
@@ -205,6 +238,7 @@ GLuint R_GLES3_AcquireTarget( const gles3TargetDesc_t &desc, const char *owner )
 		}
 		R_GLES3_RemoveTarget( oldest );
 	}
+	R_GLES3_TrimTargetPool( R_GLES3_TargetBytes( desc ) );
 	const GLuint name = R_GLES3_CreateTarget( desc );
 	if ( name == 0 ) {
 		return 0;
@@ -215,8 +249,7 @@ GLuint R_GLES3_AcquireTarget( const gles3TargetDesc_t &desc, const char *owner )
 	target.held = true;
 	target.owner = owner;
 	target.lastUsedFrame = gles3PoolFrame;
-	target.bytes = static_cast<int64>( desc.width ) * desc.height * R_GLES3_FormatBytes( desc.internalFormat )
-		* ( desc.samples > 1 && !desc.msrtt ? desc.samples : 1 );
+	target.bytes = R_GLES3_TargetBytes( desc );
 	return name;
 }
 
@@ -244,6 +277,7 @@ static void R_GLES3_TargetPoolBeginFrame( void ) {
 			R_GLES3_RemoveTarget( i );
 		}
 	}
+	R_GLES3_TrimTargetPool( 0 );
 }
 
 static void R_GLES3_ListTargets_f( const idCmdArgs &args ) {
