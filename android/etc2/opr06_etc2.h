@@ -1,16 +1,14 @@
 /*
- * DXT to ETC2 for the GPUs without S3TC, in the com.mobilerpgpack.phone build of the OpenGL renderer module (ported
- * from the app's Doom 3 BFG port, Classic-RBDOOM-3-BFG/neo/renderer/OpenGL/Image_GL.cpp): every DXT level the game
- * uploads is decoded and encoded again as ETC2 with etcpak (NEON on ARM), kept in the RAM and disk caches
- * (opr06_texture_cache.h) so a level is encoded once.
+ * DXT to ETC2 for the GPUs without S3TC, in the com.mobilerpgpack.phone build of the renderer module (PREY's OpenGL
+ * ES 3.0 tile renderer; ported from the app's Doom 3 BFG port, Classic-RBDOOM-3-BFG/neo/renderer/OpenGL/Image_GL.cpp):
+ * every DXT level the game uploads is decoded and encoded again as ETC2 with etcpak (NEON on ARM), kept in the RAM
+ * and disk caches (opr06_texture_cache.h) so a level is encoded once.
  *
- * Whether to: the GPU's own support, asked of the GLES library gl4es drives (ANGLE's when the launcher turned it on,
- * the system's otherwise), as gl4es reports S3TC whatever the GPU does:
+ * Whether to: the GPU's own support, asked of the GLES library the context is of (ANGLE's when the launcher turned it
+ * on, the system's otherwise):
  *   - DXT in hardware (GL_EXT_texture_compression_s3tc, GL_NV_texture_compression_s3tc, or DXT1 and DXT5 under
  *     their own names, ANGLE's included): DXT always, straight to the GPU;
- *   - no DXT, ETC2 there: transcoded. ETC2 is core in OpenGL ES 3.0, so always with NG-GL4ES (the launcher's GLES 3);
- *     with gl4es (GLES 2) when the context has it (an ES 3 context, or the OES ETC2 extensions, or ANGLE's);
- *   - neither: DXT, gl4es decodes it itself.
+ *   - no DXT: transcoded (ETC2 is core in OpenGL ES 3.0).
  *
  * The textures the game decodes itself (TGA and the like) are encoded as ETC2 where the GPU has it, DXT in hardware
  * or not, by the engine's own path (DeriveOpts, image_useETC2, the generated image cache): its encoder is etcpak
@@ -33,8 +31,8 @@ enum : uint32_t { ETC2_RGB8 = 0x9274, ETC2_RGBA8_EAC = 0x9278 };
 // After the GL context is made current (GLimp_Init): the GPU asked, the decision made. A line for the log.
 const char *DetectGpu(void);
 
-// The driver's vendor, renderer and version as the GLES library gl4es drives gives them (and which library), "" before
-// DetectGpu: what the program binaries it makes are good for (android/arbglsl's cache keys on it)
+// The driver's vendor, renderer and version as the context's GLES library gives them (and which library), "" before
+// DetectGpu: what the program binaries it makes are good for (the tile renderer's shader cache keys on it)
 const char *DriverIdentity(void);
 
 // DXT uploads are transcoded to ETC2

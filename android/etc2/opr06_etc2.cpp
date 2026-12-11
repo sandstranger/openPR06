@@ -58,7 +58,8 @@ const char *DetectGpu(void) {
     s_etc2 = false;
     s_driver[0] = '\0';
 
-    // the GLES library gl4es drives (legacy gl4es and NG-GL4ES alike): its context is current on this thread
+    // the GLES library the context is of (ANGLE's when the launcher turned it on, the system's otherwise): the
+    // renderer's context is current on this thread
     const bool angle = angle_enabled();
     const char *libraryName = angle ? "libGLESv2_angle.so" : "libGLESv2.so";
     void *library = dlopen(libraryName, RTLD_NOW | RTLD_NOLOAD);
@@ -79,7 +80,7 @@ const char *DetectGpu(void) {
     }
     if (version == nullptr || extensions == nullptr) {
         std::snprintf(s_description, sizeof(s_description),
-                      "ETC2: %s gave no version or extensions: DXT textures go to gl4es as they are", libraryName);
+                      "ETC2: %s gave no version or extensions: DXT textures go to the GPU as they are", libraryName);
         if (library != nullptr) {
             dlclose(library);
         }
@@ -93,26 +94,23 @@ const char *DetectGpu(void) {
                        HasExtension(extensions, "GL_ANGLE_texture_compression_dxt1")) &&
                       HasExtension(extensions, "GL_ANGLE_texture_compression_dxt5"));
 
-    // ETC2: core in OpenGL ES 3.0, the launcher's NG-GL4ES. gl4es (OpenGL ES 2.0): the context's own, an ES 3
-    // context (what a driver often gives for ES 2) or the extensions
+    // ETC2: core in OpenGL ES 3.0, the tile renderer's context (the extensions too, should a driver say less)
     int major = 0;
     std::sscanf(version, "OpenGL ES %d", &major);
-    const char *gles2 = std::getenv("OPR06_ANDROID_GLES2");
-    const bool ngGl4es = gles2 == nullptr || std::strcmp(gles2, "1") != 0;
-    const bool etc2 = ngGl4es || major >= 3 ||
+    const bool etc2 = major >= 3 ||
                       (HasExtension(extensions, "GL_OES_compressed_ETC2_RGB8_texture") &&
                        HasExtension(extensions, "GL_OES_compressed_ETC2_RGBA8_texture")) ||
                       HasExtension(extensions, "GL_ANGLE_compressed_texture_etc");
     s_etc2 = etc2;
     s_transcode = !dxt && etc2;
 
-    std::snprintf(s_description, sizeof(s_description), "ETC2: %s%s (%s): DXT %s, ETC2 %s: %s",
-                  ngGl4es ? "NG-GL4ES" : "gl4es", angle ? " on ANGLE" : "", version, dxt ? "yes" : "no",
+    std::snprintf(s_description, sizeof(s_description), "ETC2: %s (%s): DXT %s, ETC2 %s: %s",
+                  angle ? "ANGLE" : "the system's GLES", version, dxt ? "yes" : "no",
                   etc2 ? "yes" : "no",
                   dxt ? (etc2 ? "DXT textures go to the GPU as they are, decoded ones are encoded as ETC2"
                               : "DXT textures go to the GPU as they are")
                       : (etc2 ? "DXT textures transcoded to ETC2 (etcpak, cached), decoded ones encoded as ETC2"
-                              : "DXT textures go to gl4es, which decodes them"));
+                              : "neither: DXT textures go to the GPU as they are"));
     dlclose(library);
     return s_description;
 }

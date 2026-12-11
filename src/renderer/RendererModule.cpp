@@ -27,9 +27,9 @@
 // every build shape, including module-only clients that shed the static
 // renderer sources
 static const char *r_renderApiArgs[] = { "best", "gl", "vulkan", "gl-module", "gles", NULL };
-#if defined( __ANDROID__ ) && !defined( OPR06_APP_LAUNCHER )
+#if defined( __ANDROID__ )
 // Android has no desktop GL at all; the ES module is the only renderer built.
-// (In the com.mobilerpgpack.phone app, OPR06_APP_LAUNCHER, the GL module is built instead, on gl4es / NG-GL4ES.)
+// (In the com.mobilerpgpack.phone app, OPR06_APP_LAUNCHER, that is PREY's own OpenGL ES 3.0 tile renderer.)
 #define OPENQ4_DEFAULT_RENDER_API	"gles"
 static const rendererModuleApi_t rm_platformDefaultApi = RENDER_MODULE_API_GLES;
 #else
@@ -429,7 +429,7 @@ int R_RendererModule_BuildFallbackLadder( rendererModuleApi_t requested, rendere
 	if ( maxEntries <= 0 ) {
 		return 0;
 	}
-#if defined( __ANDROID__ ) && !defined( OPR06_APP_LAUNCHER )
+#if defined( __ANDROID__ )
 	// No desktop GL module is built, so falling back onto it would only trade a
 	// clear "gles module failed" for a misleading "renderer-gl not found".
 	outLadder[ numEntries++ ] = RENDER_MODULE_API_GLES;

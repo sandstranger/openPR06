@@ -1,9 +1,8 @@
-# The Android renderer on OpenGL ES 3.0 (work in progress)
+# The Android renderer on OpenGL ES 3.0
 
 The goal (the app's owner, 2026-12-11): PREY on Android draws through a renderer of its own on OpenGL ES 3.0, built
 for tile-based GPUs (Mali, Adreno, PowerVR, and ANGLE on them), with no gl4es, no ARB programs and no OpenGL ES 2.0.
-Until it draws everything the GL module does, the app keeps the GL module on gl4es / NG-GL4ES; at the end that
-module, gl4es for PREY and `android/arbglsl` (the ARB-to-GLSL shim) leave the Android build.
+It is the app's only PREY renderer: the OpenGL module, gl4es for PREY and the ARB-to-GLSL shim left the Android build.
 
 ## Shape
 
@@ -83,13 +82,29 @@ reads them (the rings).
 
 ## Where it stands
 
-- The module builds (`opr06_renderer_gles` in `android/Android.cmake`); the launcher picks it by a PREY setting (off by
-  default until it draws everything), which loads no gl4es and starts the engine with `+set r_renderApi gles` (off:
-  `gl`, the GL module on gl4es / NG-GL4ES). Not run on a device yet.
-- Drawn: the classic order of `RB_STD_DrawView` (`GLES3/gles3_Backend.cpp`, `gles3_Passes.cpp`): the depth pre-pass,
-  stencil shadow volumes and the interactions (the mod's `interaction.vfp` as GLSL), every material stage (texgens,
-  texture matrices, vertex colour, alpha test, cube maps, decal colours), fog and blend lights, post process stages,
-  2D, cinematics, PREY's portal fades, r_screenFraction, r_brightness / r_gamma, the debug lines, polygons and text.
-- Not yet: the materials' ARB programs (`gles3_MaterialPrograms.cpp`: named, classified, their stages skipped and
-  named once in the log until each has its rewrite), glasswarp and bumpy environment texgens, glow, PREY's screen
-  effects; multilight, the shadow atlas, instancing, the render target pool and MSAA (steps 3 to 7).
+Every step above is written; none was run on a device before it was committed (the owner builds and runs it).
+
+- `librenderer-gles_<arch>.so` (`opr06_renderer_gles` in `android/Android.cmake`) is the only renderer module the app
+  builds for PREY; the launcher loads no gl4es and starts the engine with `+set r_renderApi gles` (the Android
+  default too, without a fallback onto a module that is not there).
+- The frame (`GLES3/gles3_Targets.cpp`): a target of its own standing in for the window, MSAA on the tile
+  (`EXT_multisampled_render_to_texture`, else multisampled renderbuffers), the pass' clear, the present with
+  r_brightness / r_gamma into the invalidated window; captures blit out of a single-sampled read of it; a render
+  target pool (`listGLES3Targets`). The window is single-sampled.
+- The view (`gles3_Backend.cpp`, `gles3_Passes.cpp`): the classic order of `RB_STD_DrawView`; the depth pre-pass
+  with instances and the world merged; per light the stencil volumes (retail) or the shadow maps; the material
+  stages (every texgen, texture matrices, vertex colour, alpha test, cube maps, decal colours, reflections as
+  environment.vfp / bumpyEnvironment.vfp); fog and blend lights; post process stages; PREY's glow, small on the
+  tile; 2D, cinematics, portal fades, r_screenFraction, the debug tools.
+- PREY's ARB programs (`gles3_MaterialShaders.cpp`, `gles3_MaterialPrograms.cpp`): every one its packs have and its
+  materials name, rewritten statement for statement and bound as the ARB2 path binds them; the haze family with
+  the scene depth test.
+- Shadows (`gles3_Shadows.cpp`): the front end's casters, tiles and light state; every map of a view before the
+  view in two atlases (projected, point), the casters instanced and the world merged; `r_useShadowMap` 1 by default.
+- Lights (`gles3_LightBatch.cpp`): those without stencil shadows four light stages a draw.
+- Textures: ETC2 where the GPU takes it, bump maps as EAC_RG11 (Z rebuilt by the programs), immutable storage.
+- The GL thread guard (`android/glad_gles3/opr06_gl_guard.c`, generated from glad.h by `gen_gl_guard.py`): a GL call
+  on a thread without the context takes it over (r_glRenderThread 2 by default).
+
+Not drawn, as on the GL path with PREY's packs: `colorMatrix.vfp`, `colorMatrix2.vfp`, `screenBlur.vfp` (named by
+materials, in no pack) and the glasswarp texgen (its program is Quake 4's).

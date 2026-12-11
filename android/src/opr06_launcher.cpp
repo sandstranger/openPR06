@@ -38,11 +38,10 @@ static std::string &g_controllerDBPath = *new std::string;
 // ---------------------------------------------------------------------------------------------------------------
 // setters
 // ---------------------------------------------------------------------------------------------------------------
-// EngineInfo.setUseGLES2_0State, before the start: the renderer module (a library of its own) reads the choice from
-// the environment when it makes its context (gl_ContextSDL3.cpp: an ES 2.0 or 3.0 context) and when it looks at the
-// GPU's texture formats (android/etc2/opr06_etc2.cpp: gl4es or NG-GL4ES)
+// EngineInfo.setUseGLES2_0State, before the start: the gl4es choice of the other engines. PREY's tile renderer makes
+// an OpenGL ES 3.0 context whatever it says; JNA registers the launcher's natives by name, so it stays
 OPR06_JNA void setUseGLES2_0State(const int useGLES2_0) {
-    setenv(OPR06_ANDROID_GLES2_ENV, useGLES2_0 != 0 ? "1" : "0", 1);
+    (void)useGLES2_0;
 }
 
 OPR06_JNA void setPathToResources(const char *pathToGameData) {

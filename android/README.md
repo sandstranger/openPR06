@@ -6,43 +6,27 @@ app only. openPR06's own build stays Meson.
 
 What differs from upstream's Android build:
 
-- **Renderer**: the desktop OpenGL module (`librenderer-gl_<arch>.so`, the ARB2 path PREY's interaction programs,
-  portals, spirit walk, glow and beams need) instead of the GLES module, on gl4es (OpenGL ES 2.0) or NG-GL4ES
-  (OpenGL ES 3.x) through glad (`android/glad`, GLEW's names mapped by `opr06_glew.h`), ANGLE's program cache and
-  Swappy frame pacing from the app's AndroidGraphicsLayer (`src/renderer/OpenGL/gl_ContextSDL3.cpp`). Next to it,
-  PREY's own OpenGL ES 3.0 tile renderer (`librenderer-gles_<arch>.so`, `src/renderer/GLES3`, no gl4es), the
-  launcher's choice: `android/GLES3_RENDERER.md`.
-- **Textures** (`android/etc2`, from the app's Doom 3 BFG port): gl4es reports S3TC whatever the GPU does, so the
-  GPU's own support is asked of the GLES library gl4es drives (ANGLE's or the system's). DXT in hardware: DXT goes
-  to the GPU as it is. No DXT but ETC2 (always with NG-GL4ES, OpenGL ES 3; with gl4es when the context has it):
-  every DXT level is decoded and encoded again as ETC2 with the app's etcpak (NEON), kept in a RAM cache and a disk
-  cache (`SDL_GetAndroidCachePath()/openpr06_etc2`). Neither: DXT to gl4es, which decodes it. The textures the game
-  decodes itself (TGA and the like) go through the engine's own ETC2 path wherever the GPU takes ETC2, DXT in
-  hardware or not (`R_ETC2FormatForUsage`, `image_useETC2` 2 by default: specular and diffuse, opaque ones as RGB8;
-  bump maps, cube maps, the 2D/HUD/menu images and nopicmip materials keep RGBA8), encoded by the same etcpak and
-  kept in the engine's generated image cache. ETC2 levels are allocated one by one: gl4es turns `glTexStorage` of
-  a format it does not know into RGBA.
-- **ARB programs** (`android/arbglsl`, `r_arbGlsl` 1 by default): the ARB2 path's vertex and fragment programs get
-  GLSL ES of their own (1.00 on gl4es, 3.00 on NG-GL4ES) instead of gl4es' generic ARB conversion and the GLSL
-  conversions behind it. glad's pointers of the ARB entry points, the draws, the enables and the program queries are
-  replaced after every glad load (`opr06_glew.c`); a draw with a pair of translated programs is a GLSL program of
-  gl4es (`// gl4es:direct` on its second line: both forks hand it to the driver as it is), its env and local
-  parameters uploaded when they changed, the fixed function's alpha test a variant of the fragment shader. Lone
-  programs, the fixed function, the renderer's GLSL programs and what it does not translate stay gl4es'. The GLSL and,
-  where gl4es takes them, the driver's program binaries are kept in a RAM cache and a disk cache
-  (`SDL_GetAndroidCachePath()/openpr06_shaders`, keyed on the driver for the binaries). The converter is plain
-  C++: a host build turns `glprogs/*.vfp` into shaders glslangValidator can check.
-- **Tile GPUs** (Mali, Adreno, PowerVR), the classic ARB2 path kept as it is, gl4es / NG-GL4ES underneath:
-  - the window's render pass starts with one unscissored, unmasked clear of colour, depth and stencil
-    (`RB_SetBuffer`, whatever `r_clear` says) and ends with depth and stencil invalidated before the swap
-    (`RB_SwapBuffers`, `glInvalidateFramebuffer`, which both gl4es export), so neither the last frame nor depth and
-    stencil travel through memory;
-  - no `glFinish` / `glFlush` from the engine (`android/glad/opr06_glew.h`);
-  - every 3D view stays in one render pass by default: stencil shadows as retail (`r_useShadowMap` 0: a shadow map's
-    framebuffer between a light's draws writes the whole screen back and loads it again), no light grid, and the
-    automatic soft particles and heat-haze depth test take no depth copy. Every performance preset says the same
-    (`PerformancePreset.cpp`: shadow maps, light grid, bloom, SSAO, tone mapping, HDR target, motion blur, depth of
-    field, CRT, post AA off); what the player sets by hand still applies.
+- **Renderer**: PREY's own OpenGL ES 3.0 tile renderer (`librenderer-gles_<arch>.so`, `src/renderer/GLES3`,
+  `android/GLES3_RENDERER.md`) in place of upstream's GLES module and of the OpenGL module: the GL module's front
+  end and images with a backend of its own, GLSL ES 3.00 only, PREY's ARB programs rewritten by hand, glad for
+  OpenGL ES 3.0 (`android/glad_gles3`) on the driver's EGL or ANGLE's, ANGLE's program cache and Swappy frame
+  pacing from the app's AndroidGraphicsLayer (`src/renderer/OpenGL/gl_ContextSDL3.cpp`). No gl4es.
+- **Tile GPUs** (Mali, Adreno, PowerVR):
+  - the frame draws into a target of its own (MSAA on the tile with `EXT_multisampled_render_to_texture`), starts
+    with the pass' clear and ends with depth and stencil invalidated and one draw into the invalidated window,
+    r_brightness / r_gamma with it; captures blit out of a single-sampled read of it;
+  - shadow maps, all of a view's before the view, in two atlases (`r_useShadowMap` 1); lights without stencil
+    batched four light stages a draw; the depth pre-pass and the shadow casters instanced and the world merged;
+  - render targets from a pool, made on first use, freed when unused; no `glFinish` / `glFlush`; no write into a
+    buffer the GPU may be reading (the Doom 3 BFG port's Mali rules).
+- **Textures** (`android/etc2`, from the app's Doom 3 BFG port): the GPU's own DXT and ETC2 support decides. DXT in
+  hardware: DXT goes to the GPU as it is. No DXT but ETC2: every DXT level is decoded and encoded again as ETC2 with
+  the app's etcpak (NEON), kept in a RAM cache and a disk cache (`SDL_GetAndroidCachePath()/openpr06_etc2`). The
+  textures the game decodes itself (TGA and the like) go through the engine's own ETC2 path wherever the GPU takes
+  ETC2 (`R_ETC2FormatForUsage`, `image_useETC2` 2 by default: specular and diffuse, opaque ones as RGB8, bump maps
+  as EAC_RG11 whose Z the programs rebuild; cube maps, the 2D/HUD/menu images and nopicmip materials keep RGBA8),
+  encoded by the same etcpak and kept in the engine's generated image cache; immutable storage (`glTexStorage2D`).
+  The programs' driver binaries are kept in `SDL_GetAndroidCachePath()/openpr06_shaders`, keyed on the driver.
 - **SIMD on ARM** (`src/sys/sys_sse2neon.h`): arm64-v8a and armeabi-v7a compile the engine's SSE / SSE2 code
   through the app's sse2neon (`third_party/sse2neon`, NEON), as its Doom 3 BFG port does: idSIMD_SSE2 (client,
   game and renderer modules), the particle math, the interaction cull bits and the PNG filters, which upstream builds
@@ -56,8 +40,8 @@ What differs from upstream's Android build:
   stays: the background and foreground through SDL's lifecycle events (OpenAL paused with `alcDevicePauseSOFT`,
   the config and a suspend save written, single player paused on the menu on return), the surface's size through
   `SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED`. All of it under `OPR06_APP_LAUNCHER`.
-- **ABIs**: arm64-v8a, armeabi-v7a, x86_64 (the app's). The modules are `libgame_<arch>.so`,
-  `librenderer-gl_<arch>.so` and `librenderer-gles_<arch>.so`, `<arch>` the engine's tag: `arm64`, `arm32`, `x64` (`arm32` added here, the tag the
+- **ABIs**: arm64-v8a, armeabi-v7a, x86_64 (the app's). The modules are `libgame_<arch>.so` and
+  `librenderer-gles_<arch>.so`, `<arch>` the engine's tag: `arm64`, `arm32`, `x64` (`arm32` added here, the tag the
   save-game ABI stamps already used; `meson.build` and `tools/build/android_{elf,cross}.py` know armeabi-v7a).
 
 ## The generated parts
@@ -69,7 +53,8 @@ upstream changes the source lists (Linux or WSL, Android NDK, Python, Meson >= 1
 ```sh
 python3 -m venv venv && ./venv/bin/pip install meson ninja
 rsync -a --delete --exclude=/.git --exclude=/android --exclude=/build <openPR06>/ src/
-# the GL module is off on Android upstream: allow it for the introspection
+# the GL module is off on Android upstream: allow it for the introspection (the tile renderer is built from its
+# source list, android/Android.cmake)
 sed -i "s/host_system == 'darwin' or host_system == 'android' or platform_backend != 'sdl3'/host_system == 'darwin' or platform_backend != 'sdl3'/" src/meson.build
 # per ABI (arm64-v8a, armeabi-v7a, x86_64) a dependency prefix <prefix-abi>: include/SDL3 and include/AL (the
 # app's headers), lib/libSDL3.so and lib/libopenal.so (any shared object of that ABI, e.g. an empty one built with
@@ -98,4 +83,3 @@ packs in Git LFS): its asset copy puts them in the user folder's `basepr/` (`fs_
 there, this header and the app's `ASSETS_CURRENT_VERSION` together. Build the packs in Linux: the zlib-ng of
 Windows Python compresses differently, so its packs get other MD5s.
 
-`android/glad/opr06_glew_names.h` is generated from `glad.h` by `android/tools/gen_glew_names.py`.

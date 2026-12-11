@@ -12,11 +12,11 @@
 #if defined( OPENQ4_RENDERER_GL_MODULE ) || defined( OPR06_GLES3 )
 #define OPR06_GL_RENDER_THREAD_MODULE 1
 #endif
-// A renderer module of the com.mobilerpgpack.phone app on Android, on glad: the GL module on gl4es / NG-GL4ES
-// (OPR06_ANDROID_GLAD) or the OpenGL ES 3.0 tile renderer (OPR06_GLES3). Both load glad as soon as a context is
-// current, keep ANGLE's program cache, pace frames with Swappy, pick DXT or ETC2 by the GPU (android/etc2) and
-// clear / invalidate for tile GPUs. (Every renderer source gets this first: idlib/precompiled.h includes qgl.h.)
-#if defined( OPR06_ANDROID_GLAD ) || defined( OPR06_GLES3 )
+// The renderer module of the com.mobilerpgpack.phone app on Android: PREY's OpenGL ES 3.0 tile renderer
+// (OPR06_GLES3). It loads glad as soon as a context is current, keeps ANGLE's program cache, paces frames with
+// Swappy, picks DXT or ETC2 by the GPU (android/etc2) and clears / invalidates for tile GPUs. (Every renderer source
+// gets this first: idlib/precompiled.h includes qgl.h.)
+#if defined( OPR06_GLES3 )
 #define OPR06_ANDROID_RENDERER 1
 #endif
 
@@ -29,10 +29,6 @@
 // optional-entry-point table; GLEW's loader is desktop GL only. See
 // GLES/qgl_gles.h for why the above-ES-3.0 entry points must stay NULL.
 #include "GLES/qgl_gles.h"
-#elif defined(OPR06_ANDROID_GLAD)
-// Android (com.mobilerpgpack.phone): the GL module draws on gl4es / NG-GL4ES through glad, GLEW's names
-// mapped onto it (android/glad/opr06_glew.h)
-#include "opr06_glew.h"
 #else
 #include "../external/glew/glew.h"
 #endif

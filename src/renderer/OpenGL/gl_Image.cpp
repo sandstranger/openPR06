@@ -65,7 +65,7 @@ GLES module through the same branches rather than duplicating them.
 // RGB565 levels are swapped to little-endian in software (SubImageUpload) where GL_UNPACK_SWAP_BYTES does not
 // work: OpenGL ES has no such parameter, and gl4es (the com.mobilerpgpack.phone build) accepts it and ignores it,
 // which left every light projection and falloff image (TD_LIGHT) with scrambled 5/6/5 fields
-#if defined( OPENQ4_RENDERER_GLES_MODULE ) || defined( OPR06_ANDROID_GLAD )
+#if defined( OPENQ4_RENDERER_GLES_MODULE )
 #define R_RGB565_SOFTWARE_SWAP 1
 #endif
 
@@ -1038,13 +1038,7 @@ void idImage::AllocImage() {
 		imageOperation.Succeeded();
 		return;
 	}
-#if defined( OPR06_ANDROID_GLAD )
-	// gl4es makes glTexStorage of a format it does not know RGBA levels: ETC2 (transcoded DXT, or encoded at load)
-	// gets its levels one by one, gl4es passes those to the GPU
-	const bool transcodedEtc2 = R_IsTranscodedEtc2( opts, internalFormat );
-	const bool etc2Levels = transcodedEtc2 || opts.format == FMT_ETC2_RGB8 || opts.format == FMT_ETC2_RGBA8 ||
-		opts.format == FMT_EAC_RG11;
-#elif defined( OPR06_GLES3 )
+#if defined( OPR06_GLES3 )
 	// OpenGL ES itself takes ETC2 in glTexStorage2D: immutable storage, no zero filled level uploads
 	const bool transcodedEtc2 = R_IsTranscodedEtc2( opts, internalFormat );
 	const bool etc2Levels = false;

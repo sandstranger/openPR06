@@ -4,7 +4,7 @@
 #include "../tr_local.h"
 #if defined( OPR06_GL_RENDER_THREAD_MODULE )
 #include "../RendererMetrics.h"
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 #include <SDL3/SDL.h>
 #include <dlfcn.h>
 #include <unwind.h>
@@ -17,7 +17,7 @@
 	OpenGL render thread: the shared core (RenderThreadCore.inl, the Vulkan
 	module's render thread) with the OpenGL module's hooks.
 
-	The backend - every GL call of a frame, gl4es' translation and the driver,
+	The backend - every GL call of a frame and the driver's work behind them,
 	two thirds of a frame on a phone - runs on its own thread while the main
 	thread runs the game tic (mode 1) and the next front end (mode 2), as
 	Doom 3 BFG splits them.
@@ -27,7 +27,7 @@
 	keeps it between frames, and the main thread takes it back only when it
 	needs GL itself: R_GLRenderThread_ReleaseContext completes the frame and has
 	the render thread release it. On Android every GL call goes through glad's
-	pointers, and the guard (android/glad/opr06_gl_guard.c) wraps them once the
+	pointers, and the guard (android/glad_gles3/opr06_gl_guard.c) wraps them once the
 	thread runs: a call on a thread without the context takes it over the same
 	way, so a GL call the main thread makes outside the resource syncs stays
 	correct and is named in the log (glRenderThreadCalls lists them).
@@ -35,10 +35,10 @@
 ===============================================================================
 */
 
-// The com.mobilerpgpack.phone build (gl4es / NG-GL4ES, or the GLES3 tile renderer, on a phone) runs it by default:
-// the backend is two thirds of the engine thread there (verified on a Mali-G610 with gl4es: 42-43 fps inline, 54-56
+// The com.mobilerpgpack.phone build (the GLES3 tile renderer, on a phone) runs it by default: the backend is two
+// thirds of the engine thread there (verified on a Mali-G610 with the OpenGL module on gl4es: 42-43 fps inline, 54-56
 // with 2, same view).
-#if defined( OPR06_ANDROID_GLAD ) || defined( OPR06_GLES3 )
+#if defined( OPR06_ANDROID_RENDERER )
 #define R_GL_RENDER_THREAD_DEFAULT "2"
 #else
 #define R_GL_RENDER_THREAD_DEFAULT "0"
@@ -53,14 +53,14 @@ void GLimp_ReleaseContextOnThisThread( void );
 bool GLimp_EnsureActiveContext( const char *operation );
 bool GLimp_OnMainThread( void );
 
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 static void R_GLRenderThread_InstallGuard( void );
 #endif
 
 static idCVar &RT_ModeCvar( void ) { return r_glRenderThread; }
 
 static void RT_Module_PrepareFrame( void ) {
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 	R_GLRenderThread_InstallGuard();
 #endif
 	GLimp_PrepareThreadedFrame();
@@ -100,7 +100,7 @@ bool R_GLRenderThread_ReleaseContext( const char *reason ) {
 	return true;
 }
 
-#if defined( OPR06_ANDROID_GLAD )
+#if defined( OPR06_ANDROID_RENDERER )
 /*
 ==================
 GL calls the main thread makes without the context (the guard)

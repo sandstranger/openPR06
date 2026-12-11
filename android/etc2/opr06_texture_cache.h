@@ -4,8 +4,7 @@
  * the recent ones) and on disk (<folder>/<hash><suffix>, written by a thread of its own, the oldest evicted past the
  * size limit). Two of them:
  *   - Textures(): the ETC2 levels transcoded from DXT, by the hash of the DXT data (opr06_etc2.cpp);
- *   - Shaders(): the GLSL the ARB programs become and the driver's binaries of the programs linked from it
- *     (android/arbglsl/opr06_arb_shim.cpp).
+ *   - Shaders(): the driver's binaries of the tile renderer's programs (src/renderer/GLES3/gles3_Programs.cpp).
  *
  * Plain C++ (no idlib): its files are read and written with stdio, the writer thread could not use the engine's file
  * system.

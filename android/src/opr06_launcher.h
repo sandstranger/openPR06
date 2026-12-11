@@ -8,9 +8,6 @@
 
 #include <string>
 
-// "1" when the launcher's choice is OpenGL ES 2.0 (gl4es), "0" for 3.x (NG-GL4ES): read by the renderer module
-#define OPR06_ANDROID_GLES2_ENV "OPR06_ANDROID_GLES2"
-
 // after every frame, on the engine's thread: what the launcher asks (needToShowScreenControls & co.)
 void OPR06_Android_UpdateLauncherQueries(bool inGame, bool inMenu, bool attackIsEnter);
 

@@ -671,7 +671,7 @@ void		GL_APIENTRY glPopAttrib( void );
 	GLQueryShadow.h wraps these in function-like macros of the same names and
 	calls the real ones as (glEnable)( cap ). glad's names are object-like
 	macros, which the wrappers replace: real functions here, on glad's
-	pointers (as android/glad/opr06_glew.h does for the GL module).
+	pointers.
 
 ===============================================================================
 */

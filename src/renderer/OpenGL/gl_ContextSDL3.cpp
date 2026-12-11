@@ -68,19 +68,8 @@ PFNWGLSETPBUFFERATTRIBARBPROC wglSetPbufferAttribARB = NULL;
 #include "SwappyController.h"
 // android/etc2: DXT transcoded to ETC2 for the GPUs without S3TC
 #include "opr06_etc2.h"
-#endif
-#if defined(OPR06_ANDROID_GLAD)
+// android/glad_gles3: the GL thread guard (gl_RenderThread.cpp)
 #include "opr06_gl_guard.h"
-// android/arbglsl: the ARB programs on GLSL ES of their own instead of gl4es' conversion
-#include "opr06_arb_shim.h"
-
-// read when a context is made (a change takes vid_restart)
-static idCVar r_arbGlsl( "r_arbGlsl", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE,
-	"Android: 1 draws the ARB vertex and fragment programs with GLSL ES of their own (cached, with the driver's "
-	"program binaries), 0 leaves them to gl4es' own conversion; takes vid_restart" );
-static idCVar r_arbGlslFastPrecision( "r_arbGlslFastPrecision", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE,
-	"Android, r_arbGlsl 1: mediump floats in the fragment programs that ask for ARB_precision_hint_fastest; "
-	"takes vid_restart" );
 #endif
 
 // opaque handles into the engine's video instance; every operation on them
@@ -211,7 +200,7 @@ static bool R_GLRenderThread_ReleaseContext(const char *) { return false; }
 
 static void SDL3_RecordGLContextOwner(bool callerOwns) {
 	s_glContextThread.store(callerOwns ? std::this_thread::get_id() : std::thread::id());
-#if defined(OPR06_ANDROID_GLAD)
+#if defined(OPR06_ANDROID_RENDERER)
 	OPR06_GLGuard_SetOwner(callerOwns ? 1 : 0);
 #endif
 }
@@ -415,21 +404,7 @@ static int SDL3_PrependGLESCandidate(rendererContextCandidate_t *candidates, int
 }
 
 static int SDL3_BuildGLContextCandidates(rendererContextCandidate_t *candidates, int maxCandidates) {
-#if defined(OPR06_ANDROID_GLAD)
-	// Android (com.mobilerpgpack.phone): this GL 2.1 renderer draws on gl4es (OpenGL ES 2.0) or NG-GL4ES (OpenGL
-	// ES 3.x), the launcher's choice (android/src/opr06_launcher.h): one ES context of that version, on the
-	// driver's EGL or ANGLE's, the GL library being the one the launcher gave SDL.
-	(void)r_glTier;
-	const int count = SDL3_PrependGLESCandidate(candidates, maxCandidates, 0);
-	const char *gles2 = getenv("OPR06_ANDROID_GLES2");
-	if (count > 0 && gles2 != NULL && gles2[0] == '1') {
-		candidates[0].major = 2;
-		idStr::Copynz(candidates[0].label, "gles 2.0 (gl4es)", sizeof(candidates[0].label));
-	} else if (count > 0) {
-		idStr::Copynz(candidates[0].label, "gles 3.0 (NG-GL4ES)", sizeof(candidates[0].label));
-	}
-	return count;
-#elif defined(OPENQ4_RENDERER_GLES_MODULE)
+#if defined(OPENQ4_RENDERER_GLES_MODULE)
 	// The GLES module links libGLESv2 and nothing else, so a desktop context is
 	// not a fallback -- it is a context none of this module's GL entry points
 	// can talk to. Without this the macOS ladder hands back a 2.1 compatibility
@@ -683,10 +658,6 @@ bool GLimp_Init(glimpParms_t parms) {
 			// glGetString / glGetIntegerv right after this, long before its own glewInit (a desktop libGL exports
 			// those itself): load them as soon as the context is current, on every new context (renderer restarts).
 			bool gladFailed = false;
-#if defined(OPR06_ANDROID_GLAD)
-			// the ARB programs' GLSL for this context's dialect (glewInit puts the shim in front of gl4es)
-			opr06arb::Configure(r_arbGlsl.GetBool(), candidate.major >= 3, r_arbGlslFastPrecision.GetBool());
-#endif
 			if (contextReady && glewInit() != GLEW_OK) {
 				contextReady = false;
 				gladFailed = true;
@@ -698,9 +669,6 @@ bool GLimp_Init(glimpParms_t parms) {
 				angle_blobcache_install("openpr06");
 				// the GPU's own DXT and ETC2 support (gl4es reports S3TC whatever it is): DXT as it is, or ETC2
 				common->Printf("%s\n", opr06etc2::DetectGpu());
-#endif
-#if defined(OPR06_ANDROID_GLAD)
-				common->Printf("%s\n", opr06arb::Describe());
 #endif
 				SDL3_RecordGLContextCandidate(candidate);
 				selectedMultiSamples = candidateMultiSamples;
@@ -849,10 +817,6 @@ void GLimp_Shutdown(void) {
 #if defined(OPR06_ANDROID_RENDERER)
 	// the ETC2 cache's writer done and stopped: the module may be unloaded after this
 	opr06etc2::Shutdown();
-#endif
-#if defined(OPR06_ANDROID_GLAD)
-	// the ARB programs' objects went with the context; the shader cache's writer stopped
-	opr06arb::Shutdown();
 #endif
 #if defined(OPR06_GLES3)
 	// the GLES3 backend's objects go with the context; the shader cache's writer stopped

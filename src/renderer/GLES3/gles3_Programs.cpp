@@ -233,7 +233,7 @@ static void R_GLES3_StartCache( void ) {
 	}
 }
 
-// the shader cache's entries of this backend: kind 16 in the width field (android/arbglsl's are 1..3)
+// the shader cache's entries of this backend: kind 16 in the width field
 static const int GLES3_CACHE_KIND_BINARY = 16;
 static const int GLES3_CACHE_VERSION = 1;	// bump when a program is made differently from the same sources
 

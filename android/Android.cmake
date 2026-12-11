@@ -2,10 +2,10 @@
 # openPR06 (PREY 2006 on the openQ4 engine) in the com.mobilerpgpack.phone app: arm64-v8a, armeabi-v7a, x86_64.
 #
 #   libopenpr06.so              the engine client, SDL_main; the launcher's JNA entry points (android/src)
-#   librenderer-gl_<arch>.so    the OpenGL renderer module, loaded by the engine: the ARB2 path, the one that draws
-#                               PREY's own interaction programs, portals, spirit walk, glow and beams. GL 2.1
-#                               through glad (android/glad) on gl4es (OpenGL ES 2.0) or NG-GL4ES (OpenGL ES 3.x),
-#                               ANGLE optional, Swappy frame pacing. openPR06's GLES module is not built.
+#   librenderer-gles_<arch>.so  PREY's own OpenGL ES 3.0 tile renderer (src/renderer/GLES3, android/GLES3_RENDERER.md),
+#                               loaded by the engine: GLSL ES 3.00 only, PREY's ARB programs rewritten, glad for
+#                               OpenGL ES 3.0 (android/glad_gles3) on the driver's EGL or ANGLE's, Swappy frame
+#                               pacing. No gl4es, no OpenGL module.
 #   libgame_<arch>.so           the PREY game module (PREY SDK game code), loaded by the engine
 #
 # <arch> is the engine's module tag: arm64, arm32, x64. The source lists and compile flags come from openPR06's
@@ -31,7 +31,7 @@ set(OPR06_APP_DEP_INCLUDES "${SDL3_INCLUDE_DIR}" "${OPENAL_INCLUDE_DIR}"
 
 include("${OPR06_ANDROID}/cmake/openpr06_targets_${ANDROID_ABI}.cmake")
 
-# every target: built for this app -- the GL module on gl4es / NG-GL4ES instead of the GLES one, the launcher's
+# every target: built for this app -- the tile renderer instead of the GLES module upstream builds, the launcher's
 # on-screen controls instead of the built-in touch ones, the launcher's paths and queries (android/src)
 add_compile_definitions(OPR06_APP_LAUNCHER)
 
@@ -135,35 +135,11 @@ target_link_libraries(opr06_etc2 PRIVATE etcpak AndroidGraphicsLayer ${SDL3_LIBR
 # client, which links imagetools too, pulls nothing else)
 target_link_libraries(opr06_imagetools PRIVATE opr06_etc2)
 
-# --- the ARB programs on GLSL ES of their own (android/arbglsl): plain C++, no idlib (the renderer module's sources
-# get idlib's precompiled.h forced in); glad's pointers it replaces are the renderer module's (glad.c)
-add_library(opr06_arbglsl STATIC "${OPR06_ANDROID}/arbglsl/opr06_arb_glsl.cpp"
-    "${OPR06_ANDROID}/arbglsl/opr06_arb_shim.cpp")
-target_include_directories(opr06_arbglsl PUBLIC "${OPR06_ANDROID}/arbglsl"
-    PRIVATE "${OPR06_ANDROID}/glad" "${SDL3_INCLUDE_DIR}")
-set_target_properties(opr06_arbglsl PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
-target_link_libraries(opr06_arbglsl PRIVATE opr06_etc2 ${SDL3_LIBRARY} log)
-
-# --- librenderer-gl_<arch>.so: the OpenGL renderer module on gl4es / NG-GL4ES ------------------------------------
-add_library(opr06_renderer_gl SHARED ${OPR06_RENDERER_GL_SOURCES} "${OPR06_ANDROID}/glad/glad.c"
-    "${OPR06_ANDROID}/glad/opr06_glew.c" "${OPR06_ANDROID}/glad/opr06_gl_guard.c")
-opr06_configure(opr06_renderer_gl OPR06_RENDERER_GL)
-# glad instead of GLEW (src/renderer/qgl.h): GL 2.1 and every extension through SDL_GL_GetProcAddress, i.e. from the
-# GL library the launcher hands SDL (gl4es or NG-GL4ES)
-target_compile_definitions(opr06_renderer_gl PRIVATE OPR06_ANDROID_GLAD)
-target_include_directories(opr06_renderer_gl PRIVATE "${OPR06_ANDROID}/glad" "${OPR06_ANDROID}/src" "${SDL3_INCLUDE_DIR}")
-set_target_properties(opr06_renderer_gl PROPERTIES OUTPUT_NAME "renderer-gl_${OPR06_MODULE_ARCH}")
-target_link_libraries(opr06_renderer_gl PRIVATE
-    "$<LINK_GROUP:RESCAN,opr06_renderer_idlib,opr06_imagetools,opr06_render_geo>"
-    opr06_arbglsl opr06_etc2 ${SDL3_LIBRARY} AndroidGraphicsLayer log dl m)
-target_link_options(opr06_renderer_gl PRIVATE "LINKER:-z,relro" "LINKER:-z,now" "LINKER:-z,noexecstack"
-    "LINKER:--version-script=${OPR06_ROOT}/tools/build/linux_renderer_module.map")
-
 # --- librenderer-gles_<arch>.so: PREY's own OpenGL ES 3.0 tile renderer (android/GLES3_RENDERER.md) --------------
-# The GL module's sources without its backend (the ARB2 and the modern draw passes, tr_render, the debug tools) and
-# the GLES3 backend in their place (src/renderer/GLES3): GLSL ES 3.00 only, glad for OpenGL ES 3.0
-# (android/glad_gles3) through SDL_GL_GetProcAddress, i.e. on the driver's EGL or ANGLE's; no gl4es.
-# r_renderApi gles loads it, the launcher's PREY renderer setting.
+# The OpenGL module's sources (Meson's renderer-gl list) without its backend (the ARB2 and the modern draw passes,
+# tr_render, the debug tools) and the GLES3 backend in their place (src/renderer/GLES3): GLSL ES 3.00 only, glad
+# for OpenGL ES 3.0 (android/glad_gles3) through SDL_GL_GetProcAddress, i.e. on the driver's EGL or ANGLE's.
+# r_renderApi gles (the Android default) loads it.
 set(OPR06_RENDERER_GLES3_SOURCES ${OPR06_RENDERER_GL_SOURCES})
 foreach(GL_BACKEND_SOURCE draw_arb2 draw_common draw_pbr draw_volumetric tr_render tr_rendertools)
     list(REMOVE_ITEM OPR06_RENDERER_GLES3_SOURCES "${OPR06_ROOT}/src/renderer/${GL_BACKEND_SOURCE}.cpp")
@@ -177,7 +153,9 @@ endforeach()
 set(OPR06_RENDERER_GLES3_CXX_DEFINES ${OPR06_RENDERER_GL_CXX_DEFINES})
 list(REMOVE_ITEM OPR06_RENDERER_GLES3_CXX_DEFINES "OPENQ4_RENDERER_GL_MODULE")
 list(APPEND OPR06_RENDERER_GLES3_CXX_DEFINES "OPENQ4_RENDERER_GLES_MODULE")
-add_library(opr06_renderer_gles SHARED ${OPR06_RENDERER_GLES3_SOURCES} "${OPR06_ANDROID}/glad_gles3/glad.c")
+# opr06_gl_guard.c: the GL thread guard (gl_RenderThread.cpp), generated from glad.h by gen_gl_guard.py
+add_library(opr06_renderer_gles SHARED ${OPR06_RENDERER_GLES3_SOURCES} "${OPR06_ANDROID}/glad_gles3/glad.c"
+    "${OPR06_ANDROID}/glad_gles3/opr06_gl_guard.c")
 opr06_configure(opr06_renderer_gles OPR06_RENDERER_GLES3)
 target_compile_definitions(opr06_renderer_gles PRIVATE OPR06_GLES3
     "OPENQ4_RENDERER_BACKEND_NAME=\"gles\""
