@@ -8,8 +8,7 @@
 #include <unordered_map>
 #include <vector>
 
-// Cache of immutable owned index streams, used by one thread at a time (the
-// frame snapshot gives each of its shards to one thread). Source addresses are
+// Producer-only cache of immutable owned index streams. Source addresses are
 // hints, never lifetime/version guarantees: validate the complete bytes on
 // every acquisition. Submitted leases survive replacement and cache eviction.
 //
@@ -39,17 +38,14 @@ private:
 	std::list<const void *> recency;		// front: most recently acquired
 	std::size_t residentBytes = 0;
 	const std::size_t budget;
-	const std::size_t entryLimit;
 	void Erase( std::unordered_map<const void *, entry_t>::iterator found ) {
 		residentBytes -= found->second.lease->size() * sizeof( std::uint32_t );
 		recency.erase( found->second.recency );
 		entries.erase( found );
 	}
 public:
-	explicit idFrameSnapshotRetainedIndexes( std::size_t bytes = 64 * 1024 * 1024, std::size_t entryCount = maximumEntries )
-		: budget( bytes ), entryLimit( entryCount ) {}
+	explicit idFrameSnapshotRetainedIndexes( std::size_t bytes = 64 * 1024 * 1024 ) : budget( bytes ) {}
 	void Clear() { entries.clear(); recency.clear(); residentBytes = 0; }
-	std::size_t Budget() const { return budget; }
 	std::size_t Size() const { return entries.size(); }
 	std::size_t ResidentBytes() const { return residentBytes; }
 private:
@@ -67,7 +63,7 @@ private:
 			Erase( found );
 		}
 		// Bound both payload memory and bookkeeping for tiny index ranges.
-		while ( !recency.empty() && ( residentBytes + bytes > budget || entries.size() >= entryLimit ) ) {
+		while ( !recency.empty() && ( residentBytes + bytes > budget || entries.size() >= maximumEntries ) ) {
 			Erase( entries.find( recency.back() ) );
 		}
 		auto copy = std::make_shared<block_t>( bytes / sizeof( std::uint32_t ) );
@@ -157,7 +153,6 @@ private:
 	std::list<key_t> recency;		// front: most recently acquired
 	std::size_t residentBytes = 0;
 	const std::size_t budget;
-	const std::size_t entryLimit;
 	void Erase( map_t::iterator found ) {
 		if ( found->second.lease ) residentBytes -= found->second.lease->size();
 		recency.erase( found->second.recency );
@@ -169,10 +164,8 @@ private:
 		return copy;
 	}
 public:
-	explicit idFrameSnapshotRetainedStreams( std::size_t bytes = 128 * 1024 * 1024, std::size_t entryCount = maximumEntries )
-		: budget( bytes ), entryLimit( entryCount ) {}
+	explicit idFrameSnapshotRetainedStreams( std::size_t bytes = 128 * 1024 * 1024 ) : budget( bytes ) {}
 	void Clear() { entries.clear(); recency.clear(); residentBytes = 0; }
-	std::size_t Budget() const { return budget; }
 	std::size_t Size() const { return entries.size(); }
 	std::size_t ResidentBytes() const { return residentBytes; }
 private:
@@ -210,7 +203,7 @@ private:
 			return &entry;
 		}
 		// Bound both payload memory and bookkeeping for tiny ranges.
-		while ( !recency.empty() && ( residentBytes + bytes > budget || entries.size() >= entryLimit ) ) {
+		while ( !recency.empty() && ( residentBytes + bytes > budget || entries.size() >= maximumEntries ) ) {
 			Erase( entries.find( recency.back() ) );
 		}
 		recency.push_front( key );

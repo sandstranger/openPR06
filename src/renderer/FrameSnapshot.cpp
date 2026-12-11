@@ -8,13 +8,6 @@
 #include <unordered_set>
 #include <new>
 #include <ctime>
-#include <condition_variable>
-#include <functional>
-#include <mutex>
-#include <thread>
-#if defined( __ANDROID__ ) || defined( __linux__ )
-#include <pthread.h>
-#endif
 
 struct frameLightReceipt_s {
 	frameLightReceipt_s *next;
@@ -62,270 +55,17 @@ const char *SnapshotThreadWorkUnit() {
 bool snapshotProfiling = false;
 idCVar r_vkSnapshotRetain( "r_vkSnapshotRetain", "2", CVAR_RENDERER | CVAR_INTEGER,
 	"retain validated immutable copies across overlap frames: 0 = per-view copies only, 1 = index streams, 2 = index streams and static vertex streams", 0, 2 );
-idCVar r_snapshotWorkers( "r_snapshotWorkers", "-1", CVAR_RENDERER | CVAR_INTEGER,
-	"threads that resolve a frozen view's geometry streams together with the main thread (validate the retained versions, copy the rest): -1 = by core count, 0 = main thread only", -1, 8 );
-
-// The retained versions are split by source address into shards. While a view's
-// streams resolve, each shard belongs to one thread: a source always maps to the
-// same shard, so its versions, refusals and recency stay in one place and no
-// shard needs a lock. Each keeps an equal part of the byte and entry budgets.
-const int SNAPSHOT_SHARDS = 8;
-const std::size_t RETAINED_INDEX_BYTES = std::size_t( 64 ) * 1024 * 1024;
-const std::size_t RETAINED_STREAM_BYTES = std::size_t( 128 ) * 1024 * 1024;
-// A view whose streams total less resolves on the main thread alone: waking the
-// workers would cost more than it saves (GUI and small subviews).
-const std::size_t SNAPSHOT_PARALLEL_BYTES = 256 * 1024;
-
-struct shardStats_t {
-	unsigned long long copiedBytes, reusedBytes, retainedVertexBytes, geometryBytes, cacheBytes, copies;
-};
-
-struct snapshotShard_t {
-	idFrameSnapshotRetainedIndexes indexes;
-	idFrameSnapshotRetainedStreams streams;
-	// Either frame slot's versions; a submitted frame releases them at
-	// retirement. A slot's holders all empty together, under one epoch.
-	std::vector<std::shared_ptr<const void>> leases[2];
-	std::vector<int> requests;		// this view's requests on the shard, in freezing order
-	shardStats_t stats;
-	snapshotShard_t()
-		: indexes( RETAINED_INDEX_BYTES / SNAPSHOT_SHARDS, idFrameSnapshotRetainedIndexes::maximumEntries / SNAPSHOT_SHARDS )
-		, streams( RETAINED_STREAM_BYTES / SNAPSHOT_SHARDS, idFrameSnapshotRetainedStreams::maximumEntries / SNAPSHOT_SHARDS ) {}
-};
-// Never deleted: exit() must not run their destructors.
-snapshotShard_t *const snapshotShards = new snapshotShard_t[SNAPSHOT_SHARDS];
-
-int SnapshotShard( const void *source ) {
-	std::size_t hash = reinterpret_cast<std::uintptr_t>( source ) >> 4;
-	hash ^= hash >> 17;
-	hash *= 0xed5ad4bbu;
-	return static_cast<int>( ( hash ^ ( hash >> 11 ) ) % SNAPSHOT_SHARDS );
-}
-
+idFrameSnapshotRetainedIndexes retainedIndexes;
+idFrameSnapshotRetainedStreams retainedStreams;
+// Either cache's versions; a submitted frame releases them at retirement.
 // Each holder's epoch changes whenever it is emptied (see Lease).
+std::vector<std::shared_ptr<const void>> retainedLeases[2];
 std::uint64_t retainedLeaseEpochs[2] = { 1, 2 };
 std::uint64_t retainedLeaseEpochCounter = 2;
 void ReleaseRetainedLeases( int slot, bool shrink = false ) {
-	for ( int i = 0; i < SNAPSHOT_SHARDS; ++i ) {
-		snapshotShards[i].leases[slot].clear();
-		if ( shrink ) snapshotShards[i].leases[slot].shrink_to_fit();
-	}
+	retainedLeases[slot].clear();
+	if ( shrink ) retainedLeases[slot].shrink_to_fit();
 	retainedLeaseEpochs[slot] = ++retainedLeaseEpochCounter;
-}
-void ClearRetainedIndexes() { for ( int i = 0; i < SNAPSHOT_SHARDS; ++i ) snapshotShards[i].indexes.Clear(); }
-void ClearRetainedStreams() { for ( int i = 0; i < SNAPSHOT_SHARDS; ++i ) snapshotShards[i].streams.Clear(); }
-
-// The source ranges one view freezes. Freezing records a request per distinct
-// range (source address and length) and the pointer fields of the copies that
-// take it; the view resolves them all at its end, the shards in parallel.
-enum streamKind_t : unsigned char {
-	STREAM_COPY,		// a per-view copy in frame memory
-	STREAM_INDEXES,		// a retained index version, validated against the source
-	STREAM_VERTEXES		// a retained vertex-class version of static geometry
-};
-enum streamBucket_t : unsigned char { BUCKET_NONE, BUCKET_GEOMETRY, BUCKET_CACHE };
-struct streamRequest_t {
-	const void *source;
-	std::size_t bytes;
-	void *data;				// STREAM_COPY: allocated when recorded; otherwise set by the resolve
-	streamKind_t kind;
-	streamBucket_t bucket;	// what a copy counts as in the statistics
-};
-struct streamField_t {
-	void *field;			// the address of a pointer member of a copy
-	int request;
-};
-
-// (source, length) to request, for one view. Storage persists across views and
-// a view starts by advancing the generation, as idFrameSnapshotIdentities does.
-class streamTable_t {
-	struct entry_t {
-		const void *source;
-		std::size_t bytes;
-		int request;
-		std::uint32_t generation;
-	};
-	std::vector<entry_t> entries;
-	std::size_t count = 0;
-	std::uint32_t generation = 1;
-	static std::size_t Hash( const void *source, std::size_t bytes ) {
-		std::size_t hash = ( reinterpret_cast<std::uintptr_t>( source ) >> 4 ) ^ bytes;
-		hash ^= hash >> 17;
-		hash *= 0xed5ad4bbu;
-		return hash ^ ( hash >> 11 );
-	}
-	std::size_t Slot( const void *source, std::size_t bytes ) const {
-		const std::size_t mask = entries.size() - 1;
-		std::size_t slot = Hash( source, bytes ) & mask;
-		while ( entries[slot].generation == generation && ( entries[slot].source != source || entries[slot].bytes != bytes ) ) {
-			slot = ( slot + 1 ) & mask;
-		}
-		return slot;
-	}
-	void Grow() {
-		std::vector<entry_t> previous( entries.size() < 1024 ? 1024 : entries.size() * 2, entry_t{ nullptr, 0, 0, 0 } );
-		previous.swap( entries );
-		for ( const entry_t &entry : previous ) {
-			if ( entry.generation == generation ) entries[Slot( entry.source, entry.bytes )] = entry;
-		}
-	}
-public:
-	void Begin() {
-		count = 0;
-		if ( ++generation == 0 ) {
-			for ( entry_t &entry : entries ) entry.generation = 0;
-			generation = 1;
-		}
-	}
-	void Release() {
-		std::vector<entry_t>().swap( entries );
-		count = 0;
-	}
-	// The request slot for the range; a range new to this view starts at -1.
-	int &Insert( const void *source, std::size_t bytes, bool &inserted ) {
-		if ( ( count + 1 ) * 2 > entries.size() ) Grow();
-		entry_t &entry = entries[Slot( source, bytes )];
-		inserted = entry.generation != generation;
-		if ( inserted ) {
-			entry = entry_t{ source, bytes, -1, generation };
-			++count;
-		}
-		return entry.request;
-	}
-};
-
-struct snapshotStreams_t {
-	streamTable_t table;
-	std::vector<streamRequest_t> requests;
-	std::vector<streamField_t> fields;
-	std::size_t bytes = 0;		// of the distinct ranges
-	int slot = 0;				// the frame slot and lease epoch of the view resolving
-	std::uint64_t epoch = 0;
-	void Begin() {
-		table.Begin();
-		requests.clear();
-		fields.clear();
-		bytes = 0;
-		for ( int i = 0; i < SNAPSHOT_SHARDS; ++i ) snapshotShards[i].requests.clear();
-	}
-};
-snapshotStreams_t &snapshotStreams = *new snapshotStreams_t;	// never deleted, as the shards
-
-// Fork-join threads for the resolve. Run hands out job indexes under the lock;
-// the calling thread takes jobs too and returns once every job has finished, so
-// a worker that wakes late finds nothing left and sleeps again. Never deleted:
-// the threads sleep in it through exit().
-class snapshotWorkers_t {
-	std::mutex mutex;
-	std::condition_variable wake, done;
-	std::vector<std::thread> threads;
-	const std::function<void( int )> *job = nullptr;
-	int jobs = 0, next = 0, completed = 0;
-	bool stopping = false;
-	void Work() {
-#if defined( __ANDROID__ ) || defined( __linux__ )
-		pthread_setname_np( pthread_self(), "R_Snapshot" );
-#endif
-		std::unique_lock<std::mutex> lock( mutex );
-		for ( ;; ) {
-			wake.wait( lock, [this] { return stopping || next < jobs; } );
-			if ( stopping ) return;
-			const int index = next++;
-			const std::function<void( int )> *run = job;
-			lock.unlock();
-			( *run )( index );
-			lock.lock();
-			if ( ++completed == jobs ) done.notify_all();
-		}
-	}
-public:
-	int Count() const { return static_cast<int>( threads.size() ); }
-	void Resize( int count ) {
-		if ( count == Count() ) return;
-		Stop();
-		for ( int i = 0; i < count; ++i ) threads.emplace_back( &snapshotWorkers_t::Work, this );
-	}
-	void Stop() {
-		{
-			std::lock_guard<std::mutex> lock( mutex );
-			stopping = true;
-		}
-		wake.notify_all();
-		for ( std::thread &thread : threads ) thread.join();
-		threads.clear();
-		std::lock_guard<std::mutex> lock( mutex );
-		stopping = false;
-	}
-	void Run( int count, const std::function<void( int )> &fn ) {
-		std::unique_lock<std::mutex> lock( mutex );
-		job = &fn;
-		jobs = count;
-		next = 0;
-		completed = 0;
-		lock.unlock();
-		wake.notify_all();
-		lock.lock();
-		while ( next < jobs ) {
-			const int index = next++;
-			lock.unlock();
-			fn( index );
-			lock.lock();
-			++completed;
-		}
-		done.wait( lock, [this] { return completed == jobs; } );
-		job = nullptr;
-		jobs = next = completed = 0;
-	}
-};
-snapshotWorkers_t &snapshotWorkers = *new snapshotWorkers_t;
-
-int SnapshotWorkerCount() {
-	const int requested = r_snapshotWorkers.GetInteger();
-	if ( requested >= 0 ) return requested;
-	// The main thread, the render thread and the sound mixer already run: the
-	// resolve takes half the cores, the main thread among them, at most four.
-	const int cores = static_cast<int>( std::thread::hardware_concurrency() );
-	return cores >= 4 ? Min( 3, cores / 2 - 1 ) : 0;
-}
-
-// A copy owned by the frame's holder, for a range the shard would not retain
-// (refused after a rewrite, or larger than the shard's budget).
-void *OwnedCopy( const void *source, std::size_t bytes, std::vector<std::shared_ptr<const void>> &holder ) {
-	auto copy = std::make_shared<idFrameSnapshotRetainedStreams::block_t>( bytes );
-	std::memcpy( copy->data(), source, bytes );
-	void *data = copy->data();
-	holder.push_back( std::move( copy ) );
-	return data;
-}
-
-void ResolveShard( int index ) {
-	const int slot = snapshotStreams.slot;
-	const std::uint64_t epoch = snapshotStreams.epoch;
-	snapshotShard_t &shard = snapshotShards[index];
-	std::vector<std::shared_ptr<const void>> &holder = shard.leases[slot];
-	shardStats_t &stats = shard.stats;
-	std::vector<streamRequest_t> &requests = snapshotStreams.requests;
-	for ( const int requestIndex : shard.requests ) {
-		streamRequest_t &request = requests[requestIndex];
-		bool reused = false;
-		if ( request.kind == STREAM_COPY ) {
-			std::memcpy( request.data, request.source, request.bytes );
-		} else if ( request.kind == STREAM_INDEXES ) {
-			request.data = const_cast<std::uint32_t *>( shard.indexes.Lease( request.source, request.bytes, epoch, holder, reused ) );
-		} else {
-			request.data = const_cast<void *>( shard.streams.Lease( request.source, request.bytes, epoch, holder, reused ) );
-			if ( reused ) stats.retainedVertexBytes += request.bytes;
-		}
-		if ( request.data == nullptr ) request.data = OwnedCopy( request.source, request.bytes, holder );
-		if ( reused ) {
-			stats.reusedBytes += request.bytes;
-		} else {
-			stats.copiedBytes += request.bytes;
-			stats.copies++;
-			if ( request.bucket == BUCKET_GEOMETRY ) stats.geometryBytes += request.bytes;
-			else if ( request.bucket == BUCKET_CACHE ) stats.cacheBytes += request.bytes;
-		}
-	}
 }
 
 // One view's identities: geometry, caches, surfaces and entities. Reused by
@@ -386,110 +126,94 @@ template<class T> T *Copy( const T *source, size_t count = 1 ) {
 }
 
 class viewSnapshot_t {
+	idFrameSnapshotCopies streamCopies;
 	idFrameSnapshotIdentities &geometry = snapshotGeometry;
 	idFrameSnapshotIdentities &caches = snapshotCaches;
 	idFrameSnapshotIdentities &surfaces = snapshotSurfaces;
 	idFrameSnapshotIdentities &entities = snapshotEntities;
-	snapshotStreams_t &streams = snapshotStreams;
-	const bool retainIndexes = r_vkSnapshotRetain.GetBool();
 	const bool retainStreams = r_vkSnapshotRetain.GetInteger() >= 2;
 	const bool frontEndStreams = SnapshotKeepsFrontEndStreams();
+	const std::uint64_t leaseEpoch = retainedLeaseEpochs[frameData->slot];
+	std::vector<std::shared_ptr<const void>> &leases = retainedLeases[frameData->slot];
 	viewSnapshot_t( const viewSnapshot_t & ) = delete;
 	viewSnapshot_t &operator=( const viewSnapshot_t & ) = delete;
-
-	// field (a pointer member of a copy) takes the view's frozen version of the
-	// range. Until the view resolves it holds the source, so a NULL check made
-	// meanwhile already has its final answer; nothing reads the bytes before.
-	void Request( void *field, const void *source, size_t bytes, streamKind_t kind, streamBucket_t bucket ) {
-		bool inserted = false;
-		int &slot = streams.table.Insert( source, bytes, inserted );
-		if ( !inserted ) {
-			// A range this view already froze, whoever owns its bytes: light tris
-			// sharing their ambient surface's vertices take them once per view.
+	template<class T> T *CopyStream( const T *source, size_t count ) {
+		if ( source == NULL || count == 0 ) return NULL;
+		if ( count > ( idMath::INT_MAX - 16 ) / sizeof( T ) ) {
+			common->FatalError( "render snapshot stream size overflow" );
+		}
+		const size_t bytes = count * sizeof( T );
+		const auto result = streamCopies.Copy( source, bytes,
+			[]( size_t size ) { return R_FrameAlloc( static_cast<int>( size ) ); } );
+		if ( snapshotProfiling ) {
+			if ( result.reused ) snapshotStats.reusedBytes += bytes;
+			else { snapshotStats.copiedBytes += bytes; snapshotStats.copies++; }
+		}
+		return static_cast<T *>( result.data );
+	}
+	// A vertex-class stream of geometry classified as static. A range this view
+	// already froze is taken from the view's lookup, so light tris sharing their
+	// ambient surface's vertices validate them once per view.
+	template<class T> T *StableStream( const T *source, size_t count, bool stable ) {
+		if ( !stable || !retainStreams ) return CopyStream( source, count );
+		if ( source == NULL || count == 0 ) return NULL;
+		if ( count > ( idMath::INT_MAX - 16 ) / sizeof( T ) ) common->FatalError( "retained stream size overflow" );
+		const size_t bytes = count * sizeof( T );
+		if ( void *known = streamCopies.Find( source, bytes ) ) {
 			if ( snapshotProfiling ) snapshotStats.reusedBytes += bytes;
-		} else {
-			const int shard = SnapshotShard( source );
-			if ( kind == STREAM_INDEXES && ( bytes % sizeof( std::uint32_t ) != 0 || bytes > snapshotShards[shard].indexes.Budget() ) ) {
-				kind = STREAM_COPY;
-			}
-			streamRequest_t request = { source, bytes, nullptr, kind, bucket };
-			if ( kind == STREAM_COPY ) request.data = R_FrameAlloc( static_cast<int>( bytes ) );
-			slot = static_cast<int>( streams.requests.size() );
-			streams.requests.push_back( request );
-			snapshotShards[shard].requests.push_back( slot );
-			streams.bytes += bytes;
+			return static_cast<T *>( known );
 		}
-		streams.fields.push_back( streamField_t{ field, slot } );
-	}
-	template<class F, class T> void Stream( F *&field, const T *source, size_t count, streamKind_t kind, streamBucket_t bucket ) {
-		if ( source == NULL || count == 0 ) {
-			field = NULL;
-			return;
+		bool reused = false;
+		const void *leased = retainedStreams.Lease( source, bytes, leaseEpoch, leases, reused );
+		if ( leased == nullptr ) return CopyStream( source, count );
+		void *data = const_cast<void *>( leased );
+		streamCopies.Remember( source, bytes, data,
+			[]( size_t size ) { return R_FrameAlloc( static_cast<int>( size ) ); } );
+		if ( snapshotProfiling ) {
+			if ( reused ) { snapshotStats.reusedBytes += bytes; snapshotStats.retainedVertexBytes += bytes; }
+			else { snapshotStats.copiedBytes += bytes; snapshotStats.copies++; }
 		}
-		if ( count > ( idMath::INT_MAX - 16 ) / sizeof( T ) ) common->FatalError( "render snapshot stream size overflow" );
-		field = ( F * )( source );
-		Request( &field, source, count * sizeof( T ), kind, bucket );
-	}
-	template<class F, class T> void CopyStream( F *&field, const T *source, size_t count, streamBucket_t bucket = BUCKET_NONE ) {
-		Stream( field, source, count, STREAM_COPY, bucket );
-	}
-	// A vertex-class stream of geometry classified as static.
-	template<class F, class T> void StableStream( F *&field, const T *source, size_t count, bool stable, streamBucket_t bucket ) {
-		Stream( field, source, count, stable && retainStreams ? STREAM_VERTEXES : STREAM_COPY, bucket );
-	}
-	// temporary: the bytes are frame-temporary (frame memory or a temporary
-	// vertex cache). Their addresses are refilled every frame, so retaining
-	// them only displaced the persistent streams: the working set exceeded the
-	// cache's entry cap and least-recently-used eviction then missed on nearly
-	// every acquisition. They take the ordinary per-view copy.
-	template<class F, class T> void Indexes( F *&field, const T *source, size_t count, streamBucket_t bucket, bool temporary = false ) {
-		streamKind_t kind = retainIndexes ? STREAM_INDEXES : STREAM_COPY;
-		if ( retainIndexes && source != NULL && count != 0 && ( temporary || R_FrameMemoryContains( source ) ) ) {
-			if ( snapshotProfiling ) snapshotStats.temporaryIndexBytes += count * sizeof( T );
-			kind = STREAM_COPY;
-		}
-		Stream( field, source, count, kind, bucket );
+		return static_cast<T *>( data );
 	}
 public:
 	viewSnapshot_t() {
 		if ( snapshotInProgress ) common->FatalError( "render snapshot re-entered" );
 		snapshotInProgress = true;
 		geometry.Begin(); caches.Begin(); surfaces.Begin(); entities.Begin();
-		streams.Begin();
 	}
 	~viewSnapshot_t() { snapshotInProgress = false; }
-
-	// Validates, leases and copies every recorded range, the shards on the
-	// worker threads and this one, then points the copies' fields at the results.
-	void Resolve() {
-		if ( streams.requests.empty() ) return;
-		streams.slot = frameData->slot;
-		streams.epoch = retainedLeaseEpochs[streams.slot];
-		for ( int i = 0; i < SNAPSHOT_SHARDS; ++i ) snapshotShards[i].stats = shardStats_t{};
-		const int workers = SnapshotWorkerCount();
-		if ( workers != snapshotWorkers.Count() ) snapshotWorkers.Resize( workers );
-		if ( workers > 0 && streams.bytes >= SNAPSHOT_PARALLEL_BYTES ) {
-			const std::function<void( int )> resolve = ResolveShard;
-			snapshotWorkers.Run( SNAPSHOT_SHARDS, resolve );
-		} else {
-			for ( int i = 0; i < SNAPSHOT_SHARDS; ++i ) ResolveShard( i );
-		}
-		for ( const streamField_t &field : streams.fields ) {
-			std::memcpy( field.field, &streams.requests[field.request].data, sizeof( void * ) );
-		}
-		if ( snapshotProfiling ) {
-			for ( int i = 0; i < SNAPSHOT_SHARDS; ++i ) {
-				const shardStats_t &stats = snapshotShards[i].stats;
-				snapshotStats.copiedBytes += stats.copiedBytes;
-				snapshotStats.reusedBytes += stats.reusedBytes;
-				snapshotStats.retainedVertexBytes += stats.retainedVertexBytes;
-				snapshotStats.geometryBytes += stats.geometryBytes;
-				snapshotStats.cacheBytes += stats.cacheBytes;
-				snapshotStats.copies += stats.copies;
+	// temporary: the bytes are frame-temporary (frame memory or a temporary
+	// vertex cache). Their addresses are refilled every frame, so retaining
+	// them only displaced the persistent streams: the working set exceeded the
+	// cache's entry cap and least-recently-used eviction then missed on nearly
+	// every acquisition. They take the ordinary per-view copy.
+	template<class T> T *Indexes( const T *source, size_t count, bool temporary = false ) {
+		if ( source == NULL || count == 0 ) return NULL;
+		if ( count > ( idMath::INT_MAX - 16 ) / sizeof( T ) ) common->FatalError( "retained index size overflow" );
+		const size_t bytes = count * sizeof( T );
+		const bool retain = r_vkSnapshotRetain.GetBool();
+		if ( retain && ( temporary || R_FrameMemoryContains( source ) ) ) {
+			if ( snapshotProfiling ) snapshotStats.temporaryIndexBytes += bytes;
+		} else if ( retain ) {
+			if ( void *known = streamCopies.Find( source, bytes ) ) {
+				if ( snapshotProfiling ) snapshotStats.reusedBytes += bytes;
+				return static_cast<T *>( known );
+			}
+			bool reused = false;
+			const std::uint32_t *leased = retainedIndexes.Lease( source, bytes, leaseEpoch, leases, reused );
+			if ( leased != nullptr ) {
+				void *data = const_cast<std::uint32_t *>( leased );
+				streamCopies.Remember( source, bytes, data,
+					[]( size_t size ) { return R_FrameAlloc( static_cast<int>( size ) ); } );
+				if ( snapshotProfiling ) {
+					if ( reused ) snapshotStats.reusedBytes += bytes;
+					else { snapshotStats.copiedBytes += bytes; snapshotStats.copies++; }
+				}
+				return static_cast<T *>( data );
 			}
 		}
+		return CopyStream( source, count );
 	}
-
 	vertCache_t *Cache( const vertCache_t *source, bool indexStream = false, bool stable = false ) {
 		if ( source == NULL ) return NULL;
 		if ( void *found = caches.Find( source ) ) return static_cast<vertCache_t *>( found );
@@ -498,12 +222,11 @@ public:
 		// Vulkan consumes CPU staging bytes. Owning the bytes as well as the
 		// header permits skinning fallback to repair the submitted stream.
 		if ( source->virtMem != NULL && source->size > 0 && source->offset >= 0 ) {
+			const unsigned long long before = snapshotStats.copiedBytes;
 			const byte *bytes = static_cast<const byte *>( source->virtMem ) + source->offset;
-			if ( indexStream ) {
-				Indexes( copy->virtMem, bytes, static_cast<size_t>( source->size ), BUCKET_CACHE, source->tag == TAG_TEMP );
-			} else {
-				StableStream( copy->virtMem, bytes, static_cast<size_t>( source->size ), stable && source->tag != TAG_TEMP, BUCKET_CACHE );
-			}
+			copy->virtMem = indexStream ? Indexes( bytes, static_cast<size_t>( source->size ), source->tag == TAG_TEMP )
+				: StableStream( bytes, static_cast<size_t>( source->size ), stable && source->tag != TAG_TEMP );
+			if ( snapshotProfiling ) snapshotStats.cacheBytes += snapshotStats.copiedBytes - before;
 			copy->offset = 0;
 		} else {
 			// a buffer object's range: the OpenGL backend draws from the VBO at this offset (a frame temp
@@ -554,24 +277,25 @@ public:
 		srfTriangles_t *copy = Copy( source );
 		geometry.Insert( source ) = copy;
 		const bool stable = stableSpace && retainStreams && StableGeometry( source );
+		const unsigned long long beforeStreams = snapshotStats.copiedBytes;
 		const size_t numVerts = source->numVerts > 0 ? static_cast<size_t>( source->numVerts ) : 0;
 		const size_t numIndexes = source->numIndexes > 0 ? static_cast<size_t>( source->numIndexes ) : 0;
 		const size_t numSilEdges = source->numSilEdges > 0 ? static_cast<size_t>( source->numSilEdges ) : 0;
 		const size_t numMirroredVerts = source->numMirroredVerts > 0 ? static_cast<size_t>( source->numMirroredVerts ) : 0;
 		const size_t numDupVerts = source->numDupVerts > 0 ? static_cast<size_t>( source->numDupVerts ) : 0;
-		StableStream( copy->verts, source->verts, numVerts, stable, BUCKET_GEOMETRY );
-		Indexes( copy->indexes, source->indexes, numIndexes, BUCKET_GEOMETRY );
+		copy->verts = StableStream( source->verts, numVerts, stable );
+		copy->indexes = Indexes( source->indexes, numIndexes );
 		// A copy still deferring its skinning would be repaired on the render
 		// thread, which derives tangents from these tables. Preparation
 		// finishes that first, so this only guards a geometry it never saw.
 		if ( frontEndStreams || source->gpuSkinningDeferred ) {
-			Indexes( copy->silIndexes, source->silIndexes, numIndexes, BUCKET_GEOMETRY );
-			StableStream( copy->silEdges, source->silEdges, numSilEdges, stable, BUCKET_GEOMETRY );
-			StableStream( copy->shadowVertexes, source->shadowVertexes, numVerts, stable, BUCKET_GEOMETRY );
-			StableStream( copy->facePlanes, source->facePlanes, numIndexes / 3, stable, BUCKET_GEOMETRY );
-			StableStream( copy->dominantTris, source->dominantTris, numVerts, stable, BUCKET_GEOMETRY );
-			StableStream( copy->mirroredVerts, source->mirroredVerts, numMirroredVerts, stable, BUCKET_GEOMETRY );
-			StableStream( copy->dupVerts, source->dupVerts, numDupVerts * 2, stable, BUCKET_GEOMETRY );
+			copy->silIndexes = Indexes( source->silIndexes, numIndexes );
+			copy->silEdges = StableStream( source->silEdges, numSilEdges, stable );
+			copy->shadowVertexes = StableStream( source->shadowVertexes, numVerts, stable );
+			copy->facePlanes = StableStream( source->facePlanes, numIndexes / 3, stable );
+			copy->dominantTris = StableStream( source->dominantTris, numVerts, stable );
+			copy->mirroredVerts = StableStream( source->mirroredVerts, numMirroredVerts, stable );
+			copy->dupVerts = StableStream( source->dupVerts, numDupVerts * 2, stable );
 		} else {
 			if ( snapshotProfiling ) {
 				auto bytes = []( const void *stream, size_t size ) { return stream != NULL ? static_cast<unsigned long long>( size ) : 0ull; };
@@ -591,6 +315,7 @@ public:
 			copy->mirroredVerts = NULL;
 			copy->dupVerts = NULL;
 		}
+		if ( snapshotProfiling ) snapshotStats.geometryBytes += snapshotStats.copiedBytes - beforeStreams;
 		copy->ambientCache = Cache( source->ambientCache, false, stable );
 		copy->indexCache = Cache( source->indexCache, true );
 		copy->shadowCache = Cache( source->shadowCache, false, stable );
@@ -598,14 +323,14 @@ public:
 		const size_t numGpuSkinningVerts = source->numGpuSkinningVerts > 0 ? static_cast<size_t>( source->numGpuSkinningVerts ) : 0;
 		const size_t numGpuSkinningJoints = source->numGpuSkinningJoints > 0 ? static_cast<size_t>( source->numGpuSkinningJoints ) : 0;
 		const size_t numPreviousPositions = source->numPreviousPositions > 0 ? static_cast<size_t>( source->numPreviousPositions ) : 0;
-		CopyStream( copy->gpuSkinningBindPoseVerts, source->gpuSkinningBindPoseVerts, numGpuSkinningVerts );
-		CopyStream( copy->gpuSkinningVerts, source->gpuSkinningVerts, numGpuSkinningVerts );
-		CopyStream( copy->gpuSkinningJointPalette, source->gpuSkinningJointPalette, numGpuSkinningJoints * GPU_SKINNING_JOINT_FLOATS );
+		copy->gpuSkinningBindPoseVerts = CopyStream( source->gpuSkinningBindPoseVerts, numGpuSkinningVerts );
+		copy->gpuSkinningVerts = CopyStream( source->gpuSkinningVerts, numGpuSkinningVerts );
+		copy->gpuSkinningJointPalette = CopyStream( source->gpuSkinningJointPalette, numGpuSkinningJoints * GPU_SKINNING_JOINT_FLOATS );
 		copy->gpuSkinningJointPaletteAlloc = NULL;
-		CopyStream( copy->previousPositions, source->previousPositions, numPreviousPositions );
+		copy->previousPositions = CopyStream( source->previousPositions, numPreviousPositions );
 #if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
 		const size_t numSkinToModelTransforms = source->numSkinToModelTransforms > 0 ? static_cast<size_t>( source->numSkinToModelTransforms ) : 0;
-		CopyStream( copy->skinToModelTransforms, source->skinToModelTransforms, numSkinToModelTransforms * 16 );
+		copy->skinToModelTransforms = CopyStream( source->skinToModelTransforms, numSkinToModelTransforms * 16 );
 		copy->skinToModelTransformsAlloc = NULL;
 #endif
 		copy->ambientSurface = Geometry( source->ambientSurface, stableSpace );
@@ -624,7 +349,7 @@ public:
 		const idRenderEntityLocal *def = source->entityDef;
 		view->entityDef = new ( R_FrameAlloc( sizeof( *def ) ) ) idRenderEntityLocal( *def );
 		const size_t numJoints = def->parms.numJoints > 0 ? static_cast<size_t>( def->parms.numJoints ) : 0;
-		CopyStream( view->entityDef->parms.joints, def->parms.joints, numJoints );
+		view->entityDef->parms.joints = CopyStream( def->parms.joints, numJoints );
 		view->entityDef->parms.remoteRenderView = Copy( def->parms.remoteRenderView );
 	}
 
@@ -715,7 +440,6 @@ static void R_SnapshotRenderViewInternal( viewDef_t *view ) {
 		snapshot.Chain( light->localTranslucentShadowMapCasters );
 		snapshot.Chain( light->globalTranslucentShadowMapCasters );
 	}
-	snapshot.Resolve();
 }
 
 void R_SnapshotRenderView( viewDef_t *view ) {
@@ -742,22 +466,15 @@ void R_FrameSnapshotStats_f( const idCmdArgs &args ) {
 		snapshotProfiling = true;
 		return;
 	}
-	unsigned long long indexEntries = 0, indexResidentBytes = 0, vertexEntries = 0, vertexResidentBytes = 0, leases = 0;
-	for ( int i = 0; i < SNAPSHOT_SHARDS; ++i ) {
-		const snapshotShard_t &shard = snapshotShards[i];
-		indexEntries += shard.indexes.Size();
-		indexResidentBytes += shard.indexes.ResidentBytes();
-		vertexEntries += shard.streams.Size();
-		vertexResidentBytes += shard.streams.ResidentBytes();
-		leases += shard.leases[0].size() + shard.leases[1].size();
-	}
 	common->Printf( "Frame snapshot stats %s: frames=%llu views=%llu copies=%llu bytes=%llu geometryBytes=%llu cacheBytes=%llu cpuUs=%llu threadWork=%llu threadWorkUnit=%s reusedBytes=%llu"
-		" retainedVertexBytes=%llu temporaryIndexBytes=%llu omittedBytes=%llu indexEntries=%llu indexResidentBytes=%llu vertexEntries=%llu vertexResidentBytes=%llu leases=%llu workers=%d\n",
+		" retainedVertexBytes=%llu temporaryIndexBytes=%llu omittedBytes=%llu indexEntries=%llu indexResidentBytes=%llu vertexEntries=%llu vertexResidentBytes=%llu leases=%llu\n",
 		args.Argc() > 1 ? args.Argv( 1 ) : "total", snapshotStats.frames, snapshotStats.views,
 		snapshotStats.copies, snapshotStats.copiedBytes, snapshotStats.geometryBytes,
 		snapshotStats.cacheBytes, snapshotStats.microseconds, snapshotStats.threadWork, SnapshotThreadWorkUnit(), snapshotStats.reusedBytes,
 		snapshotStats.retainedVertexBytes, snapshotStats.temporaryIndexBytes, snapshotStats.omittedBytes,
-		indexEntries, indexResidentBytes, vertexEntries, vertexResidentBytes, leases, snapshotWorkers.Count() );
+		static_cast<unsigned long long>( retainedIndexes.Size() ), static_cast<unsigned long long>( retainedIndexes.ResidentBytes() ),
+		static_cast<unsigned long long>( retainedStreams.Size() ), static_cast<unsigned long long>( retainedStreams.ResidentBytes() ),
+		static_cast<unsigned long long>( retainedLeases[0].size() + retainedLeases[1].size() ) );
 	snapshotProfiling = false;
 }
 
@@ -765,8 +482,8 @@ void R_RetireRenderSnapshots( frameData_t *frame ) {
 	ReleaseRetainedLeases( frame->slot );
 	// Lowering the selection drops the cached versions; submitted leases stay.
 	const int retain = r_vkSnapshotRetain.GetInteger();
-	if ( retain < 1 ) ClearRetainedIndexes();
-	if ( retain < 2 ) ClearRetainedStreams();
+	if ( retain < 1 ) retainedIndexes.Clear();
+	if ( retain < 2 ) retainedStreams.Clear();
 	for ( frameLightReceipt_s *receipt = frame->lightReceipts; receipt; receipt = receipt->next ) {
 		idRenderLightLocal *source = receipt->source;
 		const idRenderLightLocal *snapshot = receipt->snapshot;
@@ -795,15 +512,9 @@ void R_RetireRenderSnapshots( frameData_t *frame ) {
 // those entries could only age out under pressure. Submitted leases stay.
 void R_ClearRetainedSnapshotStreams() {
 	for ( int slot = 0; slot < 2; ++slot ) ReleaseRetainedLeases( slot, true );
-	ClearRetainedIndexes();
-	ClearRetainedStreams();
+	retainedIndexes.Clear();
+	retainedStreams.Clear();
 	snapshotGeometry.Release(); snapshotCaches.Release(); snapshotSurfaces.Release(); snapshotEntities.Release();
-	snapshotStreams.table.Release();
-}
-
-// Renderer shutdown: the resolve threads run this module's code.
-void R_FrameSnapshot_StopWorkers() {
-	snapshotWorkers.Stop();
 }
 
 // Device uploads and light-grid residency changes run after joining the prior
@@ -978,7 +689,7 @@ void R_FrameOwnershipSelfTest_f( const idCmdArgs &args ) {
 		// Stack fixtures reuse their addresses between runs of this command, and
 		// the cache remembers a rewritten range. Start and end without them;
 		// versions leased to a submitted frame are unaffected.
-		ClearRetainedStreams();
+		retainedStreams.Clear();
 		idDrawVert staticVerts[2] = {};
 		staticVerts[0].xyz.Set( 21, 22, 23 );
 		byte staticCacheBytes[sizeof( staticVerts )];
@@ -1033,7 +744,7 @@ void R_FrameOwnershipSelfTest_f( const idCmdArgs &args ) {
 			&& rewritten->verts[0].xyz.x == 0
 			&& rewritten->ambientCache->virtMem != first->ambientCache->virtMem
 			&& static_cast<const idDrawVert *>( rewritten->ambientCache->virtMem )[0].xyz.x == 0;
-		ClearRetainedStreams();
+		retainedStreams.Clear();
 	}
 	// These fixtures are stack-owned, and are never eligible for light receipts.
 	frameData->lightReceipts = savedReceipts;
