@@ -86,6 +86,11 @@ static int s_strictSwapInterval = 0;
 static int s_strictSwapIntervalCvar = 0;
 
 static int SDL3_RequestedSwapInterval() {
+#if defined(OPR06_ANDROID_RENDERER)
+	// Swappy paces every frame (the launcher's frame pacing settings) and the swap waits for the vertical blank
+	// whatever r_swapInterval or the menu's vsync say
+	return 1;
+#endif
 	if (s_strictSwapIntervalActive && r_swapInterval.GetInteger() != s_strictSwapIntervalCvar)
 		s_strictSwapIntervalActive = false;
 	return s_strictSwapIntervalActive ? s_strictSwapInterval : R_GetEffectiveSwapInterval();
@@ -114,7 +119,16 @@ static bool SDL3_ApplyRequestedScreenParms(const renderWindowParms_t& parms) {
 	return true;
 }
 
+static bool SDL3_ApplySwapInterval(void);
+
 static bool SDL3_ApplyStrictSwapInterval() {
+#if defined(OPR06_ANDROID_RENDERER)
+	// the interval is Swappy's vsync (SDL3_RequestedSwapInterval), never the restart request's; a driver that refuses
+	// it fails no restart (SDL3_ApplySwapInterval prints why)
+	(void)SDL3_ApplySwapInterval();
+	SDL3_RecordDisplayParameters();
+	return true;
+#endif
 	const auto* request = R_GetRecoverableWindowRequest();
 	int actual = 0;
 	const bool okay = request && s_glWindowServices->SetGLSwapInterval(request->swapInterval) &&
@@ -875,6 +889,8 @@ void GLimp_PrepareThreadedFrame(void) {
 
 void GLimp_SwapBuffers(void) {
 	const unsigned long long windowBegin = R_RendererMetrics_CpuClock();
+#if !defined(OPR06_ANDROID_RENDERER)
+	// (Android: the interval is always 1, set with the context; Swappy paces the frames, SDL3_RequestedSwapInterval)
 	const bool hadStrictInterval = s_strictSwapIntervalActive;
 	(void)SDL3_RequestedSwapInterval();
 	if (r_swapInterval.IsModified() || (hadStrictInterval && !s_strictSwapIntervalActive)) {
@@ -882,6 +898,7 @@ void GLimp_SwapBuffers(void) {
 		(void)SDL3_ApplySwapInterval();
 		SDL3_RecordDisplayParameters();
 	}
+#endif
 
 	// the engine owns the window; poll its live state each present so this
 	// renderer's glConfig tracks resizes and UI-viewport changes (the
@@ -902,7 +919,8 @@ void GLimp_SwapBuffers(void) {
 	}
 	const unsigned long long swapBegin = R_RendererMetrics_CpuClock();
 #if defined(OPR06_ANDROID_RENDERER)
-	// Swappy paces the frames (the launcher's frame pacing settings); a plain swap when it is not in use
+	// Every frame through Swappy (the launcher's frame pacing settings), whatever the engine's vsync says. A plain
+	// swap only when Swappy refuses the frame: a frame capture tool attached, or no EGL surface current
 	const bool swapped = SwappySwapBuffers() || s_glWindowServices->SwapGLWindow();
 #else
 	const bool swapped = s_glWindowServices->SwapGLWindow();
