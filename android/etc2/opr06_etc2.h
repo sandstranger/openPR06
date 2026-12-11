@@ -33,7 +33,8 @@ bool GpuHasEtc2(void);
 
 // opr06_etc2_encode.cpp (etcpak alone behind it): RGBA rows to the BGRA etcpak reads, in place
 void SwapRedBlue(uint8_t *pixels, size_t count);
-// width x height (multiples of 4) BGRA pixels to ETC2 blocks of etc2Format
+// width x height (multiples of 4) BGRA pixels to ETC2 blocks of etc2Format: etcpak's, each pixel's index then chosen
+// again against the colours the decoder makes (clamped), so pure black and white stay exact
 void EncodeEtc2Bgra(const uint8_t *bgra, uint8_t *dst, int width, int height, uint32_t etc2Format);
 // the same of RGBA pixels, left as they are (a band of an image idBinaryImage encodes on several threads)
 void EncodeEtc2(const uint8_t *rgba, uint8_t *dst, int width, int height, uint32_t etc2Format);

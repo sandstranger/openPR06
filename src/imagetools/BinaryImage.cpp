@@ -712,6 +712,26 @@ bool idBinaryImage::LoadCubeFromMemory( int width, const byte * pics[6], int num
 
 /*
 ========================
+R_BinaryImageMagic
+
+The magic a generated file of this format is written with and must be read with: BIMAGE_MAGIC, or in the
+com.mobilerpgpack.phone build BIMAGE_MAGIC_ETC2 for the ETC2 RGB8 / RGBA8 its etcpak encodes (see
+BinaryImageData.h), so the files an older encoder made are made again.
+========================
+*/
+static unsigned int R_BinaryImageMagic( int format ) {
+#if defined( OPR06_APP_LAUNCHER )
+	if ( format == FMT_ETC2_RGB8 || format == FMT_ETC2_RGBA8 ) {
+		return BIMAGE_MAGIC_ETC2;
+	}
+#else
+	(void)format;
+#endif
+	return BIMAGE_MAGIC;
+}
+
+/*
+========================
 idBinaryImage::WriteToFile
 ========================
 */
@@ -720,7 +740,7 @@ bool idBinaryImage::WriteToFile( idFile *file, ID_TIME_T sourceFileTime ) {
 		return false;
 	}
 
-	fileData.headerMagic = BIMAGE_MAGIC;
+	fileData.headerMagic = R_BinaryImageMagic( fileData.format );
 	fileData.sourceFileTime = sourceFileTime;
 
 	if ( file->WriteBig( fileData.sourceFileTime ) != sizeof( fileData.sourceFileTime ) ||
@@ -934,7 +954,7 @@ bool idBinaryImage::LoadFromGeneratedFile( idFile * bFile, ID_TIME_T sourceFileT
 	const unsigned int legacyPackedMagic = ( 'B' << 0 ) | ( 'I' << 8 ) | ( 'M' << 16 ) | ( 10 << 24 );
 	const bool legacyPacked = allowLegacyPacked && dataBytes >= 0 &&
 		fileData.headerMagic == legacyPackedMagic && fileData.textureType == TT_2D && fileData.numLevels == 1;
-	if ( BIMAGE_MAGIC != fileData.headerMagic && !legacyPacked ) {
+	if ( R_BinaryImageMagic( fileData.format ) != fileData.headerMagic && !legacyPacked ) {
 		Clear();
 		return false;
 	}
