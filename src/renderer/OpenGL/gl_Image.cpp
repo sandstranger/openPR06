@@ -506,6 +506,16 @@ void idImage::SetTexParameters() {
 	if ( esTextureSwizzle || glConfig.backendCaps.glVersion >= 3.3f ||
 		GLCapabilityProbe_HasExtension( "GL_ARB_texture_swizzle" ) ||
 		GLCapabilityProbe_HasExtension( "GL_EXT_texture_swizzle" ) ) {
+#if defined( OPR06_GLES3 )
+	if ( opts.format == FMT_EAC_RG11 ) {
+		// a two channel normal map read as RXGB: X in red and in alpha, Y in green; the tile renderer's programs
+		// rebuild Z in blue (NORMAL_RG, GLES3/gles3_Shaders.cpp)
+		glTexParameteri( target, GL_TEXTURE_SWIZZLE_R, GL_RED );
+		glTexParameteri( target, GL_TEXTURE_SWIZZLE_G, GL_GREEN );
+		glTexParameteri( target, GL_TEXTURE_SWIZZLE_B, GL_ONE );
+		glTexParameteri( target, GL_TEXTURE_SWIZZLE_A, GL_RED );
+	} else
+#endif
 	if ( R_GLUseSwizzledLegacyFormats() ) {
 		if ( opts.colorFormat == CFM_GREEN_ALPHA ) {
 			glTexParameteri( target, GL_TEXTURE_SWIZZLE_R, GL_ONE );

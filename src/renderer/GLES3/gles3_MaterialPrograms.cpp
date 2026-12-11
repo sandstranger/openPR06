@@ -304,6 +304,9 @@ bool RB_GLES3_DrawProgramStage( const drawSurf_t *surf, const shaderStage_t *pSt
 	if ( def->depthReject ) {
 		variant |= RB_GLES3_PrepareDepthReject();
 	}
+	if ( newStage->numFragmentProgramImages > 1 ) {
+		variant |= R_GLES3_NormalMapVariant( newStage->fragmentProgramImages[1] );
+	}
 	gles3Program_t *program = R_GLES3_Program( def->program, variant );
 	if ( program == NULL ) {
 		return false;
@@ -351,7 +354,7 @@ bool RB_GLES3_DrawBumpyReflectionStage( const drawSurf_t *surf, const shaderStag
 	if ( bumpStage == NULL || bumpStage->texture.image == NULL || pStage->texture.image == NULL ) {
 		return false;
 	}
-	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_MAT_BUMPY_ENVIRONMENT, 0 );
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_MAT_BUMPY_ENVIRONMENT, R_GLES3_NormalMapVariant( bumpStage->texture.image ) );
 	if ( program == NULL ) {
 		return false;
 	}
@@ -398,6 +401,9 @@ bool RB_GLES3_DrawInteractionProgramStage( const drawInteraction_t *din, const s
 		return false;
 	}
 	int variant = fragmentDef->variant | RB_GLES3_InteractionShadowVariant( din->surf->space );
+	if ( newStage->numFragmentProgramImages > 1 ) {
+		variant |= R_GLES3_NormalMapVariant( newStage->fragmentProgramImages[1] );
+	}
 	if ( newStage->vertexProgram != 0 && newStage->vertexProgram != newStage->fragmentProgram ) {
 		const gles3MaterialProgramDef_t *vertexDef = R_GLES3_FindMaterialProgramDef( R_GLES3_MaterialProgramName( newStage->vertexProgram ) );
 		if ( vertexDef != NULL && vertexDef->kind == GLES3_INTERACTION_VERTEX ) {

@@ -107,6 +107,7 @@ void main() {
 static const char *const gles3HeatHazeFS = R"glsl(
 uniform sampler2D u_tex0;
 uniform sampler2D u_tex1;
+)glsl" GLES3_GLSL_BUMP R"glsl(
 #if defined( PROGRAM_A )
 uniform sampler2D u_tex2;
 #endif
@@ -129,7 +130,7 @@ void main() {
 		discard;
 	}
 #endif
-	vec4 localNormal = texture( u_tex1, v_texCoord1.xy );
+	vec4 localNormal = BumpTexel( texture( u_tex1, v_texCoord1.xy ) );
 	localNormal.x = localNormal.a;
 	localNormal = localNormal * 2.0 - 1.0;
 #if defined( PROGRAM_A )
@@ -182,6 +183,7 @@ void main() {
 static const char *const gles3DistortFS = R"glsl(
 uniform sampler2D u_tex0;
 uniform sampler2D u_tex1;
+)glsl" GLES3_GLSL_BUMP R"glsl(
 uniform vec4 rp_env0;
 uniform vec4 rp_env1;
 )glsl" GLES3_MAT_DEPTH_REJECT R"glsl(
@@ -193,7 +195,7 @@ in vec3 v_tangentToEyeZ;
 in vec3 v_toViewer;
 layout(location = 0) out vec4 fragColor;
 void main() {
-	vec4 localNormal = texture( u_tex1, v_texCoord0.xy );
+	vec4 localNormal = BumpTexel( texture( u_tex1, v_texCoord0.xy ) );
 	localNormal.x = localNormal.a;
 	localNormal = localNormal * 2.0 - 1.0;
 	localNormal.z = 0.0;
@@ -255,6 +257,7 @@ void main() {
 // refraction.vfp: _currentRender (2) refracted by a normal map (1), a fresnel term of local[2].x
 static const char *const gles3RefractionFS = R"glsl(
 uniform sampler2D u_tex1;
+)glsl" GLES3_GLSL_BUMP R"glsl(
 uniform sampler2D u_tex2;
 uniform vec4 rp_env0;
 uniform vec4 rp_env1;
@@ -263,7 +266,7 @@ uniform vec4 rp_user1;
 uniform vec4 rp_user2;
 )glsl" GLES3_MAT_WORLD_FRAME_IN R"glsl(
 void main() {
-	vec4 localNormal = texture( u_tex1, v_texCoord0.xy ).wyzx * 2.0 - 1.0;
+	vec4 localNormal = BumpTexel( texture( u_tex1, v_texCoord0.xy ) ).wyzx * 2.0 - 1.0;
 	vec3 globalNormal = normalize( ToWorld( localNormal ) );
 	vec3 globalEye = v_globalEye * inversesqrt( dot( v_globalEye, v_globalEye ) );
 	float vDotN = dot( globalEye, globalNormal );
@@ -279,6 +282,7 @@ void main() {
 static const char *const gles3LiquidFS = R"glsl(
 uniform samplerCube u_tex0;
 uniform sampler2D u_tex1;
+)glsl" GLES3_GLSL_BUMP R"glsl(
 uniform sampler2D u_tex2;
 uniform vec4 rp_env0;
 uniform vec4 rp_env1;
@@ -289,10 +293,10 @@ uniform vec4 rp_user3;		// scroll
 )glsl" GLES3_MAT_WORLD_FRAME_IN R"glsl(
 void main() {
 	vec4 scroll = rp_user3;
-	vec4 localNormal = texture( u_tex1, ( ( scroll * 0.02 + v_texCoord0 ) * 0.9 ).xy );
-	localNormal += texture( u_tex1, ( ( scroll.zyxy * 0.1 + v_texCoord0 ) * 0.125 ).xy );
-	localNormal += texture( u_tex1, ( ( scroll.wxxy * -0.17 + v_texCoord0 ) * 0.5 ).xy );
-	localNormal += texture( u_tex1, ( ( scroll.wwxy * 0.2 + v_texCoord0 ) * 0.25 ).xy );
+	vec4 localNormal = BumpTexel( texture( u_tex1, ( ( scroll * 0.02 + v_texCoord0 ) * 0.9 ).xy ) );
+	localNormal += BumpTexel( texture( u_tex1, ( ( scroll.zyxy * 0.1 + v_texCoord0 ) * 0.125 ).xy ) );
+	localNormal += BumpTexel( texture( u_tex1, ( ( scroll.wxxy * -0.17 + v_texCoord0 ) * 0.5 ).xy ) );
+	localNormal += BumpTexel( texture( u_tex1, ( ( scroll.wwxy * 0.2 + v_texCoord0 ) * 0.25 ).xy ) );
 	localNormal = localNormal.agbr * 2.0 - 4.0;
 	localNormal.xy *= 1.5;
 	vec3 globalNormal = normalize( ToWorld( localNormal ) );
@@ -310,6 +314,7 @@ void main() {
 // membrane.vfp: _currentRender (2) refracted, two colour maps (3, 4) mixed by fresnel, then over the screen by alpha
 static const char *const gles3MembraneFS = R"glsl(
 uniform sampler2D u_tex1;
+)glsl" GLES3_GLSL_BUMP R"glsl(
 uniform sampler2D u_tex2;
 uniform sampler2D u_tex3;
 uniform sampler2D u_tex4;
@@ -320,7 +325,7 @@ uniform vec4 rp_user1;
 uniform vec4 rp_user2;
 )glsl" GLES3_MAT_WORLD_FRAME_IN R"glsl(
 void main() {
-	vec4 localNormal = texture( u_tex1, v_texCoord0.xy ).wyzx * 2.0 - 1.0;
+	vec4 localNormal = BumpTexel( texture( u_tex1, v_texCoord0.xy ) ).wyzx * 2.0 - 1.0;
 	vec3 globalNormal = normalize( ToWorld( localNormal ) );
 	vec3 globalEye = v_globalEye * inversesqrt( dot( v_globalEye, v_globalEye ) );
 	float fresnel = pow( 1.0 - dot( globalEye, globalNormal ), rp_user2.x );
@@ -337,9 +342,10 @@ void main() {
 static const char *const gles3BumpyEnvironmentFS = R"glsl(
 uniform samplerCube u_tex0;
 uniform sampler2D u_tex1;
+)glsl" GLES3_GLSL_BUMP R"glsl(
 )glsl" GLES3_MAT_WORLD_FRAME_IN R"glsl(
 void main() {
-	vec4 localNormal = texture( u_tex1, v_texCoord0.xy );
+	vec4 localNormal = BumpTexel( texture( u_tex1, v_texCoord0.xy ) );
 	localNormal.x = localNormal.a;
 	localNormal = localNormal * 2.0 - 1.0;
 	localNormal.xyz *= inversesqrt( dot( localNormal.xyz, localNormal.xyz ) );
@@ -545,7 +551,7 @@ void main() {
 // the rxgb normal of unit 1 at the coordinate, normalized
 #define GLES3_PREY_RXGB_NORMAL \
 	"vec4 RxgbNormal( vec2 tc ) {\n" \
-	"	vec4 n = texture( u_tex1, tc );\n" \
+	"	vec4 n = BumpTexel( texture( u_tex1, tc ) );\n" \
 	"	n.x = n.a;\n" \
 	"	n.xyz = n.xyz * 2.0 - 1.0;\n" \
 	"	n.xyz *= inversesqrt( dot( n.xyz, n.xyz ) );\n" \
@@ -554,6 +560,7 @@ void main() {
 
 static const char *const gles3SkinFS = R"glsl(
 uniform sampler2D u_tex1;
+)glsl" GLES3_GLSL_BUMP R"glsl(
 uniform sampler2D u_tex2;
 uniform sampler2D u_tex3;
 uniform sampler2D u_tex4;
@@ -571,7 +578,7 @@ uniform vec4 rp_user6;
 void main() {
 	vec4 toLight = NormalizeAll( v_toLight );
 	vec4 toViewer = NormalizeAll( v_toViewer );
-	vec4 localNormal = texture( u_tex1, v_texCoord1.xy );
+	vec4 localNormal = BumpTexel( texture( u_tex1, v_texCoord1.xy ) );
 	localNormal.x = localNormal.a;
 	localNormal.xyz = localNormal.xyz * 2.0 - 1.0;
 	localNormal = mix( localNormal, toViewer, rp_user6.x );
@@ -605,6 +612,7 @@ void main() {
 
 static const char *const gles3InteractionMaskedFS = R"glsl(
 uniform sampler2D u_tex1;
+)glsl" GLES3_GLSL_BUMP R"glsl(
 uniform sampler2D u_tex2;
 uniform sampler2D u_tex3;
 uniform sampler2D u_tex4;
@@ -633,6 +641,7 @@ void main() {
 
 static const char *const gles3ClothFS = R"glsl(
 uniform sampler2D u_tex1;
+)glsl" GLES3_GLSL_BUMP R"glsl(
 uniform sampler2D u_tex2;
 uniform sampler2D u_tex3;
 uniform sampler2D u_tex4;
@@ -669,6 +678,7 @@ void main() {
 
 static const char *const gles3HairFS = R"glsl(
 uniform sampler2D u_tex1;
+)glsl" GLES3_GLSL_BUMP R"glsl(
 uniform sampler2D u_tex2;
 uniform sampler2D u_tex3;
 uniform sampler2D u_tex4;
@@ -712,6 +722,7 @@ void main() {
 
 static const char *const gles3ParallaxExpFS = R"glsl(
 uniform sampler2D u_tex1;
+)glsl" GLES3_GLSL_BUMP R"glsl(
 uniform sampler2D u_tex2;
 uniform sampler2D u_tex3;
 uniform sampler2D u_tex4;
@@ -743,6 +754,7 @@ void main() {
 
 static const char *const gles3DeformInteractionFS = R"glsl(
 uniform sampler2D u_tex1;
+)glsl" GLES3_GLSL_BUMP R"glsl(
 uniform sampler2D u_tex2;
 uniform sampler2D u_tex3;
 uniform sampler2D u_tex4;
@@ -758,7 +770,7 @@ void main() {
 	vec4 newTexCoord = v_texCoord1 * rp_user0.xyxy + rp_user0.zwzw;
 	vec4 deform = texture( u_tex7, newTexCoord.xy ).wyzx * 2.0 - 1.0;
 	newTexCoord = deform * rp_user1 + v_texCoord1;
-	vec4 localNormal = texture( u_tex1, newTexCoord.xy );
+	vec4 localNormal = BumpTexel( texture( u_tex1, newTexCoord.xy ) );
 	localNormal.xyz = localNormal.wyz * 2.0 - 1.0;
 	localNormal.xyz *= inversesqrt( dot( localNormal.xyz, localNormal.xyz ) );
 	vec4 light = dot( toLight.xyz, localNormal.xyz ) * LightFalloffAndImage( u_tex2, u_tex3 );
@@ -776,6 +788,7 @@ void main() {
 static const char *const gles3ParallaxFS = R"glsl(
 uniform samplerCube u_tex0;
 uniform sampler2D u_tex1;
+)glsl" GLES3_GLSL_BUMP R"glsl(
 uniform sampler2D u_tex2;
 uniform sampler2D u_tex3;
 uniform sampler2D u_tex4;
@@ -806,6 +819,7 @@ void main() {
 
 static const char *const gles3InteractionExpFS = R"glsl(
 uniform sampler2D u_tex1;
+)glsl" GLES3_GLSL_BUMP R"glsl(
 uniform sampler2D u_tex2;
 uniform sampler2D u_tex3;
 uniform sampler2D u_tex4;
@@ -857,6 +871,7 @@ void main() {
 
 static const char *const gles3InteractionLiquidFS = R"glsl(
 uniform sampler2D u_tex1;
+)glsl" GLES3_GLSL_BUMP R"glsl(
 uniform sampler2D u_tex2;
 uniform sampler2D u_tex3;
 uniform sampler2D u_tex4;
@@ -868,10 +883,10 @@ void main() {
 	vec4 toLight = NormalizeAll( v_toLight );
 	vec4 toViewer = NormalizeAll( v_toViewer );
 	vec4 scroll = rp_user1;
-	vec4 localNormal = texture( u_tex1, ( ( scroll * 0.02 + v_texCoord1 ) * 0.9 ).xy );
-	localNormal += texture( u_tex1, ( ( scroll.zyxy * 0.1 + v_texCoord1 ) * 0.125 ).xy );
-	localNormal += texture( u_tex1, ( ( scroll.wxxy * -0.17 + v_texCoord1 ) * 0.5 ).xy );
-	localNormal += texture( u_tex1, ( ( scroll.wwxy * 0.2 + v_texCoord1 ) * 0.25 ).xy );
+	vec4 localNormal = BumpTexel( texture( u_tex1, ( ( scroll * 0.02 + v_texCoord1 ) * 0.9 ).xy ) );
+	localNormal += BumpTexel( texture( u_tex1, ( ( scroll.zyxy * 0.1 + v_texCoord1 ) * 0.125 ).xy ) );
+	localNormal += BumpTexel( texture( u_tex1, ( ( scroll.wxxy * -0.17 + v_texCoord1 ) * 0.5 ).xy ) );
+	localNormal += BumpTexel( texture( u_tex1, ( ( scroll.wwxy * 0.2 + v_texCoord1 ) * 0.25 ).xy ) );
 	localNormal = localNormal.agbr * 2.0 - 4.0;
 	localNormal.xy *= 1.5;
 	localNormal.xyz *= inversesqrt( dot( localNormal.xyz, localNormal.xyz ) );

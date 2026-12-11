@@ -44,7 +44,16 @@
 ===============================================================================
 */
 
+// the config is shared with the GL module, whose Android default kept stencil shadows: the tile renderer turns
+// shadow maps on once, and the player's choice in the menu stands after that
+static idCVar r_gles3ShadowMapsDefaulted( "r_gles3ShadowMapsDefaulted", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+	"set once the OpenGL ES 3.0 renderer has turned r_useShadowMap on, its default" );
+
 void R_ARB2_Init( void ) {
+	if ( !r_gles3ShadowMapsDefaulted.GetBool() ) {
+		r_useShadowMap.SetBool( true );
+		r_gles3ShadowMapsDefaulted.SetBool( true );
+	}
 	glConfig.allowARB2Path = false;
 	R_GLES3_Programs_Init();
 	R_GLES3_Geometry_Init();

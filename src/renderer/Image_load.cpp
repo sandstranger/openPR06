@@ -572,6 +572,13 @@ static ID_INLINE textureFormat_t R_ETC2FormatForUsage( textureUsage_t usage, boo
 			}
 			return FMT_RGBA8;
 		case TD_BUMP:
+#if defined( OPR06_GLES3 )
+			// the tile renderer's programs rebuild Z (NORMAL_RG): bump maps go to EAC_RG11 with the diffuse ones.
+			// The config is shared with the GL module, whose ARB programs do not, so level 2 stays its own there.
+			if ( level >= 2 ) {
+				return FMT_EAC_RG11;
+			}
+#endif
 			if ( level >= 3 ) {
 				// 8 bpp, same as ETC2_RGBA8, but spent on two channels with
 				// independent endpoints each rather than on three sharing one

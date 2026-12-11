@@ -319,7 +319,7 @@ void main() {
 }
 )glsl";
 
-static const char *const gles3InteractionFS = GLES3_GLSL_SHADOW_FS R"glsl(
+static const char *const gles3InteractionFS = GLES3_GLSL_SHADOW_FS GLES3_GLSL_BUMP R"glsl(
 uniform sampler2D u_tex1;		// bump
 uniform sampler2D u_tex2;		// light falloff
 uniform sampler2D u_tex3;		// light projection
@@ -346,7 +346,7 @@ void main() {
 		discard;
 	}
 #endif
-	mediump vec4 bump = texture( u_tex1, v_bumpDiffuse.xy );
+	mediump vec4 bump = BumpTexel( texture( u_tex1, v_bumpDiffuse.xy ) );
 	mediump vec3 n = vec3( bump.a, bump.g, bump.b ) * 2.0 - 1.0;
 	n = mix( n, n * inversesqrt( max( dot( n, n ), 0.00000001 ) ), rp_specularParms.w );
 	vec3 l = normalize( v_lightVector );

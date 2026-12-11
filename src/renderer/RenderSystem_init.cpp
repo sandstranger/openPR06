@@ -577,7 +577,12 @@ idCVar r_ttfFontDebug( "r_ttfFontDebug", "0", CVAR_RENDERER | CVAR_BOOL, "dump e
 // A shadow map renders into its own framebuffer between a light's draws into the window, and a tile GPU writes
 // the whole screen back and loads it again for each; the stencil volumes stay in the window's pass. The presets
 // say the same there (PerformancePreset.cpp).
-#if defined( OPR06_ANDROID_RENDERER )
+#if defined( OPR06_GLES3 )
+// The tile renderer draws every map of a view before the view (GLES3/gles3_Shadows.cpp): the view's pass stays on its
+// tiles, and lights with maps batch (no per light stencil).
+#define R_USE_SHADOW_MAP_DEFAULT "1"
+#define R_USE_LIGHT_GRID_DEFAULT "0"
+#elif defined( OPR06_ANDROID_RENDERER )
 #define R_USE_SHADOW_MAP_DEFAULT "0"
 #define R_USE_LIGHT_GRID_DEFAULT "0"
 #else

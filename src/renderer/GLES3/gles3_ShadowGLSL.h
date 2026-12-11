@@ -153,4 +153,16 @@
 	"}\n" \
 	"#endif\n"
 
+// a normal map texel in the RXGB layout every program reads (X in alpha and red, Y in green, Z in blue): an
+// EAC_RG11 map (NORMAL_RG: its swizzle gives X, Y and X) stores no Z, rebuilt here as sqrt( 1 - x^2 - y^2 )
+#define GLES3_GLSL_BUMP \
+	"mediump vec4 BumpTexel( mediump vec4 t ) {\n" \
+	"#if defined( NORMAL_RG )\n" \
+	"	mediump vec2 xy = t.rg * 2.0 - 1.0;\n" \
+	"	t.b = sqrt( max( 1.0 - dot( xy, xy ), 0.0 ) ) * 0.5 + 0.5;\n" \
+	"	t.a = t.r;\n" \
+	"#endif\n" \
+	"	return t;\n" \
+	"}\n"
+
 #endif /* !__GLES3_SHADOW_GLSL_H__ */

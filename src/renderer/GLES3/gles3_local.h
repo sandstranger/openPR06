@@ -184,7 +184,13 @@ enum {
 	GLES3_VAR_PROGRAM_B = 1 << 12,
 	GLES3_VAR_PROGRAM_C = 1 << 13,
 	GLES3_VAR_PROGRAM_D = 1 << 14,
+	GLES3_VAR_NORMAL_RG = 1 << 15,		// the normal map on unit 1 is EAC_RG11: Z rebuilt (BumpTexel)
 };
+
+// the NORMAL_RG bit for the normal map an interaction or material program reads on unit 1
+ID_INLINE int R_GLES3_NormalMapVariant( const idImage *image ) {
+	return image != NULL && image->GetOpts().format == FMT_EAC_RG11 ? GLES3_VAR_NORMAL_RG : 0;
+}
 
 struct gles3Program_t;
 

@@ -179,6 +179,9 @@ static idStr R_GLES3_ProgramPrelude( int variant, bool fragment ) {
 	if ( variant & GLES3_VAR_DECAL_COLOR ) {
 		prelude += "#define DECAL_COLOR 1\n";
 	}
+	if ( variant & GLES3_VAR_NORMAL_RG ) {
+		prelude += "#define NORMAL_RG 1\n";
+	}
 	if ( variant & GLES3_VAR_DEPTH_EXPLICIT_ST ) {
 		prelude += "#define DEPTH_EXPLICIT_ST 1\n";
 	}
