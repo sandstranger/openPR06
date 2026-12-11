@@ -25,8 +25,11 @@
 	  volume and facing per pixel: the light past the volume a clamped light
 	  image leaves on the light's own triangles went, and triangles the light
 	  had left out got lit). A surface lit the same by all its lights draws
-	  its own indexes. The world surfaces of a material lit by the same
-	  lights are one draw over the merged world's vertexes.
+	  its own indexes. World surfaces are drawn as models are, from their
+	  own vertexes: drawn over the merged world's vertexes and merged by
+	  material, the multi light draws left floors and walls black on the
+	  phone (2026-12-11), with and without the render thread, while every
+	  other merged pass lit them right.
 	- Its bump / diffuse / specular sets are found as RB_CreateSingleDrawInteractions
 	  finds them, the light's colour left out of the stage colours and put in
 	  the slot's.
@@ -261,8 +264,7 @@ static void RB_GLES3_AddSlots( const gles3BatchEntry_t &entry ) {
 enum gles3BatchDrawMode_t {
 	GLES3_BATCH_OWN,		// the one light's own triangles
 	GLES3_BATCH_MODEL,		// the model surface's own indexes: every light of the draw lights every triangle of it
-	GLES3_BATCH_INDEXES,	// the model surface's triangles that the draw's lights light, and no other light
-	GLES3_BATCH_WORLD		// such triangles of world surfaces, over the merged world's vertexes
+	GLES3_BATCH_INDEXES		// the model surface's triangles that the draw's lights light, and no other light
 };
 static gles3BatchDrawMode_t		gles3BatchDrawMode = GLES3_BATCH_OWN;
 static const srfTriangles_t *	gles3BatchModelGeo = NULL;
@@ -270,7 +272,6 @@ static const glIndex_t *		gles3BatchIndexes = NULL;
 static int						gles3BatchNumIndexes = 0;
 
 struct gles3BatchStats_t {
-	int	worldMerged;		// world surface pieces drawn with others of their material and lights
 	int	partitioned;		// surfaces split by the lights of their triangles
 	int	surfaces;			// the draws' surfaces
 	int	draws;
@@ -358,20 +359,13 @@ static void RB_GLES3_DrawSlots( const drawSurf_t *surf, const drawInteraction_t 
 		case GLES3_BATCH_INDEXES:
 			RB_GLES3_DrawIndexList( gles3BatchIndexes, gles3BatchNumIndexes );
 			break;
-		case GLES3_BATCH_WORLD:
-			RB_GLES3_DrawWorldIndexes( gles3BatchIndexes, gles3BatchNumIndexes );
-			break;
 		default:
 			RB_GLES3_DrawElements( surf->geo );
 			break;
 	}
 	gles3BatchStats.draws++;
 	gles3BatchStats.slots += count;
-	if ( gles3BatchDrawMode == GLES3_BATCH_WORLD ) {
-		gles3FrameStats.batchWorldDraws++;
-	} else {
-		gles3FrameStats.batchModelDraws++;
-	}
+	gles3FrameStats.batchModelDraws++;
 	gles3FrameStats.batchPairs += count;
 }
 
@@ -411,11 +405,10 @@ RB_GLES3_DrawBatchedSurface
 
 The entries (indexes into gles3BatchEntries) are the same surface of
 different lights, drawn as the mode says (its triangles: gles3BatchModelGeo,
-gles3BatchIndexes); scissorUnion: the scissor of the world surfaces merged
-with them.
+gles3BatchIndexes).
 ====================
 */
-static void RB_GLES3_DrawBatchedSurface( const int *entries, int numEntries, gles3BatchDrawMode_t mode, const idScreenRect *scissorUnion ) {
+static void RB_GLES3_DrawBatchedSurface( const int *entries, int numEntries, gles3BatchDrawMode_t mode ) {
 	const gles3BatchEntry_t &head = gles3BatchEntries[ entries[0] ];
 	const drawSurf_t *surf = head.surf;
 	const idMaterial *surfaceShader = surf->material;
@@ -428,16 +421,12 @@ static void RB_GLES3_DrawBatchedSurface( const int *entries, int numEntries, gle
 		RB_GLES3_AddSlots( entry );
 		scissor.Union( entry.surf->scissorRect );
 	}
-	if ( scissorUnion != NULL ) {
-		scissor.Union( *scissorUnion );
-	}
 	gles3BatchDrawMode = mode;
 	gles3BatchModelGeo = head.modelGeo;
 	if ( gles3NumSlots == 0 ) {
 		return;
 	}
-	// the world's triangles bind the merged world's vertexes when drawn (RB_GLES3_DrawWorldIndexes)
-	if ( mode != GLES3_BATCH_WORLD && !RB_GLES3_BindDrawVerts( mode == GLES3_BATCH_OWN ? surf->geo : head.modelGeo, true ) ) {
+	if ( !RB_GLES3_BindDrawVerts( mode == GLES3_BATCH_OWN ? surf->geo : head.modelGeo, true ) ) {
 		return;
 	}
 	gles3BatchStats.surfaces++;
@@ -645,7 +634,7 @@ static void RB_GLES3_DrawModelGroup( int first, int count ) {
 	int entries[ GLES3_PARTITION_LIGHTS ];
 	if ( count == 1 ) {
 		entries[0] = first;
-		RB_GLES3_DrawBatchedSurface( entries, 1, GLES3_BATCH_OWN, NULL );
+		RB_GLES3_DrawBatchedSurface( entries, 1, GLES3_BATCH_OWN );
 		return;
 	}
 	const srfTriangles_t *model = gles3BatchEntries[first].modelGeo;
@@ -653,7 +642,7 @@ static void RB_GLES3_DrawModelGroup( int first, int count ) {
 	for ( int e = 0; e < count; e++ ) {
 		if ( unmatched & ( 1 << e ) ) {
 			entries[0] = first + e;
-			RB_GLES3_DrawBatchedSurface( entries, 1, GLES3_BATCH_OWN, NULL );
+			RB_GLES3_DrawBatchedSurface( entries, 1, GLES3_BATCH_OWN );
 		}
 	}
 	const int matched = ( ( 1 << count ) - 1 ) & ~unmatched;
@@ -665,7 +654,7 @@ static void RB_GLES3_DrawModelGroup( int first, int count ) {
 	RB_GLES3_PartitionTriangles( model, 0, counts, starts );
 	if ( counts[matched] == model->numIndexes / 3 ) {
 		// every triangle lit by every light: the surface's own indexes
-		RB_GLES3_DrawBatchedSurface( entries, RB_GLES3_EntriesOfLights( first, matched, entries ), GLES3_BATCH_MODEL, NULL );
+		RB_GLES3_DrawBatchedSurface( entries, RB_GLES3_EntriesOfLights( first, matched, entries ), GLES3_BATCH_MODEL );
 		return;
 	}
 	gles3BatchStats.partitioned++;
@@ -676,175 +665,12 @@ static void RB_GLES3_DrawModelGroup( int first, int count ) {
 		const int n = RB_GLES3_EntriesOfLights( first, lights, entries );
 		if ( n == 1 && counts[lights] * 3 == gles3BatchEntries[ entries[0] ].geo->numIndexes ) {
 			// one light's triangles, all of them: its own indexes
-			RB_GLES3_DrawBatchedSurface( entries, 1, GLES3_BATCH_OWN, NULL );
+			RB_GLES3_DrawBatchedSurface( entries, 1, GLES3_BATCH_OWN );
 			continue;
 		}
 		gles3BatchIndexes = gles3PartIndexes + starts[lights];
 		gles3BatchNumIndexes = counts[lights] * 3;
-		RB_GLES3_DrawBatchedSurface( entries, n, GLES3_BATCH_INDEXES, NULL );
-	}
-	gles3BatchIndexes = NULL;
-	gles3BatchNumIndexes = 0;
-}
-
-/*
-===============================================================================
-
-	The world's surfaces
-
-	A world surface's triangles of the same lights are a piece; the pieces
-	of a material lit by the same lights are one draw over the merged
-	world's vertexes.
-
-===============================================================================
-*/
-struct gles3WorldPiece_t {
-	int				entries[ GLES3_PARTITION_LIGHTS ];
-	int				numEntries;
-	unsigned int	lightsHash;		// its lights and receivers
-	int				firstIndex;		// in gles3WorldPieceIndexes, rebased
-	int				numIndexes;
-};
-
-// grown, never freed: nothing here may run a destructor at exit()
-static gles3WorldPiece_t *	gles3WorldPieces = NULL;
-static int					gles3NumWorldPieces = 0;
-static int					gles3WorldPieceCapacity = 0;
-static glIndex_t *			gles3WorldPieceIndexes = NULL;
-static int					gles3NumWorldPieceIndexes = 0;
-static int					gles3WorldPieceIndexCapacity = 0;
-static glIndex_t *			gles3WorldDrawIndexes = NULL;	// a draw's pieces together
-static int					gles3WorldDrawIndexCapacity = 0;
-
-static bool RB_GLES3_WorldBatchGroup( int first ) {
-	const gles3BatchEntry_t &head = gles3BatchEntries[first];
-	return RB_GLES3_WorldBaseLit( head.modelGeo ) >= 0 && head.modelGeo->indexes != NULL
-		&& !head.surf->material->TestMaterialFlag( MF_POLYGONOFFSET ) && !head.space->weaponDepthHack
-		&& head.space->modelDepthHack == 0.0f;
-}
-
-// the entries [first, first + count) (at most eight) of a world surface as pieces
-static void RB_GLES3_AddWorldPieces( int first, int count ) {
-	int entries[ GLES3_PARTITION_LIGHTS ];
-	const srfTriangles_t *model = gles3BatchEntries[first].modelGeo;
-	const int unmatched = RB_GLES3_MarkTriangleLights( model, first, count );
-	for ( int e = 0; e < count; e++ ) {
-		if ( unmatched & ( 1 << e ) ) {
-			entries[0] = first + e;
-			RB_GLES3_DrawBatchedSurface( entries, 1, GLES3_BATCH_OWN, NULL );
-		}
-	}
-	if ( unmatched == ( 1 << count ) - 1 ) {
-		return;
-	}
-	int counts[256];
-	int starts[256];
-	RB_GLES3_PartitionTriangles( model, RB_GLES3_WorldBase( model ), counts, starts );
-	for ( int lights = 1; lights < 256; lights++ ) {
-		if ( counts[lights] == 0 ) {
-			continue;
-		}
-		gles3WorldPieces = R_GLES3_GrowArray( gles3WorldPieces, gles3WorldPieceCapacity, gles3NumWorldPieces + 1, gles3NumWorldPieces );
-		gles3WorldPiece_t &piece = gles3WorldPieces[ gles3NumWorldPieces++ ];
-		piece.numEntries = RB_GLES3_EntriesOfLights( first, lights, piece.entries );
-		unsigned int hash = 2166136261u;
-		for ( int i = 0; i < piece.numEntries; i++ ) {	// in light order
-			const gles3BatchEntry_t &entry = gles3BatchEntries[ piece.entries[i] ];
-			hash = ( hash ^ static_cast<unsigned int>( reinterpret_cast<uintptr_t>( entry.vLight ) ) ) * 16777619u;
-			hash = ( hash ^ static_cast<unsigned int>( entry.localReceiver ? 1 : 0 ) ) * 16777619u;
-		}
-		piece.lightsHash = hash ^ static_cast<unsigned int>( piece.numEntries );
-		piece.numIndexes = counts[lights] * 3;
-		piece.firstIndex = gles3NumWorldPieceIndexes;
-		gles3WorldPieceIndexes = R_GLES3_GrowArray( gles3WorldPieceIndexes, gles3WorldPieceIndexCapacity,
-			gles3NumWorldPieceIndexes + piece.numIndexes, gles3NumWorldPieceIndexes );
-		memcpy( gles3WorldPieceIndexes + piece.firstIndex, gles3PartIndexes + starts[lights], piece.numIndexes * sizeof( glIndex_t ) );
-		gles3NumWorldPieceIndexes += piece.numIndexes;
-	}
-}
-
-static bool RB_GLES3_SameRegisters( const drawSurf_t *a, const drawSurf_t *b ) {
-	return a->shaderRegisters == b->shaderRegisters || ( a->shaderRegisters != NULL && b->shaderRegisters != NULL
-		&& memcmp( a->shaderRegisters, b->shaderRegisters, a->material->GetNumRegisters() * sizeof( float ) ) == 0 );
-}
-
-// the same lights and receivers, in the same order
-static bool RB_GLES3_SamePieceLights( const gles3WorldPiece_t &a, const gles3WorldPiece_t &b ) {
-	if ( a.numEntries != b.numEntries || a.lightsHash != b.lightsHash ) {
-		return false;
-	}
-	for ( int i = 0; i < a.numEntries; i++ ) {
-		const gles3BatchEntry_t &ea = gles3BatchEntries[ a.entries[i] ];
-		const gles3BatchEntry_t &eb = gles3BatchEntries[ b.entries[i] ];
-		if ( ea.vLight != eb.vLight || ea.localReceiver != eb.localReceiver ) {
-			return false;
-		}
-	}
-	return true;
-}
-
-static int RB_GLES3_CompareWorldPieces( const void *pa, const void *pb ) {
-	const gles3WorldPiece_t *a = static_cast<const gles3WorldPiece_t *>( pa );
-	const gles3WorldPiece_t *b = static_cast<const gles3WorldPiece_t *>( pb );
-	const drawSurf_t *sa = gles3BatchEntries[ a->entries[0] ].surf;
-	const drawSurf_t *sb = gles3BatchEntries[ b->entries[0] ].surf;
-	if ( sa->material != sb->material ) {
-		return reinterpret_cast<uintptr_t>( sa->material ) < reinterpret_cast<uintptr_t>( sb->material ) ? -1 : 1;
-	}
-	if ( sa->shaderRegisters != sb->shaderRegisters && sa->shaderRegisters != NULL && sb->shaderRegisters != NULL ) {
-		const int c = memcmp( sa->shaderRegisters, sb->shaderRegisters, sa->material->GetNumRegisters() * sizeof( float ) );
-		if ( c != 0 ) {
-			return c;
-		}
-	}
-	if ( a->lightsHash != b->lightsHash ) {
-		return a->lightsHash < b->lightsHash ? -1 : 1;
-	}
-	return a->firstIndex - b->firstIndex;
-}
-
-// the pieces: one draw for those of a material with the same lights
-static void RB_GLES3_DrawWorldPieces( void ) {
-	if ( gles3NumWorldPieces == 0 ) {
-		return;
-	}
-	qsort( gles3WorldPieces, gles3NumWorldPieces, sizeof( gles3WorldPiece_t ), RB_GLES3_CompareWorldPieces );
-	for ( int first = 0; first < gles3NumWorldPieces; ) {
-		const gles3WorldPiece_t &head = gles3WorldPieces[first];
-		const drawSurf_t *headSurf = gles3BatchEntries[ head.entries[0] ].surf;
-		int run = 1;
-		int numIndexes = head.numIndexes;
-		while ( first + run < gles3NumWorldPieces ) {
-			const gles3WorldPiece_t &next = gles3WorldPieces[ first + run ];
-			const drawSurf_t *nextSurf = gles3BatchEntries[ next.entries[0] ].surf;
-			if ( nextSurf->material != headSurf->material || !RB_GLES3_SameRegisters( headSurf, nextSurf )
-					|| !RB_GLES3_SamePieceLights( head, next ) ) {
-				break;
-			}
-			numIndexes += next.numIndexes;
-			run++;
-		}
-		idScreenRect scissor;
-		scissor.Clear();
-		if ( run == 1 ) {
-			gles3BatchIndexes = gles3WorldPieceIndexes + head.firstIndex;
-		} else {
-			gles3WorldDrawIndexes = R_GLES3_GrowArray( gles3WorldDrawIndexes, gles3WorldDrawIndexCapacity, numIndexes, 0 );
-			int used = 0;
-			for ( int i = first; i < first + run; i++ ) {
-				const gles3WorldPiece_t &piece = gles3WorldPieces[i];
-				memcpy( gles3WorldDrawIndexes + used, gles3WorldPieceIndexes + piece.firstIndex, piece.numIndexes * sizeof( glIndex_t ) );
-				used += piece.numIndexes;
-				for ( int e = 0; e < piece.numEntries; e++ ) {
-					scissor.Union( gles3BatchEntries[ piece.entries[e] ].surf->scissorRect );
-				}
-			}
-			gles3BatchIndexes = gles3WorldDrawIndexes;
-			gles3BatchStats.worldMerged += run;
-		}
-		gles3BatchNumIndexes = numIndexes;
-		RB_GLES3_DrawBatchedSurface( head.entries, head.numEntries, GLES3_BATCH_WORLD, &scissor );
-		first += run;
+		RB_GLES3_DrawBatchedSurface( entries, n, GLES3_BATCH_INDEXES );
 	}
 	gles3BatchIndexes = NULL;
 	gles3BatchNumIndexes = 0;
@@ -892,34 +718,24 @@ void RB_GLES3_DrawLightBatches( void ) {
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_EQUAL );
 	glStencilFunc( GL_ALWAYS, 128, 255 );
 	backEnd.currentSpace = NULL;
-	const bool worldMerge = RB_GLES3_BeginWorldMerge();
-	gles3NumWorldPieces = 0;
-	gles3NumWorldPieceIndexes = 0;
 	for ( int first = 0; first < gles3NumBatchEntries; ) {
 		int count = 1;
 		while ( first + count < gles3NumBatchEntries && gles3BatchEntries[ first + count ].modelGeo == gles3BatchEntries[first].modelGeo
 				&& gles3BatchEntries[ first + count ].space == gles3BatchEntries[first].space ) {
 			count++;
 		}
-		const bool world = worldMerge && RB_GLES3_WorldBatchGroup( first );
 		for ( int chunk = 0; chunk < count; chunk += GLES3_PARTITION_LIGHTS ) {
-			const int n = Min( GLES3_PARTITION_LIGHTS, count - chunk );
-			if ( world ) {
-				RB_GLES3_AddWorldPieces( first + chunk, n );	// of one light or more: with the others of its material
-			} else {
-				RB_GLES3_DrawModelGroup( first + chunk, n );
-			}
+			RB_GLES3_DrawModelGroup( first + chunk, Min( GLES3_PARTITION_LIGHTS, count - chunk ) );
 		}
 		first += count;
 	}
-	RB_GLES3_DrawWorldPieces();
 	gles3BatchDrawMode = GLES3_BATCH_OWN;
 	GL_SelectTexture( 0 );
 	gles3FrameStats.batchedLights += gles3NumBatchedLights;
 	if ( r_gles3ShowLightBatches.GetBool() ) {
-		common->Printf( "light batches: %d lights, %d draws' surfaces (%d split by their triangles' lights, %d world pieces merged), "
+		common->Printf( "light batches: %d lights, %d draws' surfaces (%d split by their triangles' lights), "
 			"%d draws for %d light stages (one light at a time: %d draws)\n",
-			gles3NumBatchedLights, gles3BatchStats.surfaces, gles3BatchStats.partitioned, gles3BatchStats.worldMerged,
+			gles3NumBatchedLights, gles3BatchStats.surfaces, gles3BatchStats.partitioned,
 			gles3BatchStats.draws, gles3BatchStats.slots, gles3BatchStats.singleDraws );
 	}
 }

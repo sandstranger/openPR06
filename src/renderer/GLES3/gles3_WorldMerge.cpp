@@ -283,14 +283,6 @@ void RB_GLES3_DrawIndexList( const glIndex_t *indexes, int numIndexes ) {
 	}
 }
 
-// indexes of the world's vertexes (rebased already)
-void RB_GLES3_DrawWorldIndexes( const glIndex_t *indexes, int numIndexes ) {
-	if ( gles3WorldVbo == 0 || indexes == NULL || numIndexes <= 0 ) {
-		return;
-	}
-	RB_GLES3_PointDrawVertsBuffer( gles3WorldVbo );
-	RB_GLES3_DrawIndexList( indexes, numIndexes );
-}
 
 void R_GLES3_WorldMerge_PurgeGL( void ) {
 	if ( gles3WorldGeneration == tr.glContextGeneration && gles3WorldVbo != 0 && glConfig.isInitialized ) {

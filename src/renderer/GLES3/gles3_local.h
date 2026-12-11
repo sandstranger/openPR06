@@ -269,8 +269,6 @@ int				RB_GLES3_WorldBase( const srfTriangles_t *tri );
 // front end first lights it)
 int				RB_GLES3_WorldBaseLit( const srfTriangles_t *tri );
 bool			RB_GLES3_DrawMergedWorld( const drawSurf_t *const *surfs, int count );
-// indexes of the world's vertexes, rebased already (the multi light draws' world triangles)
-void			RB_GLES3_DrawWorldIndexes( const glIndex_t *indexes, int numIndexes );
 // indexes of the bound vertexes through the stream, the parms committed first (the multi light draws' triangles)
 void			RB_GLES3_DrawIndexList( const glIndex_t *indexes, int numIndexes );
 void			R_GLES3_WorldMerge_PurgeGL( void );
@@ -324,7 +322,6 @@ struct gles3FrameStats_t {
 	int		views;
 	int		lights;			// lights with surfaces to light
 	int		batchedLights;	// lights the multi light draws took
-	int		batchWorldDraws;
 	int		batchModelDraws;
 	int		batchPairs;		// light stage / surface pairs the multi light draws lit
 	int		shadowLights;

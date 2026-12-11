@@ -87,9 +87,8 @@ void RB_GLES3_EndFrameStats( void ) {
 			s.indexes[GLES3_DRAW_LIGHTING] / 3, s.draws[GLES3_DRAW_SHADOW], s.indexes[GLES3_DRAW_SHADOW] / 3, s.draws[GLES3_DRAW_POST],
 			s.instancedDraws, s.instances, s.mergedDraws, s.mergedSurfaces, cache.framebufferMisses, s.programBinds,
 			cache.textureMisses, gles3FrameStatsStart != 0 ? static_cast<int>( now - gles3FrameStatsStart ) : 0 );
-		common->Printf( "  lights %d (%d with stencil shadows), %d of them in multi light draws: %d of world surfaces, %d of "
-			"models, for %d light stage / surface pairs\n",
-			s.lights, s.stencilLights, s.batchedLights, s.batchWorldDraws, s.batchModelDraws, s.batchPairs );
+		common->Printf( "  lights %d (%d with stencil shadows), %d of them in %d multi light draws for %d light stage / surface pairs\n",
+			s.lights, s.stencilLights, s.batchedLights, s.batchModelDraws, s.batchPairs );
 		common->Printf( "  shadow maps: %d lights, %d maps, %d caster draws, %d point faces culled | cache: %d read directly, "
 			"%d copied under dynamic casters, %d drawn again\n",
 			s.shadowLights, s.shadowMaps, s.shadowCasterDraws, s.shadowFaceCulls, s.shadowCacheDirect, s.shadowCacheCopies,
