@@ -1899,6 +1899,12 @@ int RB_GLES3_ShadowSlot( const viewLight_t *vLight, bool localReceivers, const v
 	return cached ? 3 : 1;
 }
 
+// the light's map this view: 0 none, 1 projected, 2 point (the volumetric march reads it through RB_GLES3_BindLightShadowMap)
+int RB_GLES3_LightShadowKind( const viewLight_t *vLight ) {
+	const gles3ShadowLight_t *light = RB_GLES3_FindShadowLight( vLight );
+	return light == NULL ? 0 : light->point ? 2 : 1;
+}
+
 // the frame's projected atlas, its point atlas, the cache: 0, 1, 2
 GLuint RB_GLES3_ShadowAtlasTexture( int atlas ) {
 	return atlas >= 0 && atlas < GLES3_NUM_ATLASES ? gles3ShadowAtlas[atlas] : 0;

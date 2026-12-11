@@ -194,6 +194,8 @@ enum gles3ProgramId_t {
 	GLES3_PROG_POST_RIMLIGHT,		// player_rimlight
 	GLES3_PROG_POST_CEL_WORLD_OUTLINE,	// celoutline.fs
 	GLES3_PROG_POST_RESOLUTION_SCALE,	// resolutionscale.fs: r_resolutionScaleMode 2's sharpened upscale
+	GLES3_PROG_POST_VOLUMETRIC_INJECT,	// draw_volumetric.cpp's march (PROGRAM_A projected, PROGRAM_B point shadow)
+	GLES3_PROG_POST_VOLUMETRIC_COMPOSITE,	// and its composite
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
@@ -435,6 +437,12 @@ bool			RB_GLES3_SetCelParms( const drawSurf_t *surf );	// gles3_Cel.cpp: r_celSh
 void			RB_GLES3_DrawShellEffects( drawSurf_t **drawSurfs, int numDrawSurfs );	// gles3_Cel.cpp: outlines, rim light, bright skin
 void			RB_GLES3_PrepareCelWorldDepth( void );	// gles3_Post.cpp: the world alone, before the view's pass
 void			RB_GLES3_CelWorldOutline( void );		// gles3_Post.cpp: the world's cel edges, after the bloom
+int				RB_GLES3_LightShadowKind( const viewLight_t *vLight );	// gles3_Shadows.cpp: 0 none, 1 projected, 2 point
+// gles3_Post.cpp: the volumetric lighting's marches before the view's pass, its composites before and after the fog
+void			RB_GLES3_PrepareVolumetric( void );
+void			RB_GLES3_VolumetricComposite( void );
+void			RB_GLES3_VolumetricCompositeFog( void );
+void			RB_GLES3_EndViewTargets( void );		// gles3_Post.cpp: the view's shared world depth back to the pool
 bool			RB_GLES3_SceneTemporalActive( void );		// gles3_Targets.cpp: the scene target ends through the temporal tail
 bool			R_GLES3_FloatFrameAvailable( void );
 bool			R_GLES3_FloatFrameKnownAvailable( void );	// no GL: any thread

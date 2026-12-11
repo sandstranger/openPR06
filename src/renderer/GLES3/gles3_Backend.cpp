@@ -323,6 +323,7 @@ static void RB_GLES3_DrawView( void ) {
 	if ( !view2D ) {
 		RB_GLES3_PrepareSSAO();
 		RB_GLES3_PrepareCelWorldDepth();
+		RB_GLES3_PrepareVolumetric();
 	}
 	RB_GLES3_DrawCategory( view2D ? GLES3_DRAW_POST : GLES3_DRAW_SCENE );
 	RB_GLES3_BeginDrawingView();
@@ -352,8 +353,13 @@ static void RB_GLES3_DrawView( void ) {
 	// the player visibility effects and the cel outline shells over every lighting contribution, before the fog
 	if ( !ordered2DView ) {
 		RB_GLES3_DrawShellEffects( drawSurfs, processed );
+		// the volumetric lighting over the opaque scene, before the fog and the translucent surfaces
+		RB_GLES3_VolumetricComposite();
 	}
 	RB_GLES3_FogAllLights();
+	if ( !ordered2DView ) {
+		RB_GLES3_VolumetricCompositeFog();
+	}
 	backEnd.currentRenderCopied = false;
 	backEnd.currentDepthCopied = false;
 	if ( processed > 0 && !ordered2DView ) {
@@ -382,6 +388,7 @@ static void RB_GLES3_DrawView( void ) {
 	RB_GLES3_RenderDebugTools();
 	RB_GLES3_ResolveSceneResolutionScale();
 	RB_GLES3_ShowGroups();
+	RB_GLES3_EndViewTargets();
 	if ( sceneTarget ) {
 		RB_GLES3_EndSceneTarget();
 	}

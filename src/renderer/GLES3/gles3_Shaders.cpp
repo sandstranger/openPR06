@@ -3726,6 +3726,370 @@ void main() {
 }
 )glsl";
 
+/*
+===============================================================================
+
+	postVolumetricInject / postVolumetricComposite: the GL module's shadowed volumetric lighting (draw_volumetric.cpp,
+	REN-09, r_rendererFroxelVolumetrics): the march of a light stage through the medium into the scattering target
+	(PROGRAM_A a projected light's shadow map, PROGRAM_B a point light's, in the GLES3 atlases), and the depth aware
+	composite of the target over the view. gles3_Post.cpp draws the marches before the view's pass.
+
+===============================================================================
+*/
+static const char *const gles3PostVolumetricInjectFS = R"glsl(
+uniform highp sampler2D u_tex0;		// uDepth: the view's world depth (gles3_Post.cpp's world depth pass)
+uniform sampler2D u_tex1;			// uProjection: the light stage's image
+uniform sampler2D u_tex2;			// uFalloff
+#if defined( PROGRAM_A ) || defined( PROGRAM_B )
+uniform highp sampler2DShadow u_tex8;	// the light's shadow atlas (RB_GLES3_BindLightShadowMap)
+uniform vec4 rp_shadowParms;
+uniform vec4 rp_localLightOrigin;
+#endif
+#if defined( PROGRAM_A )
+uniform vec4 rp_shadowProj0, rp_shadowProj1, rp_shadowProj2, rp_shadowProj3, rp_shadowProj4, rp_shadowProj5, rp_shadowProj6, rp_shadowProj7;
+uniform vec4 rp_shadowProj8, rp_shadowProj9, rp_shadowProj10, rp_shadowProj11, rp_shadowProj12, rp_shadowProj13, rp_shadowProj14, rp_shadowProj15;
+uniform vec4 rp_shadowRect0, rp_shadowRect1, rp_shadowRect2, rp_shadowRect3;
+uniform vec4 rp_shadowSplits;
+uniform vec4 rp_shadowBias;
+#elif defined( PROGRAM_B )
+uniform vec4 rp_shadowPoint;
+uniform vec4 rp_shadowFace0, rp_shadowFace1, rp_shadowFace2, rp_shadowFace3, rp_shadowFace4, rp_shadowFace5;
+#endif
+uniform vec4 rp_post0, rp_post1, rp_post2, rp_post3;	// uClipToWorld's rows
+uniform vec4 rp_post4;		// uEye
+uniform vec4 rp_post5;		// uViewForward
+uniform vec4 rp_post6;		// uTargetInfo: xy 1 / scene size, z divisor
+uniform vec4 rp_post7;		// uParams0: extinction, scattering, anisotropy, max distance
+uniform vec4 rp_post8;		// uParams1: steps, noise offset, debug, divisor
+uniform vec4 rp_post9;		// uParams2: light limit
+uniform vec4 rp_post10, rp_post11, rp_post12, rp_post13;	// the fog volume's projection S, T, Q and falloff S
+uniform vec4 rp_post14;		// uFogPlane
+uniform vec4 rp_post15;		// uFogEdgeFade
+uniform vec4 rp_user0;		// uFlags: x fog extinction (> 0: a fog pass), y the stage has a texture matrix
+uniform vec4 rp_user1;		// uLightOrigin
+uniform vec4 rp_user2, rp_user3, rp_user4, rp_user5;	// the stage's projection S, T, Q and falloff S
+uniform vec4 rp_user6;		// uLightColor
+uniform vec4 rp_user7;		// uBoundsMin
+uniform vec4 rp_texGen0S;	// uBoundsMax
+layout(location = 0) out vec4 fragColor;
+#define uEye rp_post4
+#define uViewForward rp_post5
+#define uTargetInfo rp_post6
+#define uParams0 rp_post7
+#define uParams1 rp_post8
+#define uParams2 rp_post9
+#define uFogProjS rp_post10
+#define uFogProjT rp_post11
+#define uFogProjQ rp_post12
+#define uFogFalloffS rp_post13
+#define uFogPlane rp_post14
+#define uFogEdgeFade rp_post15
+#define uFlags rp_user0
+#define uLightOrigin rp_user1
+#define uProjS rp_user2
+#define uProjT rp_user3
+#define uProjQ rp_user4
+#define uFalloffS rp_user5
+#define uLightColor rp_user6
+#define uBoundsMin rp_user7
+#define uBoundsMax rp_texGen0S
+float VolumeNoise( vec2 p ) {
+	return fract( 52.9829189 * fract( dot( p, vec2( 0.06711056, 0.00583715 ) ) ) );
+}
+void ClipHalfSpace( float a0, float da, inout float tNear, inout float tFar ) {
+	if ( abs( da ) < 1.0e-8 ) {
+		if ( a0 < 0.0 ) tFar = -1.0;
+		return;
+	}
+	float tHit = -a0 / da;
+	if ( da > 0.0 ) tNear = max( tNear, tHit );
+	else tFar = min( tFar, tHit );
+}
+float FogExitDistance( float fq, float fs, float ft, float ff, vec3 toLight, float maxDist ) {
+	float dq = dot( toLight, uFogProjQ.xyz );
+	float ds = dot( toLight, uFogProjS.xyz );
+	float dt_ = dot( toLight, uFogProjT.xyz );
+	float df = dot( toLight, uFogFalloffS.xyz );
+	float d = maxDist;
+	if ( ds < -1.0e-7 ) d = min( d, -fs / ds );
+	if ( dq - ds < -1.0e-7 ) d = min( d, -( fq - fs ) / ( dq - ds ) );
+	if ( dt_ < -1.0e-7 ) d = min( d, -ft / dt_ );
+	if ( dq - dt_ < -1.0e-7 ) d = min( d, -( fq - ft ) / ( dq - dt_ ) );
+	if ( df < -1.0e-7 ) d = min( d, -ff / df );
+	if ( df > 1.0e-7 ) d = min( d, ( 1.0 - ff ) / df );
+	return max( d, 0.0 );
+}
+#if defined( PROGRAM_A ) || defined( PROGRAM_B )
+float VolumeShadowCompare( vec2 uv, float depth, vec4 rect ) {
+	vec4 inner = rect + vec4( 0.5, 0.5, -0.5, -0.5 ) * rp_shadowParms.y;
+	return texture( u_tex8, vec3( clamp( uv, inner.xy, inner.zw ), depth ) );
+}
+#endif
+float ShadowVisibility( vec3 p, float viewDepth ) {
+#if defined( PROGRAM_A )
+	// a projected light's cascades (gles3_ShadowGLSL.h's, rows in world space, no receiver normal)
+	vec4 r0 = rp_shadowProj0; vec4 r1 = rp_shadowProj1; vec4 r2 = rp_shadowProj2; vec4 r3 = rp_shadowProj3;
+	vec4 rect = rp_shadowRect0;
+	float texelBias = rp_shadowBias.x;
+	if ( rp_shadowParms.x > 1.5 && viewDepth >= rp_shadowSplits.x ) {
+		r0 = rp_shadowProj4; r1 = rp_shadowProj5; r2 = rp_shadowProj6; r3 = rp_shadowProj7;
+		rect = rp_shadowRect1; texelBias = rp_shadowBias.y;
+		if ( rp_shadowParms.x > 2.5 && viewDepth >= rp_shadowSplits.y ) {
+			r0 = rp_shadowProj8; r1 = rp_shadowProj9; r2 = rp_shadowProj10; r3 = rp_shadowProj11;
+			rect = rp_shadowRect2; texelBias = rp_shadowBias.z;
+			if ( rp_shadowParms.x > 3.5 && viewDepth >= rp_shadowSplits.z ) {
+				r0 = rp_shadowProj12; r1 = rp_shadowProj13; r2 = rp_shadowProj14; r3 = rp_shadowProj15;
+				rect = rp_shadowRect3; texelBias = rp_shadowBias.w;
+			}
+		}
+	}
+	vec4 p4 = vec4( p, 1.0 );
+	vec4 sc = vec4( dot( p4, r0 ), dot( p4, r1 ), dot( p4, r2 ), dot( p4, r3 ) );
+	if ( sc.w <= 0.00001 || sc.z >= 1.0 || sc.z <= 0.0 ) {
+		return 1.0;
+	}
+	vec2 local = sc.xy / sc.w * 0.5 + 0.5;
+	if ( any( lessThan( local, vec2( 0.0 ) ) ) || any( greaterThan( local, vec2( 1.0 ) ) ) ) {
+		return 1.0;
+	}
+	return VolumeShadowCompare( mix( rect.xy, rect.zw, local ), sc.z - max( rp_shadowParms.w, texelBias ), rect );
+#elif defined( PROGRAM_B )
+	// a point light's six faces in the atlas
+	vec3 v = p - rp_localLightOrigin.xyz;
+	float depth = length( v ) * rp_shadowPoint.x;
+	if ( depth <= 0.0 || depth >= 1.0 ) {
+		return 1.0;
+	}
+	vec3 a = abs( v );
+	vec2 st;
+	vec4 face;
+	if ( a.x >= a.y && a.x >= a.z ) {
+		if ( v.x > 0.0 ) { st = vec2( v.z, v.y ) / a.x; face = rp_shadowFace0; }
+		else { st = vec2( -v.z, v.y ) / a.x; face = rp_shadowFace1; }
+	} else if ( a.y >= a.z ) {
+		if ( v.y > 0.0 ) { st = vec2( v.x, v.z ) / a.y; face = rp_shadowFace2; }
+		else { st = vec2( v.x, -v.z ) / a.y; face = rp_shadowFace3; }
+	} else {
+		if ( v.z > 0.0 ) { st = vec2( -v.x, v.y ) / a.z; face = rp_shadowFace4; }
+		else { st = vec2( v.x, v.y ) / a.z; face = rp_shadowFace5; }
+	}
+	vec4 rect = vec4( face.xy, face.xy + face.zw );
+	return VolumeShadowCompare( face.xy + ( st * 0.5 + 0.5 ) * face.zw, depth - max( rp_shadowParms.w, rp_shadowPoint.y ), rect );
+#else
+	return 1.0;
+#endif
+}
+void main() {
+	vec2 sceneUV = clamp( ( floor( gl_FragCoord.xy ) * uTargetInfo.z + 0.5 ) * uTargetInfo.xy, vec2( 0.0 ), vec2( 1.0 ) );
+	float sceneDepth = textureLod( u_tex0, sceneUV, 0.0 ).r;
+	vec4 clip = vec4( sceneUV * 2.0 - 1.0, sceneDepth * 2.0 - 1.0, 1.0 );
+	vec4 world = vec4( dot( clip, rp_post0 ), dot( clip, rp_post1 ), dot( clip, rp_post2 ), dot( clip, rp_post3 ) );
+	vec3 ray = world.xyz / world.w - uEye.xyz;
+	float sceneDistance = length( ray );
+	vec3 dir = ray / max( sceneDistance, 1.0e-4 );
+	if ( sceneDepth >= 0.99999 ) sceneDistance = uParams0.w;
+	float tEnd = min( sceneDistance, uParams0.w );
+	vec3 safeDir = dir + vec3( lessThan( abs( dir ), vec3( 1.0e-6 ) ) ) * 1.0e-6;
+	vec3 inv = 1.0 / safeDir;
+	vec3 t0 = ( uBoundsMin.xyz - uEye.xyz ) * inv;
+	vec3 t1 = ( uBoundsMax.xyz - uEye.xyz ) * inv;
+	vec3 tn = min( t0, t1 );
+	vec3 tf = max( t0, t1 );
+	float tNear = max( max( tn.x, tn.y ), max( tn.z, 0.0 ) );
+	float tFar = min( min( tf.x, tf.y ), min( tf.z, tEnd ) );
+	if ( tFar <= tNear ) discard;
+	vec4 eye4 = vec4( uEye.xyz, 1.0 );
+	float lq0 = dot( eye4, uProjQ );
+	float ldq = dot( dir, uProjQ.xyz );
+	float ls0 = dot( eye4, uProjS );
+	float lds = dot( dir, uProjS.xyz );
+	float lt0 = dot( eye4, uProjT );
+	float ldt = dot( dir, uProjT.xyz );
+	float lf0 = dot( eye4, uFalloffS );
+	float ldf = dot( dir, uFalloffS.xyz );
+	ClipHalfSpace( lq0 - 1.0e-5, ldq, tNear, tFar );
+	ClipHalfSpace( lf0, ldf, tNear, tFar );
+	ClipHalfSpace( 1.0 - lf0, -ldf, tNear, tFar );
+	bool stageHasMatrix = uFlags.y > 0.5;
+	if ( !stageHasMatrix ) {
+		ClipHalfSpace( ls0, lds, tNear, tFar );
+		ClipHalfSpace( lq0 - ls0, ldq - lds, tNear, tFar );
+		ClipHalfSpace( lt0, ldt, tNear, tFar );
+		ClipHalfSpace( lq0 - lt0, ldq - ldt, tNear, tFar );
+	}
+	if ( tFar <= tNear ) discard;
+	float fogExtinction = uFlags.x;
+	float tFogNear = 0.0;
+	float fq0 = 0.0, fdq = 0.0;
+	float fs0 = 0.0, fds = 0.0;
+	float ft0 = 0.0, fdt = 0.0;
+	float ff0 = 0.0, fdf = 0.0;
+	float fp0 = 0.0, fdp = 0.0;
+	if ( fogExtinction > 0.0 ) {
+		fq0 = dot( eye4, uFogProjQ );
+		fdq = dot( dir, uFogProjQ.xyz );
+		fs0 = dot( eye4, uFogProjS );
+		fds = dot( dir, uFogProjS.xyz );
+		ft0 = dot( eye4, uFogProjT );
+		fdt = dot( dir, uFogProjT.xyz );
+		ff0 = dot( eye4, uFogFalloffS );
+		fdf = dot( dir, uFogFalloffS.xyz );
+		fp0 = -dot( eye4, uFogPlane );
+		fdp = -dot( dir, uFogPlane.xyz );
+		float fNear = 0.0;
+		float fFar = tEnd;
+		ClipHalfSpace( fq0 - 1.0e-5, fdq, fNear, fFar );
+		ClipHalfSpace( fs0, fds, fNear, fFar );
+		ClipHalfSpace( fq0 - fs0, fdq - fds, fNear, fFar );
+		ClipHalfSpace( ft0, fdt, fNear, fFar );
+		ClipHalfSpace( fq0 - ft0, fdq - fdt, fNear, fFar );
+		ClipHalfSpace( ff0, fdf, fNear, fFar );
+		ClipHalfSpace( 1.0 - ff0, -fdf, fNear, fFar );
+		tFogNear = fNear;
+		tNear = max( tNear, fNear );
+		tFar = min( tFar, fFar );
+		if ( tFar <= tNear ) discard;
+	}
+	float steps = uParams1.x;
+	float dt = ( tFar - tNear ) / steps;
+	float jitter = fract( VolumeNoise( gl_FragCoord.xy ) + uParams1.y );
+	bool isLocal = uLightOrigin.w > 0.5;
+	float g = uParams0.z;
+	float g2 = g * g;
+	float parallelPhase = 0.25 * ( 1.0 - g2 ) / pow( max( 1.0 + g2 - 2.0 * g * dot( uLightOrigin.xyz, dir ), 1.0e-4 ), 1.5 );
+	float forward = dot( dir, uViewForward.xyz );
+	vec3 sum = vec3( 0.0 );
+	for ( int i = 0; i < 16; i++ ) {
+		if ( float( i ) >= steps ) break;
+		float t = tNear + ( float( i ) + jitter ) * dt;
+		float q = lq0 + t * ldq;
+		vec2 projUv = vec2( ls0 + t * lds, lt0 + t * ldt ) / q;
+		float fall = lf0 + t * ldf;
+		vec3 light = textureLod( u_tex1, projUv, 0.0 ).rgb * textureLod( u_tex2, vec2( fall, 0.5 ), 0.0 ).rgb;
+		if ( light.r + light.g + light.b <= 0.0001 ) continue;
+		vec3 p = uEye.xyz + dir * t;
+		float visibility = ShadowVisibility( p, t * forward );
+		if ( visibility <= 0.0 ) continue;
+		vec3 toLight;
+		float lightDist;
+		float phase;
+		if ( isLocal ) {
+			vec3 toL = uLightOrigin.xyz - p;
+			float dist2 = dot( toL, toL );
+			float invDist = inversesqrt( max( dist2, 1.0e-6 ) );
+			toLight = toL * invDist;
+			lightDist = dist2 * invDist;
+			float c = dot( toLight, dir );
+			phase = 0.25 * ( 1.0 - g2 ) / pow( max( 1.0 + g2 - 2.0 * g * c, 1.0e-4 ), 1.5 );
+		} else {
+			toLight = uLightOrigin.xyz;
+			lightDist = 1.0e5;
+			phase = parallelPhase;
+		}
+		float weight = visibility * phase * exp( -uParams0.x * t );
+		if ( fogExtinction > 0.0 ) {
+			float fq = fq0 + t * fdq;
+			float fs = fs0 + t * fds;
+			float ft = ft0 + t * fdt;
+			float ff = ff0 + t * fdf;
+			float lightInFog = FogExitDistance( fq, fs, ft, ff, toLight, lightDist );
+			vec3 fuv = vec3( fs / fq, ft / fq, ff );
+			vec3 edge = min( fuv, vec3( 1.0 ) - fuv ) * uFogEdgeFade.xyz;
+			float sideFade = smoothstep( 0.0, 1.0, min( edge.x, min( edge.y, edge.z ) ) );
+			float topFade = smoothstep( 0.0, 1.0, ( fp0 + t * fdp ) * uFogEdgeFade.w );
+			float eyeInFog = max( t - tFogNear, 0.0 );
+			float lightTrans = 0.65 * exp( -fogExtinction * lightInFog ) + 0.35 * exp( -0.25 * fogExtinction * lightInFog );
+			weight *= exp( -fogExtinction * eyeInFog ) * lightTrans * min( sideFade, topFade );
+		} else {
+			weight *= smoothstep( 0.0, 48.0, t );
+		}
+		sum += light * weight;
+	}
+	vec3 amount = sum * ( dt * uParams0.y );
+	float limit = uParams2.x;
+	if ( limit > 0.0 ) amount = limit * ( vec3( 1.0 ) - exp( -amount / limit ) );
+	fragColor = vec4( amount * uLightColor.rgb, 0.0 );
+}
+)glsl";
+
+static const char *const gles3PostVolumetricCompositeFS = R"glsl(
+uniform highp sampler2D u_tex0;		// uDepth: the view's world depth
+uniform highp sampler2D u_tex1;		// uScatter
+uniform vec4 rp_post0;		// uDepthRow
+uniform vec4 rp_post1;		// uRayScale
+uniform vec4 rp_post2;		// uSceneInfo: scene width/height, target width/height
+uniform vec4 rp_post3;		// uTargetInfo: xy the scene viewport's origin in the bound target
+uniform vec4 rp_post4;		// uParams0
+uniform vec4 rp_post5;		// uParams1: x has scatter, y total limit, z debug/additive, w divisor
+uniform vec4 rp_post6;		// xy depthProjection (projectionMatrix[10], [14])
+layout(location = 0) out vec4 fragColor;
+#define uDepthRow rp_post0
+#define uRayScale rp_post1
+#define uSceneInfo rp_post2
+#define uTargetInfo rp_post3
+#define uParams0 rp_post4
+#define uParams1 rp_post5
+float ViewZFromDepth( vec2 uv, float d ) {
+	if ( d >= 0.99999 ) return uParams0.w;
+	float denom = dot( uDepthRow, vec4( uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0 ) );
+	if ( denom <= 1.0e-6 ) return uParams0.w;
+	return min( 1.0 / denom, uParams0.w );
+}
+float ViewZ( vec2 uv ) {
+	return ViewZFromDepth( uv, textureLod( u_tex0, uv, 0.0 ).r );
+}
+void main() {
+	vec2 pixel = gl_FragCoord.xy - uTargetInfo.xy;
+	vec2 sceneUV = clamp( pixel / uSceneInfo.xy, vec2( 0.0 ), vec2( 1.0 ) );
+	vec2 ndc = sceneUV * 2.0 - 1.0;
+	vec2 rayXY = ndc * uRayScale.xz + uRayScale.yw;
+	float rayLen = sqrt( dot( rayXY, rayXY ) + 1.0 );
+	float centerDepth = textureLod( u_tex0, sceneUV, 0.0 ).r;
+	bool isSky = centerDepth >= 0.99999;
+	float centerZ = ViewZFromDepth( sceneUV, centerDepth );
+	float centerDist = min( centerZ * rayLen, uParams0.w );
+	vec3 scatter = vec3( 0.0 );
+	if ( uParams1.x > 0.5 ) {
+		float divisor = uParams1.w;
+		vec2 targetPos = pixel / divisor;
+		float halfTexel = 0.5 / divisor;
+		vec2 base = floor( targetPos + 0.5 - halfTexel );
+		vec3 sum = vec3( 0.0 );
+		float weightSum = 0.0;
+		vec3 fallbackSum = vec3( 0.0 );
+		float fallbackWeight = 0.0;
+		for ( int y = -1; y <= 1; y++ ) {
+			for ( int x = -1; x <= 1; x++ ) {
+				vec2 texel = clamp( base + vec2( float( x ), float( y ) ), vec2( 0.0 ), uSceneInfo.zw - 1.0 );
+				vec3 sampleScatter = textureLod( u_tex1, ( texel + 0.5 ) / uSceneInfo.zw, 0.0 ).rgb;
+				float sampleZ = ViewZ( clamp( ( texel * divisor + 0.5 ) / uSceneInfo.xy, vec2( 0.0 ), vec2( 1.0 ) ) );
+				vec2 offset = texel + halfTexel - targetPos;
+				float spatial = exp( -0.5 * dot( offset, offset ) );
+				float range = exp( -abs( sampleZ - centerZ ) / ( 0.03 * centerZ + 2.0 ) );
+				float weight = spatial * range;
+				sum += sampleScatter * weight;
+				weightSum += weight;
+				float fgScale = min( 1.0, centerZ / max( sampleZ, 1.0 ) );
+				fallbackSum += sampleScatter * ( spatial * fgScale );
+				fallbackWeight += spatial;
+			}
+		}
+		scatter = weightSum > 1.0e-3 ? ( sum / weightSum ) : ( fallbackSum / max( fallbackWeight, 1.0e-5 ) );
+		float totalLimit = uParams1.y;
+		if ( totalLimit > 0.0 ) scatter = totalLimit * ( vec3( 1.0 ) - exp( -scatter / totalLimit ) );
+	}
+	float transmittance = isSky ? 1.0 : exp( -uParams0.x * centerDist );
+	if ( uParams1.z <= 0.5 ) {
+		float scatterLuma = dot( scatter, vec3( 0.2126, 0.7152, 0.0722 ) );
+		transmittance *= exp( -0.85 * scatterLuma );
+	}
+	// the view's own depth decides (the GL module reads it): the world's here, one unit nearer, LEQUAL against the
+	// view's, leaves the view weapon and what the view drew in front of the world untouched
+	gl_FragDepth = isSky ? centerDepth : clamp( ( rp_post6.y / max( centerZ - 1.0, 0.01 ) - rp_post6.x ) * 0.5 + 0.5, 0.0, 1.0 );
+	fragColor = vec4( scatter, uParams1.z > 0.5 ? 0.0 : transmittance );
+}
+)glsl";
+
 const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 	switch ( id ) {
 		case GLES3_PROG_COLOR:			return fragment ? gles3ColorFS : gles3ColorVS;
@@ -3760,6 +4124,8 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_POST_RIMLIGHT:		return fragment ? gles3PostRimlightFS : gles3PostRimlightVS;
 		case GLES3_PROG_POST_CEL_WORLD_OUTLINE:	return fragment ? gles3PostCelWorldOutlineFS : gles3BlitVS;
 		case GLES3_PROG_POST_RESOLUTION_SCALE:	return fragment ? gles3PostResolutionScaleFS : gles3BlitVS;
+		case GLES3_PROG_POST_VOLUMETRIC_INJECT:	return fragment ? gles3PostVolumetricInjectFS : gles3BlitVS;
+		case GLES3_PROG_POST_VOLUMETRIC_COMPOSITE:	return fragment ? gles3PostVolumetricCompositeFS : gles3BlitVS;
 		default:						return R_GLES3_MaterialProgramSource( id, fragment );
 	}
 }

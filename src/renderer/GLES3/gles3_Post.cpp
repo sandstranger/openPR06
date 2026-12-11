@@ -81,6 +81,17 @@
 	A scene drawn below the view's size (r_screenFraction) is upscaled by
 	the resolve itself.
 
+	Volumetric lighting (r_rendererFroxelVolumetrics, r_volumetric*;
+	draw_volumetric.cpp, VolumetricLighting.h's policy): the GL module
+	marches each light while the view draws, switching to its target per
+	light; here every march runs before the view's pass instead, as the
+	shadow maps do, with the view's world depth (the SSAO's, drawn once a
+	view) and every light's map in the frame atlases: the haze into one
+	target, the light in fog volumes into another. The composites draw on
+	the view's tiles: the haze before the fog (scene * transmittance +
+	scattering), the fog's after it, both tested with the world's depth
+	one unit nearer against the view's.
+
 	The cel world outline (r_celShadingWorld*; draw_common.cpp's
 	RB_CaptureCelWorldDepthImage and RB_STD_CelWorldOutline): the world's
 	depth alone in a pass of its own before the view's, celoutline.fs over
@@ -110,6 +121,7 @@
 #include "../ScenePackets.h"
 #include "../TemporalPresentation.h"
 #include "../CelShading.h"
+#include "../VolumetricLighting.h"
 
 extern idCVar r_skipPostProcess;
 extern idCVar r_bloom;
@@ -192,6 +204,8 @@ static int					gles3PostGeneration = -1;
 // ambient occlusion, from before the view's pass to its resolve
 static gles3PostTarget_t	gles3SSAODepth;			// the world's depth: color is the depth texture
 static gles3PostTarget_t	gles3CelWorldDepth;		// the world alone, for the cel world outline
+static const viewDef_t *	gles3WorldDepthView = NULL;	// the view gles3SSAODepth holds the world depth of
+static int					gles3WorldDepthFrame = -1;
 static const viewDef_t *	gles3CelWorldView = NULL;
 static int					gles3CelWorldFrame = -1;
 static gles3PostTarget_t	gles3SSAOOcclusion;
@@ -1544,7 +1558,32 @@ static int RB_GLES3_FilteredDepthPass( const viewDef_t *view, gles3PostTarget_t 
 	return count;
 }
 
+/*
+====================
+RB_GLES3_EnsureWorldDepth
+
+The view's world depth (the SSAO's filter: no view weapon, depth hacked model, sky, translucent) in gles3SSAODepth,
+drawn once a view for the SSAO and the volumetric lighting: 1 drawn now (its target bound), 2 drawn before, 0 no
+world surface, -1 failed.
+====================
+*/
+static int RB_GLES3_EnsureWorldDepth( const viewDef_t *view, int width, int height ) {
+	if ( gles3WorldDepthView == view && gles3WorldDepthFrame == backEnd.frameCount && gles3SSAODepth.color != 0
+			&& gles3SSAODepth.width == width && gles3SSAODepth.height == height ) {
+		return 2;
+	}
+	const int count = RB_GLES3_FilteredDepthPass( view, gles3SSAODepth, RB_GLES3_SSAOWorldSurf, width, height, "world depth" );
+	if ( count > 0 ) {
+		gles3WorldDepthView = view;
+		gles3WorldDepthFrame = backEnd.frameCount;
+		return 1;
+	}
+	gles3WorldDepthView = NULL;
+	return count;
+}
+
 static void RB_GLES3_SSAOReleaseTargets( void ) {
+	gles3WorldDepthView = NULL;
 	RB_GLES3_PostReleaseTarget( gles3SSAODepth );
 	RB_GLES3_PostReleaseTarget( gles3SSAOOcclusion );
 	RB_GLES3_PostReleaseTarget( gles3SSAOFilter );
@@ -1604,7 +1643,7 @@ void RB_GLES3_PrepareSSAO( void ) {
 	}
 
 	// the world's depth: its own pass, the depth stored for the passes below
-	const int count = RB_GLES3_FilteredDepthPass( view, gles3SSAODepth, RB_GLES3_SSAOWorldSurf, width, height, "ssao world depth" );
+	const int count = RB_GLES3_EnsureWorldDepth( view, width, height );
 	if ( count == 0 ) {
 		return;
 	}
@@ -2364,6 +2403,511 @@ void RB_GLES3_Underwater( void ) {
 	if ( !logged ) {
 		logged = true;
 		common->Printf( "GLES3: first underwater view pass drew\n" );
+	}
+}
+
+/*
+===============================================================================
+
+	Volumetric lighting
+
+===============================================================================
+*/
+
+struct gles3VolumetricLight_t {
+	const viewLight_t *			vLight;
+	volumetricLightRecord_t		record;
+	volumetricLightOutcome_t	outcome;
+	int							shadowKind;		// RB_GLES3_LightShadowKind
+	float						priority;
+	int							scissor[4];
+	bool						haze;
+	bool						fog;
+	bool						drawn;
+};
+
+// plain data and heap arrays: nothing for exit() to destroy
+struct gles3VolumetricView_t {
+	const viewDef_t *			view;
+	int							frame;
+	bool						active;
+	bool						fogPending;
+	volumetricViewSettings_t	settings;
+	volumetricViewStats_t		stats;
+	int							sceneX;			// the view in the bound target (tile offset included)
+	int							sceneY;
+	int							sceneWidth;
+	int							sceneHeight;
+	int							targetWidth;
+	int							targetHeight;
+	float						clipToWorld[16];
+	float						eye[4];
+	float						viewForward[4];
+	float						depthRow[4];
+	float						rayScale[4];
+	volumetricFogVolume_t		fog[VOLUMETRIC_MAX_FOG_VOLUMES];
+	int							fogCount;
+	bool						scatterDrawn;
+	bool						fogDrawn;
+};
+static gles3VolumetricView_t	gles3Vol;
+static gles3PostTarget_t		gles3VolScatter;
+static gles3PostTarget_t		gles3VolFog;
+static gles3VolumetricLight_t *	gles3VolLights = NULL;
+static int						gles3VolLightCapacity = 0;
+static int *					gles3VolOrder = NULL;
+
+static void RB_GLES3_VolumetricRelease( void ) {
+	RB_GLES3_PostReleaseTarget( gles3VolScatter );
+	RB_GLES3_PostReleaseTarget( gles3VolFog );
+	gles3Vol.active = false;
+	gles3Vol.fogPending = false;
+}
+
+// draw_volumetric.cpp's RB_Volumetric_TargetScissor: a view rectangle in the target's texels
+static void RB_GLES3_VolumetricScissor( int x1, int y1, int x2, int y2 ) {
+	const int divisor = Max( 1, gles3Vol.settings.resolutionDivisor );
+	const int tx1 = x1 / divisor;
+	const int ty1 = y1 / divisor;
+	const int tx2 = Min( gles3Vol.targetWidth - 1, ( x2 + divisor - 1 ) / divisor );
+	const int ty2 = Min( gles3Vol.targetHeight - 1, ( y2 + divisor - 1 ) / divisor );
+	glScissor( tx1, ty1, Max( 0, tx2 - tx1 + 1 ), Max( 0, ty2 - ty1 + 1 ) );
+}
+
+// a light's march program and its shadow map bound (RB_GLES3_BindLightShadowMap: the atlas on unit 8, world rows)
+static gles3Program_t *RB_GLES3_VolumetricLightProgram( const gles3VolumetricLight_t &light ) {
+	int variant = 0;
+	if ( light.shadowKind != 0 && gles3Vol.settings.debug != 2 ) {
+		variant = RB_GLES3_BindLightShadowMap( light.vLight, false );
+		if ( variant == GLES3_VAR_PROGRAM_A ) {
+			RB_GLES3_SetWorldShadowRows();
+		}
+		R_GLES3_SetParm( RP_LOCAL_LIGHT_ORIGIN, light.record.origin );
+	}
+	return R_GLES3_Program( GLES3_PROG_POST_VOLUMETRIC_INJECT, variant );
+}
+
+// draw_volumetric.cpp's RB_Volumetric_UploadViewUniforms
+static void RB_GLES3_VolumetricViewParms( void ) {
+	float params0[4], params1[4];
+	R_Volumetric_PackViewParams( gles3Vol.settings, params0, params1 );
+	R_GLES3_SetMatrixRows( RP_POST_0, gles3Vol.clipToWorld );
+	R_GLES3_SetParm( RP_POST_4, gles3Vol.eye );
+	R_GLES3_SetParm( RP_POST_5, gles3Vol.viewForward );
+	R_GLES3_SetParm( RP_POST_6, 1.0f / gles3Vol.sceneWidth, 1.0f / gles3Vol.sceneHeight,
+		static_cast<float>( gles3Vol.settings.resolutionDivisor ), 0.0f );
+	R_GLES3_SetParm( RP_POST_8, params1 );
+	R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
+}
+
+// draw_volumetric.cpp's RB_Volumetric_DrawStages: one march a stage
+static void RB_GLES3_VolumetricStages( gles3Program_t *program, const volumetricLightRecord_t &record, const float colorScale[4],
+		float fogExtinction, int &passes ) {
+	for ( int i = 0; i < record.stageCount; i++ ) {
+		const volumetricLightStage_t &stage = record.stages[i];
+		GL_SelectTexture( 1 );
+		( stage.image != NULL ? stage.image : globalImages->whiteImage )->Bind();
+		R_GLES3_SetParm( RP_USER_0, fogExtinction, stage.hasMatrix ? 1.0f : 0.0f, 0.0f, 0.0f );
+		R_GLES3_SetParm( RP_USER_2, stage.projectS );
+		R_GLES3_SetParm( RP_USER_3, stage.projectT );
+		R_GLES3_SetParm( RP_USER_4, stage.projectQ );
+		R_GLES3_SetParm( RP_USER_5, stage.falloff );
+		R_GLES3_SetParm( RP_USER_6, stage.color[0] * colorScale[0], stage.color[1] * colorScale[1], stage.color[2] * colorScale[2], 1.0f );
+		R_GLES3_UseProgram( program );
+		RB_GLES3_DrawFullscreenTriangle();
+		passes++;
+	}
+}
+
+// the light's common march state: its program, depth, falloff, origin
+static gles3Program_t *RB_GLES3_VolumetricBeginLight( const gles3VolumetricLight_t &light ) {
+	gles3Program_t *program = RB_GLES3_VolumetricLightProgram( light );
+	if ( program == NULL ) {
+		return NULL;
+	}
+	RB_GLES3_PostBindTexture( 0, gles3SSAODepth.color );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE );
+	GL_SelectTexture( 2 );
+	( light.record.falloffImage != NULL ? light.record.falloffImage : globalImages->whiteImage )->Bind();
+	R_GLES3_SetParm( RP_USER_1, light.record.origin );
+	return program;
+}
+
+// a target of the march, bound and cleared on its first light
+static bool RB_GLES3_VolumetricTarget( gles3PostTarget_t &target, const char *owner ) {
+	if ( !RB_GLES3_PostTarget( target, gles3Vol.targetWidth, gles3Vol.targetHeight, GL_RGBA16F, owner ) ) {
+		return false;
+	}
+	glViewport( 0, 0, gles3Vol.targetWidth, gles3Vol.targetHeight );
+	glDisable( GL_SCISSOR_TEST );
+	glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+	glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+	glClear( GL_COLOR_BUFFER_BIT );
+	glEnable( GL_SCISSOR_TEST );
+	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_ALWAYS );
+	return true;
+}
+
+static int RB_GLES3_CompareVolumetricPriority( const void *a, const void *b ) {
+	const float pa = gles3VolLights[ *static_cast<const int *>( a ) ].priority;
+	const float pb = gles3VolLights[ *static_cast<const int *>( b ) ].priority;
+	return pa > pb ? -1 : pa < pb ? 1 : 0;
+}
+
+/*
+====================
+RB_GLES3_PrepareVolumetric
+
+Before the view's pass, after its shadow maps (gles3_Backend.cpp): the view's settings and fog volumes, every
+interaction light classified as draw_volumetric.cpp's RB_Volumetric_GL_InjectLight does (shadow mapped lights in order,
+then the unshadowed by priority inside the r_volumetricMaxLights budget), the haze marches into one target, the
+marches through fog volumes into the other.
+====================
+*/
+void RB_GLES3_PrepareVolumetric( void ) {
+	RB_GLES3_PostCheckContext();
+	RB_GLES3_VolumetricRelease();
+	const viewDef_t *view = backEnd.viewDef;
+	if ( view == NULL || view->viewEntitys == NULL ) {
+		return;
+	}
+	const char *decline = r_skipPostProcess.GetBool() ? "post-process-skipped"
+		: view->viewport.x2 < view->viewport.x1 || view->viewport.y2 < view->viewport.y1 ? "empty-viewport"
+		: backEnd.renderTexture != NULL ? "render-texture"
+		: !R_GLES3_FloatFrameAvailable() ? "float-targets-unavailable"
+		: R_GLES3_Program( GLES3_PROG_POST_VOLUMETRIC_COMPOSITE, 0 ) == NULL ? "program-unavailable" : NULL;
+	gles3VolumetricView_t &state = gles3Vol;
+	memset( &state, 0, sizeof( state ) );
+	state.view = view;
+	state.frame = backEnd.frameCount;
+	R_Volumetric_BuildViewSettings( view, decline, state.settings );
+	R_Volumetric_BeginViewStats( state.stats, state.settings, view );
+	if ( !state.settings.active ) {
+		if ( state.settings.requested ) {
+			R_Volumetric_PublishViewStats( "GLES3", state.stats );
+		}
+		return;
+	}
+	state.sceneX = RB_TileOffsetX() + view->viewport.x1;
+	state.sceneY = RB_TileOffsetY() + view->viewport.y1;
+	state.sceneWidth = view->viewport.x2 - view->viewport.x1 + 1;
+	state.sceneHeight = view->viewport.y2 - view->viewport.y1 + 1;
+	R_Volumetric_TargetExtent( state.settings, state.sceneWidth, state.sceneHeight, state.targetWidth, state.targetHeight );
+	if ( !R_Volumetric_ViewTransforms( view, state.clipToWorld, state.eye, state.viewForward, state.depthRow, state.rayScale ) ) {
+		state.stats.declineReason = "singular-projection";
+		R_Volumetric_PublishViewStats( "GLES3", state.stats );
+		return;
+	}
+	state.fogCount = R_Volumetric_CollectFogVolumes( view, state.settings, state.fog, state.stats.fogVolumesDark );
+	state.stats.fogVolumes = state.fogCount;
+
+	// the view's world depth: the rays end there
+	const int depth = RB_GLES3_EnsureWorldDepth( view, state.sceneWidth, state.sceneHeight );
+	if ( depth <= 0 ) {
+		if ( depth < 0 ) {
+			RB_GLES3_BindViewTarget();
+		}
+		state.stats.declineReason = depth < 0 ? "depth-unavailable" : "no-world-depth";
+		R_Volumetric_PublishViewStats( "GLES3", state.stats );
+		return;
+	}
+	state.active = true;
+
+	// the lights, classified
+	RB_DetermineLightScale();
+	int numLights = 0;
+	for ( const viewLight_t *vLight = view->viewLights; vLight != NULL; vLight = vLight->next ) {
+		numLights++;
+	}
+	if ( gles3VolLightCapacity < numLights ) {
+		if ( gles3VolLights != NULL ) {
+			Mem_Free( gles3VolLights );
+			Mem_Free( gles3VolOrder );
+		}
+		gles3VolLightCapacity = Max( numLights, Max( 64, gles3VolLightCapacity * 2 ) );
+		gles3VolLights = static_cast<gles3VolumetricLight_t *>( Mem_Alloc( gles3VolLightCapacity * sizeof( gles3VolumetricLight_t ), MA_RENDER ) );
+		gles3VolOrder = static_cast<int *>( Mem_Alloc( gles3VolLightCapacity * sizeof( int ), MA_RENDER ) );
+	}
+	int count = 0;
+	int budgetUsed = 0;
+	int deferredCount = 0;
+	for ( const viewLight_t *vLight = view->viewLights; vLight != NULL; vLight = vLight->next ) {
+		if ( vLight->scissorRect.IsEmpty() ) {
+			continue;
+		}
+		gles3VolumetricLight_t &light = gles3VolLights[count];
+		memset( &light, 0, sizeof( light ) );
+		light.vLight = vLight;
+		if ( !R_Volumetric_BuildLightRecord( vLight, backEnd.lightScale, backEnd.overBright, light.record ) ) {
+			if ( vLight->lightShader != NULL && !vLight->lightShader->IsAmbientLight() ) {
+				R_Volumetric_CountOutcome( state.stats, VOLUMETRIC_LIGHT_SKIPPED_NO_STAGE );
+			}
+			continue;
+		}
+		light.shadowKind = RB_GLES3_LightShadowKind( vLight );
+		const volumetricShadowKind_t kind = light.shadowKind == 1 ? VOLUMETRIC_SHADOW_PROJECTED
+			: light.shadowKind == 2 ? VOLUMETRIC_SHADOW_POINT : VOLUMETRIC_SHADOW_NONE;
+		const bool stencilShadowed = kind == VOLUMETRIC_SHADOW_NONE && r_shadows.GetBool()
+			&& ( vLight->globalShadows != NULL || vLight->localShadows != NULL );
+		const bool mapExpected = kind == VOLUMETRIC_SHADOW_NONE && !stencilShadowed && r_shadows.GetBool()
+			&& vLight->lightShader->LightCastsShadows() && vLight->shadowMapCasterCount > 0;
+		const bool deferred = kind == VOLUMETRIC_SHADOW_NONE || state.settings.debug == 2;
+		light.outcome = R_Volumetric_ClassifyLight( state.settings, view, light.record, kind, stencilShadowed, mapExpected,
+			deferred ? 0 : budgetUsed );
+		if ( !R_Volumetric_OutcomeScatters( light.outcome ) ) {
+			R_Volumetric_CountOutcome( state.stats, light.outcome );
+			continue;
+		}
+		light.scissor[0] = vLight->scissorRect.x1;
+		light.scissor[1] = vLight->scissorRect.y1;
+		light.scissor[2] = vLight->scissorRect.x2;
+		light.scissor[3] = vLight->scissorRect.y2;
+		light.haze = state.settings.scattering > 0.0f && light.record.hazeScale > 0.0f;
+		for ( int f = 0; f < state.fogCount && !light.fog; f++ ) {
+			float bMin[4], bMax[4], cScale[4];
+			int sc[4];
+			light.fog = R_Volumetric_FogPass( state.settings, light.record, light.scissor, state.fog[f], bMin, bMax, sc, cScale );
+		}
+		if ( !light.haze && !light.fog ) {
+			R_Volumetric_CountOutcome( state.stats, VOLUMETRIC_LIGHT_SKIPPED_NO_STAGE );
+			continue;
+		}
+		light.priority = R_Volumetric_LightPriority( view, vLight, light.record,
+			light.outcome == VOLUMETRIC_LIGHT_SHADOW_MAPPED ? VOLUMETRIC_SHADOW_PROJECTED : VOLUMETRIC_SHADOW_NONE );
+		if ( deferred ) {
+			light.drawn = false;
+			deferredCount++;
+		} else {
+			light.drawn = true;		// admitted in light order, as the GL module marches it at once
+			budgetUsed++;
+		}
+		count++;
+	}
+	// the unshadowed lights by priority inside what is left of the budget
+	int numDeferred = 0;
+	for ( int i = 0; i < count; i++ ) {
+		if ( !gles3VolLights[i].drawn ) {
+			gles3VolOrder[ numDeferred++ ] = i;
+		}
+	}
+	const int remaining = state.settings.maxLights > 0 ? Max( 0, state.settings.maxLights - budgetUsed ) : numDeferred;
+	if ( state.settings.maxLights > 0 && numDeferred > remaining ) {
+		qsort( gles3VolOrder, numDeferred, sizeof( int ), RB_GLES3_CompareVolumetricPriority );
+		for ( int i = remaining; i < numDeferred; i++ ) {
+			R_Volumetric_CountOutcome( state.stats, VOLUMETRIC_LIGHT_SKIPPED_BUDGET );
+		}
+		numDeferred = remaining;
+	}
+	for ( int i = 0; i < numDeferred; i++ ) {
+		gles3VolLights[ gles3VolOrder[i] ].drawn = true;
+	}
+
+	// the marches: every haze into the scattering target, then every fog volume's into the fog target
+	glDisable( GL_STENCIL_TEST );
+	GL_Cull( CT_TWO_SIDED );
+	float params0[4], params1[4], params2[4];
+	R_Volumetric_PackViewParams( state.settings, params0, params1 );
+	bool any = false;
+	bool marched[2] = { false, false };
+	for ( int target = 0; target < 2; target++ ) {
+		bool bound = false;
+		for ( int i = 0; i < count; i++ ) {
+			gles3VolumetricLight_t &light = gles3VolLights[i];
+			if ( !light.drawn || ( target == 0 ? !light.haze : !light.fog ) ) {
+				continue;
+			}
+			if ( !bound ) {
+				if ( !RB_GLES3_VolumetricTarget( target == 0 ? gles3VolScatter : gles3VolFog, target == 0 ? "volumetric haze" : "volumetric fog" ) ) {
+					break;
+				}
+				bound = true;
+				any = true;
+			}
+			gles3Program_t *program = RB_GLES3_VolumetricBeginLight( light );
+			if ( program == NULL ) {
+				continue;
+			}
+			RB_GLES3_VolumetricViewParms();
+			if ( target == 0 ) {
+				float hazeParams0[4];
+				memcpy( hazeParams0, params0, sizeof( hazeParams0 ) );
+				R_Volumetric_PackMediumParams( state.settings, light.record, NULL, hazeParams0, params2 );
+				R_GLES3_SetParm( RP_POST_7, hazeParams0 );
+				R_GLES3_SetParm( RP_POST_9, params2 );
+				R_GLES3_SetParm( RP_USER_7, light.record.boundsMin );
+				R_GLES3_SetParm( RP_TEXGEN_0_S, light.record.boundsMax );
+				RB_GLES3_VolumetricScissor( light.scissor[0], light.scissor[1], light.scissor[2], light.scissor[3] );
+				static const float oneScale[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+				RB_GLES3_VolumetricStages( program, light.record, oneScale, 0.0f, state.stats.passes );
+				marched[0] = true;
+			} else {
+				for ( int f = 0; f < state.fogCount; f++ ) {
+					const volumetricFogVolume_t &fog = state.fog[f];
+					float boundsMin[4], boundsMax[4], colorScale[4];
+					int scissor[4];
+					if ( !R_Volumetric_FogPass( state.settings, light.record, light.scissor, fog, boundsMin, boundsMax, scissor, colorScale ) ) {
+						continue;
+					}
+					float fogParams0[4], fogParams2[4];
+					memcpy( fogParams0, params0, sizeof( fogParams0 ) );
+					R_Volumetric_PackMediumParams( state.settings, light.record, &fog, fogParams0, fogParams2 );
+					R_GLES3_SetParm( RP_POST_7, fogParams0 );
+					R_GLES3_SetParm( RP_POST_9, fogParams2 );
+					R_GLES3_SetParm( RP_POST_10, fog.projectS );
+					R_GLES3_SetParm( RP_POST_11, fog.projectT );
+					R_GLES3_SetParm( RP_POST_12, fog.projectQ );
+					R_GLES3_SetParm( RP_POST_13, fog.falloff );
+					R_GLES3_SetParm( RP_POST_14, fog.fogPlane );
+					R_GLES3_SetParm( RP_POST_15, fog.edgeFadeInv );
+					R_GLES3_SetParm( RP_USER_7, boundsMin );
+					R_GLES3_SetParm( RP_TEXGEN_0_S, boundsMax );
+					RB_GLES3_VolumetricScissor( scissor[0], scissor[1], scissor[2], scissor[3] );
+					RB_GLES3_VolumetricStages( program, light.record, colorScale, fog.extinction, state.stats.fogPasses );
+					marched[1] = true;
+				}
+			}
+		}
+	}
+	for ( int i = 0; i < count; i++ ) {
+		if ( gles3VolLights[i].drawn ) {
+			R_Volumetric_CountScattered( state.stats, gles3VolLights[i].outcome, gles3VolLights[i].record );
+		}
+	}
+	state.scatterDrawn = marched[0];
+	state.fogDrawn = marched[1];
+	for ( int unit = 2; unit >= 0; unit-- ) {
+		RB_GLES3_PostBindTexture( unit, 0 );
+	}
+	R_BindUntrackedTextureUnit( 8, GL_TEXTURE_2D, 0 );
+	GL_SelectTexture( 0 );
+
+	// back to the view's target
+	if ( any || depth == 1 ) {
+		RB_GLES3_BindViewTarget();
+	}
+	glEnable( GL_SCISSOR_TEST );
+	glEnable( GL_STENCIL_TEST );
+	GL_Cull( CT_FRONT_SIDED );
+	backEnd.currentSpace = NULL;
+	backEnd.currentScissor.Clear();
+	backEnd.glState.faceCulling = -1;
+	backEnd.glState.forceGlState = true;
+	RB_GLES3_InvalidateGeometryState();
+}
+
+// draw_volumetric.cpp's RB_Volumetric_DrawComposite over the view (bound): the haze or, additive, the fog's
+static void RB_GLES3_VolumetricDrawComposite( const gles3PostTarget_t &scatter, bool hasScatter, bool additive ) {
+	gles3VolumetricView_t &state = gles3Vol;
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_POST_VOLUMETRIC_COMPOSITE, 0 );
+	if ( program == NULL ) {
+		return;
+	}
+	const viewDef_t *view = state.view;
+	RB_GLES3_PostBeginView( view, state.sceneWidth, state.sceneHeight );
+	glDisable( GL_STENCIL_TEST );
+	GL_Cull( CT_TWO_SIDED );
+	glDepthRangef( 0.0f, 1.0f );
+	if ( additive ) {
+		GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS );
+	} else if ( state.settings.debug != 0 ) {
+		GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS );
+	} else {
+		GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_SRC_ALPHA | GLS_DEPTHMASK | GLS_DEPTHFUNC_LESS );
+	}
+	float params0[4], params1[4];
+	R_Volumetric_PackViewParams( state.settings, params0, params1 );
+	const float compositeLimit = state.settings.totalLimit > 0.0f
+		? ( additive ? Max( state.settings.totalLimit, 1.0f ) : state.settings.totalLimit ) : 0.0f;
+	R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
+	R_GLES3_SetParm( RP_POST_0, state.depthRow );
+	R_GLES3_SetParm( RP_POST_1, state.rayScale );
+	R_GLES3_SetParm( RP_POST_2, static_cast<float>( state.sceneWidth ), static_cast<float>( state.sceneHeight ),
+		static_cast<float>( state.targetWidth ), static_cast<float>( state.targetHeight ) );
+	R_GLES3_SetParm( RP_POST_3, static_cast<float>( state.sceneX ), static_cast<float>( state.sceneY ), 0.0f, 0.0f );
+	R_GLES3_SetParm( RP_POST_4, params0 );
+	R_GLES3_SetParm( RP_POST_5, hasScatter ? 1.0f : 0.0f, compositeLimit, ( additive || state.settings.debug != 0 ) ? 1.0f : 0.0f,
+		static_cast<float>( state.settings.resolutionDivisor ) );
+	R_GLES3_SetParm( RP_POST_6, view->projectionMatrix[10], view->projectionMatrix[14], 0.0f, 0.0f );
+	RB_GLES3_PostBindTexture( 0, gles3SSAODepth.color );
+	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE );
+	RB_GLES3_PostBindTexture( 1, hasScatter ? scatter.color : 0 );
+	R_GLES3_UseProgram( program );
+	RB_GLES3_DrawFullscreenTriangle();
+	RB_GLES3_PostBindTexture( 1, 0 );
+	RB_GLES3_PostBindTexture( 0, 0 );
+	glEnable( GL_STENCIL_TEST );
+	GL_Cull( CT_FRONT_SIDED );
+	RB_GLES3_InvalidateGeometryState();
+	backEnd.currentRenderCopied = false;
+}
+
+/*
+====================
+RB_GLES3_VolumetricComposite
+
+After the opaque scene, its material passes and outlines, before the fog (draw_volumetric.cpp's
+RB_Volumetric_GL_Composite): scene * transmittance + scattering on the view's tiles.
+====================
+*/
+void RB_GLES3_VolumetricComposite( void ) {
+	gles3VolumetricView_t &state = gles3Vol;
+	if ( !state.active || state.view != backEnd.viewDef || state.frame != backEnd.frameCount ) {
+		return;
+	}
+	if ( gles3WorldDepthView != state.view ) {
+		state.stats.declineReason = "composite-unavailable";
+		R_Volumetric_PublishViewStats( "GLES3", state.stats );
+		RB_GLES3_VolumetricRelease();
+		return;
+	}
+	RB_GLES3_VolumetricDrawComposite( gles3VolScatter, state.scatterDrawn && state.stats.passes > 0, false );
+	state.stats.composited = true;
+	state.stats.width = state.targetWidth;
+	state.stats.height = state.targetHeight;
+	RB_GLES3_PostReleaseTarget( gles3VolScatter );
+	static bool logged = false;
+	if ( !logged ) {
+		logged = true;
+		common->Printf( "GLES3: first volumetric lighting composite drew (%d passes, %dx%d target)\n", state.stats.passes,
+			state.targetWidth, state.targetHeight );
+	}
+	if ( state.fogDrawn && state.stats.fogPasses > 0 ) {
+		state.fogPending = true;
+		return;
+	}
+	R_Volumetric_PublishViewStats( "GLES3", state.stats );
+	RB_GLES3_VolumetricRelease();
+}
+
+/*
+====================
+RB_GLES3_VolumetricCompositeFog
+
+After the fog and the blend lights: the light scattered in the fog volumes, added.
+====================
+*/
+void RB_GLES3_VolumetricCompositeFog( void ) {
+	gles3VolumetricView_t &state = gles3Vol;
+	if ( !state.fogPending || state.view != backEnd.viewDef ) {
+		return;
+	}
+	state.fogPending = false;
+	if ( gles3WorldDepthView == state.view ) {
+		RB_GLES3_VolumetricDrawComposite( gles3VolFog, true, true );
+		state.stats.fogComposited = true;
+	}
+	R_Volumetric_PublishViewStats( "GLES3", state.stats );
+	RB_GLES3_VolumetricRelease();
+}
+
+// the view's end: its shared world depth and what the volumetric lighting held back to the pool
+void RB_GLES3_EndViewTargets( void ) {
+	if ( gles3Vol.active || gles3Vol.fogPending ) {
+		RB_GLES3_VolumetricRelease();
+	}
+	if ( gles3WorldDepthView != NULL ) {
+		gles3WorldDepthView = NULL;
+		RB_GLES3_PostReleaseTarget( gles3SSAODepth );
 	}
 }
 

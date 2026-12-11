@@ -162,11 +162,14 @@ for the pass that composites over the view. An item is done when it is drawn on 
 | Cel shading, model outlines | `r_celShading`, `r_celShadingBands`, `r_celShadingSteps`, `r_celShadingSoftness`, `r_celShadingSpecular`, `r_celViewWeapon`, `r_celOutline*`, `r_celViewWeaponOutline*` | written: the bands in the stock interactions (single and multi light; the GL module's own custom-program surfaces take none either) as a CEL variant, the outline shells after the material passes off a stencil masked silhouette, the view weapon with its depth hack (`gles3_Cel.cpp`); unchecked |
 | Cel shading of the world, edge outlines | `r_celShadingWorld*` | written: the world's depth alone in a pass before the view's, celoutline.fs blended over the view after the bloom with the world's depth tested against the view's (`gles3_Post.cpp`); unchecked |
 | Soft particles | `r_softParticles`, `r_softParticleFadeDistance` | written: soft_particle.fs as the stage program's SOFT_PARTICLE variant, the view's depth copied once; the GL module softens BSE effects alone, which PREY never spawns, so PREY's own particles (`.prt` models and particle deforms) are candidates here too; the automatic setting stays off on the phone (the copy ends the tile pass), `r_softParticles 1` turns it on (`gles3_Passes.cpp`); unchecked |
-| Volumetric fog and light | `r_volumetric*` | to do |
-| Light grid indirect light | `r_lightGrid*` | to do |
-| Lens flares | `r_flareSize` | to do |
+| Volumetric fog and light | `r_rendererModernQuality` with `r_rendererFroxelVolumetrics`, `r_froxelVolumetric*`, `r_volumetric*` | written: every march before the view's pass (the view's world depth shared with the SSAO, each light's map from the frame atlases through RB_GLES3_BindLightShadowMap), the haze and the fog volumes' light in targets of their own, the composites on the view's tiles before and after the fog with the world's depth tested against the view's (`gles3_Post.cpp`); unchecked |
+| Light grid indirect light | `r_useLightGrid`, `r_lightGrid*` | not ported: it reads a map's baked `.lightgrid` / `.lightgridpack`, which no PREY map has (neither retail nor these packs), so the GL module draws nothing in PREY either |
+| Lens flares | `r_flareSize` | drawn: the flare deform is the front end's (tr_deform.cpp), the same in both renderers; glprogs/lensflare.fs has no user |
 | Multiplayer player visibility (brightskin, rim light, outline) | `r_skipPlayerVisibilityEffects`, `r_playerRimlight*` | written: bright skin, player_rimlight, the outline shells, depth tested and see through with the outline-only surfaces (`gles3_Cel.cpp`); PREY's game library never sets the entity colours, so nothing draws them in play |
 | PBR materials, parallax occlusion, soft sun shadows | `r_pbrMaterials`, `r_parallaxOcclusion`, `r_shadowMapSunAngle` | to do |
+
+Not ported: Raven's special effects (`RB_DrawSpecialEffects`: rvspecial_blur, _al, _medlabs, _depth), Quake 4's
+controller effects that PREY's game library never sets (only `r_forceSpecialEffects` turns them on, for debugging).
 
 Not drawn, as on the GL path with PREY's packs: `colorMatrix.vfp`, `colorMatrix2.vfp`, `screenBlur.vfp` (named by
 materials, in no pack) and the glasswarp texgen (its program is Quake 4's).
