@@ -326,22 +326,29 @@ static int R_GLES3_FrameSamples( gles3MsaaMode_t &mode ) {
 		return 0;
 	}
 	const int path = r_gles3MsaaPath.GetInteger();
+	GLint maxSamples = 0;
 	if ( path != 2 && R_GLES3_OnTileMsaaAvailable() ) {
 		mode = GLES3_MSAA_ON_TILE;
+		glGetIntegerv( GL_MAX_SAMPLES_EXT, &maxSamples );
 	} else if ( path != 1 ) {
 		mode = GLES3_MSAA_RENDERBUFFERS;
-	} else {
-		return 0;
+		glGetIntegerv( GL_MAX_SAMPLES, &maxSamples );
 	}
-	GLint maxSamples = 0;
-	glGetIntegerv( mode == GLES3_MSAA_ON_TILE ? GL_MAX_SAMPLES_EXT : GL_MAX_SAMPLES, &maxSamples );
 	int samples = 1;
 	while ( samples * 2 <= requested && samples * 2 <= maxSamples ) {
 		samples *= 2;
 	}
 	if ( samples <= 1 ) {
 		mode = GLES3_MSAA_NONE;
-		return 0;
+		samples = 0;
+	}
+	// The setting says what is drawn: a count the driver does not take comes down to the most it takes (none
+	// without multisampling), so the menu shows the samples paid for, as R_NormalizeMultiSamplesValue does for steps.
+	if ( samples != requested ) {
+		common->Printf( "GLES3: r_multiSamples %d is more than the driver takes (%d samples at most); using %d\n",
+			requested, static_cast<int>( maxSamples ), samples );
+		r_multiSamples.SetInteger( samples );
+		r_multiSamples.ClearModified();
 	}
 	return samples;
 }
