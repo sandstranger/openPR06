@@ -187,6 +187,7 @@ enum gles3ProgramId_t {
 	GLES3_PROG_POST_SMAA,			// r_postAA: the edges, PROGRAM_A the weights, PROGRAM_B the blend
 	GLES3_PROG_POST_TEMPORAL,		// temporal AA, its upscale, SSR and SSGI: the GL module's builtin/temporal_resolve
 	GLES3_PROG_POST_TEMPORAL_PRESENT,	// its present, with contrast adaptive sharpening
+	GLES3_PROG_POST_UNDERWATER,		// underwater.fs
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
@@ -420,6 +421,7 @@ bool			RB_GLES3_TemporalResolve( GLuint sceneColor, const float sceneTransform[4
 					int outputWidth, int outputHeight, gles3TemporalImage_t &out );
 void			RB_GLES3_TemporalPresent( const gles3TemporalImage_t &image );
 void			RB_GLES3_TemporalRelease( void );
+void			RB_GLES3_Underwater( void );		// gles3_Post.cpp: the underwater view, after the glow
 bool			RB_GLES3_SceneTemporalActive( void );		// gles3_Targets.cpp: the scene target ends through the temporal tail
 bool			R_GLES3_FloatFrameAvailable( void );
 bool			R_GLES3_FloatFrameKnownAvailable( void );	// no GL: any thread

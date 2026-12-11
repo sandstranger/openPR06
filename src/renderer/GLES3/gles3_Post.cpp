@@ -152,6 +152,15 @@ extern idCVar r_crtMaskStrength;
 extern idCVar r_crtCurvature;
 extern idCVar r_crtChromatic;
 extern idCVar r_postAA;
+extern idCVar r_underwater;
+extern idCVar r_underwaterWarp;
+extern idCVar r_underwaterBlur;
+extern idCVar r_underwaterEdgeSoften;
+extern idCVar r_underwaterCaustics;
+extern idCVar r_underwaterBloom;
+extern idCVar r_underwaterAberration;
+extern idCVar r_underwaterParticles;
+extern idCVar r_underwaterVisibility;
 
 static const int GLES3_BLOOM_LEVELS = 5;
 // draw_common.cpp's RB_BLOOM_BASE_WEIGHTS
@@ -2235,6 +2244,99 @@ void RB_GLES3_TemporalPresent( const gles3TemporalImage_t &image ) {
 	R_GLES3_UseProgram( program );
 	RB_GLES3_DrawFullscreenTriangle();
 	RB_GLES3_PostBindTexture( 0, 0 );
+}
+
+/*
+===============================================================================
+
+	The underwater view
+
+===============================================================================
+*/
+
+/*
+====================
+RB_UnderwaterViewAvailable
+
+Asked from the game's thread (idRenderSystem::SetUnderwaterView): no GL. PREY's game library never asks; the
+renderer draws the view when a game does.
+====================
+*/
+bool RB_UnderwaterViewAvailable( void ) {
+	return !r_skipPostProcess.GetBool() && r_underwater.GetBool();
+}
+
+/*
+====================
+RB_GLES3_Underwater
+
+draw_common.cpp's RB_STD_Underwater: the last thing that touches the world, after its glow, before the HUD; the
+view's colour and depth copied, underwater.fs over the view.
+====================
+*/
+void RB_GLES3_Underwater( void ) {
+	const viewDef_t *view = backEnd.viewDef;
+	if ( view == NULL ) {
+		return;
+	}
+	const float amount = idMath::ClampFloat( 0.0f, 1.0f, view->underwaterAmount );
+	if ( amount <= 0.001f || !RB_UnderwaterViewAvailable() || !RB_GLES3_PostSceneView( view ) ) {
+		return;
+	}
+	const int viewWidth = view->viewport.x2 - view->viewport.x1 + 1;
+	const int viewHeight = view->viewport.y2 - view->viewport.y1 + 1;
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_POST_UNDERWATER, 0 );
+	if ( viewWidth <= 0 || viewHeight <= 0 || program == NULL ) {
+		return;
+	}
+	RB_GLES3_PostCheckContext();
+	if ( !backEnd.currentDepthCopied ) {
+		RB_GLES3_CaptureCurrentDepth();
+	}
+	gles3PostScene_t scene;
+	if ( !RB_GLES3_PostCopyScene( view, viewWidth, viewHeight, scene ) ) {
+		return;
+	}
+	RB_GLES3_PostBeginView( view, viewWidth, viewHeight );
+	glDisable( GL_STENCIL_TEST );
+	GL_Cull( CT_TWO_SIDED );
+	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+	RB_GLES3_PostBindScene( scene, 0 );
+	const bool hasDepth = backEnd.currentDepthCopied;
+	if ( hasDepth ) {
+		GL_SelectTexture( 1 );
+		globalImages->currentDepthImage->Bind();
+	} else {
+		RB_GLES3_PostBindScene( scene, 1 );
+	}
+	// uv over the scene texture as the GL module's (texScale its share of it); the depth image is the view's size, the
+	// copy's scale 1 too
+	R_GLES3_SetParm( RP_TEXMATRIX_S, scene.scaleS, scene.scaleT, 0.0f, 0.0f );
+	R_GLES3_SetParm( RP_POST_0, 1.0f / scene.textureWidth, 1.0f / scene.textureHeight, scene.scaleS, scene.scaleT );
+	R_GLES3_SetParm( RP_POST_1, view->projectionMatrix[10], view->projectionMatrix[14], amount, view->floatTime );
+	R_GLES3_SetParm( RP_POST_2, idMath::ClampFloat( 0.0f, 1.0f, view->underwaterTint.x ), idMath::ClampFloat( 0.0f, 1.0f, view->underwaterTint.y ),
+		idMath::ClampFloat( 0.0f, 1.0f, view->underwaterTint.z ), 0.0f );
+	R_GLES3_SetParm( RP_POST_3, Max( 1.0f, view->underwaterFogDistance * Max( 0.01f, r_underwaterVisibility.GetFloat() ) ),
+		hasDepth && scene.scaleS == 1.0f && scene.scaleT == 1.0f ? 1.0f : 0.0f, static_cast<float>( viewWidth ) / viewHeight, 0.0f );
+	R_GLES3_SetParm( RP_POST_4, idMath::ClampFloat( 0.0f, 4.0f, r_underwaterWarp.GetFloat() ) * 0.0035f,
+		idMath::ClampFloat( 0.0f, 4.0f, r_underwaterBlur.GetFloat() ), idMath::ClampFloat( 0.0f, 2.0f, r_underwaterEdgeSoften.GetFloat() ),
+		idMath::ClampFloat( 0.0f, 0.5f, r_underwaterCaustics.GetFloat() ) );
+	R_GLES3_SetParm( RP_POST_5, idMath::ClampFloat( 0.0f, 4.0f, r_underwaterBloom.GetFloat() ),
+		idMath::ClampFloat( 0.0f, 4.0f, r_underwaterAberration.GetFloat() ), idMath::ClampFloat( 0.0f, 2.0f, r_underwaterParticles.GetFloat() ), 0.0f );
+	R_GLES3_UseProgram( program );
+	RB_GLES3_DrawFullscreenTriangle();
+	RB_GLES3_PostBindTexture( 1, 0 );
+	GL_SelectTexture( 0 );
+	RB_GLES3_PostReleaseTarget( gles3SceneCopy );
+	glEnable( GL_STENCIL_TEST );
+	GL_Cull( CT_FRONT_SIDED );
+	RB_GLES3_InvalidateGeometryState();
+	backEnd.currentRenderCopied = false;
+	static bool logged = false;
+	if ( !logged ) {
+		logged = true;
+		common->Printf( "GLES3: first underwater view pass drew\n" );
+	}
 }
 
 /*

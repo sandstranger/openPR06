@@ -367,8 +367,11 @@ static void RB_GLES3_DrawView( void ) {
 		RB_GLES3_DrawShaderPasses( drawSurfs + processed, numDrawSurfs - processed, NULL );
 	}
 
-	// PREY's glow over the finished view, before the HUD
+	// PREY's glow over the finished view, before the HUD, and the underwater view on everything in the world
 	RB_GLES3_GlowOverlay();
+	if ( !ordered2DView ) {
+		RB_GLES3_Underwater();
+	}
 	RB_GLES3_RenderDebugTools();
 	RB_GLES3_ResolveSceneResolutionScale();
 	RB_GLES3_ShowGroups();
@@ -974,7 +977,6 @@ void R_GLES3_PrintHDRInfo( void );	// gles3_Post.cpp
 void RB_HDRPrintGfxInfo( void ) {
 	R_GLES3_PrintHDRInfo();
 }
-bool RB_UnderwaterViewAvailable( void ) { return false; }
 bool RB_ShadowMapBuildArb2ParityState( const viewLight_t *, const viewDef_t *, int, shadowMapArb2ParityState_t & ) { return false; }
 bool RB_ShadowMapTextureBindings( rendererShadowTextureBindings_t & ) { return false; }
 void RB_ShutdownShadowMapResources( void ) { }

@@ -158,7 +158,7 @@ for the pass that composites over the view. An item is done when it is drawn on 
 | Screen space reflections, diffuse GI | `r_rendererModernQuality` with `r_rendererSSR`, `r_screenReflection*`, `r_rendererSSGI`, `r_screenGIIntensity` | written: the temporal resolve's screen space tail, a spatial resolve when temporal AA is off; unchecked |
 | MSAA alpha to coverage | `r_msaaAlphaToCoverage` | to do |
 | CRT | `r_crt`, `r_crtAmount`, `r_crtScanlineStrength`, `r_crtMaskStrength`, `r_crtCurvature`, `r_crtChromatic` | written: crt.fs in the frame target's present with its colour mapping (no copy of the frame); over a copy of the window without a frame target (`gles3_Post.cpp`, `gles3_Targets.cpp`); unchecked |
-| Underwater view | `r_underwater`, `r_underwater*` | to do |
+| Underwater view | `r_underwater`, `r_underwater*` | written: underwater.fs over the main view after its glow, its colour and depth copied (`gles3_Post.cpp`); PREY's game library never calls `SetUnderwaterView`, so the GL module never draws it either and the phone cannot show it in play |
 | Cel shading, model outlines | `r_celShading`, `r_celShadingBands`, `r_celShadingSteps`, `r_celShadingSoftness`, `r_celShadingSpecular`, `r_celViewWeapon`, `r_celOutline*`, `r_celViewWeaponOutline*` | to do |
 | Cel shading of the world, edge outlines | `r_celShadingWorld*` | to do |
 | Soft particles | `r_softParticles`, `r_softParticleFadeDistance` | to do |
