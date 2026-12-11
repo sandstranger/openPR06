@@ -302,6 +302,7 @@ static gles3FrameTarget_t	gles3Scene;
 static bool					gles3SceneActive = false;
 static bool					gles3SceneSMAA = false;		// r_postAA: the end of the scene target is SMAA's blend
 static bool					gles3SceneTemporal = false;	// temporal AA, SSR, SSGI: it ends through the temporal tail
+static bool					gles3SceneDepthCopied = false;	// its end copied the depth to _currentDepth before the samples went
 static int					gles3SceneLastFrame = 0;
 
 static void R_GLES3_SwapSurfaces( void ) {
@@ -655,6 +656,7 @@ once at the end of the view; the scene's depth and stencil are never stored. Fal
 ====================
 */
 static GLuint RB_GLES3_FrameReadFramebuffer( int x, int y, int width, int height );
+static void RB_GLES3_DiscardFrameSamples( bool depthStencil );
 
 bool RB_GLES3_BeginSceneTarget( void ) {
 	if ( !gles3Frame.active || gles3SceneActive || backEnd.renderTexture != NULL ) {
@@ -693,6 +695,10 @@ bool RB_GLES3_BeginSceneTarget( void ) {
 
 bool RB_GLES3_SceneTargetActive( void ) {
 	return gles3SceneActive;
+}
+
+bool RB_GLES3_SceneDepthCopied( void ) {
+	return gles3SceneDepthCopied;
 }
 
 bool RB_GLES3_SceneTemporalActive( void ) {
@@ -735,16 +741,6 @@ void RB_GLES3_EndSceneTarget( void ) {
 	// temporal tail upscales it below)
 	int x, y, width, height;
 	RB_GLES3_ViewOutputRect( view, x, y, width, height );
-	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
-	if ( !gles3SceneTemporal ) {
-		// nothing reads the scene's depth and stencil any more (the temporal tail copies the depth out first)
-		static const GLenum depthStencil[1] = { GL_DEPTH_STENCIL_ATTACHMENT };
-		glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, depthStencil );
-	}
-	( void )RB_GLES3_FrameReadFramebuffer( x, y, width, height );
-	const GLuint sceneColor = gles3Frame.colorTexture;
-	const float sceneWidth = static_cast<float>( gles3Frame.width );
-	const float sceneHeight = static_cast<float>( gles3Frame.height );
 	// the scene's region of its target: a scene drawn below the view's size (r_screenFraction) sits in its corner, which
 	// the temporal tail upscales
 	int regionWidth = width;
@@ -754,6 +750,16 @@ void RB_GLES3_EndSceneTarget( void ) {
 		regionWidth = Min( view->viewport.x2 - view->viewport.x1 + 1, width );
 		regionHeight = Min( view->viewport.y2 - view->viewport.y1 + 1, height );
 	}
+	// everything the scene's samples give, in one run right after its last draw: the colour resolved, the depth the
+	// temporal tail reads copied out, then the samples given up (RB_GLES3_DiscardFrameSamples)
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
+	( void )RB_GLES3_FrameReadFramebuffer( x, y, width, height );
+	gles3SceneDepthCopied = gles3SceneTemporal
+		&& RB_GLES3_CopyFrameDepthToImage( globalImages->currentDepthImage, x, y, regionWidth, regionHeight );
+	RB_GLES3_DiscardFrameSamples( true );
+	const GLuint sceneColor = gles3Frame.colorTexture;
+	const float sceneWidth = static_cast<float>( gles3Frame.width );
+	const float sceneHeight = static_cast<float>( gles3Frame.height );
 	const float sceneTransform[4] = { regionWidth / sceneWidth, regionHeight / sceneHeight, x / sceneWidth, y / sceneHeight };
 
 	// temporal AA, SSR, SSGI: resolved while the scene is still bound (its depth is copied out)
@@ -767,6 +773,7 @@ void RB_GLES3_EndSceneTarget( void ) {
 		temporalImage.resolved = false;
 	}
 	gles3SceneTemporal = false;
+	gles3SceneDepthCopied = false;
 
 	// r_postAA: the edges and their blend weights from what the frame shows, in targets of their own before the frame
 	const GLuint smaaSource = temporal ? temporalImage.texture : sceneColor;
@@ -849,6 +856,31 @@ static GLuint RB_GLES3_FrameReadFramebuffer( int x, int y, int width, int height
 		R_CountMSAAResolve( false );
 	}
 	return gles3Frame.readFbo;
+}
+
+/*
+====================
+RB_GLES3_DiscardFrameSamples
+
+The frame's samples once nothing draws into them or reads them again, right after their last resolve. ANGLE (whose
+MSAA is this renderbuffer path: it has no EXT_multisampled_render_to_texture) then makes the resolve blit the render
+pass' own resolve and never stores the samples; without it every sample of colour and depth went to memory each
+frame. The other paths' colour is the texture itself, so only their depth is given up.
+====================
+*/
+static void RB_GLES3_DiscardFrameSamples( bool depthStencil ) {
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
+	GLenum attachments[2];
+	int count = 0;
+	if ( gles3Frame.mode == GLES3_MSAA_RENDERBUFFERS ) {
+		attachments[count++] = GL_COLOR_ATTACHMENT0;
+	}
+	if ( depthStencil ) {
+		attachments[count++] = GL_DEPTH_STENCIL_ATTACHMENT;
+	}
+	if ( count > 0 ) {
+		glInvalidateFramebuffer( GL_FRAMEBUFFER, count, attachments );
+	}
 }
 
 // the framebuffer the current draws go to: a render texture of the game's, or the frame
@@ -1159,6 +1191,7 @@ bool RB_GLES3_PresentFrame( void ) {
 	glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, frameDepthStencil );
 	const GLuint readFbo = RB_GLES3_FrameReadFramebuffer( 0, 0, gles3Frame.width, gles3Frame.height );
 	( void )readFbo;
+	RB_GLES3_DiscardFrameSamples( false );	// the colour's samples, right after their last resolve
 
 	// the window: everything in it is overwritten
 	idRenderTexture::BindNull();

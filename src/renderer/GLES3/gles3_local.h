@@ -525,6 +525,7 @@ GLuint			RB_GLES3_FrameFramebuffer( void );
 // reads of the frame
 bool			RB_GLES3_CopyFrameToImage( idImage *image, int x, int y, int width, int height, int cubeFace );
 bool			RB_GLES3_CopyFrameDepthToImage( idImage *image, int x, int y, int width, int height );
+bool			RB_GLES3_SceneDepthCopied( void );	// the scene's end copied its depth out before discarding its samples
 void			RB_GLES3_CopyRender( const copyRenderCommand_t *cmd );
 void			RB_GLES3_ResolveSceneResolutionScale( void );
 

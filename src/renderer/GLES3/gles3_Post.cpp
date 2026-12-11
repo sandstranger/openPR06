@@ -2157,8 +2157,10 @@ bool RB_GLES3_TemporalResolve( GLuint sceneColor, const float sceneTransform[4],
 	}
 	RB_GLES3_PostCheckContext();
 
-	// the scene's depth, the scene's size (the vector pass and the resolve read it)
-	backEnd.currentDepthCopied = RB_GLES3_CopyFrameDepthToImage( globalImages->currentDepthImage, x, y, sceneWidth, sceneHeight );
+	// the scene's depth, the scene's size (the vector pass and the resolve read it): copied by the scene's end already,
+	// before its samples were given up (RB_GLES3_EndSceneTarget)
+	backEnd.currentDepthCopied = RB_GLES3_SceneDepthCopied()
+		|| RB_GLES3_CopyFrameDepthToImage( globalImages->currentDepthImage, x, y, sceneWidth, sceneHeight );
 	glDisable( GL_SCISSOR_TEST );
 	glDisable( GL_STENCIL_TEST );
 	GL_Cull( CT_TWO_SIDED );
