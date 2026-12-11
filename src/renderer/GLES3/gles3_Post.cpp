@@ -81,6 +81,12 @@
 	A scene drawn below the view's size (r_screenFraction) is upscaled by
 	the resolve itself.
 
+	The cel world outline (r_celShadingWorld*; draw_common.cpp's
+	RB_CaptureCelWorldDepthImage and RB_STD_CelWorldOutline): the world's
+	depth alone in a pass of its own before the view's, celoutline.fs over
+	the view after the bloom, blended (no copy of the scene) and tested with
+	the world's depth one unit nearer against the view's.
+
 	SMAA (r_postAA 1-4; RenderSystem.cpp's ApplyScenePostAA, which the GL
 	module draws through materials after a full window game view): the
 	view draws into the scene target (RGBA8 when nothing reads its range),
@@ -103,6 +109,7 @@
 #include "../MotionBlurCore.h"
 #include "../ScenePackets.h"
 #include "../TemporalPresentation.h"
+#include "../CelShading.h"
 
 extern idCVar r_skipPostProcess;
 extern idCVar r_bloom;
@@ -152,6 +159,7 @@ extern idCVar r_crtMaskStrength;
 extern idCVar r_crtCurvature;
 extern idCVar r_crtChromatic;
 extern idCVar r_postAA;
+extern idCVar r_celShadingWorldDebug;
 extern idCVar r_underwater;
 extern idCVar r_underwaterWarp;
 extern idCVar r_underwaterBlur;
@@ -183,6 +191,9 @@ static int					gles3PostGeneration = -1;
 
 // ambient occlusion, from before the view's pass to its resolve
 static gles3PostTarget_t	gles3SSAODepth;			// the world's depth: color is the depth texture
+static gles3PostTarget_t	gles3CelWorldDepth;		// the world alone, for the cel world outline
+static const viewDef_t *	gles3CelWorldView = NULL;
+static int					gles3CelWorldFrame = -1;
 static gles3PostTarget_t	gles3SSAOOcclusion;
 static gles3PostTarget_t	gles3SSAOFilter;
 static const viewDef_t *	gles3SSAOView = NULL;	// the view the occlusion target holds
@@ -310,6 +321,8 @@ static void RB_GLES3_PostCheckContext( void ) {
 		memset( &gles3TemporalSpatial, 0, sizeof( gles3TemporalSpatial ) );
 		memset( &gles3SMAAWeightsTarget, 0, sizeof( gles3SMAAWeightsTarget ) );
 		gles3MotionVectorsValid = false;
+		memset( &gles3CelWorldDepth, 0, sizeof( gles3CelWorldDepth ) );
+		gles3CelWorldView = NULL;
 		gles3ExposureNext = 0;
 		gles3PostGeneration = tr.glContextGeneration;
 	}
@@ -1467,9 +1480,8 @@ static bool RB_GLES3_SSAOWorldSurf( const drawSurf_t *surf ) {
 		&& parms.modelDepthHack == 0.0f;
 }
 
-// the world's depth target: a depth texture of the pool alone on its framebuffer, bound
-static bool RB_GLES3_SSAODepthTarget( int width, int height ) {
-	gles3PostTarget_t &target = gles3SSAODepth;
+// a depth texture of the pool alone on its framebuffer, bound
+static bool RB_GLES3_DepthOnlyTarget( gles3PostTarget_t &target, int width, int height, const char *owner ) {
 	bool created = false;
 	if ( target.fbo == 0 ) {
 		glGenFramebuffers( 1, &target.fbo );
@@ -1478,7 +1490,7 @@ static bool RB_GLES3_SSAODepthTarget( int width, int height ) {
 	const gles3TargetDesc_t depth = { false, width, height, GL_DEPTH_COMPONENT24, 0, false, false };
 	if ( target.color == 0 || !RB_GLES3_PostSameDesc( depth, target.desc ) ) {
 		R_GLES3_ReleaseTarget( target.color, false );
-		target.color = R_GLES3_AcquireTarget( depth, "ssao world depth" );
+		target.color = R_GLES3_AcquireTarget( depth, owner );
 		target.desc = depth;
 	}
 	target.width = width;
@@ -1494,6 +1506,42 @@ static bool RB_GLES3_SSAODepthTarget( int width, int height ) {
 	}
 	glFramebufferTexture2D( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, target.color, 0 );
 	return glCheckFramebufferStatus( GL_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE;
+}
+
+/*
+====================
+RB_GLES3_FilteredDepthPass
+
+The view's surfaces the filter keeps, depth only, into a depth target of the view's size in a pass of its own (the
+instances and the merged world batched): how many it drew, 0 for none (nothing bound), -1 when the target failed.
+====================
+*/
+static int RB_GLES3_FilteredDepthPass( const viewDef_t *view, gles3PostTarget_t &target, bool ( *filter )( const drawSurf_t * ),
+		int width, int height, const char *owner ) {
+	if ( gles3SSAOSurfCapacity < view->numDrawSurfs ) {
+		if ( gles3SSAOSurfs != NULL ) {
+			Mem_Free( gles3SSAOSurfs );
+		}
+		gles3SSAOSurfCapacity = Max( view->numDrawSurfs, Max( 1024, gles3SSAOSurfCapacity * 2 ) );
+		gles3SSAOSurfs = static_cast<drawSurf_t **>( Mem_Alloc( gles3SSAOSurfCapacity * sizeof( drawSurf_t * ), MA_RENDER ) );
+	}
+	int count = 0;
+	for ( int i = 0; i < view->numDrawSurfs; i++ ) {
+		if ( filter( view->drawSurfs[i] ) ) {
+			gles3SSAOSurfs[ count++ ] = view->drawSurfs[i];
+		}
+	}
+	if ( count == 0 ) {
+		return 0;
+	}
+	if ( !RB_GLES3_DepthOnlyTarget( target, width, height, owner ) ) {
+		return -1;
+	}
+	RB_GLES3_InvalidateGeometryState();
+	RB_GLES3_BeginOffscreenView( width, height, false, true );
+	RB_GLES3_FillDepthBuffer( gles3SSAOSurfs, count );
+	RB_GLES3_EndOffscreenView();
+	return count;
 }
 
 static void RB_GLES3_SSAOReleaseTargets( void ) {
@@ -1555,32 +1603,12 @@ void RB_GLES3_PrepareSSAO( void ) {
 		return;
 	}
 
-	// the world's surfaces
-	if ( gles3SSAOSurfCapacity < view->numDrawSurfs ) {
-		if ( gles3SSAOSurfs != NULL ) {
-			Mem_Free( gles3SSAOSurfs );
-		}
-		gles3SSAOSurfCapacity = Max( view->numDrawSurfs, Max( 1024, gles3SSAOSurfCapacity * 2 ) );
-		gles3SSAOSurfs = static_cast<drawSurf_t **>( Mem_Alloc( gles3SSAOSurfCapacity * sizeof( drawSurf_t * ), MA_RENDER ) );
-	}
-	int count = 0;
-	for ( int i = 0; i < view->numDrawSurfs; i++ ) {
-		if ( RB_GLES3_SSAOWorldSurf( view->drawSurfs[i] ) ) {
-			gles3SSAOSurfs[ count++ ] = view->drawSurfs[i];
-		}
-	}
+	// the world's depth: its own pass, the depth stored for the passes below
+	const int count = RB_GLES3_FilteredDepthPass( view, gles3SSAODepth, RB_GLES3_SSAOWorldSurf, width, height, "ssao world depth" );
 	if ( count == 0 ) {
 		return;
 	}
-
-	// the world's depth: its own pass, the depth stored for the passes below
-	bool ok = RB_GLES3_SSAODepthTarget( width, height );
-	if ( ok ) {
-		RB_GLES3_InvalidateGeometryState();
-		RB_GLES3_BeginOffscreenView( width, height, false, true );
-		RB_GLES3_FillDepthBuffer( gles3SSAOSurfs, count );
-		RB_GLES3_EndOffscreenView();
-	}
+	bool ok = count > 0;
 
 	// the occlusion target and its filter, each pass overwriting its target whole
 	const bool half = R_SSAOHalfResolution();
@@ -2337,6 +2365,140 @@ void RB_GLES3_Underwater( void ) {
 		logged = true;
 		common->Printf( "GLES3: first underwater view pass drew\n" );
 	}
+}
+
+/*
+===============================================================================
+
+	The cel world outline
+
+===============================================================================
+*/
+
+// draw_common.cpp's RB_CelWorldDepthSurfFilter: world geometry only (model entities have their outline shells)
+static bool RB_GLES3_CelWorldSurf( const drawSurf_t *surf ) {
+	if ( surf == NULL || surf->space == NULL || surf->geo == NULL || surf->material == NULL ) {
+		return false;
+	}
+	if ( ( surf->dsFlags & DSF_BSE_EFFECT ) != 0 || !R_CelSurfaceIsWorld( surf ) ) {
+		return false;
+	}
+	const idMaterial *material = surf->material;
+	if ( !material->IsDrawn() || material->Coverage() == MC_TRANSLUCENT ) {
+		return false;
+	}
+	if ( material->GetSort() >= SS_POST_PROCESS || material->GetSort() == SS_SUBVIEW ) {
+		return false;
+	}
+	return !material->HasGui() && !material->SuppressInSubview() && !RB_GLES3_SSAOSkyMaterial( material );
+}
+
+static bool RB_GLES3_CelWorldOutlineRequested( const viewDef_t *view ) {
+	return !r_skipPostProcess.GetBool() && R_CelWorldOutlineEnabled() && RB_GLES3_PostSceneView( view )
+		&& idMath::Fabs( view->projectionMatrix[0] ) > 0.00001f && idMath::Fabs( view->projectionMatrix[5] ) > 0.00001f;
+}
+
+/*
+====================
+RB_GLES3_PrepareCelWorldDepth
+
+Before the view's pass (gles3_Backend.cpp, with the SSAO's): the world's depth alone, which the outline reads after the
+bloom.
+====================
+*/
+void RB_GLES3_PrepareCelWorldDepth( void ) {
+	RB_GLES3_PostCheckContext();
+	RB_GLES3_PostReleaseTarget( gles3CelWorldDepth );
+	gles3CelWorldView = NULL;
+	const viewDef_t *view = backEnd.viewDef;
+	if ( !RB_GLES3_CelWorldOutlineRequested( view ) || R_GLES3_Program( GLES3_PROG_POST_CEL_WORLD_OUTLINE, 0 ) == NULL ) {
+		return;
+	}
+	const int width = view->viewport.x2 - view->viewport.x1 + 1;
+	const int height = view->viewport.y2 - view->viewport.y1 + 1;
+	if ( width <= 0 || height <= 0 ) {
+		return;
+	}
+	const int count = RB_GLES3_FilteredDepthPass( view, gles3CelWorldDepth, RB_GLES3_CelWorldSurf, width, height, "cel world depth" );
+	if ( count == 0 ) {
+		return;
+	}
+	// back to the view's target
+	RB_GLES3_BindViewTarget();
+	glEnable( GL_SCISSOR_TEST );
+	glEnable( GL_STENCIL_TEST );
+	GL_Cull( CT_FRONT_SIDED );
+	backEnd.currentSpace = NULL;
+	backEnd.currentScissor.Clear();
+	backEnd.glState.faceCulling = -1;
+	backEnd.glState.forceGlState = true;
+	RB_GLES3_InvalidateGeometryState();
+	if ( count < 0 ) {
+		RB_GLES3_PostReleaseTarget( gles3CelWorldDepth );
+		return;
+	}
+	gles3CelWorldView = view;
+	gles3CelWorldFrame = backEnd.frameCount;
+}
+
+/*
+====================
+RB_GLES3_CelWorldOutline
+
+After the bloom and the tone mapping, before the post process stages: celoutline.fs over the view
+(r_celShadingWorldDebug: the edge mask over black).
+====================
+*/
+void RB_GLES3_CelWorldOutline( void ) {
+	const viewDef_t *view = backEnd.viewDef;
+	if ( gles3CelWorldView == NULL || gles3CelWorldView != view || gles3CelWorldFrame != backEnd.frameCount ) {
+		return;
+	}
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_POST_CEL_WORLD_OUTLINE, 0 );
+	if ( program != NULL ) {
+		const int width = view->viewport.x2 - view->viewport.x1 + 1;
+		const int height = view->viewport.y2 - view->viewport.y1 + 1;
+		RB_GLES3_PostBeginView( view, width, height );
+		glDisable( GL_STENCIL_TEST );
+		GL_Cull( CT_TWO_SIDED );
+		glDepthRangef( 0.0f, 1.0f );
+		const bool debug = r_celShadingWorldDebug.GetBool();
+		if ( debug ) {
+			static const float black[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+			GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+			RB_GLES3_FillViewport( black );
+			GL_State( GLS_DEPTHFUNC_LESS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+		} else {
+			GL_State( GLS_DEPTHFUNC_LESS | GLS_DEPTHMASK | GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA );
+		}
+		RB_GLES3_PostBindTexture( 1, gles3CelWorldDepth.color );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE );
+		const float *projection = view->projectionMatrix;
+		idVec4 color;
+		R_CelWorldOutlineColor( color );
+		R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
+		R_GLES3_SetParm( RP_POST_0, 1.0f / width, 1.0f / height, 0.0f, 0.0f );
+		R_GLES3_SetParm( RP_POST_1, 1.0f / projection[0], 1.0f / projection[5], projection[8], projection[9] );
+		R_GLES3_SetParm( RP_POST_2, projection[10], projection[14], 0.0f, 0.0f );
+		R_GLES3_SetParm( RP_POST_3, R_CelWorldOutlineWidth(), R_CelWorldOutlineDepthThreshold(), R_CelWorldOutlineNormalThreshold(),
+			debug ? 1.0f : 0.0f );
+		R_GLES3_SetParm( RP_POST_4, color.ToFloatPtr() );
+		R_GLES3_UseProgram( program );
+		RB_GLES3_DrawFullscreenTriangle();
+		RB_GLES3_PostBindTexture( 1, 0 );
+		GL_SelectTexture( 0 );
+		glEnable( GL_STENCIL_TEST );
+		GL_Cull( CT_FRONT_SIDED );
+		RB_GLES3_InvalidateGeometryState();
+		backEnd.currentRenderCopied = false;
+		static bool logged = false;
+		if ( !logged ) {
+			logged = true;
+			common->Printf( "GLES3: first cel world outline pass drew\n" );
+		}
+	}
+	RB_GLES3_PostReleaseTarget( gles3CelWorldDepth );
+	gles3CelWorldView = NULL;
 }
 
 /*

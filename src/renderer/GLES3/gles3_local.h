@@ -118,6 +118,8 @@ enum gles3RenderParm_t {
 	RP_POST_0, RP_POST_1, RP_POST_2, RP_POST_3, RP_POST_4, RP_POST_5,
 	RP_POST_6, RP_POST_7, RP_POST_8, RP_POST_9, RP_POST_10, RP_POST_11,
 	RP_POST_12, RP_POST_13, RP_POST_14, RP_POST_15,
+	// r_celShading: x bands on, y the band count, z the hard specular, w the softness (material_interaction.fs' uCelParams)
+	RP_CEL_PARAMS,
 
 	RP_COUNT
 };
@@ -188,6 +190,9 @@ enum gles3ProgramId_t {
 	GLES3_PROG_POST_TEMPORAL,		// temporal AA, its upscale, SSR and SSGI: the GL module's builtin/temporal_resolve
 	GLES3_PROG_POST_TEMPORAL_PRESENT,	// its present, with contrast adaptive sharpening
 	GLES3_PROG_POST_UNDERWATER,		// underwater.fs
+	GLES3_PROG_POST_OUTLINE,		// player_outline: the cel and multiplayer outline shells
+	GLES3_PROG_POST_RIMLIGHT,		// player_rimlight
+	GLES3_PROG_POST_CEL_WORLD_OUTLINE,	// celoutline.fs
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
@@ -208,6 +213,7 @@ enum {
 	GLES3_VAR_PROGRAM_C = 1 << 13,
 	GLES3_VAR_PROGRAM_D = 1 << 14,
 	GLES3_VAR_NORMAL_RG = 1 << 15,		// the normal map on unit 1 is EAC_RG11: Z rebuilt (BumpTexel)
+	GLES3_VAR_CEL = 1 << 16,			// r_celShading's bands in the stock interactions (CelShading.cpp, rp_celParams)
 };
 
 // the NORMAL_RG bit for the normal map an interaction or material program reads on unit 1
@@ -422,6 +428,10 @@ bool			RB_GLES3_TemporalResolve( GLuint sceneColor, const float sceneTransform[4
 void			RB_GLES3_TemporalPresent( const gles3TemporalImage_t &image );
 void			RB_GLES3_TemporalRelease( void );
 void			RB_GLES3_Underwater( void );		// gles3_Post.cpp: the underwater view, after the glow
+bool			RB_GLES3_SetCelParms( const drawSurf_t *surf );	// gles3_Cel.cpp: r_celShading's bands for a stock interaction
+void			RB_GLES3_DrawShellEffects( drawSurf_t **drawSurfs, int numDrawSurfs );	// gles3_Cel.cpp: outlines, rim light, bright skin
+void			RB_GLES3_PrepareCelWorldDepth( void );	// gles3_Post.cpp: the world alone, before the view's pass
+void			RB_GLES3_CelWorldOutline( void );		// gles3_Post.cpp: the world's cel edges, after the bloom
 bool			RB_GLES3_SceneTemporalActive( void );		// gles3_Targets.cpp: the scene target ends through the temporal tail
 bool			R_GLES3_FloatFrameAvailable( void );
 bool			R_GLES3_FloatFrameKnownAvailable( void );	// no GL: any thread

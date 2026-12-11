@@ -159,13 +159,13 @@ for the pass that composites over the view. An item is done when it is drawn on 
 | MSAA alpha to coverage | `r_msaaAlphaToCoverage` | to do |
 | CRT | `r_crt`, `r_crtAmount`, `r_crtScanlineStrength`, `r_crtMaskStrength`, `r_crtCurvature`, `r_crtChromatic` | written: crt.fs in the frame target's present with its colour mapping (no copy of the frame); over a copy of the window without a frame target (`gles3_Post.cpp`, `gles3_Targets.cpp`); unchecked |
 | Underwater view | `r_underwater`, `r_underwater*` | written: underwater.fs over the main view after its glow, its colour and depth copied (`gles3_Post.cpp`); PREY's game library never calls `SetUnderwaterView`, so the GL module never draws it either and the phone cannot show it in play |
-| Cel shading, model outlines | `r_celShading`, `r_celShadingBands`, `r_celShadingSteps`, `r_celShadingSoftness`, `r_celShadingSpecular`, `r_celViewWeapon`, `r_celOutline*`, `r_celViewWeaponOutline*` | to do |
-| Cel shading of the world, edge outlines | `r_celShadingWorld*` | to do |
+| Cel shading, model outlines | `r_celShading`, `r_celShadingBands`, `r_celShadingSteps`, `r_celShadingSoftness`, `r_celShadingSpecular`, `r_celViewWeapon`, `r_celOutline*`, `r_celViewWeaponOutline*` | written: the bands in the stock interactions (single and multi light; the GL module's own custom-program surfaces take none either) as a CEL variant, the outline shells after the material passes off a stencil masked silhouette, the view weapon with its depth hack (`gles3_Cel.cpp`); unchecked |
+| Cel shading of the world, edge outlines | `r_celShadingWorld*` | written: the world's depth alone in a pass before the view's, celoutline.fs blended over the view after the bloom with the world's depth tested against the view's (`gles3_Post.cpp`); unchecked |
 | Soft particles | `r_softParticles`, `r_softParticleFadeDistance` | to do |
 | Volumetric fog and light | `r_volumetric*` | to do |
 | Light grid indirect light | `r_lightGrid*` | to do |
 | Lens flares | `r_flareSize` | to do |
-| Multiplayer player visibility (brightskin, rim light, outline) | `r_skipPlayerVisibilityEffects` | to do |
+| Multiplayer player visibility (brightskin, rim light, outline) | `r_skipPlayerVisibilityEffects`, `r_playerRimlight*` | written: bright skin, player_rimlight, the outline shells, depth tested and see through with the outline-only surfaces (`gles3_Cel.cpp`); PREY's game library never sets the entity colours, so nothing draws them in play |
 | PBR materials, parallax occlusion, soft sun shadows | `r_pbrMaterials`, `r_parallaxOcclusion`, `r_shadowMapSunAngle` | to do |
 
 Not drawn, as on the GL path with PREY's packs: `colorMatrix.vfp`, `colorMatrix2.vfp`, `screenBlur.vfp` (named by

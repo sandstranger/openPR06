@@ -282,7 +282,8 @@ static gles3BatchStats_t gles3BatchStats;
 
 // one interaction set of the surface for slots [first, first + count)
 static void RB_GLES3_DrawSlots( const drawSurf_t *surf, const drawInteraction_t &din, int first, int count ) {
-	const int variant = ( din.alphaTestThreshold > 0.0f ? GLES3_VAR_ALPHA_TEST : 0 ) | R_GLES3_NormalMapVariant( din.bumpImage );
+	const int variant = ( din.alphaTestThreshold > 0.0f ? GLES3_VAR_ALPHA_TEST : 0 ) | R_GLES3_NormalMapVariant( din.bumpImage )
+		| ( RB_GLES3_SetCelParms( surf ) ? GLES3_VAR_CEL : 0 );
 	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_INTERACTION_MULTI, variant );
 	if ( program == NULL ) {
 		return;

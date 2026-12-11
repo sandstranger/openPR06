@@ -1632,9 +1632,10 @@ static void RB_GLES3_DrawInteraction( const drawInteraction_t *din ) {
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | backEnd.depthFunc );
 	const bool alphaTest = din->alphaTestThreshold > 0.0f;
 	const bool instanced = RB_GLES3_GroupInstanced();
+	const bool cel = RB_GLES3_SetCelParms( din->surf );
 	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_INTERACTION, ( alphaTest ? GLES3_VAR_ALPHA_TEST : 0 )
 		| RB_GLES3_InteractionShadowVariant( din->surf->space ) | R_GLES3_NormalMapVariant( din->bumpImage )
-		| ( instanced ? GLES3_VAR_INSTANCED : 0 ) );
+		| ( instanced ? GLES3_VAR_INSTANCED : 0 ) | ( cel ? GLES3_VAR_CEL : 0 ) );
 	if ( program == NULL ) {
 		return;
 	}

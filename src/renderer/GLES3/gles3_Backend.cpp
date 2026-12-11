@@ -322,6 +322,7 @@ static void RB_GLES3_DrawView( void ) {
 	// the ambient occlusion's world depth and occlusion target, in passes of their own too
 	if ( !view2D ) {
 		RB_GLES3_PrepareSSAO();
+		RB_GLES3_PrepareCelWorldDepth();
 	}
 	RB_GLES3_DrawCategory( view2D ? GLES3_DRAW_POST : GLES3_DRAW_SCENE );
 	RB_GLES3_BeginDrawingView();
@@ -348,6 +349,10 @@ static void RB_GLES3_DrawView( void ) {
 	if ( processed > 0 ) {
 		RB_GLES3_DrawShaderPasses( drawSurfs, processed, ordered2DView ? RB_GLES3_DrawSurfIsOrdered2D : RB_GLES3_DrawSurfIsPreFog );
 	}
+	// the player visibility effects and the cel outline shells over every lighting contribution, before the fog
+	if ( !ordered2DView ) {
+		RB_GLES3_DrawShellEffects( drawSurfs, processed );
+	}
 	RB_GLES3_FogAllLights();
 	backEnd.currentRenderCopied = false;
 	backEnd.currentDepthCopied = false;
@@ -359,6 +364,8 @@ static void RB_GLES3_DrawView( void ) {
 	if ( !ordered2DView ) {
 		RB_GLES3_DrawCategory( GLES3_DRAW_POST );
 		RB_GLES3_ScenePostProcess();
+		// the world's cel edges after the bloom, so the ink stays crisp
+		RB_GLES3_CelWorldOutline();
 	}
 
 	// the post process stages, on a copy of the frame

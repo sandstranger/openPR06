@@ -394,13 +394,19 @@ void main() {
 	// N.L unclamped, as retail's DP3: the zero floor at the end keeps the result from going negative
 	mediump vec3 light = dot( l, n ) * textureProj( u_tex3, v_lightProjection ).rgb
 		* texture( u_tex2, v_lightFalloff ).rgb;
+#if defined( CEL )
+	light = CelQuantizeLight( light );
+#endif
 
 	mediump float nh = clamp( dot( normalize( v_halfAngle ), n ), 0.0, 1.0 );
 	mediump vec3 specularTable = texture( u_tex6, vec2( nh, nh ) ).rgb;
 	vec3 h = normalize( normalize( v_viewVector ) + l );
 	mediump float corrected = pow( max( clamp( dot( h, n ), 0.0, 1.0 ), 0.000001 ), rp_specularParms.x ) * rp_specularParms.y;
-	mediump vec3 specular = mix( specularTable, vec3( corrected ), rp_specularParms.z ) * rp_specularColor.rgb
-		* texture( u_tex5, v_specular ).rgb;
+	mediump vec3 specularTerm = mix( specularTable, vec3( corrected ), rp_specularParms.z );
+#if defined( CEL )
+	specularTerm = CelSpecularTerm( specularTerm );
+#endif
+	mediump vec3 specular = specularTerm * rp_specularColor.rgb * texture( u_tex5, v_specular ).rgb;
 
 	mediump vec3 color = ( diffuseMap.rgb * rp_diffuseColor.rgb + specular ) * light * v_color.rgb;
 	fragColor = vec4( max( color, vec3( 0.0 ) ) * ShadowVisibility(), 1.0 );
@@ -718,8 +724,14 @@ mediump vec3 SlotLight( int base, sampler2D lightImage, sampler2D lightFalloff, 
 	mediump float nh = clamp( dot( h, n ), 0.0, 1.0 );
 	mediump vec3 specularTable = texture( u_tex3, vec2( nh, nh ) ).rgb;
 	mediump float corrected = pow( max( nh, 0.000001 ), rp_specularParms.x ) * rp_specularParms.y;
-	mediump vec3 specular = mix( specularTable, vec3( corrected ), rp_specularParms.z ) * rp_specularColor.rgb * specularMap;
-	mediump vec3 color = ( diffuse * rp_diffuseColor.rgb + specular ) * lightTex * dot( l, n ) * u_slots[base + 5].rgb;
+	mediump vec3 specularTerm = mix( specularTable, vec3( corrected ), rp_specularParms.z );
+	mediump vec3 light = lightTex * dot( l, n );
+#if defined( CEL )
+	specularTerm = CelSpecularTerm( specularTerm );
+	light = CelQuantizeLight( light );
+#endif
+	mediump vec3 specular = specularTerm * rp_specularColor.rgb * specularMap;
+	mediump vec3 color = ( diffuse * rp_diffuseColor.rgb + specular ) * light * u_slots[base + 5].rgb;
 	color = max( color, vec3( 0.0 ) );
 	if ( origin.w > 3.5 ) {
 		color *= PointShadow( base, normalize( v_normal ), toLight, true );
@@ -3378,6 +3390,209 @@ void main() {
 }
 )glsl";
 
+/*
+===============================================================================
+
+	Cel shading and the player visibility effects (gles3_Cel.cpp, gles3_Post.cpp): postOutline, the GL module's
+	player_outline.vs / .fs (the cel outline shells and the multiplayer outline); postRimlight, player_rimlight;
+	postCelWorldOutline, celoutline.fs over the view after the bloom, blended over it with the world's depth one
+	unit nearer tested against the view's.
+
+===============================================================================
+*/
+static const char *const gles3PostOutlineVS = GLES3_GLSL_TRANSFORM R"glsl(
+ATTR_POSITION vec4 a_position;
+ATTR_NORMAL vec3 a_normal;
+uniform vec4 rp_modelViewX, rp_modelViewY, rp_modelViewZ;
+uniform vec4 rp_projectionX, rp_projectionY;
+uniform vec4 rp_post0;		// x outline width in viewport pixels, y 2 / viewport width, z 2 / viewport height
+void main() {
+	vec4 clipPosition = TRANSFORM_POSITION( a_position );
+	// the eye space normal (the model view's rotation: the direction is all the push needs)
+	vec3 eyeNormal = vec3( dot( rp_modelViewX.xyz, a_normal ), dot( rp_modelViewY.xyz, a_normal ), dot( rp_modelViewZ.xyz, a_normal ) );
+	vec2 clipNormal = vec2( dot( rp_projectionX, vec4( eyeNormal, 0.0 ) ), dot( rp_projectionY, vec4( eyeNormal, 0.0 ) ) );
+	// the direction in pixel space, scaled by w to cancel the perspective divide (player_outline.vs)
+	vec2 pixelsPerClip = vec2( 1.0 / rp_post0.y, 1.0 / rp_post0.z );
+	vec2 pixelNormal = clipNormal * pixelsPerClip;
+	float pixelLength = length( pixelNormal );
+	if ( pixelLength > 0.0001 ) {
+		vec2 offset = ( pixelNormal / pixelLength ) * vec2( rp_post0.y, rp_post0.z );
+		clipPosition.xy += offset * rp_post0.x * max( clipPosition.w, 0.001 );
+	}
+	gl_Position = clipPosition;
+}
+)glsl";
+
+static const char *const gles3PostRimlightVS = GLES3_GLSL_TRANSFORM R"glsl(
+ATTR_POSITION vec4 a_position;
+ATTR_NORMAL vec3 a_normal;
+out vec3 v_worldNormal;
+out vec3 v_worldPosition;
+void main() {
+	v_worldNormal = normalize( vec3( dot( MODEL_X.xyz, a_normal ), dot( MODEL_Y.xyz, a_normal ), dot( MODEL_Z.xyz, a_normal ) ) );
+	v_worldPosition = vec3( dot( a_position, MODEL_X ), dot( a_position, MODEL_Y ), dot( a_position, MODEL_Z ) );
+	gl_Position = TRANSFORM_POSITION( a_position );
+}
+)glsl";
+
+static const char *const gles3PostRimlightFS = R"glsl(
+uniform vec4 rp_post0;		// the view origin
+uniform vec4 rp_post1;		// x falloff exponent, y intensity, z floor
+uniform mediump vec4 rp_color;
+in vec3 v_worldNormal;
+in vec3 v_worldPosition;
+layout(location = 0) out vec4 fragColor;
+void main() {
+	vec3 normal = normalize( v_worldNormal );
+	vec3 viewDir = normalize( rp_post0.xyz - v_worldPosition );
+	float rim = 1.0 - max( dot( normal, viewDir ), 0.0 );
+	rim = pow( max( rim, 0.0 ), max( rp_post1.x, 0.001 ) );
+	rim = clamp( rim + rp_post1.z, 0.0, 1.0 );
+	float contribution = clamp( rp_color.a * rim * rp_post1.y, 0.0, 1.0 );
+	fragColor = vec4( rp_color.rgb * contribution, contribution );
+}
+)glsl";
+
+static const char *const gles3PostCelWorldOutlineFS = R"glsl(
+uniform highp sampler2D u_tex1;		// WorldDepthBuffer: the world alone (gles3_Post.cpp's world depth pass)
+uniform vec4 rp_post0;		// xy invTexSize
+uniform vec4 rp_post1;		// projectionInfo
+uniform vec4 rp_post2;		// xy depthProjection
+uniform vec4 rp_post3;		// celEdgeParams: x radius, y silhouette, z crease, w debug
+uniform vec4 rp_post4;		// celOutlineColor
+in vec2 v_texCoord;
+layout(location = 0) out vec4 fragColor;
+#define invTexSize rp_post0.xy
+#define projectionInfo rp_post1
+#define depthProjection rp_post2.xy
+#define celEdgeParams rp_post3
+#define celOutlineColor rp_post4
+const float kSkyDepth = 0.99999;
+
+float SampleDepth( vec2 uv ) {
+	return texture( u_tex1, uv ).x;
+}
+
+// Identical to the SSAO reconstruction, so both passes agree on what a world
+// unit of distance means.
+float ViewSpaceZFromDepth( float depth ) {
+	float ndcDepth = depth * 2.0 - 1.0;
+	float denom = ndcDepth + depthProjection.x;
+	if ( abs( denom ) < 0.00001 ) {
+		denom = ( denom < 0.0 ) ? -0.00001 : 0.00001;
+	}
+	return ( -depthProjection.y ) / denom;
+}
+
+vec3 ReconstructViewPosition( vec2 uv, float depth ) {
+	float viewZ = ViewSpaceZFromDepth( depth );
+	vec2 ndc = uv * 2.0 - 1.0;
+
+	return vec3(
+		-viewZ * ( ndc.x + projectionInfo.z ) * projectionInfo.x,
+		-viewZ * ( ndc.y + projectionInfo.w ) * projectionInfo.y,
+		viewZ );
+}
+
+void main() {
+	vec2 uv = v_texCoord;
+	float centerDepth = SampleDepth( uv );
+
+	// Nothing behind this pixel belongs to the world, so there is no world edge
+	// to draw on it. Neighbouring sky still registers as a silhouette below.
+	if ( centerDepth >= kSkyDepth ) {
+		discard;
+	}
+
+	// A model entity, or the first-person weapon, owns this pixel (the GL module's PixelIsForeground): the depth
+	// test against the view's depth, the world's one unit nearer, leaves it to the occluder's own outline shell.
+	float worldViewDepth = -ViewSpaceZFromDepth( centerDepth );
+	gl_FragDepth = clamp( ( depthProjection.y / max( worldViewDepth - 1.0, 0.01 ) - depthProjection.x ) * 0.5 + 0.5, 0.0, 1.0 );
+
+	vec2 texel = invTexSize * max( celEdgeParams.x, 1.0 );
+	vec2 offsetX = vec2( texel.x, 0.0 );
+	vec2 offsetY = vec2( 0.0, texel.y );
+
+	// Axial neighbours drive the depth step and, later, the plane fit.
+	float leftDepth = SampleDepth( uv - offsetX );
+	float rightDepth = SampleDepth( uv + offsetX );
+	float downDepth = SampleDepth( uv - offsetY );
+	float upDepth = SampleDepth( uv + offsetY );
+
+	vec3 centerPos = ReconstructViewPosition( uv, centerDepth );
+	vec3 leftPos = ReconstructViewPosition( uv - offsetX, leftDepth );
+	vec3 rightPos = ReconstructViewPosition( uv + offsetX, rightDepth );
+	vec3 downPos = ReconstructViewPosition( uv - offsetY, downDepth );
+	vec3 upPos = ReconstructViewPosition( uv + offsetY, upDepth );
+
+	float viewDistance = max( -centerPos.z, 1.0 );
+
+	// A neighbour that is sky is the far side of a silhouette. Comparing against
+	// its reconstructed distance would swamp the threshold, so it scores as a
+	// full edge directly.
+	float skyNeighbour = 0.0;
+	skyNeighbour = max( skyNeighbour, step( kSkyDepth, leftDepth ) );
+	skyNeighbour = max( skyNeighbour, step( kSkyDepth, rightDepth ) );
+	skyNeighbour = max( skyNeighbour, step( kSkyDepth, downDepth ) );
+	skyNeighbour = max( skyNeighbour, step( kSkyDepth, upDepth ) );
+
+	// Second derivative of view-space depth: flat surfaces and even steep ramps
+	// cancel out, only genuine steps survive. Scaling the threshold by view
+	// distance keeps a line the same weight near and far.
+	float depthEdge = max(
+		abs( ( -leftPos.z ) + ( -rightPos.z ) - 2.0 * viewDistance ),
+		abs( ( -downPos.z ) + ( -upPos.z ) - 2.0 * viewDistance ) );
+	float depthTolerance = max( celEdgeParams.y, 0.00001 ) * viewDistance;
+	float silhouette = smoothstep( depthTolerance, depthTolerance * 2.0, depthEdge );
+	silhouette = max( silhouette, skyNeighbour );
+
+	float crease = 0.0;
+	if ( celEdgeParams.z > 0.0 ) {
+		// Fit the surface plane from the diagonal samples, then measure how far
+		// the axial neighbours sit off it. Deriving the normal from a disjoint
+		// set of taps is what makes this a real test: on a flat surface, and on
+		// any smooth ramp, the axial neighbours lie in the fitted plane and the
+		// deviation is zero. At a corner they lift off it.
+		vec2 diagonal = offsetX + offsetY;
+		vec2 antiDiagonal = offsetX - offsetY;
+		vec3 upperRight = ReconstructViewPosition( uv + diagonal, SampleDepth( uv + diagonal ) );
+		vec3 lowerLeft = ReconstructViewPosition( uv - diagonal, SampleDepth( uv - diagonal ) );
+		vec3 lowerRight = ReconstructViewPosition( uv + antiDiagonal, SampleDepth( uv + antiDiagonal ) );
+		vec3 upperLeft = ReconstructViewPosition( uv - antiDiagonal, SampleDepth( uv - antiDiagonal ) );
+
+		vec3 planeNormal = cross( upperRight - lowerLeft, upperLeft - lowerRight );
+		float planeLength = length( planeNormal );
+		if ( planeLength > 0.000001 ) {
+			planeNormal /= planeLength;
+
+			float deviation = max(
+				max( abs( dot( planeNormal, leftPos - centerPos ) ), abs( dot( planeNormal, rightPos - centerPos ) ) ),
+				max( abs( dot( planeNormal, downPos - centerPos ) ), abs( dot( planeNormal, upPos - centerPos ) ) ) );
+
+			// Express the lift as a slope so the test is independent of how far
+			// apart the taps landed in world space.
+			float span = max( length( rightPos - leftPos ), 0.0001 );
+			float creaseTolerance = max( 1.0 - celEdgeParams.z, 0.02 ) * 0.5;
+			crease = smoothstep( creaseTolerance * 0.5, creaseTolerance, deviation / span );
+		}
+
+		// A crease measured across a depth step is not a corner, it is the two
+		// sides of a silhouette being compared, and that is already inked.
+		crease *= 1.0 - silhouette;
+	}
+
+	float edge = clamp( max( silhouette, crease ), 0.0, 1.0 ) * celOutlineColor.a;
+
+	if ( celEdgeParams.w > 0.5 ) {
+		fragColor = vec4( vec3( edge ), 1.0 );
+		return;
+	}
+
+	// blended SRC_ALPHA, ONE_MINUS_SRC_ALPHA: the GL module's mix( scene, colour, edge ) without reading the scene
+	fragColor = vec4( celOutlineColor.rgb, edge );
+}
+)glsl";
+
 const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 	switch ( id ) {
 		case GLES3_PROG_COLOR:			return fragment ? gles3ColorFS : gles3ColorVS;
@@ -3408,6 +3623,9 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_POST_TEMPORAL:		return fragment ? gles3PostTemporalFS : gles3BlitVS;
 		case GLES3_PROG_POST_TEMPORAL_PRESENT:	return fragment ? gles3PostTemporalPresentFS : gles3BlitVS;
 		case GLES3_PROG_POST_UNDERWATER:	return fragment ? gles3PostUnderwaterFS : gles3BlitVS;
+		case GLES3_PROG_POST_OUTLINE:		return fragment ? gles3ColorFS : gles3PostOutlineVS;
+		case GLES3_PROG_POST_RIMLIGHT:		return fragment ? gles3PostRimlightFS : gles3PostRimlightVS;
+		case GLES3_PROG_POST_CEL_WORLD_OUTLINE:	return fragment ? gles3PostCelWorldOutlineFS : gles3BlitVS;
 		default:						return R_GLES3_MaterialProgramSource( id, fragment );
 	}
 }

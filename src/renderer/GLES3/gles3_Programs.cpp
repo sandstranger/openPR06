@@ -88,6 +88,7 @@ static const char *const rp_names[RP_COUNT] = {
 	"rp_post0", "rp_post1", "rp_post2", "rp_post3", "rp_post4", "rp_post5",
 	"rp_post6", "rp_post7", "rp_post8", "rp_post9", "rp_post10", "rp_post11",
 	"rp_post12", "rp_post13", "rp_post14", "rp_post15",
+	"rp_celParams",
 };
 
 static float		rp_values[RP_COUNT][4];
@@ -159,7 +160,7 @@ static const char *const gles3ProgramNames[GLES3_NUM_BUILTIN_PROGRAMS] = {
 	"glowBlur", "shadowCaster", "interactionMulti", "shadowCacheCopy",
 	"postBloomExtract", "postDownsample", "postBlur", "postComposite", "postLuminance", "postSSAO",
 	"postDOF", "postMotionVectors", "postMotionBlur", "postCRT", "postSMAA",
-	"postTemporal", "postTemporalPresent", "postUnderwater"
+	"postTemporal", "postTemporalPresent", "postUnderwater", "postOutline", "postRimlight", "postCelWorldOutline"
 };
 
 // the programs by id and variant; on the heap, never deleted: nothing here may run a destructor at exit() (the engine
@@ -256,6 +257,40 @@ static idStr R_GLES3_ProgramPrelude( int variant, bool fragment ) {
 		// highp where the GPU has it (every ES 3.0 one does): texture coordinates and light vectors need it,
 		// the colour math is mediump in the programs themselves
 		prelude += "precision highp float;\nprecision highp int;\nprecision lowp sampler2D;\nprecision lowp samplerCube;\n";
+		if ( variant & GLES3_VAR_CEL ) {
+			// material_interaction.fs' cel ladder (CelShading.cpp's R_CelQuantizeUnitValue on the CPU side)
+			prelude += "#define CEL 1\n"
+				"uniform mediump vec4 rp_celParams;\n"
+				"float CelLadder( float value ) {\n"
+				"	float steps = max( rp_celParams.y - 1.0, 1.0 );\n"
+				"	float scaled = value * steps;\n"
+				"	float softness = clamp( rp_celParams.w, 0.0, 1.0 );\n"
+				"	if ( softness <= 0.0 ) {\n"
+				"		return floor( scaled + 0.5 ) / steps;\n"
+				"	}\n"
+				"	float lower = floor( scaled );\n"
+				"	float halfWidth = softness * 0.5;\n"
+				"	return ( lower + smoothstep( 0.5 - halfWidth, 0.5 + halfWidth, scaled - lower ) ) / steps;\n"
+				"}\n"
+				"vec3 CelQuantizeLight( vec3 light ) {\n"
+				"	light = max( light, vec3( 0.0 ) );\n"
+				"	if ( rp_celParams.x <= 0.5 ) {\n"
+				"		return light;\n"
+				"	}\n"
+				"	float peak = max( max( light.r, light.g ), light.b );\n"
+				"	if ( peak <= 0.0 || peak >= 1.0 ) {\n"
+				"		return light;\n"
+				"	}\n"
+				"	return light * ( CelLadder( peak ) / peak );\n"
+				"}\n"
+				"vec3 CelSpecularTerm( vec3 term ) {\n"
+				"	if ( rp_celParams.x <= 0.5 || rp_celParams.z <= 0.5 ) {\n"
+				"		return term;\n"
+				"	}\n"
+				"	term = clamp( term, 0.0, 1.0 );\n"
+				"	return vec3( CelLadder( term.r ), CelLadder( term.g ), CelLadder( term.b ) );\n"
+				"}\n";
+		}
 	} else {
 		prelude += "precision highp float;\nprecision highp int;\n";
 		prelude += va( "#define ATTR_POSITION layout(location = %d) in\n#define ATTR_TEXCOORD layout(location = %d) in\n"
