@@ -616,7 +616,7 @@ int RB_GLES3_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs, gles3Su
 */
 
 // RB_BakeTextureMatrixIntoTexgen of draw_common.cpp: the light stage's texture matrix into the projection planes
-static void RB_GLES3_BakeTextureMatrixIntoTexgen( idPlane lightProject[3], const float *textureMatrix ) {
+void RB_GLES3_BakeTextureMatrixIntoTexgen( idPlane lightProject[3], const float *textureMatrix ) {
 	float genMatrix[16];
 	float final[16];
 	genMatrix[0] = lightProject[0][0];
@@ -908,13 +908,17 @@ static void RB_GLES3_DrawInteraction( const drawInteraction_t *din ) {
 	RB_GLES3_DrawElements( din->surf->geo );
 }
 
-static void RB_GLES3_CreateDrawInteractions( const drawSurf_t *surf ) {
+static void RB_GLES3_CreateDrawInteractions( const viewLight_t *vLight, const drawSurf_t *surf ) {
 	if ( surf == NULL ) {
 		return;
 	}
 	// blend the lighting over what is there, only where the depth pass put the nearest surface
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | backEnd.depthFunc );
 	for ( ; surf != NULL; surf = surf->nextOnLight ) {
+		// the multi light interactions drew it with the light (gles3_LightBatch.cpp)
+		if ( vLight != NULL && RB_GLES3_SurfaceDrawnByBatch( vLight, surf ) ) {
+			continue;
+		}
 		RB_CreateSingleDrawInteractions( surf, RB_GLES3_DrawInteraction );
 	}
 	GL_SelectTexture( 0 );
@@ -1020,6 +1024,8 @@ static void RB_GLES3_StencilShadowPass( const drawSurf_t *drawSurfs ) {
 
 void RB_GLES3_DrawInteractions( void ) {
 	GL_SelectTexture( 0 );
+	// the lights without stencil shadows, several at a time; what they leave is drawn one light at a time below
+	RB_GLES3_DrawLightBatches();
 	for ( viewLight_t *vLight = backEnd.viewDef->viewLights; vLight != NULL; vLight = vLight->next ) {
 		backEnd.vLight = vLight;
 		if ( vLight->lightShader->IsFogLight() || vLight->lightShader->IsBlendLight() ) {
@@ -1051,10 +1057,10 @@ void RB_GLES3_DrawInteractions( void ) {
 
 		RB_GLES3_StencilShadowPass( globalVolumes );
 		RB_GLES3_SetInteractionShadows( vLight, true, mapped );
-		RB_GLES3_CreateDrawInteractions( vLight->localInteractions );
+		RB_GLES3_CreateDrawInteractions( vLight, vLight->localInteractions );
 		RB_GLES3_StencilShadowPass( localVolumes );
 		RB_GLES3_SetInteractionShadows( vLight, false, mapped );
-		RB_GLES3_CreateDrawInteractions( vLight->globalInteractions );
+		RB_GLES3_CreateDrawInteractions( vLight, vLight->globalInteractions );
 
 		// translucent surfaces never get stencil shadowed, and are not in the depth buffer
 		RB_GLES3_SetInteractionShadows( vLight, false, false );
@@ -1063,7 +1069,7 @@ void RB_GLES3_DrawInteractions( void ) {
 		}
 		glStencilFunc( GL_ALWAYS, 128, 255 );
 		backEnd.depthFunc = GLS_DEPTHFUNC_LESS;
-		RB_GLES3_CreateDrawInteractions( vLight->translucentInteractions );
+		RB_GLES3_CreateDrawInteractions( NULL, vLight->translucentInteractions );
 		backEnd.depthFunc = GLS_DEPTHFUNC_EQUAL;
 	}
 	glStencilFunc( GL_ALWAYS, 128, 255 );

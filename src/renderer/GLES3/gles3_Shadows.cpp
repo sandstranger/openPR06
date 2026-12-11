@@ -712,6 +712,69 @@ void RB_GLES3_SetSurfaceShadowRows( const viewEntity_t *space ) {
 /*
 ===============================================================================
 
+	The multi light interactions' slots (gles3_LightBatch.cpp)
+
+===============================================================================
+*/
+
+bool RB_GLES3_LightShadowSlotCompatible( const viewLight_t *vLight ) {
+	const gles3ShadowLight_t *light = RB_GLES3_FindShadowLight( vLight );
+	if ( light == NULL ) {
+		return false;
+	}
+	return light->point || gles3ShadowStates[ light - gles3ShadowLights ].cascadeCount <= 1;
+}
+
+int RB_GLES3_ShadowSlot( const viewLight_t *vLight, bool localReceivers, const viewEntity_t *space, idVec4 *slot ) {
+	const gles3ShadowLight_t *light = RB_GLES3_FindShadowLight( vLight );
+	if ( light == NULL ) {
+		return 0;
+	}
+	const int map = ( localReceivers && light->numMaps == 2 ) ? 1 : 0;
+	if ( light->point ) {
+		const float texel = 1.0f / Max( 1, gles3ShadowAtlasSize[GLES3_ATLAS_POINT] );
+		const shadowMapPointReceiverSettings_t &settings = light->pointSettings;
+		slot[0].Set( settings.constantBias, 0.0f, 0.0f, 0.0f );
+		slot[1].Set( 1.0f / light->pointFar, settings.texelBiasScale / gles3PointFaceSize,
+			2.0f * settings.normalOffsetScale / gles3PointFaceSize, settings.normalBias );
+		const float faceUv = gles3PointFaceSize * texel;
+		for ( int face = 0; face < 6; face++ ) {
+			slot[6 + face].Set( light->faceX[map][face] * texel, light->faceY[map][face] * texel, faceUv, faceUv );
+		}
+		return 2;
+	}
+	const shadowMapProjectedLightState_t &state = gles3ShadowStates[ light - gles3ShadowLights ];
+	const float texel = 1.0f / Max( 1, gles3ShadowAtlasSize[GLES3_ATLAS_PROJECTED] );
+	const idVec4 &rect = state.atlasRect[0];
+	slot[0].Set( ( light->blockX[map] + rect.x * light->blockEdge ) * texel, ( light->blockY[map] + rect.y * light->blockEdge ) * texel,
+		( light->blockX[map] + rect.z * light->blockEdge ) * texel, ( light->blockY[map] + rect.w * light->blockEdge ) * texel );
+	slot[1].Set( state.texelDepthBias[0] * state.receiverBiasScale,
+		R_ShadowMapProjectedNormalOffsetWorld( state, 0, Max( 0.0f, r_shadowMapNormalOffsetScale.GetFloat() ),
+			r_shadowMapDistantNormalOffsetDepth.GetBool() ), 0.0f, 0.0f );
+	for ( int row = 0; row < 4; row++ ) {
+		idPlane local;
+		R_GlobalPlaneToLocal( space->modelMatrix, state.clipPlanes[0][row], local );
+		slot[2 + row].Set( local[0], local[1], local[2], local[3] );
+	}
+	return 1;
+}
+
+GLuint RB_GLES3_ShadowAtlasTexture( bool point ) {
+	return gles3ShadowAtlas[ point ? GLES3_ATLAS_POINT : GLES3_ATLAS_PROJECTED ];
+}
+
+float RB_GLES3_ShadowAtlasTexel( bool point ) {
+	const int size = gles3ShadowAtlasSize[ point ? GLES3_ATLAS_POINT : GLES3_ATLAS_PROJECTED ];
+	return size > 0 ? 1.0f / size : 0.0f;
+}
+
+float RB_GLES3_ShadowLookups( void ) {
+	return r_gles3ShadowFilter.GetInteger() > 0 ? 4.0f : 1.0f;
+}
+
+/*
+===============================================================================
+
 	Init and shutdown
 
 ===============================================================================

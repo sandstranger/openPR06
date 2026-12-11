@@ -72,6 +72,7 @@ void RB_ShutdownScenePostProcess( void ) {
 
 // GLimp_Shutdown: the context goes, its objects with it; the shader cache's writer stopped
 void R_GLES3_ContextShutdown( void ) {
+	R_GLES3_LightBatch_Shutdown();
 	R_GLES3_Shadows_Shutdown();
 	R_GLES3_Targets_Shutdown();
 	R_GLES3_Programs_Shutdown();

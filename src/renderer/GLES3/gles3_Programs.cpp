@@ -133,7 +133,12 @@ struct gles3Program_t {
 	bool						failed;
 	std::vector<gles3Uniform_t>	uniforms;
 	uint64						committedAt;	// rp_serial when every uniform was last brought up to date
+	GLint						slotsLocation;	// u_slots, the multi light interactions' light slots
 };
+
+GLint R_GLES3_ProgramSlotsLocation( gles3Program_t *program ) {
+	return program != NULL ? program->slotsLocation : -1;
+}
 
 static const char *const gles3ProgramNames[GLES3_NUM_BUILTIN_PROGRAMS] = {
 	"color", "stage", "depth", "shadowVolume", "interaction", "fog", "blendLight", "blit", "colorMapping", "fill",
@@ -141,7 +146,7 @@ static const char *const gles3ProgramNames[GLES3_NUM_BUILTIN_PROGRAMS] = {
 	"radialBlur", "screenProcess",
 	"skin", "interactionMasked", "cloth", "hair", "parallaxExp", "deformInteraction", "parallax", "interactionExp",
 	"atmosphere", "interactionLiquid",
-	"glowBlur", "shadowCaster"
+	"glowBlur", "shadowCaster", "interactionMulti"
 };
 
 static std::unordered_map<uint64, gles3Program_t *>	gles3Programs;
@@ -314,7 +319,8 @@ static void R_GLES3_FindUniforms( gles3Program_t &prog ) {
 	}
 	// the samplers' units, once: they are part of the program's state
 	glUseProgram( prog.program );
-	for ( int unit = 0; unit < 10; unit++ ) {	// 8: the shadow atlas (an untracked unit)
+	prog.slotsLocation = glGetUniformLocation( prog.program, "u_slots" );
+	for ( int unit = 0; unit < 14; unit++ ) {	// 8 and up: untracked units (the shadow atlases, the slots' falloffs)
 		const GLint location = glGetUniformLocation( prog.program, va( "u_tex%d", unit ) );
 		if ( location >= 0 ) {
 			glUniform1i( location, unit );
@@ -397,6 +403,7 @@ gles3Program_t *R_GLES3_Program( gles3ProgramId_t id, int variant ) {
 		slot->variant = variant;
 		slot->program = 0;
 		slot->committedAt = 0;
+		slot->slotsLocation = -1;
 		slot->failed = !R_GLES3_BuildProgram( *slot );
 	}
 	return slot->failed ? NULL : slot;
