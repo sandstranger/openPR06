@@ -300,6 +300,7 @@ static gles3FrameTarget_t	gles3Frame;
 // copies, subview captures, the resolution scale) reads the scene.
 static gles3FrameTarget_t	gles3Scene;
 static bool					gles3SceneActive = false;
+static bool					gles3SceneSMAA = false;		// r_postAA: the end of the scene target is SMAA's blend
 static int					gles3SceneLastFrame = 0;
 
 static void R_GLES3_SwapSurfaces( void ) {
@@ -495,8 +496,7 @@ does not complete gives up what it can, in order: the float colour (the scene st
 the samples (one sample until a restart).
 ====================
 */
-static bool R_GLES3_EnsureFrameTarget( int width, int height, GLenum requestedFormat ) {
-	const bool scene = requestedFormat == GL_RGBA16F;
+static bool R_GLES3_EnsureFrameTarget( int width, int height, bool scene, bool hdr ) {
 	( void )R_GLES3_FloatFrameAvailable();		// known from the first frame on (RB_DepthOfFieldAvailable asks off the render thread)
 	if ( gles3Frame.generation != tr.glContextGeneration ) {
 		R_GLES3_FrameForgetNames();
@@ -505,7 +505,7 @@ static bool R_GLES3_EnsureFrameTarget( int width, int height, GLenum requestedFo
 	}
 	gles3MsaaMode_t mode;
 	int samples = R_GLES3_FrameSamples( mode );
-	GLenum colorFormat = scene && !gles3Frame.floatRefused && R_GLES3_FloatFrameAvailable() ? GL_RGBA16F : GL_RGBA8;
+	GLenum colorFormat = scene && hdr && !gles3Frame.floatRefused && R_GLES3_FloatFrameAvailable() ? GL_RGBA16F : GL_RGBA8;
 	if ( gles3Frame.fbo != 0 && gles3Frame.width == width && gles3Frame.height == height
 			&& gles3Frame.samples == samples && gles3Frame.mode == mode && gles3Frame.colorFormat == colorFormat ) {
 		return true;
@@ -618,7 +618,7 @@ bool RB_GLES3_BeginFrame( GLenum drawBuffer ) {
 			|| glConfig.vidWidth <= 0 || glConfig.vidHeight <= 0 ) {
 		return false;
 	}
-	if ( !R_GLES3_EnsureFrameTarget( glConfig.vidWidth, glConfig.vidHeight, GL_RGBA8 ) ) {
+	if ( !R_GLES3_EnsureFrameTarget( glConfig.vidWidth, glConfig.vidHeight, false, false ) ) {
 		return false;
 	}
 	gles3Frame.active = true;
@@ -659,12 +659,15 @@ bool RB_GLES3_BeginSceneTarget( void ) {
 	if ( !gles3Frame.active || gles3SceneActive || backEnd.renderTexture != NULL ) {
 		return false;
 	}
+	const bool hdr = RB_GLES3_SceneHDRWanted();
+	const bool smaa = RB_GLES3_SMAAWanted( backEnd.viewDef );
 	R_GLES3_SwapSurfaces();
-	if ( !R_GLES3_EnsureFrameTarget( glConfig.vidWidth, glConfig.vidHeight, GL_RGBA16F ) || gles3Frame.colorFormat != GL_RGBA16F ) {
-		// an RGBA8 scene would only add a copy
+	if ( !R_GLES3_EnsureFrameTarget( glConfig.vidWidth, glConfig.vidHeight, true, hdr ) || ( gles3Frame.colorFormat != GL_RGBA16F && !smaa ) ) {
+		// an RGBA8 scene would only add a copy, unless the SMAA reads it
 		R_GLES3_SwapSurfaces();
 		return false;
 	}
+	gles3SceneSMAA = smaa;
 	gles3SceneActive = true;
 	gles3SceneLastFrame = backEnd.frameCount;
 	R_SetDefaultFramebufferStandIn( gles3Frame.fbo );
@@ -704,26 +707,33 @@ void RB_GLES3_EndSceneTarget( void ) {
 	const GLuint sceneColor = gles3Frame.colorTexture;
 	const float sceneWidth = static_cast<float>( gles3Frame.width );
 	const float sceneHeight = static_cast<float>( gles3Frame.height );
+	// r_postAA: the edges and their blend weights from the scene's colour, in targets of their own before the frame
+	const bool smaa = gles3SceneSMAA && RB_GLES3_SMAAWeights( sceneColor, sceneWidth, sceneHeight, x, y, width, height );
+	gles3SceneSMAA = false;
 	R_GLES3_SwapSurfaces();
 	gles3SceneActive = false;
 	R_SetDefaultFramebufferStandIn( gles3Frame.fbo );
 	idRenderTexture::BindNull();
 
-	// the view's region of the scene into the frame, its range clamped
-	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_BLIT, 0 );
-	if ( program != NULL ) {
+	// the view's region of the scene into the frame, its range clamped: SMAA's blend, or a blit
+	gles3Program_t *program = smaa ? NULL : R_GLES3_Program( GLES3_PROG_BLIT, 0 );
+	if ( smaa || program != NULL ) {
 		glViewport( x, y, width, height );
 		glScissor( x, y, width, height );
 		glEnable( GL_SCISSOR_TEST );
 		GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
 		GL_Cull( CT_TWO_SIDED );
 		glDisable( GL_STENCIL_TEST );
-		GL_SelectTexture( 0 );
-		R_BindTextureForDirectAccess( GL_TEXTURE_2D, sceneColor );
-		R_GLES3_SetParm( RP_TEXMATRIX_S, width / sceneWidth, height / sceneHeight, x / sceneWidth, y / sceneHeight );
-		R_GLES3_UseProgram( program );
-		RB_GLES3_DrawFullscreenTriangle();
-		R_BindTextureForDirectAccess( GL_TEXTURE_2D, 0 );
+		if ( smaa ) {
+			RB_GLES3_SMAABlend( sceneColor, sceneWidth, sceneHeight, x, y, width, height );
+		} else {
+			GL_SelectTexture( 0 );
+			R_BindTextureForDirectAccess( GL_TEXTURE_2D, sceneColor );
+			R_GLES3_SetParm( RP_TEXMATRIX_S, width / sceneWidth, height / sceneHeight, x / sceneWidth, y / sceneHeight );
+			R_GLES3_UseProgram( program );
+			RB_GLES3_DrawFullscreenTriangle();
+			R_BindTextureForDirectAccess( GL_TEXTURE_2D, 0 );
+		}
 		glEnable( GL_STENCIL_TEST );
 		GL_Cull( CT_FRONT_SIDED );
 	}

@@ -184,6 +184,7 @@ enum gles3ProgramId_t {
 	GLES3_PROG_POST_MOTION_VECTORS,	// motionvectors.vs / .fs: the moving entities' screen motion
 	GLES3_PROG_POST_MOTION_BLUR,	// motionblur.fs
 	GLES3_PROG_POST_CRT,			// crt.fs, in the present (PROGRAM_A: with the colour mapping)
+	GLES3_PROG_POST_SMAA,			// r_postAA: the edges, PROGRAM_A the weights, PROGRAM_B the blend
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
@@ -397,6 +398,11 @@ void			RB_GLES3_PrepareSSAO( void );		// gles3_Post.cpp: the world depth and the
 // gles3_Post.cpp: the CRT program for a pass over the whole screen of a texture whose share of it is scaleS x scaleT,
 // its parms set; NULL when r_crt draws nothing
 gles3Program_t *RB_GLES3_CRTProgram( bool colorMapping, bool present, float scaleS, float scaleT );
+// gles3_Post.cpp: r_postAA for the view drawing into the scene target, and its passes at the scene target's end
+bool			RB_GLES3_SMAAWanted( const viewDef_t *view );
+bool			RB_GLES3_SceneHDRWanted( void );
+bool			RB_GLES3_SMAAWeights( GLuint sceneColor, float sceneWidth, float sceneHeight, int x, int y, int width, int height );
+void			RB_GLES3_SMAABlend( GLuint sceneColor, float sceneWidth, float sceneHeight, int x, int y, int width, int height );
 bool			R_GLES3_FloatFrameAvailable( void );
 bool			R_GLES3_FloatFrameKnownAvailable( void );	// no GL: any thread
 // the HDR scene target (gles3_Targets.cpp): the main 3D view into it, its region into the frame at the view's end

@@ -2517,6 +2517,301 @@ void main() {
 }
 )glsl";
 
+/*
+===============================================================================
+
+	postSMAA: the GL module's r_postAA passes (glprogs/smaa_edge.fs, smaa_weights.fs, smaa_blend.fs, the
+	materials RenderSystem.cpp's ApplyScenePostAA draws): 0 the edges, PROGRAM_A the blend weights, PROGRAM_B the
+	blend. The scene target's colour is the source, and the blend is what draws the view into the frame
+	(gles3_Targets.cpp's RB_GLES3_EndSceneTarget): no copy of the view.
+
+===============================================================================
+*/
+static const char *const gles3PostSMAAFS = R"glsl(
+uniform mediump sampler2D u_tex0;	// edge: the scene; weights: the edges; blend: the scene
+uniform mediump sampler2D u_tex1;	// weights: _smaaArea; blend: the weights
+uniform mediump sampler2D u_tex2;	// weights: _smaaSearch
+uniform vec4 rp_post0;		// xy invTexSize (one view pixel), zw texSize (the view's)
+uniform vec4 rp_post1;		// the scene texture's coordinates of view uv: xy scale, zw offset
+uniform vec4 rp_post2;		// quality: x edge mode (0 luma, 1 colour), y threshold, z search steps, w local contrast adaptation
+uniform vec4 rp_post3;		// sourceColorSpace
+in vec2 v_texCoord;
+layout(location = 0) out vec4 fragColor;
+#define invTexSize rp_post0.xy
+#define texSize rp_post0.zw
+#define colorTransform rp_post1
+#define quality rp_post2
+#define sourceColorSpace rp_post3
+#if defined( PROGRAM_A )
+const float kAreaMaxDistance = 16.0;
+const vec2 kAreaTexPixelSize = vec2( 1.0 / 160.0, 1.0 / 560.0 );
+const float kAreaTexSubtexSize = 1.0 / 7.0;
+const vec2 kSearchTexSize = vec2( 66.0, 33.0 );
+const vec2 kSearchTexPackedSize = vec2( 64.0, 16.0 );
+
+float MaxSearchSteps() {
+	return clamp( quality.z, 1.0, 32.0 );
+}
+
+vec2 RoundVec2( vec2 value ) {
+	return floor( value + vec2( 0.5, 0.5 ) );
+}
+
+float SampleSearchLength( vec2 e, float offsetValue ) {
+	vec2 scale = kSearchTexSize * vec2( 0.5, -1.0 );
+	vec2 bias = kSearchTexSize * vec2( offsetValue, 1.0 );
+
+	scale += vec2( -1.0, 1.0 );
+	bias += vec2( 0.5, -0.5 );
+
+	scale /= kSearchTexPackedSize;
+	bias /= kSearchTexPackedSize;
+
+	return textureLod( u_tex2, scale * e + bias, 0.0 ).r;
+}
+
+float SearchXLeft( vec2 texcoord, float endValue ) {
+	vec2 e = vec2( 0.0, 1.0 );
+	float stepX = 2.0 * invTexSize.x;
+	while ( texcoord.x > endValue && e.g > 0.8281 && e.r == 0.0 ) {
+		e = textureLod( u_tex0, texcoord, 0.0 ).rg;
+		texcoord.x -= stepX;
+	}
+
+	float offsetValue = -( 255.0 / 127.0 ) * SampleSearchLength( e, 0.0 ) + 3.25;
+	return invTexSize.x * offsetValue + texcoord.x;
+}
+
+float SearchXRight( vec2 texcoord, float endValue ) {
+	vec2 e = vec2( 0.0, 1.0 );
+	float stepX = 2.0 * invTexSize.x;
+	while ( texcoord.x < endValue && e.g > 0.8281 && e.r == 0.0 ) {
+		e = textureLod( u_tex0, texcoord, 0.0 ).rg;
+		texcoord.x += stepX;
+	}
+
+	float offsetValue = -( 255.0 / 127.0 ) * SampleSearchLength( e, 0.5 ) + 3.25;
+	return -invTexSize.x * offsetValue + texcoord.x;
+}
+
+float SearchYUp( vec2 texcoord, float endValue ) {
+	vec2 e = vec2( 1.0, 0.0 );
+	float stepY = 2.0 * invTexSize.y;
+	while ( texcoord.y > endValue && e.r > 0.8281 && e.g == 0.0 ) {
+		e = textureLod( u_tex0, texcoord, 0.0 ).rg;
+		texcoord.y -= stepY;
+	}
+
+	float offsetValue = -( 255.0 / 127.0 ) * SampleSearchLength( e.gr, 0.0 ) + 3.25;
+	return invTexSize.y * offsetValue + texcoord.y;
+}
+
+float SearchYDown( vec2 texcoord, float endValue ) {
+	vec2 e = vec2( 1.0, 0.0 );
+	float stepY = 2.0 * invTexSize.y;
+	while ( texcoord.y < endValue && e.r > 0.8281 && e.g == 0.0 ) {
+		e = textureLod( u_tex0, texcoord, 0.0 ).rg;
+		texcoord.y += stepY;
+	}
+
+	float offsetValue = -( 255.0 / 127.0 ) * SampleSearchLength( e.gr, 0.5 ) + 3.25;
+	return -invTexSize.y * offsetValue + texcoord.y;
+}
+
+vec2 SampleArea( vec2 dist, float e1, float e2, float offsetValue ) {
+	vec2 texcoord = vec2( kAreaMaxDistance, kAreaMaxDistance ) * RoundVec2( 4.0 * vec2( e1, e2 ) ) + dist;
+	texcoord = kAreaTexPixelSize * texcoord + 0.5 * kAreaTexPixelSize;
+	texcoord.y = kAreaTexSubtexSize * offsetValue + texcoord.y;
+	return textureLod( u_tex1, texcoord, 0.0 ).rg;
+}
+
+void main() {
+	vec2 texcoord = v_texCoord;
+	vec2 e = textureLod( u_tex0, texcoord, 0.0 ).rg;
+	if ( e.r == 0.0 && e.g == 0.0 ) {
+		discard;
+	}
+
+	vec2 rtSize = max( texSize, vec2( 1.0, 1.0 ) );
+	vec2 pixcoord = texcoord * rtSize;
+	float maxSearchSteps = MaxSearchSteps();
+
+	vec4 offset0 = invTexSize.xyxy * vec4( -0.25, -0.125, 1.25, -0.125 ) + texcoord.xyxy;
+	vec4 offset1 = invTexSize.xyxy * vec4( -0.125, -0.25, -0.125, 1.25 ) + texcoord.xyxy;
+	vec4 offset2 = vec4( invTexSize.x, invTexSize.x, invTexSize.y, invTexSize.y ) *
+		( vec4( -2.0, 2.0, -2.0, 2.0 ) * maxSearchSteps ) +
+		vec4( offset0.x, offset0.z, offset1.y, offset1.w );
+
+	vec4 weights = vec4( 0.0, 0.0, 0.0, 0.0 );
+
+	if ( e.g > 0.0 ) {
+		vec3 coords;
+		coords.x = SearchXLeft( offset0.xy, offset2.x );
+		coords.y = offset1.y;
+		float leftEdge = textureLod( u_tex0, coords.xy, 0.0 ).r;
+
+		coords.z = SearchXRight( offset0.zw, offset2.y );
+		vec2 d = abs( RoundVec2( rtSize.xx * vec2( coords.x, coords.z ) - pixcoord.xx ) );
+		vec2 sqrtD = sqrt( d );
+		float rightEdge = textureLod( u_tex0, coords.zy + vec2( invTexSize.x, 0.0 ), 0.0 ).r;
+
+		weights.rg = SampleArea( sqrtD, leftEdge, rightEdge, 0.0 );
+	}
+
+	if ( e.r > 0.0 ) {
+		vec3 coords;
+		coords.y = SearchYUp( offset1.xy, offset2.z );
+		coords.x = offset0.x;
+		float topEdge = textureLod( u_tex0, coords.xy, 0.0 ).g;
+
+		coords.z = SearchYDown( offset1.zw, offset2.w );
+		vec2 d = abs( RoundVec2( rtSize.yy * vec2( coords.y, coords.z ) - pixcoord.yy ) );
+		vec2 sqrtD = sqrt( d );
+		float bottomEdge = textureLod( u_tex0, coords.xz + vec2( 0.0, invTexSize.y ), 0.0 ).g;
+
+		weights.ba = SampleArea( sqrtD, topEdge, bottomEdge, 0.0 );
+	}
+
+	fragColor = weights;
+}
+#elif defined( PROGRAM_B )
+void main() {
+	vec2 texcoord = v_texCoord;
+
+	vec4 a;
+	a.x = textureLod( u_tex1, texcoord + vec2( invTexSize.x, 0.0 ), 0.0 ).a;
+	a.y = textureLod( u_tex1, texcoord + vec2( 0.0, invTexSize.y ), 0.0 ).g;
+	a.wz = textureLod( u_tex1, texcoord, 0.0 ).xz;
+
+	if ( dot( a, vec4( 1.0, 1.0, 1.0, 1.0 ) ) < 0.00001 ) {
+		fragColor = textureLod( u_tex0, texcoord * colorTransform.xy + colorTransform.zw, 0.0 );
+		return;
+	}
+
+	bool horizontal = max( a.x, a.z ) > max( a.y, a.w );
+	vec4 blendingOffset = vec4( 0.0, a.y, 0.0, a.w );
+	vec2 blendingWeight = a.yw;
+
+	if ( horizontal ) {
+		blendingOffset = vec4( a.x, 0.0, a.z, 0.0 );
+		blendingWeight = a.xz;
+	}
+
+	blendingWeight /= max( dot( blendingWeight, vec2( 1.0, 1.0 ) ), 0.00001 );
+
+	vec4 blendingCoord = blendingOffset * vec4( invTexSize.xy, -invTexSize.xy ) + texcoord.xyxy;
+	vec4 color = blendingWeight.x * textureLod( u_tex0, blendingCoord.xy * colorTransform.xy + colorTransform.zw, 0.0 );
+	color += blendingWeight.y * textureLod( u_tex0, blendingCoord.zw * colorTransform.xy + colorTransform.zw, 0.0 );
+
+	fragColor = color;
+}
+#else
+const vec3 kLumaWeights = vec3( 0.2126, 0.7152, 0.0722 );
+const float kSourceColorSpaceLegacyPerceptualLDR = 0.0;
+const float kSourceColorSpaceLinearLDR = 1.0;
+const float kEdgeModeColor = 1.0;
+
+float EdgeThreshold() {
+	return max( quality.y, 0.0001 );
+}
+
+float LocalContrastAdaptationFactor() {
+	return max( quality.w, 0.0 );
+}
+
+vec3 ToSMAAPerceptualColor( vec3 color ) {
+	color = clamp( color, vec3( 0.0, 0.0, 0.0 ), vec3( 1.0, 1.0, 1.0 ) );
+
+	if ( abs( sourceColorSpace.x - kSourceColorSpaceLegacyPerceptualLDR ) < 0.5 ) {
+		return color;
+	}
+
+	if ( abs( sourceColorSpace.x - kSourceColorSpaceLinearLDR ) < 0.5 ) {
+		float gamma = max( sourceColorSpace.y, 0.0001 );
+		return pow( color, vec3( 1.0 / gamma ) );
+	}
+
+	return color;
+}
+
+vec3 SamplePerceptualColor( vec2 uv ) {
+	return ToSMAAPerceptualColor( textureLod( u_tex0, uv * colorTransform.xy + colorTransform.zw, 0.0 ).rgb );
+}
+
+float ColorDelta( vec3 a, vec3 b ) {
+	vec3 delta = abs( a - b );
+	return max( max( delta.r, delta.g ), delta.b );
+}
+
+void main() {
+	vec2 texcoord = v_texCoord;
+	vec4 offset0 = invTexSize.xyxy * vec4( -1.0, 0.0, 0.0, -1.0 ) + texcoord.xyxy;
+	float threshold = EdgeThreshold();
+	bool colorMode = abs( quality.x - kEdgeModeColor ) < 0.5;
+
+	vec3 color = SamplePerceptualColor( texcoord );
+	vec3 colorLeft = SamplePerceptualColor( offset0.xy );
+	vec3 colorTop = SamplePerceptualColor( offset0.zw );
+
+	vec4 delta;
+	if ( colorMode ) {
+		delta.xy = vec2(
+			ColorDelta( color, colorLeft ),
+			ColorDelta( color, colorTop ) );
+	} else {
+		float luma = dot( color, kLumaWeights );
+		delta.xy = abs( luma - vec2(
+			dot( colorLeft, kLumaWeights ),
+			dot( colorTop, kLumaWeights ) ) );
+	}
+
+	vec2 edges = step( vec2( threshold, threshold ), delta.xy );
+	if ( dot( edges, vec2( 1.0, 1.0 ) ) == 0.0 ) {
+		discard;
+	}
+
+	vec4 offset1 = invTexSize.xyxy * vec4( 1.0, 0.0, 0.0, 1.0 ) + texcoord.xyxy;
+	vec4 offset2 = invTexSize.xyxy * vec4( -2.0, 0.0, 0.0, -2.0 ) + texcoord.xyxy;
+	float localContrastAdaptationFactor = LocalContrastAdaptationFactor();
+
+	vec3 colorRight = SamplePerceptualColor( offset1.xy );
+	vec3 colorBottom = SamplePerceptualColor( offset1.zw );
+	if ( colorMode ) {
+		delta.zw = vec2(
+			ColorDelta( color, colorRight ),
+			ColorDelta( color, colorBottom ) );
+	} else {
+		float luma = dot( color, kLumaWeights );
+		delta.zw = abs( luma - vec2(
+			dot( colorRight, kLumaWeights ),
+			dot( colorBottom, kLumaWeights ) ) );
+	}
+
+	vec2 maxDelta = max( delta.xy, delta.zw );
+
+	vec3 colorLeftLeft = SamplePerceptualColor( offset2.xy );
+	vec3 colorTopTop = SamplePerceptualColor( offset2.zw );
+	if ( colorMode ) {
+		delta.zw = vec2(
+			ColorDelta( colorLeft, colorLeftLeft ),
+			ColorDelta( colorTop, colorTopTop ) );
+	} else {
+		delta.zw = abs( vec2(
+			dot( colorLeft, kLumaWeights ),
+			dot( colorTop, kLumaWeights ) ) - vec2(
+			dot( colorLeftLeft, kLumaWeights ),
+			dot( colorTopTop, kLumaWeights ) ) );
+	}
+
+	maxDelta = max( maxDelta, delta.zw );
+	float finalDelta = max( maxDelta.x, maxDelta.y );
+
+	edges *= step( vec2( finalDelta, finalDelta ), vec2( localContrastAdaptationFactor, localContrastAdaptationFactor ) * delta.xy );
+	fragColor = vec4( edges, 0.0, 0.0 );
+}
+#endif
+)glsl";
+
 const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 	switch ( id ) {
 		case GLES3_PROG_COLOR:			return fragment ? gles3ColorFS : gles3ColorVS;
@@ -2543,6 +2838,7 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_POST_MOTION_VECTORS:	return fragment ? gles3PostMotionVectorsFS : gles3PostMotionVectorsVS;
 		case GLES3_PROG_POST_MOTION_BLUR:	return fragment ? gles3PostMotionBlurFS : gles3BlitVS;
 		case GLES3_PROG_POST_CRT:			return fragment ? gles3PostCRTFS : gles3BlitVS;
+		case GLES3_PROG_POST_SMAA:			return fragment ? gles3PostSMAAFS : gles3BlitVS;
 		default:						return R_GLES3_MaterialProgramSource( id, fragment );
 	}
 }

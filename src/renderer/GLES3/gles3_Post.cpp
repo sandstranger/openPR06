@@ -71,6 +71,13 @@
 	frame target's present itself, its colour mapping after it, so it costs
 	no copy of the frame.
 
+	SMAA (r_postAA 1-4; RenderSystem.cpp's ApplyScenePostAA, which the GL
+	module draws through materials after a full window game view): the
+	view draws into the scene target (RGBA8 when nothing reads its range),
+	the edges and blend weights are found from its colour in targets of the
+	pool, and the blend pass is what draws the view into the frame at the
+	view's end, after its glow and every effect, before the HUD.
+
 ===============================================================================
 */
 
@@ -134,6 +141,7 @@ extern idCVar r_crtScanlineStrength;
 extern idCVar r_crtMaskStrength;
 extern idCVar r_crtCurvature;
 extern idCVar r_crtChromatic;
+extern idCVar r_postAA;
 
 static const int GLES3_BLOOM_LEVELS = 5;
 // draw_common.cpp's RB_BLOOM_BASE_WEIGHTS
@@ -214,6 +222,8 @@ static gles3MotionEntities_t		gles3MotionEntities[2];		// the previous frame's, 
 static int							gles3MotionEntitiesCurrent = 0;
 static motionBlurShutterState_t		gles3MotionShutter = { false, 0.0f };
 static gles3PostTarget_t			gles3MotionVectors;
+static gles3PostTarget_t			gles3SMAAEdges;
+static gles3PostTarget_t			gles3SMAAWeightsTarget;
 static bool							gles3MotionVectorsValid = false;
 
 // what the scene post process found for this frame's blur
@@ -254,6 +264,8 @@ static void RB_GLES3_PostCheckContext( void ) {
 		memset( gles3DofFocusFbo, 0, sizeof( gles3DofFocusFbo ) );
 		gles3DofFocusValid = false;
 		memset( &gles3MotionVectors, 0, sizeof( gles3MotionVectors ) );
+		memset( &gles3SMAAEdges, 0, sizeof( gles3SMAAEdges ) );
+		memset( &gles3SMAAWeightsTarget, 0, sizeof( gles3SMAAWeightsTarget ) );
 		gles3MotionVectorsValid = false;
 		gles3ExposureNext = 0;
 		gles3PostGeneration = tr.glContextGeneration;
@@ -352,8 +364,39 @@ static bool RB_GLES3_ToneMapRequested( void ) {
 	return r_hdrToneMap.GetBool() || r_hdrDebugView.GetInteger() != 0;
 }
 
-bool RB_GLES3_SceneTargetWanted( void ) {
+// the scene's range read: the scene target in RGBA16F
+bool RB_GLES3_SceneHDRWanted( void ) {
 	return r_hdrSceneTarget.GetBool() && !r_skipPostProcess.GetBool() && ( RB_GLES3_BloomRequested() || RB_GLES3_ToneMapRequested() );
+}
+
+/*
+====================
+RB_GLES3_SMAAWanted
+
+RenderSystem.cpp's ScenePostAAWanted for the back end: a full window game view, no render texture of the game's, no
+independent view, no capture of another size, no temporal AA (it owns every frame it resolves).
+====================
+*/
+bool RB_GLES3_SMAAWanted( const viewDef_t *view ) {
+	const int mode = r_postAA.GetInteger();
+	if ( mode < 1 || mode > 4 || r_skipPostProcess.GetBool() || !RB_GLES3_PostSceneView( view ) ) {
+		return false;
+	}
+	if ( ( view->renderFlags & RF_INDEPENDENT_VIEW ) != 0 || backEnd.renderTexture != NULL || tr.vrFrame.active ) {
+		return false;
+	}
+	if ( tr.tiledViewport[0] != 0 && ( tr.tiledViewport[0] != tr.tiledWindow[0] || tr.tiledViewport[1] != tr.tiledWindow[1] ) ) {
+		return false;
+	}
+	if ( R_TemporalPresentation_TemporalAARequested() ) {
+		return false;
+	}
+	return view->viewport.x1 <= 0 && view->viewport.y1 <= 0 && view->viewport.x2 >= glConfig.vidWidth - 1
+		&& view->viewport.y2 >= glConfig.vidHeight - 1;
+}
+
+bool RB_GLES3_SceneTargetWanted( void ) {
+	return RB_GLES3_SceneHDRWanted() || RB_GLES3_SMAAWanted( backEnd.viewDef );
 }
 
 // the scene's view region, as the effects read it: a texture and the scale of its texture coordinates
@@ -1698,6 +1741,133 @@ gles3Program_t *RB_GLES3_CRTProgram( bool colorMapping, bool present, float scal
 		common->Printf( "GLES3: first CRT pass drew (%s)\n", present ? "in the present" : "over a copy of the window" );
 	}
 	return program;
+}
+
+/*
+===============================================================================
+
+	SMAA
+
+===============================================================================
+*/
+
+// RenderSystem.cpp's R_ScenePostAAQuality: x edge mode (0 luma, 1 colour), y threshold, z search steps, w local
+// contrast adaptation
+static void RB_GLES3_SMAAQuality( float quality[4] ) {
+	quality[0] = 0.0f;
+	quality[1] = 0.10f;
+	quality[2] = 8.0f;
+	quality[3] = 2.0f;
+	switch ( r_postAA.GetInteger() ) {
+		case 2:	quality[2] = 16.0f; break;								// high
+		case 3:	quality[1] = 0.05f; quality[2] = 32.0f; break;			// ultra
+		case 4:	quality[0] = 1.0f; quality[2] = 16.0f; break;			// colour edges
+		default: break;													// medium
+	}
+}
+
+// the view's passes: view uv, and the scene texture's coordinates of it
+static void RB_GLES3_SMAAParms( float sceneWidth, float sceneHeight, int x, int y, int width, int height ) {
+	float quality[4];
+	RB_GLES3_SMAAQuality( quality );
+	R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
+	R_GLES3_SetParm( RP_POST_0, 1.0f / width, 1.0f / height, static_cast<float>( width ), static_cast<float>( height ) );
+	R_GLES3_SetParm( RP_POST_1, width / sceneWidth, height / sceneHeight, x / sceneWidth, y / sceneHeight );
+	R_GLES3_SetParm( RP_POST_2, quality );
+	// the scene holds display referred pixels: openQ4's "legacy perceptual LDR" source
+	R_GLES3_SetParm( RP_POST_3, 0.0f, 2.2f, 0.0f, 0.0f );
+}
+
+// a pass whose program discards what it does not write: its target cleared, on the tile
+static void RB_GLES3_PostBeginClearedPass( const gles3PostTarget_t &target ) {
+	glViewport( 0, 0, target.width, target.height );
+	glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+	glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+	glClear( GL_COLOR_BUFFER_BIT );
+}
+
+/*
+====================
+RB_GLES3_SMAAWeights
+
+At the scene target's end, its colour resolved: the edges, then the blend weights, each into a target of the view's
+size. False: no SMAA this frame (the view is blitted into the frame).
+====================
+*/
+bool RB_GLES3_SMAAWeights( GLuint sceneColor, float sceneWidth, float sceneHeight, int x, int y, int width, int height ) {
+	gles3Program_t *edges = R_GLES3_Program( GLES3_PROG_POST_SMAA, 0 );
+	gles3Program_t *weights = R_GLES3_Program( GLES3_PROG_POST_SMAA, GLES3_VAR_PROGRAM_A );
+	idImage *area = globalImages->GetImage( "_smaaArea" );
+	idImage *search = globalImages->GetImage( "_smaaSearch" );
+	if ( edges == NULL || weights == NULL || R_GLES3_Program( GLES3_PROG_POST_SMAA, GLES3_VAR_PROGRAM_B ) == NULL
+			|| area == NULL || search == NULL || width <= 0 || height <= 0 ) {
+		static bool warned = false;
+		if ( !warned ) {
+			warned = true;
+			common->Warning( "GLES3: r_postAA: the SMAA programs or lookup textures are unavailable; post AA is off" );
+		}
+		return false;
+	}
+	RB_GLES3_PostCheckContext();
+	glDisable( GL_SCISSOR_TEST );
+	glDisable( GL_STENCIL_TEST );
+	GL_Cull( CT_TWO_SIDED );
+	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+	if ( !RB_GLES3_PostTarget( gles3SMAAEdges, width, height, GL_RGBA8, "smaa edges" ) ) {
+		return false;
+	}
+	RB_GLES3_PostBeginClearedPass( gles3SMAAEdges );
+	RB_GLES3_PostBindTexture( 0, sceneColor );
+	RB_GLES3_SMAAParms( sceneWidth, sceneHeight, x, y, width, height );
+	R_GLES3_UseProgram( edges );
+	RB_GLES3_DrawFullscreenTriangle();
+
+	if ( !RB_GLES3_PostTarget( gles3SMAAWeightsTarget, width, height, GL_RGBA8, "smaa weights" ) ) {
+		RB_GLES3_PostReleaseTarget( gles3SMAAEdges );
+		return false;
+	}
+	RB_GLES3_PostBeginClearedPass( gles3SMAAWeightsTarget );
+	RB_GLES3_PostBindTexture( 0, gles3SMAAEdges.color );
+	GL_SelectTexture( 1 );
+	area->Bind();
+	GL_SelectTexture( 2 );
+	search->Bind();
+	R_GLES3_UseProgram( weights );
+	RB_GLES3_DrawFullscreenTriangle();
+	RB_GLES3_PostBindTexture( 2, 0 );
+	RB_GLES3_PostBindTexture( 1, 0 );
+	RB_GLES3_PostBindTexture( 0, 0 );
+	RB_GLES3_PostReleaseTarget( gles3SMAAEdges );
+	return true;
+}
+
+/*
+====================
+RB_GLES3_SMAABlend
+
+The view's region of the frame (bound, its viewport and scissor set): the scene blended along its edges.
+====================
+*/
+void RB_GLES3_SMAABlend( GLuint sceneColor, float sceneWidth, float sceneHeight, int x, int y, int width, int height ) {
+	gles3Program_t *blend = R_GLES3_Program( GLES3_PROG_POST_SMAA, GLES3_VAR_PROGRAM_B );
+	if ( blend != NULL ) {
+		RB_GLES3_PostBindTexture( 0, sceneColor );
+		RB_GLES3_PostBindTexture( 1, gles3SMAAWeightsTarget.color );
+		RB_GLES3_SMAAParms( sceneWidth, sceneHeight, x, y, width, height );
+		R_GLES3_UseProgram( blend );
+		RB_GLES3_DrawFullscreenTriangle();
+		RB_GLES3_PostBindTexture( 1, 0 );
+		RB_GLES3_PostBindTexture( 0, 0 );
+	}
+	RB_GLES3_PostReleaseTarget( gles3SMAAWeightsTarget );
+	static bool logged = false;
+	if ( !logged ) {
+		logged = true;
+		float quality[4];
+		RB_GLES3_SMAAQuality( quality );
+		common->Printf( "GLES3: first SMAA pass drew (r_postAA %d: %s edges, threshold %.2f, %d search steps)\n", r_postAA.GetInteger(),
+			quality[0] > 0.5f ? "colour" : "luma", quality[1], static_cast<int>( quality[2] ) );
+	}
 }
 
 /*
