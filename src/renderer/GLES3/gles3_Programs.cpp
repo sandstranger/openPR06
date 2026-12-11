@@ -40,6 +40,7 @@ static const char *const rp_names[RP_COUNT] = {
 	"rp_modelViewX", "rp_modelViewY", "rp_modelViewZ", "rp_modelViewW",
 	"rp_projectionX", "rp_projectionY", "rp_projectionZ", "rp_projectionW",
 	"rp_modelX", "rp_modelY", "rp_modelZ",
+	"rp_vpX", "rp_vpY", "rp_vpZ", "rp_vpW",
 	"rp_color",
 	"rp_vertexColorModulate",
 	"rp_vertexColorAdd",

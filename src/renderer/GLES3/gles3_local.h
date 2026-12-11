@@ -61,6 +61,7 @@ enum gles3RenderParm_t {
 	RP_MODELVIEW_X, RP_MODELVIEW_Y, RP_MODELVIEW_Z, RP_MODELVIEW_W,
 	RP_PROJECTION_X, RP_PROJECTION_Y, RP_PROJECTION_Z, RP_PROJECTION_W,
 	RP_MODEL_X, RP_MODEL_Y, RP_MODEL_Z,				// local to world (3 rows)
+	RP_VP_X, RP_VP_Y, RP_VP_Z, RP_VP_W,				// world to clip: the view's projection (TRANSFORM_POSITION)
 
 	// material stages
 	RP_COLOR,						// the stage colour
@@ -232,6 +233,18 @@ void			RB_GLES3_RestoreColorStream( void );
 bool			RB_GLES3_BindShadowVerts( const srfTriangles_t *tri );
 void			RB_GLES3_DrawElements( const srfTriangles_t *tri, int numIndexes = -1 );
 void			RB_GLES3_DrawShadowElements( const drawSurf_t *surf, int numIndexes );
+// instances of the triangles, three model rows each (attributes 7..9, INSTANCED programs)
+bool			RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *rows, int instances );
+bool			RB_GLES3_GeometryInstanceable( const srfTriangles_t *tri );
+// a model matrix's three rows as an instance's
+ID_INLINE void	R_GLES3_InstanceRows( const float modelMatrix[16], float rows[12] ) {
+	for ( int row = 0; row < 3; row++ ) {
+		rows[ row * 4 + 0 ] = modelMatrix[ 0 * 4 + row ];
+		rows[ row * 4 + 1 ] = modelMatrix[ 1 * 4 + row ];
+		rows[ row * 4 + 2 ] = modelMatrix[ 2 * 4 + row ];
+		rows[ row * 4 + 3 ] = modelMatrix[ 3 * 4 + row ];
+	}
+}
 void			RB_GLES3_InvalidateGeometryState( void );
 // vertices of the backend's own (debug geometry, immediate draws) through its stream
 struct gles3StreamVert_t {

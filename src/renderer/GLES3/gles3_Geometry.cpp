@@ -365,6 +365,70 @@ void RB_GLES3_DrawElements( const srfTriangles_t *tri, int numIndexes ) {
 	RB_GLES3_DrawIndexes( tri, numIndexes );
 }
 
+/*
+====================
+RB_GLES3_DrawElementsInstanced
+
+The triangles once for every instance: rows holds three vec4 rows of each
+instance's model matrix (INSTANCED programs read them as attributes 7..9).
+The geometry must be in a vertex buffer of the cache: the rows go through the
+backend's stream, which a full one orphans. False: nothing drawn.
+====================
+*/
+bool RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *rows, int instances ) {
+	if ( instances <= 0 || tri->numIndexes <= 0 ) {
+		return false;
+	}
+	const int offset = R_GLES3_Stream( gles3Streams[0], rows, instances * 12 * static_cast<int>( sizeof( float ) ) );
+	if ( offset < 0 ) {
+		return false;
+	}
+	const uintptr_t base = static_cast<uintptr_t>( offset );
+	for ( int i = 0; i < 3; i++ ) {
+		glEnableVertexAttribArray( GLES3_ATTRIB_INSTANCE0 + i );
+		glVertexAttribPointer( GLES3_ATTRIB_INSTANCE0 + i, 4, GL_FLOAT, GL_FALSE, 12 * sizeof( float ),
+			reinterpret_cast<const void *>( base + i * 4 * sizeof( float ) ) );
+		glVertexAttribDivisor( GLES3_ATTRIB_INSTANCE0 + i, 1 );
+	}
+	backEnd.pc.c_drawElements++;
+	backEnd.pc.c_drawIndexes += tri->numIndexes * instances;
+	backEnd.pc.c_drawVertexes += tri->numVerts * instances;
+	R_GLES3_CommitParms();
+	int numIndexes = r_singleTriangle.GetBool() ? 3 : tri->numIndexes;
+	bool drawn = false;
+	if ( tri->indexCache != NULL && tri->indexCache->vbo != 0 ) {
+		const void *indexOffset = vertexCache.Position( tri->indexCache );	// binds GL_ELEMENT_ARRAY_BUFFER
+		glDrawElementsInstanced( GL_TRIANGLES, numIndexes, GL_INDEX_TYPE, indexOffset, instances );
+		drawn = true;
+	} else {
+		const void *indexes = tri->indexCache != NULL ? vertexCache.Position( tri->indexCache ) : tri->indexes;
+		const int indexOffset = indexes != NULL ? R_GLES3_Stream( gles3Streams[1], indexes, numIndexes * sizeof( glIndex_t ) ) : -1;
+		if ( indexOffset >= 0 ) {
+			glDrawElementsInstanced( GL_TRIANGLES, numIndexes, GL_INDEX_TYPE,
+				reinterpret_cast<const void *>( static_cast<uintptr_t>( indexOffset ) ), instances );
+			drawn = true;
+		}
+	}
+	for ( int i = 0; i < 3; i++ ) {
+		glDisableVertexAttribArray( GLES3_ATTRIB_INSTANCE0 + i );
+	}
+	return drawn;
+}
+
+// a surface whose triangles can be drawn as instances: its vertices in a buffer of the cache, shared by every
+// entity of its model
+bool RB_GLES3_GeometryInstanceable( const srfTriangles_t *tri ) {
+	if ( tri == NULL || tri->numIndexes <= 0 || tri->ambientCache == NULL || tri->ambientCache->vbo == 0 ) {
+		return false;
+	}
+#if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
+	if ( tri->primBatchMesh != NULL ) {
+		return false;	// a frame copy of its own
+	}
+#endif
+	return true;
+}
+
 void RB_GLES3_DrawShadowElements( const drawSurf_t *surf, int numIndexes ) {
 	const srfTriangles_t *tri = surf->geo;
 	if ( numIndexes <= 0 ) {

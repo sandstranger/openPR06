@@ -33,13 +33,17 @@ static float gles3Projection[16];			// the projection the MVP parms were made wi
 static bool gles3ProjectionHacked = false;
 static bool gles3OffscreenView = false;		// a view drawn into a target of its own: no view scissors
 
+// the view's projection of world space (TRANSFORM_POSITION's rp_vp*), after the projection changed
+static void RB_GLES3_UpdateViewProjection( void ) {
+	float vp[16];
+	myGlMultMatrix( backEnd.viewDef->worldSpace.modelViewMatrix, gles3Projection, vp );
+	R_GLES3_SetMatrixRows( RP_VP_X, vp );
+	R_GLES3_SetMatrixRows( RP_PROJECTION_X, gles3Projection );
+}
+
 void RB_GLES3_SetSpaceMatrices( const viewEntity_t *space ) {
-	float mvp[16];
-	myGlMultMatrix( space->modelViewMatrix, gles3Projection, mvp );
-	R_GLES3_SetMatrixRows( RP_MVP_X, mvp );
 	R_GLES3_SetMatrixRows( RP_MODELVIEW_X, space->modelViewMatrix );
 	R_GLES3_SetMatrixRows( RP_MODEL_X, space->modelMatrix, 3 );
-	R_GLES3_SetMatrixRows( RP_PROJECTION_X, gles3Projection );
 }
 
 void RB_GLES3_SetSurfaceSpace( const drawSurf_t *surf ) {
@@ -73,6 +77,7 @@ void RB_GLES3_EnterDepthHack( const viewEntity_t *space ) {
 		return;
 	}
 	gles3ProjectionHacked = true;
+	RB_GLES3_UpdateViewProjection();
 	RB_GLES3_SetSpaceMatrices( space );
 }
 
@@ -83,6 +88,7 @@ void RB_GLES3_LeaveDepthHack( const viewEntity_t *space ) {
 	gles3ProjectionHacked = false;
 	glDepthRangef( 0.0f, 1.0f );
 	memcpy( gles3Projection, backEnd.viewDef->projectionMatrix, sizeof( gles3Projection ) );
+	RB_GLES3_UpdateViewProjection();
 	RB_GLES3_SetSpaceMatrices( space );
 }
 
@@ -106,7 +112,7 @@ scissor, a depth and stencil clear for a 3D view.
 void RB_GLES3_BeginDrawingView( void ) {
 	memcpy( gles3Projection, backEnd.viewDef->projectionMatrix, sizeof( gles3Projection ) );
 	gles3ProjectionHacked = false;
-	R_GLES3_SetMatrixRows( RP_PROJECTION_X, gles3Projection );
+	RB_GLES3_UpdateViewProjection();
 
 	glViewport( RB_TileOffsetX() + backEnd.viewDef->viewport.x1, RB_TileOffsetY() + backEnd.viewDef->viewport.y1,
 		backEnd.viewDef->viewport.x2 + 1 - backEnd.viewDef->viewport.x1,
@@ -146,7 +152,7 @@ void RB_GLES3_BeginOffscreenView( int width, int height, bool clearColor ) {
 	memcpy( gles3Projection, backEnd.viewDef->projectionMatrix, sizeof( gles3Projection ) );
 	gles3ProjectionHacked = false;
 	gles3OffscreenView = true;
-	R_GLES3_SetMatrixRows( RP_PROJECTION_X, gles3Projection );
+	RB_GLES3_UpdateViewProjection();
 	glViewport( 0, 0, width, height );
 	glDisable( GL_SCISSOR_TEST );
 	backEnd.currentSpace = NULL;
@@ -348,6 +354,139 @@ static void RB_GLES3_T_FillDepthBuffer( const drawSurf_t *surf ) {
 	RB_GLES3_LeaveDepthHack( surf->space );
 }
 
+/*
+====================
+The depth pre-pass's instances
+
+The opaque surfaces of one geometry and material (the same mesh of a model's
+entities) fill the depth as instances of one draw (r_gles3Instancing): their
+model rows per instance, the view's projection the same, TRANSFORM_POSITION the
+same expression as every later pass's, so their depth is the one GL_EQUAL
+finds. Not instances: perforated and translucent surfaces, polygon offset,
+subviews' modulation, depth hacked spaces (the weapon), packed and streamed
+geometry.
+====================
+*/
+idCVar r_gles3Instancing( "r_gles3Instancing", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+	"OpenGL ES 3.0 renderer: the depth pre-pass and the shadow map casters draw the entities of one model as instances of one draw" );
+idCVar r_gles3InstancingMin( "r_gles3InstancingMin", "2", CVAR_RENDERER | CVAR_INTEGER,
+	"the fewest surfaces of one geometry drawn as instances", 2, 64 );
+
+struct gles3DepthInstance_t {
+	const drawSurf_t *	surf;
+	int					index;
+	bool				mirrored;
+};
+
+// grown, never freed: nothing here may run a destructor at exit()
+static gles3DepthInstance_t *	gles3DepthInstances = NULL;
+static int						gles3DepthInstanceCapacity = 0;
+static bool *					gles3DepthHandled = NULL;
+static int						gles3DepthHandledCapacity = 0;
+static float *					gles3DepthRows = NULL;
+static int						gles3DepthRowsCapacity = 0;
+
+static bool RB_GLES3_DepthInstanceable( const drawSurf_t *surf ) {
+	const idMaterial *shader = surf->material;
+	if ( shader == NULL || !shader->IsDrawn() || shader->Coverage() != MC_OPAQUE || shader->TestMaterialFlag( MF_POLYGONOFFSET )
+			|| shader->GetSort() == SS_SUBVIEW ) {
+		return false;
+	}
+	if ( surf->space == NULL || surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f
+			|| !RB_GLES3_GeometryInstanceable( surf->geo ) ) {
+		return false;
+	}
+	// T_FillDepthBuffer's test: a stage of it is on
+	const float *regs = surf->shaderRegisters;
+	for ( int stage = 0; stage < shader->GetNumStages(); stage++ ) {
+		if ( regs[ shader->GetStage( stage )->conditionRegister ] != 0 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool R_GLES3_ModelMirrored( const float m[16] ) {
+	const float det = m[0] * ( m[5] * m[10] - m[6] * m[9] ) - m[4] * ( m[1] * m[10] - m[2] * m[9] ) + m[8] * ( m[1] * m[6] - m[2] * m[5] );
+	return det < 0.0f;
+}
+
+static int RB_GLES3_CompareDepthInstances( const void *a, const void *b ) {
+	const gles3DepthInstance_t *ia = static_cast<const gles3DepthInstance_t *>( a );
+	const gles3DepthInstance_t *ib = static_cast<const gles3DepthInstance_t *>( b );
+	if ( ia->surf->geo != ib->surf->geo ) {
+		return reinterpret_cast<uintptr_t>( ia->surf->geo ) < reinterpret_cast<uintptr_t>( ib->surf->geo ) ? -1 : 1;
+	}
+	if ( ia->surf->material != ib->surf->material ) {
+		return reinterpret_cast<uintptr_t>( ia->surf->material ) < reinterpret_cast<uintptr_t>( ib->surf->material ) ? -1 : 1;
+	}
+	if ( ia->mirrored != ib->mirrored ) {
+		return ia->mirrored ? 1 : -1;
+	}
+	return ia->index - ib->index;
+}
+
+// the instanced draws; handled[i] set for every surface they drew
+static void RB_GLES3_FillDepthInstances( drawSurf_t **drawSurfs, int numDrawSurfs, bool *handled ) {
+	if ( gles3DepthInstanceCapacity < numDrawSurfs ) {
+		if ( gles3DepthInstances != NULL ) {
+			Mem_Free( gles3DepthInstances );
+		}
+		gles3DepthInstanceCapacity = Max( numDrawSurfs, Max( 1024, gles3DepthInstanceCapacity * 2 ) );
+		gles3DepthInstances = static_cast<gles3DepthInstance_t *>( Mem_Alloc( gles3DepthInstanceCapacity * sizeof( gles3DepthInstance_t ), MA_RENDER ) );
+	}
+	int count = 0;
+	for ( int i = 0; i < numDrawSurfs; i++ ) {
+		if ( RB_GLES3_DepthInstanceable( drawSurfs[i] ) ) {
+			gles3DepthInstance_t &instance = gles3DepthInstances[ count++ ];
+			instance.surf = drawSurfs[i];
+			instance.index = i;
+			instance.mirrored = R_GLES3_ModelMirrored( drawSurfs[i]->space->modelMatrix );
+		}
+	}
+	if ( count < r_gles3InstancingMin.GetInteger() ) {
+		return;
+	}
+	qsort( gles3DepthInstances, count, sizeof( gles3DepthInstance_t ), RB_GLES3_CompareDepthInstances );
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_DEPTH, GLES3_VAR_INSTANCED );
+	if ( program == NULL ) {
+		return;
+	}
+	const int minimum = r_gles3InstancingMin.GetInteger();
+	for ( int first = 0; first < count; ) {
+		const gles3DepthInstance_t &head = gles3DepthInstances[first];
+		int run = 1;
+		while ( first + run < count && gles3DepthInstances[ first + run ].surf->geo == head.surf->geo
+				&& gles3DepthInstances[ first + run ].surf->material == head.surf->material
+				&& gles3DepthInstances[ first + run ].mirrored == head.mirrored ) {
+			run++;
+		}
+		if ( run >= minimum && RB_GLES3_BindDrawVerts( head.surf->geo, false ) ) {
+			if ( gles3DepthRowsCapacity < run ) {
+				if ( gles3DepthRows != NULL ) {
+					Mem_Free( gles3DepthRows );
+				}
+				gles3DepthRowsCapacity = Max( run, Max( 256, gles3DepthRowsCapacity * 2 ) );
+				gles3DepthRows = static_cast<float *>( Mem_Alloc( gles3DepthRowsCapacity * 12 * sizeof( float ), MA_RENDER ) );
+			}
+			for ( int k = 0; k < run; k++ ) {
+				R_GLES3_InstanceRows( gles3DepthInstances[ first + k ].surf->space->modelMatrix, &gles3DepthRows[ k * 12 ] );
+			}
+			RB_GLES3_SetSurfaceSpace( head.surf );		// the winding of the run
+			RB_GLES3_SetScissor( backEnd.viewDef->scissor );
+			GL_Cull( head.surf->material->GetCullType() );
+			R_GLES3_SetParm( RP_COLOR, 0.0f, 0.0f, 0.0f, 1.0f );
+			R_GLES3_UseProgram( program );
+			if ( RB_GLES3_DrawElementsInstanced( head.surf->geo, gles3DepthRows, run ) ) {
+				for ( int k = 0; k < run; k++ ) {
+					handled[ gles3DepthInstances[ first + k ].index ] = true;
+				}
+			}
+		}
+		first += run;
+	}
+}
+
 void RB_GLES3_FillDepthBuffer( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 	if ( !backEnd.viewDef->viewEntitys ) {
 		return;	// 2D
@@ -357,8 +496,21 @@ void RB_GLES3_FillDepthBuffer( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 	glEnable( GL_STENCIL_TEST );
 	glStencilFunc( GL_ALWAYS, 1, 255 );
 	backEnd.currentSpace = NULL;
+	if ( gles3DepthHandledCapacity < numDrawSurfs ) {
+		if ( gles3DepthHandled != NULL ) {
+			Mem_Free( gles3DepthHandled );
+		}
+		gles3DepthHandledCapacity = Max( numDrawSurfs, Max( 1024, gles3DepthHandledCapacity * 2 ) );
+		gles3DepthHandled = static_cast<bool *>( Mem_Alloc( gles3DepthHandledCapacity * sizeof( bool ), MA_RENDER ) );
+	}
+	memset( gles3DepthHandled, 0, numDrawSurfs * sizeof( bool ) );
+	if ( r_gles3Instancing.GetBool() && !gles3OffscreenView ) {
+		RB_GLES3_FillDepthInstances( drawSurfs, numDrawSurfs, gles3DepthHandled );
+	}
 	for ( int i = 0; i < numDrawSurfs; i++ ) {
-		RB_GLES3_T_FillDepthBuffer( drawSurfs[i] );
+		if ( !gles3DepthHandled[i] ) {
+			RB_GLES3_T_FillDepthBuffer( drawSurfs[i] );
+		}
 	}
 	GL_Cull( CT_FRONT_SIDED );
 }

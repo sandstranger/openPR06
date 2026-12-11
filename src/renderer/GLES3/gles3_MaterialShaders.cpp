@@ -45,11 +45,20 @@
 #include "gles3_local.h"
 #include "gles3_ShadowGLSL.h"
 
+// gles3_Shaders.cpp's GLES3_GLSL_TRANSFORM: one expression for every program
 #define GLES3_MAT_TRANSFORM \
-	"uniform vec4 rp_mvpX;\nuniform vec4 rp_mvpY;\nuniform vec4 rp_mvpZ;\nuniform vec4 rp_mvpW;\n" \
+	"uniform vec4 rp_vpX;\nuniform vec4 rp_vpY;\nuniform vec4 rp_vpZ;\nuniform vec4 rp_vpW;\n" \
+	"#if defined( INSTANCED )\n" \
+	"ATTR_INSTANCE0 vec4 a_instanceX;\nATTR_INSTANCE1 vec4 a_instanceY;\nATTR_INSTANCE2 vec4 a_instanceZ;\n" \
+	"#define MODEL_X a_instanceX\n#define MODEL_Y a_instanceY\n#define MODEL_Z a_instanceZ\n" \
+	"#else\n" \
+	"uniform vec4 rp_modelX;\nuniform vec4 rp_modelY;\nuniform vec4 rp_modelZ;\n" \
+	"#define MODEL_X rp_modelX\n#define MODEL_Y rp_modelY\n#define MODEL_Z rp_modelZ\n" \
+	"#endif\n" \
 	"invariant gl_Position;\n" \
 	"vec4 TRANSFORM_POSITION( vec4 p ) {\n" \
-	"	return vec4( dot( p, rp_mvpX ), dot( p, rp_mvpY ), dot( p, rp_mvpZ ), dot( p, rp_mvpW ) );\n" \
+	"	vec4 world = vec4( dot( p, MODEL_X ), dot( p, MODEL_Y ), dot( p, MODEL_Z ), 1.0 );\n" \
+	"	return vec4( dot( world, rp_vpX ), dot( world, rp_vpY ), dot( world, rp_vpZ ), dot( world, rp_vpW ) );\n" \
 	"}\n"
 
 // the deform magnitude of the distortion programs: projection row 0's scale term over the view distance, at most 0.02
@@ -226,9 +235,6 @@ ATTR_TANGENT0 vec3 a_tangent0;
 ATTR_TANGENT1 vec3 a_tangent1;
 uniform vec4 rp_vertexParm1;	// deform magnitude
 uniform vec4 rp_localViewOrigin;
-uniform vec4 rp_modelX;
-uniform vec4 rp_modelY;
-uniform vec4 rp_modelZ;
 out vec4 v_texCoord0;
 out vec3 v_globalEye;
 out vec3 v_tangentToWorldX;
@@ -239,10 +245,10 @@ void main() {
 	gl_Position = TRANSFORM_POSITION( a_position );
 	v_texCoord0 = vec4( a_texCoord.xy, 0.0, 1.0 );
 	vec3 toEye = rp_localViewOrigin.xyz - a_position.xyz;
-	v_globalEye = vec3( dot( toEye, rp_modelX.xyz ), dot( toEye, rp_modelY.xyz ), dot( toEye, rp_modelZ.xyz ) );
-	v_tangentToWorldX = vec3( dot( a_tangent0, rp_modelX.xyz ), dot( a_tangent1, rp_modelX.xyz ), dot( a_normal, rp_modelX.xyz ) );
-	v_tangentToWorldY = vec3( dot( a_tangent0, rp_modelY.xyz ), dot( a_tangent1, rp_modelY.xyz ), dot( a_normal, rp_modelY.xyz ) );
-	v_tangentToWorldZ = vec3( dot( a_tangent0, rp_modelZ.xyz ), dot( a_tangent1, rp_modelZ.xyz ), dot( a_normal, rp_modelZ.xyz ) );
+	v_globalEye = vec3( dot( toEye, MODEL_X.xyz ), dot( toEye, MODEL_Y.xyz ), dot( toEye, MODEL_Z.xyz ) );
+	v_tangentToWorldX = vec3( dot( a_tangent0, MODEL_X.xyz ), dot( a_tangent1, MODEL_X.xyz ), dot( a_normal, MODEL_X.xyz ) );
+	v_tangentToWorldY = vec3( dot( a_tangent0, MODEL_Y.xyz ), dot( a_tangent1, MODEL_Y.xyz ), dot( a_normal, MODEL_Y.xyz ) );
+	v_tangentToWorldZ = vec3( dot( a_tangent0, MODEL_Z.xyz ), dot( a_tangent1, MODEL_Z.xyz ), dot( a_normal, MODEL_Z.xyz ) );
 	v_deform = vec4( DeformScale( a_position ) ) * rp_vertexParm1;
 }
 )glsl";

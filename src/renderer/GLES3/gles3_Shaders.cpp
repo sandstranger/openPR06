@@ -12,7 +12,8 @@
 	locations of gles3_local.h.
 
 	Every vertex shader computes gl_Position with the same expression
-	(TRANSFORM_POSITION) and declares it invariant: the interaction and
+	(TRANSFORM_POSITION: model rows, then the view's projection) and declares
+	it invariant: the interaction and
 	material passes draw with GL_EQUAL against the depth pre-pass, so their
 	positions must match it bit for bit whatever program drew them.
 
@@ -31,12 +32,22 @@
 #include "gles3_local.h"
 #include "gles3_ShadowGLSL.h"
 
-// the transform every vertex shader draws with
+// The transform every vertex shader draws with: the model's rows (rp_model*, or with INSTANCED the instance's) to
+// world space, then the view's projection (rp_vp*). One expression everywhere, so a draw of instances and a draw of
+// one surface give the same depth to the bit (the passes after the depth pre-pass test GL_EQUAL).
 #define GLES3_GLSL_TRANSFORM \
-	"uniform vec4 rp_mvpX;\nuniform vec4 rp_mvpY;\nuniform vec4 rp_mvpZ;\nuniform vec4 rp_mvpW;\n" \
+	"uniform vec4 rp_vpX;\nuniform vec4 rp_vpY;\nuniform vec4 rp_vpZ;\nuniform vec4 rp_vpW;\n" \
+	"#if defined( INSTANCED )\n" \
+	"ATTR_INSTANCE0 vec4 a_instanceX;\nATTR_INSTANCE1 vec4 a_instanceY;\nATTR_INSTANCE2 vec4 a_instanceZ;\n" \
+	"#define MODEL_X a_instanceX\n#define MODEL_Y a_instanceY\n#define MODEL_Z a_instanceZ\n" \
+	"#else\n" \
+	"uniform vec4 rp_modelX;\nuniform vec4 rp_modelY;\nuniform vec4 rp_modelZ;\n" \
+	"#define MODEL_X rp_modelX\n#define MODEL_Y rp_modelY\n#define MODEL_Z rp_modelZ\n" \
+	"#endif\n" \
 	"invariant gl_Position;\n" \
 	"vec4 TRANSFORM_POSITION( vec4 p ) {\n" \
-	"	return vec4( dot( p, rp_mvpX ), dot( p, rp_mvpY ), dot( p, rp_mvpZ ), dot( p, rp_mvpW ) );\n" \
+	"	vec4 world = vec4( dot( p, MODEL_X ), dot( p, MODEL_Y ), dot( p, MODEL_Z ), 1.0 );\n" \
+	"	return vec4( dot( world, rp_vpX ), dot( world, rp_vpY ), dot( world, rp_vpZ ), dot( world, rp_vpW ) );\n" \
 	"}\n"
 
 /*
@@ -85,9 +96,6 @@ ATTR_COLOR vec4 a_color;
 uniform vec4 rp_texMatrixS;
 uniform vec4 rp_texMatrixT;
 uniform vec4 rp_localViewOrigin;
-uniform vec4 rp_modelX;
-uniform vec4 rp_modelY;
-uniform vec4 rp_modelZ;
 uniform mediump vec4 rp_vertexColorModulate;
 uniform mediump vec4 rp_vertexColorAdd;
 uniform mediump vec4 rp_color;
@@ -703,7 +711,7 @@ void main() {
 
 	shadowCaster: a shadow map's caster (gles3_Shadows.cpp), the GL module's
 	shadow_proj_caster / shadow_point_caster: a projected light's falloff
-	coordinate (rp_shadowDepthRow, the caster's own plane), or with PROGRAM_B a
+	coordinate (rp_shadowDepthRow, the world plane), or with PROGRAM_B a
 	point light's distance over its far distance, written as the depth with the
 	slope scaled caster offset (rp_shadowCasterOffset: x the slope factor, y one
 	depth step); ALPHA_TEST cuts perforated casters as their stage does
@@ -716,9 +724,6 @@ ATTR_TEXCOORD vec4 a_texCoord;
 uniform vec4 rp_texMatrixS;
 uniform vec4 rp_texMatrixT;
 #if defined( PROGRAM_B )
-uniform vec4 rp_modelX;
-uniform vec4 rp_modelY;
-uniform vec4 rp_modelZ;
 uniform vec4 rp_shadowLightOrigin;
 out vec3 v_lightVector;
 #else
@@ -729,10 +734,12 @@ out vec2 v_texCoord;
 void main() {
 	gl_Position = TRANSFORM_POSITION( a_position );
 #if defined( PROGRAM_B )
-	v_lightVector = vec3( dot( a_position, rp_modelX ), dot( a_position, rp_modelY ), dot( a_position, rp_modelZ ) )
+	v_lightVector = vec3( dot( a_position, MODEL_X ), dot( a_position, MODEL_Y ), dot( a_position, MODEL_Z ) )
 		- rp_shadowLightOrigin.xyz;
 #else
-	v_depth = dot( a_position, rp_shadowDepthRow );
+	// the light's falloff plane in world space: the same for every instance
+	v_depth = dot( vec4( dot( a_position, MODEL_X ), dot( a_position, MODEL_Y ), dot( a_position, MODEL_Z ), 1.0 ),
+		rp_shadowDepthRow );
 #endif
 	vec4 tc = vec4( a_texCoord.xy, 0.0, 1.0 );
 #if defined( TEXMATRIX )
