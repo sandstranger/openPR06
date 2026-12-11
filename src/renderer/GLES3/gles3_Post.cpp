@@ -59,6 +59,14 @@
 	passes into RGBA16F targets of the pool, the composite into the chain or
 	over the view (its in-focus pixels discarded there).
 
+	Motion blur (r_motionBlur*; draw_common.cpp's RB_STD_MotionBlur and
+	RB_RenderMotionVectorBuffer, MotionBlurCore.h's history and shutter): the
+	camera's reprojection from the view's depth, and with
+	r_motionBlurObjectVectors the moving entities' own motion (rigid, posed
+	through their previous positions, the view weapon held still) drawn into
+	an RGBA16F target of the view's size first; the blur into the chain or
+	over the view.
+
 ===============================================================================
 */
 
@@ -71,6 +79,9 @@
 #include "../GLStateCache.h"
 #include "../RenderTexture.h"
 #include "../DepthOfFieldCore.h"
+#include "../MotionBlurCore.h"
+#include "../ScenePackets.h"
+#include "../TemporalPresentation.h"
 
 extern idCVar r_skipPostProcess;
 extern idCVar r_bloom;
@@ -106,6 +117,13 @@ extern idCVar r_ssaoPower;
 extern idCVar r_ssaoMaxDistance;
 extern idCVar r_ssaoSamples;
 extern idCVar r_ssaoDebug;
+extern idCVar r_motionBlur;
+extern idCVar r_motionBlurStrength;
+extern idCVar r_motionBlurMaxPixels;
+extern idCVar r_motionBlurSamples;
+extern idCVar r_motionBlurDebug;
+extern idCVar r_motionBlurObjectVectors;
+extern idCVar r_jitter;
 
 static const int GLES3_BLOOM_LEVELS = 5;
 // draw_common.cpp's RB_BLOOM_BASE_WEIGHTS
@@ -150,6 +168,54 @@ static int							gles3DofFocusMsec = 0;
 static const idRenderWorld *		gles3DofFocusWorld = NULL;
 static int							gles3DofFocusRestart = -1;
 
+// motion blur: the previous main view and the entities' model matrices then (draw_common.cpp's rbMotionBlur*); plain
+// data and heap arrays, nothing for exit() to destroy
+struct gles3MotionViewState_t {
+	const idRenderWorldLocal *	renderWorld;
+	char						mapName[MAX_OSPATH];
+	int							videoRestartCount;
+	int							viewportWidth;
+	int							viewportHeight;
+	int							renderTime;
+	float						fovX;
+	float						fovY;
+	idVec3						viewOrigin;
+	idVec3						viewAxis[3];
+	float						reconstructInfo[4];
+	float						projectInfo[4];
+	float						depthProjection[2];
+	float						projectionMatrix[16];
+	float						worldModelViewMatrix[16];
+	float						neutralProjectOffset[2];
+	bool						forceUpdate;
+};
+struct gles3MotionEntity_t {
+	int		entityIndex;
+	float	modelMatrix[16];
+};
+struct gles3MotionEntities_t {
+	gles3MotionEntity_t *	entries;
+	int						num;
+	int						capacity;
+};
+static gles3MotionViewState_t		gles3MotionHistory;
+static bool							gles3MotionHistoryValid = false;
+static gles3MotionEntities_t		gles3MotionEntities[2];		// the previous frame's, the one being collected
+static int							gles3MotionEntitiesCurrent = 0;
+static motionBlurShutterState_t		gles3MotionShutter = { false, 0.0f };
+static gles3PostTarget_t			gles3MotionVectors;
+static bool							gles3MotionVectorsValid = false;
+
+// what the scene post process found for this frame's blur
+struct gles3MotionFrame_t {
+	gles3MotionViewState_t	current;
+	gles3MotionViewState_t	previous;
+	gles3MotionViewState_t	alignedPrevious;
+	bool					cameraMovedEnough;
+	bool					jitterAligned;
+	bool					objectVectors;
+};
+
 // auto exposure: the readback ring and the adaptation (draw_common.cpp's rbHDR*)
 struct gles3ExposureReadback_t {
 	GLuint		buffer;
@@ -177,6 +243,8 @@ static void RB_GLES3_PostCheckContext( void ) {
 		memset( gles3DofFocusTexture, 0, sizeof( gles3DofFocusTexture ) );
 		memset( gles3DofFocusFbo, 0, sizeof( gles3DofFocusFbo ) );
 		gles3DofFocusValid = false;
+		memset( &gles3MotionVectors, 0, sizeof( gles3MotionVectors ) );
+		gles3MotionVectorsValid = false;
 		gles3ExposureNext = 0;
 		gles3PostGeneration = tr.glContextGeneration;
 	}
@@ -229,6 +297,7 @@ static void RB_GLES3_PostReleaseTargets( void ) {
 	for ( int i = 0; i < GLES3_DOF_TARGETS; i++ ) {
 		RB_GLES3_PostReleaseTarget( gles3DofTargets[i] );
 	}
+	RB_GLES3_PostReleaseTarget( gles3MotionVectors );
 }
 
 // a pass that overwrites the whole bound target: nothing of it is loaded
@@ -250,11 +319,19 @@ static void RB_GLES3_PostDraw( GLuint texture, float scaleS, float scaleT ) {
 	RB_GLES3_DrawFullscreenTriangle();
 }
 
+// draw_common.cpp's RB_IsMainScenePostProcessView: the root 3D view of a loaded map
 static bool RB_GLES3_PostSceneView( const viewDef_t *view ) {
 	if ( view == NULL || view->viewEntitys == NULL || ( view->renderFlags & RF_PORTAL_SKY ) != 0 ) {
 		return false;
 	}
-	return !view->isSubview && view->superView == NULL && !view->isGlowView && !view->isEditor && !view->isXraySubview;
+	if ( view->isSubview || view->superView != NULL || view->subviewSurface != NULL || view->renderView.viewID < 0 ) {
+		return false;
+	}
+	// a GUI's renderDef preview: its own world, no map, over the menu
+	if ( view->renderWorld != NULL && view->renderWorld->mapName.Length() == 0 ) {
+		return false;
+	}
+	return !view->isGlowView && !view->isEditor && !view->isXraySubview;
 }
 
 static bool RB_GLES3_BloomRequested( void ) {
@@ -736,6 +813,454 @@ static bool RB_GLES3_DrawDepthOfField( const viewDef_t *view, int viewWidth, int
 /*
 ===============================================================================
 
+	Motion blur
+
+===============================================================================
+*/
+
+static void RB_GLES3_ResetMotionBlurHistory( void ) {
+	gles3MotionHistoryValid = false;
+	gles3MotionVectorsValid = false;
+	gles3MotionEntities[0].num = 0;
+	gles3MotionEntities[1].num = 0;
+	MotionBlurCore_ResetShutter( gles3MotionShutter );
+}
+
+static void RB_GLES3_MotionBlurRecordDisabled( const char *reason ) {
+	motionBlurStats_t &stats = R_TemporalPresentation_MotionBlurStats();
+	stats.disabledViews++;
+	stats.lastDisabledReason = reason;
+}
+
+static bool RB_GLES3_BuildMotionViewState( const viewDef_t *view, int viewWidth, int viewHeight, gles3MotionViewState_t &state ) {
+	const float *projection = view->projectionMatrix;
+	if ( idMath::Fabs( projection[0] ) <= 0.00001f || idMath::Fabs( projection[5] ) <= 0.00001f ) {
+		return false;
+	}
+	memset( &state, 0, sizeof( state ) );
+	state.renderWorld = view->renderWorld;
+	if ( state.renderWorld != NULL ) {
+		idStr::Copynz( state.mapName, state.renderWorld->mapName.c_str(), sizeof( state.mapName ) );
+	}
+	state.videoRestartCount = tr.videoRestartCount;
+	state.viewportWidth = viewWidth;
+	state.viewportHeight = viewHeight;
+	state.renderTime = view->renderView.time;
+	state.fovX = view->renderView.fov_x;
+	state.fovY = view->renderView.fov_y;
+	state.viewOrigin = view->renderView.vieworg;
+	for ( int i = 0; i < 3; i++ ) {
+		state.viewAxis[i] = view->renderView.viewaxis[i];
+	}
+	state.reconstructInfo[0] = 1.0f / projection[0];
+	state.reconstructInfo[1] = 1.0f / projection[5];
+	state.reconstructInfo[2] = projection[8];
+	state.reconstructInfo[3] = projection[9];
+	state.projectInfo[0] = projection[0];
+	state.projectInfo[1] = projection[5];
+	state.projectInfo[2] = projection[8];
+	state.projectInfo[3] = projection[9];
+	state.depthProjection[0] = projection[10];
+	state.depthProjection[1] = projection[14];
+	memcpy( state.projectionMatrix, projection, sizeof( state.projectionMatrix ) );
+	memcpy( state.worldModelViewMatrix, view->worldSpace.modelViewMatrix, sizeof( state.worldModelViewMatrix ) );
+	if ( view->temporalNeutralProjectionValid ) {
+		state.neutralProjectOffset[0] = view->temporalNeutralProjectionOffset.x;
+		state.neutralProjectOffset[1] = view->temporalNeutralProjectionOffset.y;
+	} else {
+		state.neutralProjectOffset[0] = state.projectInfo[2];
+		state.neutralProjectOffset[1] = state.projectInfo[3];
+	}
+	state.forceUpdate = view->renderView.forceUpdate && !view->temporalCaptureFrame;
+	return true;
+}
+
+static void RB_GLES3_MotionCameraSample( const gles3MotionViewState_t &state, motionBlurCameraSample_t &sample ) {
+	sample.timeMsec = state.renderTime;
+	for ( int i = 0; i < 3; i++ ) {
+		sample.origin[i] = state.viewOrigin[i];
+		for ( int j = 0; j < 3; j++ ) {
+			sample.axis[i][j] = state.viewAxis[i][j];
+		}
+	}
+	sample.fov[0] = state.fovX;
+	sample.fov[1] = state.fovY;
+	sample.projectionNeutral[0] = state.projectInfo[0];
+	sample.projectionNeutral[1] = state.projectInfo[1];
+	sample.projectionNeutral[2] = state.neutralProjectOffset[0];
+	sample.projectionNeutral[3] = state.neutralProjectOffset[1];
+	sample.depthProjection[0] = state.depthProjection[0];
+	sample.depthProjection[1] = state.depthProjection[1];
+}
+
+static bool RB_GLES3_MotionAlignPrevious( const gles3MotionViewState_t &current, const gles3MotionViewState_t &previous,
+		gles3MotionViewState_t &aligned ) {
+	aligned = previous;
+	const float currentApplied[2] = { current.projectInfo[2], current.projectInfo[3] };
+	float offsets[2];
+	MotionBlurCore_AlignPreviousOffsets( currentApplied, current.neutralProjectOffset, previous.neutralProjectOffset, offsets );
+	aligned.projectInfo[2] = aligned.projectionMatrix[8] = offsets[0];
+	aligned.projectInfo[3] = aligned.projectionMatrix[9] = offsets[1];
+	return currentApplied[0] != current.neutralProjectOffset[0] || currentApplied[1] != current.neutralProjectOffset[1];
+}
+
+// draw_common.cpp's RB_CollectMovingEntityHistory: the moving entities' model matrices, sorted by entity index
+static int RB_GLES3_CompareMotionEntities( const void *a, const void *b ) {
+	return static_cast<const gles3MotionEntity_t *>( a )->entityIndex - static_cast<const gles3MotionEntity_t *>( b )->entityIndex;
+}
+
+static void RB_GLES3_UpdateMotionEntities( const viewDef_t *view ) {
+	gles3MotionEntities_t &next = gles3MotionEntities[ gles3MotionEntitiesCurrent ^ 1 ];
+	next.num = 0;
+	for ( int i = 0; i < view->numDrawSurfs; i++ ) {
+		const drawSurf_t *surf = view->drawSurfs[i];
+		if ( surf == NULL || surf->space == NULL || surf->space->entityDef == NULL || surf->space->entityDef->index < 0
+				|| ( surf->space->entityDef->parms.hModel != NULL && surf->space->entityDef->parms.hModel->IsStaticWorldModel() ) ) {
+			continue;
+		}
+		if ( next.num == next.capacity ) {
+			const int capacity = Max( 256, next.capacity * 2 );
+			gles3MotionEntity_t *entries = static_cast<gles3MotionEntity_t *>( Mem_Alloc( capacity * sizeof( gles3MotionEntity_t ), MA_RENDER ) );
+			if ( next.entries != NULL ) {
+				memcpy( entries, next.entries, next.num * sizeof( gles3MotionEntity_t ) );
+				Mem_Free( next.entries );
+			}
+			next.entries = entries;
+			next.capacity = capacity;
+		}
+		gles3MotionEntity_t &entry = next.entries[ next.num++ ];
+		entry.entityIndex = surf->space->entityDef->index;
+		memcpy( entry.modelMatrix, surf->space->modelMatrix, sizeof( entry.modelMatrix ) );
+	}
+	if ( next.num > 1 ) {
+		qsort( next.entries, next.num, sizeof( gles3MotionEntity_t ), RB_GLES3_CompareMotionEntities );
+		int unique = 1;
+		for ( int i = 1; i < next.num; i++ ) {
+			if ( next.entries[i].entityIndex != next.entries[ unique - 1 ].entityIndex ) {
+				next.entries[ unique++ ] = next.entries[i];
+			}
+		}
+		next.num = unique;
+	}
+	gles3MotionEntitiesCurrent ^= 1;
+}
+
+static bool RB_GLES3_FindMotionEntity( int entityIndex, float previousModelMatrix[16] ) {
+	const gles3MotionEntities_t &history = gles3MotionEntities[ gles3MotionEntitiesCurrent ];
+	int low = 0;
+	int high = history.num - 1;
+	while ( low <= high ) {
+		const int middle = ( low + high ) >> 1;
+		const int key = history.entries[middle].entityIndex;
+		if ( key == entityIndex ) {
+			memcpy( previousModelMatrix, history.entries[middle].modelMatrix, sizeof( float ) * 16 );
+			return true;
+		}
+		if ( key < entityIndex ) {
+			low = middle + 1;
+		} else {
+			high = middle - 1;
+		}
+	}
+	return false;
+}
+
+static bool RB_GLES3_MotionObjectVectorsRequested( void ) {
+	return r_motionBlur.GetBool() && r_motionBlurObjectVectors.GetBool();
+}
+
+/*
+====================
+RB_GLES3_MotionBlurBegin
+
+Once for the main view of a frame (draw_common.cpp's RB_STD_MotionBlur up to its draw): the history checked against
+this view and replaced by it. True: the blur draws this frame (RB_GLES3_DrawMotionBlur, which takes the entities'
+matrices after their vectors); false: it does not, the entities' matrices already taken.
+====================
+*/
+static bool RB_GLES3_MotionBlurBegin( const viewDef_t *view, int viewWidth, int viewHeight, gles3MotionFrame_t &frame ) {
+	if ( !r_motionBlur.GetBool() || view->renderView.asymmetricFov ) {
+		RB_GLES3_ResetMotionBlurHistory();
+		return false;
+	}
+	motionBlurStats_t &stats = R_TemporalPresentation_MotionBlurStats();
+	stats.mainViews++;
+	stats.lastFrame = backEnd.frameCount;
+	if ( !r_motionBlurDebug.GetBool() && ( r_motionBlurStrength.GetFloat() <= 0.0f || r_motionBlurMaxPixels.GetFloat() <= 0.0f
+			|| r_motionBlurSamples.GetInteger() <= 0 ) ) {
+		RB_GLES3_MotionBlurRecordDisabled( "zero strength, radius or samples" );
+		RB_GLES3_ResetMotionBlurHistory();
+		return false;
+	}
+	if ( r_jitter.GetBool() ) {
+		RB_GLES3_MotionBlurRecordDisabled( "r_jitter" );
+		RB_GLES3_ResetMotionBlurHistory();
+		return false;
+	}
+	if ( !R_GLES3_FloatFrameAvailable() || R_GLES3_Program( GLES3_PROG_POST_MOTION_BLUR, 0 ) == NULL ) {
+		RB_GLES3_MotionBlurRecordDisabled( "motion blur program or float targets unavailable" );
+		RB_GLES3_ResetMotionBlurHistory();
+		return false;
+	}
+	if ( !RB_GLES3_BuildMotionViewState( view, viewWidth, viewHeight, frame.current ) ) {
+		RB_GLES3_MotionBlurRecordDisabled( "degenerate projection" );
+		RB_GLES3_ResetMotionBlurHistory();
+		return false;
+	}
+	frame.previous = gles3MotionHistory;
+	frame.objectVectors = RB_GLES3_MotionObjectVectorsRequested();
+	motionBlurCameraSample_t currentSample;
+	motionBlurCameraSample_t previousSample;
+	RB_GLES3_MotionCameraSample( frame.current, currentSample );
+	RB_GLES3_MotionCameraSample( frame.previous, previousSample );
+	frame.cameraMovedEnough = gles3MotionHistoryValid && MotionBlurCore_CameraMovedEnough( currentSample, previousSample );
+	motionBlurHistoryContext_t context;
+	context.historyValid = gles3MotionHistoryValid;
+	context.videoRestarted = frame.current.videoRestartCount != frame.previous.videoRestartCount;
+	context.worldChanged = frame.current.renderWorld != frame.previous.renderWorld
+		|| idStr::Icmp( frame.current.mapName, frame.previous.mapName ) != 0;
+	context.viewportChanged = MotionBlurCore_ViewportChanged( frame.current.viewportWidth, frame.current.viewportHeight,
+		frame.previous.viewportWidth, frame.previous.viewportHeight );
+	context.explicitCut = frame.current.forceUpdate;
+	context.allowStillCamera = frame.objectVectors;
+	const motionBlurHistoryResult_t result = MotionBlurCore_ValidateHistory( context, currentSample, previousSample );
+	stats.history[result]++;
+	const bool usable = result == MOTION_BLUR_HISTORY_USABLE;
+	if ( usable ) {
+		MotionBlurCore_UpdateShutter( gles3MotionShutter, frame.current.renderTime - frame.previous.renderTime );
+	} else if ( result != MOTION_BLUR_HISTORY_CAMERA_STILL ) {
+		MotionBlurCore_ResetShutter( gles3MotionShutter );
+	}
+	gles3MotionHistory = frame.current;
+	gles3MotionHistoryValid = true;
+	if ( !usable ) {
+		gles3MotionVectorsValid = false;
+		RB_GLES3_UpdateMotionEntities( view );
+		return false;
+	}
+	frame.jitterAligned = RB_GLES3_MotionAlignPrevious( frame.current, frame.previous, frame.alignedPrevious );
+	return true;
+}
+
+// draw_common.cpp's RB_MotionVectorPreviousProjection
+static void RB_GLES3_MotionPreviousProjection( const viewDef_t *view, const float previousProjection[16], bool weaponDepthHack,
+		float out[16] ) {
+	memcpy( out, previousProjection, sizeof( float ) * 16 );
+	if ( !weaponDepthHack ) {
+		return;
+	}
+	float current[16];
+	R_GetDepthHackProjectionMatrix( view, true, 0.0f, current );
+	if ( current[0] != view->projectionMatrix[0] || current[5] != view->projectionMatrix[5] ) {
+		out[0] = current[0];
+		out[5] = current[5];
+	}
+	out[14] *= 0.25f;
+}
+
+/*
+====================
+RB_GLES3_DrawMotionVectors
+
+draw_common.cpp's RB_RenderMotionVectorBuffer for the blur: every moving entity's surface into the vector target,
+its own motion where it is the view's visible surface. A surface with no history falls back to the camera's, but
+the view weapon is held still. True: some surface wrote a vector.
+====================
+*/
+static bool RB_GLES3_DrawMotionVectors( const viewDef_t *view, int viewWidth, int viewHeight, const gles3MotionViewState_t &previous ) {
+	gles3MotionVectorsValid = false;
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_POST_MOTION_VECTORS, 0 );
+	if ( program == NULL || !RB_GLES3_PostTarget( gles3MotionVectors, viewWidth, viewHeight, GL_RGBA16F, "motion vectors" ) ) {
+		return false;
+	}
+	motionBlurStats_t &stats = R_TemporalPresentation_MotionBlurStats();
+	RB_GLES3_InvalidateGeometryState();
+	RB_GLES3_BeginOffscreenView( viewWidth, viewHeight, false );
+	glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+	glClear( GL_COLOR_BUFFER_BIT );
+	glDisable( GL_STENCIL_TEST );
+	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_ALWAYS );
+	GL_SelectTexture( 0 );
+	globalImages->currentDepthImage->Bind();
+	R_GLES3_SetParm( RP_POST_5, static_cast<float>( viewWidth ), static_cast<float>( viewHeight ), 0.0f, 0.0f );
+	R_GLES3_UseProgram( program );
+	bool drew = false;
+	for ( int i = 0; i < view->numDrawSurfs; i++ ) {
+		const drawSurf_t *surf = view->drawSurfs[i];
+		temporalSurfaceMotion_t motion = R_ScenePackets_TemporalSurfaceMotion( surf );
+		if ( motion == TEMPORAL_SURFACE_MOTION_NONE ) {
+			continue;
+		}
+		const bool weaponDepthHack = surf->space->weaponDepthHack;
+		float previousModelMatrix[16];
+		if ( motion != TEMPORAL_SURFACE_MOTION_REACTIVE && !RB_GLES3_FindMotionEntity( surf->space->entityDef->index, previousModelMatrix ) ) {
+			motion = TEMPORAL_SURFACE_MOTION_REACTIVE;
+		}
+		bool weaponStill = false;
+		if ( motion == TEMPORAL_SURFACE_MOTION_REACTIVE ) {
+			if ( !weaponDepthHack ) {
+				stats.cameraFallback++;
+				continue;
+			}
+			weaponStill = true;
+			motion = TEMPORAL_SURFACE_MOTION_RIGID;
+		}
+		const srfTriangles_t *tri = surf->geo;
+		if ( !RB_GLES3_BindDrawVerts( tri, false ) ) {
+			stats.cameraFallback++;
+			continue;
+		}
+		if ( weaponStill ) {
+			stats.weaponStill++;
+		} else if ( motion == TEMPORAL_SURFACE_MOTION_PREVIOUS_POSITIONS ) {
+			stats.posed++;
+		} else {
+			stats.rigid++;
+		}
+		if ( weaponDepthHack && !weaponStill ) {
+			stats.weapon++;
+		}
+		const bool previousPositions = motion == TEMPORAL_SURFACE_MOTION_PREVIOUS_POSITIONS;
+		float previousModelViewProjection[16];
+		if ( weaponStill ) {
+			float projection[16];
+			R_GetDepthHackProjectionMatrix( view, true, 0.0f, projection );
+			myGlMultMatrix( surf->space->modelViewMatrix, projection, previousModelViewProjection );
+		} else {
+			float previousProjection[16];
+			float previousModelView[16];
+			RB_GLES3_MotionPreviousProjection( view, previous.projectionMatrix, weaponDepthHack, previousProjection );
+			myGlMultMatrix( previousModelMatrix, previous.worldModelViewMatrix, previousModelView );
+			myGlMultMatrix( previousModelView, previousProjection, previousModelViewProjection );
+		}
+		RB_GLES3_SetSurfaceSpace( surf );
+		RB_GLES3_EnterDepthHack( surf->space );
+		R_GLES3_SetMatrixRows( RP_POST_0, previousModelViewProjection );
+		R_GLES3_SetParm( RP_POST_4, previousPositions ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f );
+		GL_Cull( surf->material->GetCullType() );
+		if ( previousPositions ) {
+			RB_GLES3_BindTexCoordStream( surf->previousPositionCache, 3 );
+		}
+		RB_GLES3_DrawElements( tri );
+		if ( previousPositions ) {
+			RB_GLES3_RestoreTexCoordStream();
+		}
+		RB_GLES3_LeaveDepthHack( surf->space );
+		drew = true;
+	}
+	GL_Cull( CT_TWO_SIDED );
+	glDepthRangef( 0.0f, 1.0f );
+	RB_GLES3_EndOffscreenView();
+	glDisable( GL_SCISSOR_TEST );
+	backEnd.currentSpace = NULL;
+	RB_GLES3_InvalidateGeometryState();
+	gles3MotionVectorsValid = drew;
+	return drew;
+}
+
+/*
+====================
+RB_GLES3_DrawMotionBlur
+
+The blur of a frame RB_GLES3_MotionBlurBegin let draw: the object vectors, then motionblur.fs into the chain (the
+scene then reads it) or, last, over the view.
+====================
+*/
+static bool RB_GLES3_DrawMotionBlur( const viewDef_t *view, int viewWidth, int viewHeight, const gles3MotionFrame_t &frame,
+		gles3PostScene_t &scene, bool toView ) {
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_POST_MOTION_BLUR, 0 );
+	if ( program == NULL || !backEnd.currentDepthCopied || globalImages->currentDepthImage == NULL ) {
+		RB_GLES3_MotionBlurRecordDisabled( "scene or depth capture unavailable" );
+		RB_GLES3_UpdateMotionEntities( view );
+		return false;
+	}
+	motionBlurStats_t &stats = R_TemporalPresentation_MotionBlurStats();
+	if ( frame.objectVectors ) {
+		RB_GLES3_DrawMotionVectors( view, viewWidth, viewHeight, frame.alignedPrevious );
+	} else {
+		gles3MotionVectorsValid = false;
+	}
+	RB_GLES3_UpdateMotionEntities( view );
+	const float shutterScale = MotionBlurCore_ShutterScale( gles3MotionShutter, R_TemporalPresentation_MotionBlurShutterMsec() );
+
+	gles3PostTarget_t &chain = RB_GLES3_PostChainTarget( scene );
+	if ( toView ) {
+		RB_GLES3_PostBeginView( view, viewWidth, viewHeight );
+	} else {
+		if ( !RB_GLES3_PostTarget( chain, viewWidth, viewHeight, scene.hdr ? GL_RGBA16F : GL_RGBA8, "post chain" ) ) {
+			return false;
+		}
+		RB_GLES3_PostBeginPass( chain );
+	}
+	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+	GL_Cull( CT_TWO_SIDED );
+	RB_GLES3_PostBindScene( scene, 0 );
+	GL_SelectTexture( 1 );
+	globalImages->currentDepthImage->Bind();
+	RB_GLES3_PostBindTexture( 2, gles3MotionVectorsValid ? gles3MotionVectors.color : 0 );
+	const gles3MotionViewState_t &current = frame.current;
+	const gles3MotionViewState_t &previous = frame.previous;
+	const float params[4] = {
+		idMath::ClampFloat( 0.0f, 2.0f, r_motionBlurStrength.GetFloat() ),
+		idMath::ClampFloat( 0.0f, 64.0f, r_motionBlurMaxPixels.GetFloat() ),
+		static_cast<float>( idMath::ClampInt( 1, 16, r_motionBlurSamples.GetInteger() ) ),
+		r_motionBlurDebug.GetBool() ? 1.0f : 0.0f
+	};
+	// uv over the view: the depth and the vectors are the view's size, the scene's samples scaled
+	R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
+	R_GLES3_SetParm( RP_POST_0, 1.0f / viewWidth, 1.0f / viewHeight, static_cast<float>( viewWidth ), static_cast<float>( viewHeight ) );
+	R_GLES3_SetParm( RP_POST_1, current.reconstructInfo );
+	R_GLES3_SetParm( RP_POST_2, frame.alignedPrevious.projectInfo );
+	R_GLES3_SetParm( RP_POST_3, current.depthProjection[0], current.depthProjection[1], scene.scaleS, scene.scaleT );
+	R_GLES3_SetParm( RP_POST_4, current.viewOrigin.x, current.viewOrigin.y, current.viewOrigin.z, 0.0f );
+	R_GLES3_SetParm( RP_POST_8, previous.viewOrigin.x, previous.viewOrigin.y, previous.viewOrigin.z, 0.0f );
+	for ( int i = 0; i < 3; i++ ) {
+		R_GLES3_SetParm( static_cast<gles3RenderParm_t>( RP_POST_5 + i ), current.viewAxis[i].x, current.viewAxis[i].y, current.viewAxis[i].z, 0.0f );
+		R_GLES3_SetParm( static_cast<gles3RenderParm_t>( RP_POST_9 + i ), previous.viewAxis[i].x, previous.viewAxis[i].y, previous.viewAxis[i].z, 0.0f );
+	}
+	R_GLES3_SetParm( RP_POST_12, params );
+	R_GLES3_SetParm( RP_POST_13, gles3MotionVectorsValid ? 1.0f : 0.0f, frame.cameraMovedEnough ? 1.0f : 0.0f, shutterScale, 0.0f );
+	R_GLES3_UseProgram( program );
+	RB_GLES3_DrawFullscreenTriangle();
+	RB_GLES3_PostBindTexture( 2, 0 );
+	RB_GLES3_PostBindTexture( 1, 0 );
+	GL_SelectTexture( 0 );
+	if ( !toView ) {
+		RB_GLES3_PostSceneFrom( scene, chain );
+	}
+
+	stats.drawnViews++;
+	if ( gles3MotionVectorsValid ) {
+		stats.objectVectorViews++;
+	}
+	if ( frame.jitterAligned ) {
+		stats.jitterAlignedViews++;
+	}
+	motionBlurCameraSample_t currentSample;
+	motionBlurCameraSample_t previousSample;
+	RB_GLES3_MotionCameraSample( current, currentSample );
+	RB_GLES3_MotionCameraSample( previous, previousSample );
+	const float centerPixels = MotionBlurCore_CenterRotationPixels( currentSample, previousSample,
+		static_cast<float>( viewWidth ), static_cast<float>( viewHeight ) );
+	stats.centerSamples++;
+	stats.centerPixelsSum += centerPixels;
+	stats.scaledCenterPixelsSum += centerPixels * shutterScale;
+	stats.lastShutterScale = shutterScale;
+	stats.lastFrameMsec = gles3MotionShutter.valid ? gles3MotionShutter.smoothedFrameMsec : 0.0f;
+	stats.lastStrength = params[0];
+	stats.lastMaxPixels = params[1];
+	stats.lastSamples = static_cast<int>( params[2] );
+	static bool logged = false;
+	if ( !logged ) {
+		logged = true;
+		common->Printf( "GLES3: first motion blur pass drew%s\n", gles3MotionVectorsValid ? " (with object vectors)" : " (camera only)" );
+	}
+	return true;
+}
+
+/*
+===============================================================================
+
 	Ambient occlusion
 
 ===============================================================================
@@ -1054,17 +1579,22 @@ void RB_GLES3_ScenePostProcess( void ) {
 	const int debugView = r_hdrDebugView.GetInteger();
 	gles3Program_t *composite = bloomRequested || toneMap || debugView != 0 ? R_GLES3_Program( GLES3_PROG_POST_COMPOSITE, 0 ) : NULL;
 	depthOfFieldSettings_t dofSettings;
-	bool depthOfField = RB_GLES3_DepthOfFieldWanted( view, viewWidth, viewHeight, dofSettings );
-	if ( !depthOfField && composite == NULL ) {
+	const bool depthOfField = RB_GLES3_DepthOfFieldWanted( view, viewWidth, viewHeight, dofSettings );
+	gles3MotionFrame_t motionFrame;
+	const bool motionBlur = RB_GLES3_MotionBlurBegin( view, viewWidth, viewHeight, motionFrame );
+	if ( !depthOfField && !motionBlur && composite == NULL ) {
 		return;
 	}
-	if ( depthOfField && !backEnd.currentDepthCopied ) {
+	if ( ( depthOfField || motionBlur ) && !backEnd.currentDepthCopied ) {
 		RB_GLES3_CaptureCurrentDepth();
 	}
 
 	// the scene, once
 	gles3PostScene_t scene;
 	if ( !RB_GLES3_PostCopyScene( view, viewWidth, viewHeight, scene ) ) {
+		if ( motionBlur ) {
+			RB_GLES3_UpdateMotionEntities( view );
+		}
 		return;
 	}
 
@@ -1075,8 +1605,14 @@ void RB_GLES3_ScenePostProcess( void ) {
 
 	// the chain: each effect into the next target, the last one over the view
 	if ( depthOfField ) {
-		RB_GLES3_DrawDepthOfField( view, viewWidth, viewHeight, dofSettings, scene, composite == NULL );
+		RB_GLES3_DrawDepthOfField( view, viewWidth, viewHeight, dofSettings, scene, !motionBlur && composite == NULL );
 		glDisable( GL_SCISSOR_TEST );
+	}
+	if ( motionBlur ) {
+		RB_GLES3_DrawMotionBlur( view, viewWidth, viewHeight, motionFrame, scene, composite == NULL );
+		glDisable( GL_SCISSOR_TEST );
+		GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+		GL_Cull( CT_TWO_SIDED );
 	}
 	if ( composite == NULL ) {
 		RB_GLES3_PostEndChain();

@@ -87,6 +87,7 @@ static const char *const rp_names[RP_COUNT] = {
 	"rp_shadowLightOrigin",
 	"rp_post0", "rp_post1", "rp_post2", "rp_post3", "rp_post4", "rp_post5",
 	"rp_post6", "rp_post7", "rp_post8", "rp_post9", "rp_post10", "rp_post11",
+	"rp_post12", "rp_post13", "rp_post14", "rp_post15",
 };
 
 static float		rp_values[RP_COUNT][4];
@@ -157,7 +158,7 @@ static const char *const gles3ProgramNames[GLES3_NUM_BUILTIN_PROGRAMS] = {
 	"atmosphere", "interactionLiquid",
 	"glowBlur", "shadowCaster", "interactionMulti", "shadowCacheCopy",
 	"postBloomExtract", "postDownsample", "postBlur", "postComposite", "postLuminance", "postSSAO",
-	"postDOF"
+	"postDOF", "postMotionVectors", "postMotionBlur"
 };
 
 // the programs by id and variant; on the heap, never deleted: nothing here may run a destructor at exit() (the engine

@@ -117,6 +117,7 @@ enum gles3RenderParm_t {
 	// the scene's post process (gles3_Post.cpp): an effect's uniform block (the GL module's dofParams[10], ...)
 	RP_POST_0, RP_POST_1, RP_POST_2, RP_POST_3, RP_POST_4, RP_POST_5,
 	RP_POST_6, RP_POST_7, RP_POST_8, RP_POST_9, RP_POST_10, RP_POST_11,
+	RP_POST_12, RP_POST_13, RP_POST_14, RP_POST_15,
 
 	RP_COUNT
 };
@@ -180,6 +181,8 @@ enum gles3ProgramId_t {
 	GLES3_PROG_POST_LUMINANCE,		// auto exposure: the scene's log luminance, halved down to one texel
 	GLES3_PROG_POST_SSAO,			// ssao.fs: the occlusion target, its filter, the resolve
 	GLES3_PROG_POST_DOF,			// dof.fs: the depth of field's seven passes
+	GLES3_PROG_POST_MOTION_VECTORS,	// motionvectors.vs / .fs: the moving entities' screen motion
+	GLES3_PROG_POST_MOTION_BLUR,	// motionblur.fs
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
