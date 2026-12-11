@@ -281,6 +281,11 @@ public:
 	// is ignored and the load decodes inline, so the outcome is always the one
 	// Reload( true ) gives.
 	bool		ReloadOrDefer( std::shared_ptr<imageDecodeJob_t> &job );
+	// The level load's worker route (idImageManager::LoadLevelImages): the first
+	// load of a level image as ActuallyLoadImage gives it, except that a load
+	// which reaches the decode of a 2D source stops there with its files
+	// recorded into a job, as ReloadOrDefer's; PublishDecodeJob finishes it.
+	bool		LoadOrDefer( std::shared_ptr<imageDecodeJob_t> &job );
 	// true when the worker's result was used, false when the load decoded inline
 	bool		PublishDecodeJob( const std::shared_ptr<imageDecodeJob_t> &job );
 

@@ -725,6 +725,9 @@ file just releases it.
 ====================================================================
 */
 
+idCVar image_levelLoadWorkers( "image_levelLoadWorkers", "-1", CVAR_RENDERER | CVAR_INTEGER,
+	"worker threads that decode, resample and compress a level's textures while it loads; the main thread keeps the "
+	"file reads and the upload. -1 = one per core but one, 0 decodes on the main thread", -1, 16 );
 idCVar image_prefetchLevelImages( "image_prefetchLevelImages", "1", CVAR_RENDERER | CVAR_BOOL,
 	"read and fingerprint a level's precompressed textures on worker threads while earlier ones upload" );
 
@@ -2516,6 +2519,22 @@ bool idImageManager::ContinueReductionReloads( double budgetMsec ) {
 	return false;
 }
 
+// The level load's decode workers (image_levelLoadWorkers)
+static int R_LevelLoadDecodeWorkerCount() {
+	const unsigned int hardware = std::thread::hardware_concurrency();
+	const int available = hardware > 1 ? static_cast<int>( hardware ) - 1 : 1;
+	const int requested = image_levelLoadWorkers.GetInteger();
+	if ( requested == 0 ) {
+		return 0;
+	}
+	return requested < 0 ? available : Min( requested, available );
+}
+
+// Recorded source bytes the level load's deferrals may hold at once, and deferrals per worker: a finished decode holds
+// its result until the ones deferred before it are published, so a 32-bit address space keeps fewer
+static const size_t LEVEL_DECODE_IN_FLIGHT_BYTES = sizeof( void * ) >= 8 ? ( size_t( 128 ) << 20 ) : ( size_t( 48 ) << 20 );
+static const int LEVEL_DECODES_PER_WORKER = sizeof( void * ) >= 8 ? 3 : 2;
+
 int idImageManager::LoadLevelImages( bool pacifier ) {
 	R_RenderThread_Sync( "image registry" );
 	idList<sortedImage_t> pendingImages;
@@ -2558,6 +2577,71 @@ int idImageManager::LoadLevelImages( bool pacifier ) {
 		prefetch.Begin( pendingImages );
 	}
 
+	// The decodes (an image program, a resample, a block compression) on worker threads, as the texture reduction
+	// reload runs them: the main thread reads and records the files (LoadOrDefer), the workers decode, and the main
+	// thread uploads their results (PublishDecodeJob) in the order the images were deferred. A result that no longer
+	// fits, or no workers: the main thread decodes inline, so every image ends as ActuallyLoadImage would leave it.
+	if ( PendingReductionReloads() > 0 ) {
+		ContinueReductionReloads( 0.0 );	// a texture setting change in flight finishes first: it owns the workers
+	}
+	const int decodeWorkers = R_LevelLoadDecodeWorkerCount();
+	struct levelDecodeInFlight_t {
+		int									index;		// in pendingImages
+		std::shared_ptr<imageDecodeJob_t>	job;
+	};
+	std::deque<levelDecodeInFlight_t> inFlight;
+	const size_t inFlightLimit = static_cast<size_t>( Max( 1, decodeWorkers ) * LEVEL_DECODES_PER_WORKER );
+	int decodesDeferred = 0;
+	int decodesByWorkers = 0;
+	int decodesPublished = 0;
+	double workerDecodeMsec = 0.0;
+	const auto inFlightBytes = [&]() {
+		size_t bytes = 0;
+		for ( const levelDecodeInFlight_t &entry : inFlight ) {
+			if ( entry.job->state.load() != imageDecodeJob_t::DONE ) {
+				bytes += entry.job->tape.bytes;
+			}
+		}
+		return bytes;
+	};
+	// the oldest deferral, once its worker is done: uploaded on this thread
+	const auto publishFront = [&]() {
+		const levelDecodeInFlight_t entry = inFlight.front();
+		inFlight.pop_front();
+		idTimer publishTimer;
+		if ( profileLevelLoad ) {
+			publishTimer.Start();
+		}
+		if ( entry.job->decoded ) {
+			decodesByWorkers++;
+			workerDecodeMsec += entry.job->workerMsec;
+		}
+		idImage *image = pendingImages[ entry.index ].image;
+		if ( image->PublishDecodeJob( entry.job ) ) {
+			decodesPublished++;
+		}
+		if ( profileLevelLoad ) {
+			publishTimer.Stop();
+			const double publishMsec = publishTimer.Milliseconds();
+			measuredLoadMsec += publishMsec;
+			pendingImages[ entry.index ].size += static_cast<int>( publishMsec + 0.5 );
+			loadedStorageBytes += image->StorageSize();
+		}
+	};
+	// publishes what is done at the front; with waitForRoom, waits on the front while the window is full
+	const auto publishDone = [&]( bool waitForRoom ) {
+		while ( !inFlight.empty() ) {
+			if ( inFlight.front().job->state.load() == imageDecodeJob_t::DONE ) {
+				publishFront();
+				continue;
+			}
+			if ( !waitForRoom || ( inFlight.size() < inFlightLimit && inFlightBytes() < LEVEL_DECODE_IN_FLIGHT_BYTES ) ) {
+				return;
+			}
+			imageDecodeWorkers.WaitFor( inFlight.front().job );
+		}
+	};
+
 	int deferredToRestart = 0;
 	for ( int i = 0; i < pendingImages.Num(); i++ ) {
 		if ( pacifier ) {
@@ -2578,7 +2662,19 @@ int idImageManager::LoadLevelImages( bool pacifier ) {
 		if ( prefetching ) {
 			prefetch.Pump( i );
 		}
-		pendingImages[ i ].image->ActuallyLoadImage( false );
+		bool deferred = false;
+		if ( decodeWorkers > 0 ) {
+			std::shared_ptr<imageDecodeJob_t> job;
+			deferred = pendingImages[ i ].image->LoadOrDefer( job );
+			if ( deferred ) {
+				imageDecodeWorkers.EnsureStarted( decodeWorkers );
+				imageDecodeWorkers.Submit( job );
+				inFlight.push_back( { i, job } );
+				decodesDeferred++;
+			}
+		} else {
+			pendingImages[ i ].image->ActuallyLoadImage( false );
+		}
 		if ( prefetching ) {
 			prefetch.Retire( i );
 		}
@@ -2587,9 +2683,31 @@ int idImageManager::LoadLevelImages( bool pacifier ) {
 			const double imageLoadMsec = loadTimer.Milliseconds();
 			measuredLoadMsec += imageLoadMsec;
 			pendingImages[ i ].size = static_cast<int>( imageLoadMsec + 0.5 );
-			loadedStorageBytes += pendingImages[ i ].image->StorageSize();
+			if ( !deferred ) {
+				loadedStorageBytes += pendingImages[ i ].image->StorageSize();
+			}
 		}
+		publishDone( true );
 		session->AdvanceLoadingAssetQueue( 1 );
+	}
+	if ( R_RendererDeviceAwaitsRestart() ) {
+		// the restart loads them; the workers finish theirs into nothing
+		deferredToRestart += static_cast<int>( inFlight.size() );
+		inFlight.clear();
+	}
+	while ( !inFlight.empty() ) {
+		if ( inFlight.front().job->state.load() != imageDecodeJob_t::DONE ) {
+			imageDecodeWorkers.WaitFor( inFlight.front().job );
+		}
+		publishFront();
+	}
+	if ( decodeWorkers > 0 ) {
+		imageDecodeWorkers.Stop();	// no thread idles through play
+		if ( profileLevelLoad ) {
+			common->Printf( "Image decode workers: %d, %d of %d level images deferred, %d decoded by a worker, %d published from it, "
+				"%.0f ms of worker decoding\n", decodeWorkers, decodesDeferred, pendingImages.Num(), decodesByWorkers,
+				decodesPublished, workerDecodeMsec );
+		}
 	}
 
 	if ( deferredToRestart > 0 ) {

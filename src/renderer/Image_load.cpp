@@ -1484,6 +1484,49 @@ bool idImage::ReloadOrDefer( std::shared_ptr<imageDecodeJob_t> &job ) {
 	return false;
 }
 
+bool idImage::LoadOrDefer( std::shared_ptr<imageDecodeJob_t> &job ) {
+	job.reset();
+	if ( !IsFileBacked() || cubeFiles != CF_2D || usage == TD_FONT || !R_ImagePolicyOperationAllowed()
+			|| !R_ImagePolicyContentMutation() ) {
+		ActuallyLoadImage( false );
+		return false;
+	}
+
+	// What a load writes before it reaches the decode, put back if it stops there: the publication loads the image
+	// again from the start
+	const idImageOpts savedOpts = opts;
+	const textureUsage_t savedUsage = usage;
+	const bool savedDefaulted = defaulted;
+	const ID_TIME_T savedSourceFileTime = sourceFileTime;
+	const ID_TIME_T savedBinaryFileTime = binaryFileTime;
+	const reductionKey_t savedReductionKey = loadedReductionKey;
+	const imageConsumedPolicy_t savedConsumedPolicy = consumedPolicy;
+	const uint64_t savedConsumedRevision = consumedLoadRevision;
+	const bool savedGeneratedCacheContent = generatedCacheContent;
+
+	imageDecodeRoute_t route;
+	route.mode = IMAGE_DECODE_DEFER;
+	route.image = this;
+	{
+		idScopedImageDecodeRoute scope( &route );
+		ActuallyLoadImage( false );
+	}
+	if ( !route.deferred ) {
+		return false;	// loaded here: no decode (a DDS, the generated cache) or not a 2D one
+	}
+	opts = savedOpts;
+	usage = savedUsage;
+	defaulted = savedDefaulted;
+	sourceFileTime = savedSourceFileTime;
+	binaryFileTime = savedBinaryFileTime;
+	loadedReductionKey = savedReductionKey;
+	consumedPolicy = savedConsumedPolicy;
+	consumedLoadRevision = savedConsumedRevision;
+	generatedCacheContent = savedGeneratedCacheContent;
+	job = route.job;
+	return true;
+}
+
 bool idImage::PublishDecodeJob( const std::shared_ptr<imageDecodeJob_t> &job ) {
 	imageDecodeRoute_t route;
 	route.mode = IMAGE_DECODE_PUBLISH;
