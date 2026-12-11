@@ -83,6 +83,96 @@ static const viewDef_t *RB_GLES3_GlowSkyboxSubview( const viewDef_t *viewDef ) {
 	return sky;
 }
 
+// the index'th direct portal or mirror view drawn over the view (tr_subview.cpp's directSubviews), if it belongs to
+// this view and draws into its viewport
+static const viewDef_t *RB_GLES3_GlowDirectSubview( const viewDef_t *viewDef, int index ) {
+	const viewDef_t *sub = viewDef->directSubviews[ index ];
+	if ( sub == NULL || sub->superView != viewDef || sub->drawSurfs == NULL || sub->numDrawSurfs <= 0
+			|| !sub->viewport.Equals( viewDef->viewport ) ) {
+		return NULL;
+	}
+	return sub;
+}
+
+// subview levels the glow view follows: a sky seen through a portal is two
+static const int GLES3_GLOW_SUBVIEW_DEPTH = 4;
+
+// the view's skybox subview, then its direct subviews: child 0 is the sky
+static const viewDef_t *RB_GLES3_GlowChildView( const viewDef_t *viewDef, int child ) {
+	return child == 0 ? RB_GLES3_GlowSkyboxSubview( viewDef ) : RB_GLES3_GlowDirectSubview( viewDef, child - 1 );
+}
+
+// whether a subview drawn under the view in its glow view has glow stages
+static bool RB_GLES3_GlowSubviewsHaveGlowStages( const viewDef_t *viewDef, int depth ) {
+	if ( depth >= GLES3_GLOW_SUBVIEW_DEPTH ) {
+		return false;
+	}
+	for ( int child = 0; child <= viewDef->numDirectSubviews; child++ ) {
+		const viewDef_t *sub = RB_GLES3_GlowChildView( viewDef, child );
+		if ( sub != NULL && ( RB_GLES3_ViewHasGlowStages( sub ) || RB_GLES3_GlowSubviewsHaveGlowStages( sub, depth + 1 ) ) ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// a rectangle of the view (its scissor's coordinates) on the glow view's target of width x height
+static void RB_GLES3_GlowScissor( const idScreenRect &rect, const viewDef_t *view, int width, int height ) {
+	const int viewWidth = Max( 1, view->viewport.x2 - view->viewport.x1 + 1 );
+	const int viewHeight = Max( 1, view->viewport.y2 - view->viewport.y1 + 1 );
+	const int x1 = Max( 0, rect.x1 ) * width / viewWidth;
+	const int y1 = Max( 0, rect.y1 ) * height / viewHeight;
+	const int x2 = Min( width, ( ( rect.x2 + 1 ) * width + viewWidth - 1 ) / viewWidth );
+	const int y2 = Min( height, ( ( rect.y2 + 1 ) * height + viewHeight - 1 ) / viewHeight );
+	glEnable( GL_SCISSOR_TEST );
+	glScissor( x1, y1, Max( 0, x2 - x1 ), Max( 0, y2 - y1 ) );
+}
+
+/*
+====================
+RB_GLES3_GlowDrawSubviews
+
+draw_common.cpp's RB_GlowDrawSubviews: retail renders every view's glow into one image before it draws any view,
+subviews first (the skybox, then the direct portals and mirrors), and a view's depth fill paints its surfaces black
+but keeps the colour behind its subview surfaces, so a portal's far side glows through the portal. Each subview is
+drawn inside its own scissor, deepest first; one whose glow stages and subviews' have none is left out. The first
+draw clears the target's colour.
+====================
+*/
+static void RB_GLES3_GlowDrawSubviews( const viewDef_t *viewDef, const viewDef_t *mainView, const idScreenRect &scissor,
+		int depth, int width, int height, bool &cleared ) {
+	if ( depth >= GLES3_GLOW_SUBVIEW_DEPTH ) {
+		return;
+	}
+	for ( int child = 0; child <= viewDef->numDirectSubviews; child++ ) {
+		const viewDef_t *sub = RB_GLES3_GlowChildView( viewDef, child );
+		if ( sub == NULL ) {
+			continue;
+		}
+		idScreenRect subScissor = sub->scissor;
+		subScissor.Intersect( scissor );
+		if ( subScissor.IsEmpty() ) {
+			continue;
+		}
+		const bool deeper = RB_GLES3_GlowSubviewsHaveGlowStages( sub, depth + 1 );
+		if ( !deeper && !RB_GLES3_ViewHasGlowStages( sub ) ) {
+			continue;
+		}
+		if ( deeper ) {
+			RB_GLES3_GlowDrawSubviews( sub, mainView, subScissor, depth + 1, width, height, cleared );
+		}
+		viewDef_t subGlowView = *sub;
+		subGlowView.isGlowView = true;
+		backEnd.viewDef = &subGlowView;
+		RB_GLES3_BeginOffscreenView( width, height, !cleared );
+		cleared = true;
+		RB_GLES3_GlowScissor( subScissor, mainView, width, height );
+		RB_GLES3_FillDepthBuffer( (drawSurf_t **)sub->drawSurfs, sub->numDrawSurfs );
+		glStencilFunc( GL_ALWAYS, 128, 255 );
+		RB_GLES3_DrawShaderPasses( (drawSurf_t **)sub->drawSurfs, sub->numDrawSurfs, NULL );
+	}
+}
+
 // a colour target of the pool attached to its framebuffer
 static bool RB_GLES3_GlowTarget( int index, int width, int height, bool withDepth ) {
 	if ( gles3GlowGeneration != tr.glContextGeneration ) {
@@ -154,8 +244,8 @@ void RB_GLES3_GlowOverlay( void ) {
 		return;
 	}
 	const viewDef_t *view = backEnd.viewDef;
-	const viewDef_t *sky = RB_GLES3_GlowSkyboxSubview( view );
-	if ( !RB_GLES3_ViewHasGlowStages( view ) && ( sky == NULL || !RB_GLES3_ViewHasGlowStages( sky ) ) ) {
+	const bool subviewsGlow = RB_GLES3_GlowSubviewsHaveGlowStages( view, 0 );
+	if ( !RB_GLES3_ViewHasGlowStages( view ) && !subviewsGlow ) {
 		return;
 	}
 	const int viewWidth = view->viewport.x2 - view->viewport.x1 + 1;
@@ -173,7 +263,8 @@ void RB_GLES3_GlowOverlay( void ) {
 		return;
 	}
 
-	// the glow view: black, the depth fill, the glow stages (the skybox's first, as retail's full re-render)
+	// the glow view: black, the subviews' glow (the skybox's and the portals' and mirrors', as retail's glow image),
+	// the view's depth fill, its glow stages
 	if ( !RB_GLES3_GlowTarget( GLES3_GLOW_VIEW, renderWidth, renderHeight, true ) ) {
 		RB_GLES3_GlowReleaseTargets();
 		if ( backEnd.renderTexture != NULL ) {
@@ -190,20 +281,12 @@ void RB_GLES3_GlowOverlay( void ) {
 	backEnd.currentRenderCopied = true;		// no captures: the glow view reads the scene's
 	backEnd.currentDepthCopied = true;
 	RB_GLES3_InvalidateGeometryState();
-	if ( sky != NULL ) {
-		viewDef_t skyGlowView = *sky;
-		skyGlowView.isGlowView = true;
-		backEnd.viewDef = &skyGlowView;
-		RB_GLES3_BeginOffscreenView( renderWidth, renderHeight, true );
-		RB_GLES3_FillDepthBuffer( (drawSurf_t **)sky->drawSurfs, sky->numDrawSurfs );
-		glStencilFunc( GL_ALWAYS, 128, 255 );
-		RB_GLES3_DrawShaderPasses( (drawSurf_t **)sky->drawSurfs, sky->numDrawSurfs, NULL );
-		backEnd.viewDef = &glowView;
-		RB_GLES3_BeginOffscreenView( renderWidth, renderHeight, false );
-	} else {
-		backEnd.viewDef = &glowView;
-		RB_GLES3_BeginOffscreenView( renderWidth, renderHeight, true );
+	bool cleared = false;
+	if ( subviewsGlow ) {
+		RB_GLES3_GlowDrawSubviews( view, view, view->scissor, 0, renderWidth, renderHeight, cleared );
 	}
+	backEnd.viewDef = &glowView;
+	RB_GLES3_BeginOffscreenView( renderWidth, renderHeight, !cleared );
 	RB_GLES3_FillDepthBuffer( (drawSurf_t **)view->drawSurfs, view->numDrawSurfs );
 	glStencilFunc( GL_ALWAYS, 128, 255 );
 	RB_GLES3_DrawShaderPasses( (drawSurf_t **)view->drawSurfs, view->numDrawSurfs, NULL );

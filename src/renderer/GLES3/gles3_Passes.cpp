@@ -1242,6 +1242,48 @@ static bool RB_GLES3_SoftParticleStage( const drawSurf_t *surf, const shaderStag
 	return true;
 }
 
+// true when a stage's blend weights by the destination alpha
+static bool RB_GLES3_StageReadsDestinationAlpha( int stateBits ) {
+	const int src = stateBits & GLS_SRCBLEND_BITS;
+	const int dst = stateBits & GLS_DSTBLEND_BITS;
+	return src == GLS_SRCBLEND_DST_ALPHA || src == GLS_SRCBLEND_ONE_MINUS_DST_ALPHA
+		|| src == GLS_SRCBLEND_ALPHA_SATURATE
+		|| dst == GLS_DSTBLEND_DST_ALPHA || dst == GLS_DSTBLEND_ONE_MINUS_DST_ALPHA;
+}
+
+/*
+====================
+RB_GLES3_ClampDestinationAlpha
+
+draw_common.cpp's RB_ClampDestinationAlpha: PREY drew into an 8-bit back buffer, whose alpha saturates at one. The
+RGBA16F scene target does not, and the depth fill's one plus the additive passes over it piled the alpha behind the
+alarm hologram in Feeding Tower A up to about seven: its static (`alarm_holo`, `blend gl_dst_alpha, gl_one`) drew as
+white bars. Before such a stage the surface is drawn once with colour writes off and alpha = min( 1, destination ),
+as the 8-bit buffer held it; on an RGBA8 target there is nothing to clamp and nothing is drawn.
+====================
+*/
+static void RB_GLES3_ClampDestinationAlpha( const drawSurf_t *surf, int stageStateBits ) {
+	if ( RB_GLES3_FrameColorFormat() != GL_RGBA16F ) {
+		return;
+	}
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_STAGE,
+		( ( static_cast<int>( TG_EXPLICIT ) + 1 ) << GLES3_VAR_TEXGEN_SHIFT ) | RB_GLES3_GroupVariant() );
+	if ( program == NULL ) {
+		return;
+	}
+	static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+	R_GLES3_SetParm( RP_COLOR, white );
+	GL_SelectTexture( 0 );
+	globalImages->whiteImage->Bind();
+	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_COLORMASK | GLS_DEPTHMASK
+		| ( stageStateBits & ( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHFUNC_EQUAL | GLS_DEPTHFUNC_LESS ) ) );
+	R_GLES3_UseProgram( program );
+	// GL_MIN ignores the factors: alpha = min( 1, destination alpha )
+	glBlendEquationSeparate( GL_FUNC_ADD, GL_MIN );
+	RB_GLES3_DrawElements( surf->geo );
+	glBlendEquation( GL_FUNC_ADD );
+}
+
 static void RB_GLES3_DrawStage( const drawSurf_t *surf, const shaderStage_t *pStage, int stageNum, const float color[4] ) {
 	const float *regs = surf->shaderRegisters;
 	const textureStage_t &texture = pStage->texture;
@@ -1401,6 +1443,10 @@ void RB_GLES3_RenderShaderPassesForSurf( const drawSurf_t *surf ) {
 		if ( !backEnd.currentDepthCopied && RB_GLES3_StageUsesImage( pStage, globalImages->currentDepthImage ) ) {
 			RB_GLES3_CaptureCurrentDepth();
 		}
+		// the float scene target lets destination alpha pass one
+		if ( RB_GLES3_StageReadsDestinationAlpha( pStage->drawStateBits ) ) {
+			RB_GLES3_ClampDestinationAlpha( surf, pStage->drawStateBits );
+		}
 		if ( pStage->newStage != NULL ) {
 			if ( pStage->newStage->customLighting ) {
 				continue;
@@ -1471,6 +1517,15 @@ int RB_GLES3_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs, gles3Su
 
 	backEnd.currentSpace = NULL;
 	RB_SetSurfaceWinding( NULL );
+	// draw_common.cpp's RB_STD_DrawShaderPasses: retail clips a mirror or portal view only in its depth fill, and
+	// these passes are not clipped. The oblique near plane (R_SetupObliqueNearPlane) clips every pass, and a
+	// translucent surface on the plane, such as a particle in the slot a portal moves through, was cut into hard
+	// pieces. Depth clamp (EXT_depth_clamp, where the context has it) gives what lies on the camera side the
+	// nearest depth instead; an opaque stage tests EQUAL against the clipped depth fill and still draws nothing.
+	const bool clampObliqueDepth = backEnd.viewDef->obliqueNearPlane && GLAD_GL_EXT_depth_clamp != 0;
+	if ( clampObliqueDepth ) {
+		glEnable( GL_DEPTH_CLAMP_EXT );
+	}
 	// the world's surfaces of a material merged, the plain stages of one geometry as instances
 	RB_GLES3_BuildPassGroups( drawSurfs, numDrawSurfs, GLES3_PASS_STAGES, NULL );
 	int i = 0;
@@ -1496,6 +1551,9 @@ int RB_GLES3_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs, gles3Su
 			RB_GLES3_RenderShaderPassesForSurf( surf );
 			RB_GLES3_PassGroupEnd( began );
 		}
+	}
+	if ( clampObliqueDepth ) {
+		glDisable( GL_DEPTH_CLAMP_EXT );
 	}
 	GL_Cull( CT_FRONT_SIDED );
 	return i;

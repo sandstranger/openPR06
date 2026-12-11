@@ -683,7 +683,8 @@ static const viewLight_t *gles3CasterLight = NULL;
 static int RB_GLES3_CasterCullFace( const drawSurf_t *surf ) {
 	const srfTriangles_t *tri = surf->geo;
 	const shadowMapCasterFaces_t faces = R_ShadowMapCasterFaces( R_ShadowMapCasterCullingMode(), gles3CasterLight,
-		gles3CasterWindingMirrored, tri != NULL, tri != NULL && tri->perfectHull, surf->space->modelMatrix,
+		gles3CasterWindingMirrored, tri != NULL, tri != NULL && tri->perfectHull, tri != NULL && tri->deformedSurface,
+		surf->space->modelMatrix,
 		tri != NULL ? tri->bounds[0].ToFloatPtr() : NULL, tri != NULL ? tri->bounds[1].ToFloatPtr() : NULL,
 		surf->material != NULL ? surf->material->GetCullType() : CT_FRONT_SIDED );
 	// idTech4's winding makes a front sided material's visible side GL_BACK: culling GL_FRONT keeps the near shell
@@ -1023,7 +1024,12 @@ static int RB_GLES3_SetCasterAlphaStage( const drawSurf_t *surf, const shaderSta
 	}
 	// r_shadowMapHashedAlpha, r_shadowMapStableAlphaHash: 0 the stage's test, 1 hashed by the pixel, 2 by the world
 	const float hash = !r_shadowMapHashedAlpha.GetBool() ? 0.0f : r_shadowMapStableAlphaHash.GetBool() ? 2.0f : 1.0f;
-	R_GLES3_SetParm( RP_ALPHA_TEST, surf->shaderRegisters[ alphaStage->alphaTestRegister ], mode, hash, 0.0f );
+	// draw_arb2.cpp's RB_ShadowMapSetAlphaMapSize: the hash reaches the minified texels of a static map with mips
+	// only (a video frame or a render target has none)
+	const textureStage_t &texture = alphaStage->texture;
+	const idImage *image = texture.cinematic == NULL && texture.dynamic == DI_STATIC ? texture.image : NULL;
+	const float mipped = image != NULL && image->GetFilter() == TF_DEFAULT && image->GetOpts().numLevels != 1 ? 1.0f : 0.0f;
+	R_GLES3_SetParm( RP_ALPHA_TEST, surf->shaderRegisters[ alphaStage->alphaTestRegister ], mode, hash, mipped );
 	GL_SelectTexture( 0 );
 	alphaStage->texture.image->Bind();
 	return variant;

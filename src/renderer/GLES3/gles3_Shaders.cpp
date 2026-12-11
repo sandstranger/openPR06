@@ -868,7 +868,9 @@ void main() {
 	slope scaled caster offset (rp_shadowCasterOffset: x the slope factor, y one
 	depth step); ALPHA_TEST cuts perforated casters as their stage does, or with
 	r_shadowMapHashedAlpha (rp_alphaTest.z: 1 by the pixel, 2 stable by the
-	world position) keeps their coverage above the reference against a hash
+	world position) keeps their coverage above the reference against a hash,
+	which reaches only the texels the shadow map minifies (rp_alphaTest.w: 1
+	for an alpha map with mips, 0 for one without, the stage's own test)
 
 ===============================================================================
 */
@@ -931,7 +933,7 @@ void main() {
 
 static const char *const gles3ShadowCasterFS = R"glsl(
 uniform sampler2D u_tex0;
-uniform mediump vec4 rp_alphaTest;	// x the reference, y the test as the stage program's
+uniform mediump vec4 rp_alphaTest;	// x the reference, y the test as the stage program's, z the hash, w mips
 uniform vec4 rp_shadowCasterOffset;
 #if defined( PROGRAM_B )
 uniform vec4 rp_shadowPoint;
@@ -955,7 +957,16 @@ void main() {
 		float coverage = clamp( ( clamp( alpha, 0.0, 1.0 ) - reference ) / max( 1.0 - reference, 1.0e-4 ), 0.0, 1.0 );
 		vec3 key = rp_alphaTest.z > 1.5 ? floor( v_hashCoord * 0.5 ) : vec3( floor( gl_FragCoord.xy ), 0.0 );
 		float threshold = fract( 52.9829189 * fract( key.x * 0.06711056 + key.y * 0.00583715 + key.z * 0.01327111 ) );
-		pass = coverage > threshold;
+		// shadow_proj_caster.fs' AlphaHashReach: the alpha map's mip level, 0 at native or magnified size, 1 once a
+		// sample spans two texels across. Where one sample is one texel the stage's own test is exact: an authored
+		// gradient (the Roadhouse bar lamps' dissolve ramp behind alphaTest 0) is no coverage fraction, and hashing
+		// it there cut holes in a solid caster
+		vec2 mapSize = vec2( textureSize( u_tex0, 0 ) ) * rp_alphaTest.w;
+		vec2 dx = dFdx( v_texCoord ) * mapSize;
+		vec2 dy = dFdy( v_texCoord ) * mapSize;
+		float footprint = max( dot( dx, dx ), dot( dy, dy ) );
+		float reach = footprint <= 1.0 ? 0.0 : clamp( 0.5 * log2( footprint ), 0.0, 1.0 );
+		pass = coverage > 0.0 && coverage > threshold * reach;
 	} else {
 		pass = mode < 1.5 ? ( alpha > rp_alphaTest.x )
 			: mode < 2.5 ? ( alpha >= rp_alphaTest.x )
