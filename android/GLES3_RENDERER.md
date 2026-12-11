@@ -104,7 +104,10 @@ Every step above is written; none was run on a device before it was committed (t
   space; `r_gles3ShowGroups`). The render thread draws snapshot copies: the back end knows triangles by
   `srfTriangles_t::snapshotSource` from frame to frame (the world's vertexes, the shadow cache's contents).
   The depth pass draws the surfaces sorted before the opaque ones (subviews: mirrors, portals, the sky) before
-  its merged and instanced draws: drawn after them, the black those wrote covered the mirrors.
+  its merged and instanced draws: drawn after them, the black those wrote covered the mirrors. The front end derives
+  a surface's normals and tangents when it first lights it: the draws that read them (interactions, lit materials'
+  stages, the multi light draws) merge only the world surfaces whose vertexes had them when the world's buffer
+  was copied, and the buffer is made again (orphaned) when more have them.
 - PREY's ARB programs (`gles3_MaterialShaders.cpp`, `gles3_MaterialPrograms.cpp`): every one its packs have and its
   materials name, rewritten statement for statement and bound as the ARB2 path binds them; the haze family with
   the scene depth test.

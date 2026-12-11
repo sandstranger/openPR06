@@ -265,6 +265,9 @@ ID_INLINE const srfTriangles_t *R_GLES3_SourceTri( const srfTriangles_t *tri ) {
 // every static world surface's idDrawVerts
 bool			RB_GLES3_BeginWorldMerge( void );
 int				RB_GLES3_WorldBase( const srfTriangles_t *tri );
+// for the draws that read normals and tangents: -1 while the world's buffer lacks the surface's (derived when the
+// front end first lights it)
+int				RB_GLES3_WorldBaseLit( const srfTriangles_t *tri );
 bool			RB_GLES3_DrawMergedWorld( const drawSurf_t *const *surfs, int count );
 // indexes of the world's vertexes, rebased already (the multi light draws' world triangles)
 void			RB_GLES3_DrawWorldIndexes( const glIndex_t *indexes, int numIndexes );

@@ -414,6 +414,12 @@ static bool RB_GLES3_MergeCandidate( const drawSurf_t *surf, gles3PassKind_t kin
 	if ( !RB_GLES3_GroupableSurf( surf ) || surf->geo->indexes == NULL || RB_GLES3_WorldBase( surf->geo ) < 0 ) {
 		return false;
 	}
+	// the stages and the interactions read the normals and tangents too (reflections, bump maps): the world's buffer
+	// has them once the front end derived them for the surface's own (R_CreateAmbientCache, for a lit material)
+	if ( ( kind == GLES3_PASS_INTERACTIONS || ( kind == GLES3_PASS_STAGES && surf->material->ReceivesLighting() ) )
+			&& RB_GLES3_WorldBaseLit( surf->geo ) < 0 ) {
+		return false;
+	}
 	const idMaterial *material = surf->material;
 	switch ( kind ) {
 		case GLES3_PASS_STAGES:

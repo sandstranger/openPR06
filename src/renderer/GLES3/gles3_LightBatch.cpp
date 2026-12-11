@@ -718,7 +718,7 @@ static int					gles3WorldDrawIndexCapacity = 0;
 
 static bool RB_GLES3_WorldBatchGroup( int first ) {
 	const gles3BatchEntry_t &head = gles3BatchEntries[first];
-	return RB_GLES3_WorldBase( head.modelGeo ) >= 0 && head.modelGeo->indexes != NULL
+	return RB_GLES3_WorldBaseLit( head.modelGeo ) >= 0 && head.modelGeo->indexes != NULL
 		&& !head.surf->material->TestMaterialFlag( MF_POLYGONOFFSET ) && !head.space->weaponDepthHack
 		&& head.space->modelDepthHack == 0.0f;
 }
