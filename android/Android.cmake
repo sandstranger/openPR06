@@ -176,10 +176,3 @@ set_target_properties(opr06_game PROPERTIES OUTPUT_NAME "game_${OPR06_MODULE_ARC
 target_link_libraries(opr06_game PRIVATE opr06_game_idlib log m)
 target_link_options(opr06_game PRIVATE "LINKER:-z,relro" "LINKER:-z,now" "LINKER:-z,noexecstack"
     "LINKER:--version-script=${OPR06_ROOT}/tools/build/linux_game_module.map")
-
-# -ffast-math for every target built from the engine's own sources (src/, android/), after their Meson options; the
-# wrap dependencies (RmlUi, jsoncpp, tess2, zlib-ng, ogg, vorbis) keep theirs
-foreach(OPR06_ENGINE_TARGET opr06_retained_ui opr06_text_ingress opr06_native_queue opr06_bse opr06_imagetools
-        opr06_render_geo opr06_game_idlib opr06_renderer_idlib openpr06 opr06_etc2 opr06_renderer_gles opr06_game)
-    target_compile_options(${OPR06_ENGINE_TARGET} PRIVATE "-ffast-math")
-endforeach()
