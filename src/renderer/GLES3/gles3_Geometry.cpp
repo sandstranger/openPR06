@@ -294,6 +294,15 @@ void RB_GLES3_DrawStreamVerts( const gles3StreamVert_t *verts, int numVerts, GLe
 	if ( verts == NULL || numVerts <= 0 ) {
 		return;
 	}
+	// lines and triangles past what one stream allocation takes (r_showTris, r_showNormals: millions of vertices) go
+	// in pieces of whole primitives: the stream refused them whole and nothing was drawn
+	static const int chunk = 6 * 5461;		// 32766 vertices, whole lines and whole triangles
+	if ( ( mode == GL_LINES || mode == GL_TRIANGLES ) && numVerts > chunk ) {
+		for ( int first = 0; first < numVerts; first += chunk ) {
+			RB_GLES3_DrawStreamVerts( verts + first, Min( chunk, numVerts - first ), mode );
+		}
+		return;
+	}
 	const int offset = R_GLES3_Stream( gles3Streams[0], verts, numVerts * static_cast<int>( sizeof( gles3StreamVert_t ) ) );
 	if ( offset < 0 ) {
 		return;

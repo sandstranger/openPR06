@@ -1558,6 +1558,22 @@ void idRenderWorldLocal::RenderScene( const renderView_t *renderView, int render
 	// updated to the demo file
 	R_RenderView( parms );
 
+#if defined( OPR06_GLES3 )
+	// openPR06: r_showSurfaceInfo's trace here, on the main thread: the GLES3 back end may run on the render thread,
+	// which must not trace the world the next front end changes. Its text is debug text the back end draws
+	// (tr_rendertools.cpp's RB_ShowSurfaceInfo does both in the back end).
+	if ( !independent && r_showSurfaceInfo.GetBool() ) {
+		modelTrace_t mt;
+		const idVec3 start = parms->renderView.vieworg + parms->renderView.viewaxis[0] * 16.0f;
+		const idVec3 end = start + parms->renderView.viewaxis[0] * 1000.0f;
+		if ( Trace( mt, start, end, 0.0f, false ) && mt.entity != NULL && mt.entity->hModel != NULL && mt.material != NULL ) {
+			DrawText( mt.entity->hModel->Name(), mt.point + parms->renderView.viewaxis[2] * 12.0f, 0.35f, colorRed,
+				parms->renderView.viewaxis );
+			DrawText( mt.material->GetName(), mt.point, 0.35f, colorBlue, parms->renderView.viewaxis );
+		}
+	}
+#endif
+
 	// popped before any 2D is emitted, so the HUD is laid out against the full
 	// display and not against the crop the scene rendered into
 	if ( sceneResolutionScaled ) {

@@ -1731,7 +1731,9 @@ static int					gles3InteractionShadowVariant = 0;
 static const viewEntity_t *	gles3ShadowRowsSpace = NULL;
 
 int RB_GLES3_InteractionShadowVariant( const viewEntity_t *space ) {
-	if ( gles3InteractionShadowVariant == GLES3_VAR_PROGRAM_A && space != gles3ShadowRowsSpace ) {
+	// the projected rows by the program bit alone: r_shadowMapDebugMode adds its own bit to the variant, and the rows
+	// then stayed another space's (the world's receivers read the map at the wrong place, unshadowed)
+	if ( ( gles3InteractionShadowVariant & GLES3_VAR_PROGRAM_A ) != 0 && space != gles3ShadowRowsSpace ) {
 		RB_GLES3_SetSurfaceShadowRows( space );
 		gles3ShadowRowsSpace = space;
 	}
@@ -1783,7 +1785,7 @@ static void RB_GLES3_DrawInteraction( const drawInteraction_t *din ) {
 			R_GLES3_SetParm( planes[i], world.ToFloatPtr() );
 		}
 		RB_GLES3_SetInstancesSpace();
-		if ( gles3InteractionShadowVariant == GLES3_VAR_PROGRAM_A ) {
+		if ( ( gles3InteractionShadowVariant & GLES3_VAR_PROGRAM_A ) != 0 ) {
 			RB_GLES3_SetWorldShadowRows();
 		}
 	} else {

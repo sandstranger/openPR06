@@ -809,7 +809,7 @@ void RB_ShowOverdraw( void ) {
 		return;
 	}
 
-	material = declManager->FindMaterial( "textures/common/overdrawtest", false );
+	material = tr.overdrawMaterial;	// R_InitMaterials
 	if ( material == NULL ) {
 		return;
 	}

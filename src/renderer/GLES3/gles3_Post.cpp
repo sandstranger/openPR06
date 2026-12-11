@@ -2478,7 +2478,8 @@ static void RB_GLES3_VolumetricScissor( int x1, int y1, int x2, int y2 ) {
 static gles3Program_t *RB_GLES3_VolumetricLightProgram( const gles3VolumetricLight_t &light ) {
 	int variant = 0;
 	if ( light.shadowKind != 0 && gles3Vol.settings.debug != 2 ) {
-		variant = RB_GLES3_BindLightShadowMap( light.vLight, false );
+		// the march shows no r_shadowMapDebugMode view: its bit off, one program per kind
+		variant = RB_GLES3_BindLightShadowMap( light.vLight, false ) & ~GLES3_VAR_SHADOW_DEBUG;
 		if ( variant == GLES3_VAR_PROGRAM_A ) {
 			RB_GLES3_SetWorldShadowRows();
 		}

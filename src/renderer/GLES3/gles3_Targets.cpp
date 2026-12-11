@@ -699,15 +699,42 @@ bool RB_GLES3_SceneTemporalActive( void ) {
 	return gles3SceneActive && gles3SceneTemporal;
 }
 
+/*
+====================
+RB_GLES3_ViewOutputRect
+
+The rectangle a view's scene ends up on. r_screenFraction pushes its crop before RenderWorld.cpp makes the view's
+viewport, so a scaled view's viewport is the corner it drew into, and the display (the view filled it: the push
+refuses any other) is where it goes; any other view's is its viewport.
+====================
+*/
+static bool RB_GLES3_ViewScaled( const viewDef_t *view ) {
+	return view != NULL && view->sceneResolutionScaled && backEnd.resolutionScaleWidth > 0 && backEnd.resolutionScaleHeight > 0;
+}
+
+static void RB_GLES3_ViewOutputRect( const viewDef_t *view, int &x, int &y, int &width, int &height ) {
+	if ( RB_GLES3_ViewScaled( view ) ) {
+		x = RB_TileOffsetX();
+		y = RB_TileOffsetY();
+		width = glConfig.vidWidth;
+		height = glConfig.vidHeight;
+		return;
+	}
+	x = RB_TileOffsetX() + view->viewport.x1;
+	y = RB_TileOffsetY() + view->viewport.y1;
+	width = view->viewport.x2 - view->viewport.x1 + 1;
+	height = view->viewport.y2 - view->viewport.y1 + 1;
+}
+
 void RB_GLES3_EndSceneTarget( void ) {
 	if ( !gles3SceneActive ) {
 		return;
 	}
 	const viewDef_t *view = backEnd.viewDef;
-	const int x = RB_TileOffsetX() + view->viewport.x1;
-	const int y = RB_TileOffsetY() + view->viewport.y1;
-	const int width = view->viewport.x2 - view->viewport.x1 + 1;
-	const int height = view->viewport.y2 - view->viewport.y1 + 1;
+	// the display a scaled scene goes to (RB_GLES3_ResolveSceneResolutionScale already stretched it there unless the
+	// temporal tail upscales it below)
+	int x, y, width, height;
+	RB_GLES3_ViewOutputRect( view, x, y, width, height );
 	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
 	if ( !gles3SceneTemporal ) {
 		// nothing reads the scene's depth and stencil any more (the temporal tail copies the depth out first)
@@ -722,9 +749,10 @@ void RB_GLES3_EndSceneTarget( void ) {
 	// the temporal tail upscales
 	int regionWidth = width;
 	int regionHeight = height;
-	if ( gles3SceneTemporal && view->sceneResolutionScaled && backEnd.resolutionScaleWidth > 0 && backEnd.resolutionScaleHeight > 0 ) {
-		regionWidth = Min( backEnd.resolutionScaleWidth, width );
-		regionHeight = Min( backEnd.resolutionScaleHeight, height );
+	if ( gles3SceneTemporal && RB_GLES3_ViewScaled( view ) ) {
+		// the corner the scene drew into: the view's own viewport
+		regionWidth = Min( view->viewport.x2 - view->viewport.x1 + 1, width );
+		regionHeight = Min( view->viewport.y2 - view->viewport.y1 + 1, height );
 	}
 	const float sceneTransform[4] = { regionWidth / sceneWidth, regionHeight / sceneHeight, x / sceneWidth, y / sceneHeight };
 
@@ -1032,12 +1060,15 @@ void RB_GLES3_ResolveSceneResolutionScale( void ) {
 		return;	// the temporal tail's resolve upscales it at the scene target's end
 	}
 	const viewDef_t *view = backEnd.viewDef;
-	const int viewX = view->viewport.x1;
-	const int viewY = view->viewport.y1;
-	const int viewWidth = view->viewport.x2 - view->viewport.x1 + 1;
-	const int viewHeight = view->viewport.y2 - view->viewport.y1 + 1;
-	const int sourceWidth = Min( backEnd.resolutionScaleWidth, viewWidth );
-	const int sourceHeight = Min( backEnd.resolutionScaleHeight, viewHeight );
+	// the source: the corner the view drew into, its own viewport (the crop was pushed before the viewport was made);
+	// the destination: the display (RB_GLES3_ViewOutputRect). Comparing the crop with the view's viewport found them
+	// equal every time, and the scene stayed in its corner.
+	const int viewX = RB_TileOffsetX() + view->viewport.x1;
+	const int viewY = RB_TileOffsetY() + view->viewport.y1;
+	const int sourceWidth = view->viewport.x2 - view->viewport.x1 + 1;
+	const int sourceHeight = view->viewport.y2 - view->viewport.y1 + 1;
+	int outX, outY, viewWidth, viewHeight;
+	RB_GLES3_ViewOutputRect( view, outX, outY, viewWidth, viewHeight );
 	if ( sourceWidth <= 0 || sourceHeight <= 0 || ( sourceWidth == viewWidth && sourceHeight == viewHeight ) ) {
 		return;
 	}
@@ -1074,7 +1105,7 @@ void RB_GLES3_ResolveSceneResolutionScale( void ) {
 		program = R_GLES3_Program( GLES3_PROG_BLIT, 0 );
 	}
 	if ( program != NULL ) {
-		glViewport( viewX, viewY, viewWidth, viewHeight );
+		glViewport( outX, outY, viewWidth, viewHeight );
 		GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK );
 		GL_Cull( CT_TWO_SIDED );
 		glDisable( GL_STENCIL_TEST );
@@ -1085,6 +1116,7 @@ void RB_GLES3_ResolveSceneResolutionScale( void ) {
 		RB_GLES3_DrawFullscreenTriangle();
 		GL_Cull( CT_FRONT_SIDED );
 	}
+	glScissor( outX, outY, viewWidth, viewHeight );
 	glEnable( GL_SCISSOR_TEST );
 	backEnd.glState.forceGlState = true;
 }

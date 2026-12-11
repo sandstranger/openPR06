@@ -1243,6 +1243,7 @@ public:
 	idImage *				specialALLightImage;
 
 	const idMaterial *		defaultMaterial;
+	const idMaterial *		overdrawMaterial;	// r_showOverDraw's, resolved by R_InitMaterials on the main thread
 	idImage *				testImage;
 	idCinematic *			testVideo;
 	float					testVideoStartTime;

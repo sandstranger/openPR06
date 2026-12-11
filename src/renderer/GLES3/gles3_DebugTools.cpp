@@ -160,6 +160,8 @@ static void RB_GLES3_ToolViewScissor( void ) {
 static void RB_GLES3_ColorByStencil( void ) {
 	static const float colors[6][3] = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 0, 1, 1 }, { 1, 0, 1 } };
 	gles3Program_t *fill = R_GLES3_Program( GLES3_PROG_FILL, 0 );
+	// the colour writes on before the clear: the counting passes left them off, and a masked clear clears nothing
+	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK );
 	glDisable( GL_SCISSOR_TEST );
 	glClearColor( 1.0f, 1.0f, 1.0f, 1.0f );
 	glClear( GL_COLOR_BUFFER_BIT );
@@ -192,6 +194,7 @@ static void RB_GLES3_CountStencil( void ) {
 	if ( fill == NULL || width <= 0 || height <= 0 ) {
 		return;
 	}
+	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK );		// the colour writes on before the clear
 	glDisable( GL_SCISSOR_TEST );
 	glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
 	glClear( GL_COLOR_BUFFER_BIT );
@@ -423,18 +426,22 @@ static void RB_GLES3_ShowTris( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 	if ( mode == 0 ) {
 		return;
 	}
+	const int state = GLS_DEPTHMASK | ( mode == 1 ? 0 : GLS_DEPTHFUNC_ALWAYS );
 	for ( int i = 0; i < numDrawSurfs; i++ ) {
 		const drawSurf_t *surf = drawSurfs[i];
 		const bool hacked = surf->space != NULL && ( surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f );
-		RB_GLES3_ToolSurfaceEdges( surf, gles3ToolWhite, mode == 2, mode == 1 );
 		if ( hacked && mode == 1 ) {
-			// the view weapon's depth range: its edges tested against its own depth
+			// the view weapon's depth range: its edges alone, tested against its own depth (the others' before it)
+			RB_GLES3_ToolFlush( state, CT_TWO_SIDED );
+			RB_GLES3_ToolSurfaceEdges( surf, gles3ToolWhite, false, true );
 			RB_GLES3_EnterDepthHack( surf->space );
-			RB_GLES3_ToolFlush( GLS_DEPTHMASK, CT_TWO_SIDED );
+			RB_GLES3_ToolFlush( state, CT_TWO_SIDED );
 			RB_GLES3_LeaveDepthHack( surf->space );
+			continue;
 		}
+		RB_GLES3_ToolSurfaceEdges( surf, gles3ToolWhite, mode == 2, mode == 1 );
 	}
-	RB_GLES3_ToolFlush( GLS_DEPTHMASK | ( mode == 1 ? 0 : GLS_DEPTHFUNC_ALWAYS ), CT_TWO_SIDED );
+	RB_GLES3_ToolFlush( state, CT_TWO_SIDED );
 }
 
 /*
@@ -484,37 +491,6 @@ static void RB_GLES3_ShowSilhouette( void ) {
 		}
 	}
 	RB_GLES3_ToolFlush( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK, CT_TWO_SIDED );
-}
-
-/*
-=================
-RB_GLES3_ShowSurfaceInfo
-
-tr_rendertools.cpp's RB_ShowSurfaceInfo: the model and material under the crosshair, as debug text
-=================
-*/
-static void RB_GLES3_ShowSurfaceInfo( void ) {
-	if ( !r_showSurfaceInfo.GetBool() || tr.primaryView == NULL || tr.primaryWorld == NULL ) {
-		return;
-	}
-	if ( R_RenderThread_OnRenderThread() ) {
-		static bool warned = false;
-		if ( !warned ) {
-			warned = true;
-			common->Printf( "r_showSurfaceInfo traces the game's world: set r_glRenderThread 0 (the render thread must not read "
-				"the world the next front end builds)\n" );
-		}
-		return;
-	}
-	modelTrace_t mt;
-	const idVec3 start = tr.primaryView->renderView.vieworg + tr.primaryView->renderView.viewaxis[0] * 16.0f;
-	const idVec3 end = start + tr.primaryView->renderView.viewaxis[0] * 1000.0f;
-	if ( !tr.primaryWorld->Trace( mt, start, end, 0.0f, false ) || mt.entity == NULL || mt.material == NULL ) {
-		return;
-	}
-	tr.primaryWorld->DrawText( mt.entity->hModel->Name(), mt.point + tr.primaryView->renderView.viewaxis[2] * 12.0f, 0.35f,
-		colorRed, tr.primaryView->renderView.viewaxis );
-	tr.primaryWorld->DrawText( mt.material->GetName(), mt.point, 0.35f, colorBlue, tr.primaryView->renderView.viewaxis );
 }
 
 /*
@@ -621,12 +597,15 @@ static void RB_GLES3_ShowTextureVectors( drawSurf_t **drawSurfs, int numDrawSurf
 		const srfTriangles_t *tri = surf->geo;
 		const idDrawVert *verts;
 		const glIndex_t *indexes;
-		if ( surf->space == NULL || !RB_GLES3_ToolGeometry( tri, verts, indexes ) || tri->facePlanes == NULL ) {
+		if ( surf->space == NULL || !RB_GLES3_ToolGeometry( tri, verts, indexes ) ) {
 			continue;
 		}
 		for ( int j = 0; j + 2 < tri->numIndexes; j += 3 ) {
 			const idDrawVert *a = &verts[ indexes[j] ], *b = &verts[ indexes[j + 1] ], *c = &verts[ indexes[j + 2] ];
-			const idVec3 mid = ( a->xyz + b->xyz + c->xyz ) * ( 1.0f / 3.0f ) + 0.1f * tri->facePlanes[ j / 3 ].Normal();
+			// the face planes exist only where stencil volumes were made (shadow maps make none): else the triangle's own
+			idVec3 faceNormal = tri->facePlanes != NULL ? tri->facePlanes[ j / 3 ].Normal() : ( c->xyz - a->xyz ).Cross( b->xyz - a->xyz );
+			faceNormal.Normalize();
+			const idVec3 mid = ( a->xyz + b->xyz + c->xyz ) * ( 1.0f / 3.0f ) + 0.1f * faceNormal;
 			const idVec3 d0 = b->xyz - a->xyz, d1 = c->xyz - a->xyz;
 			const float s0 = b->st[0] - a->st[0], t0 = b->st[1] - a->st[1];
 			const float s1 = c->st[0] - a->st[0], t1 = c->st[1] - a->st[1];
@@ -885,7 +864,8 @@ static void RB_GLES3_ReportViewLights( void ) {
 		wasEnabled = false;
 		return;
 	}
-	if ( backEnd.viewDef != tr.primaryView || backEnd.viewDef->renderWorld == NULL ) {
+	// the primary view of the frame being drawn: tr.primaryView is already the next frame's on the render thread
+	if ( backEnd.viewDef != R_SubmittedPrimaryView() || backEnd.viewDef->renderWorld == NULL ) {
 		return;
 	}
 	const idVec3 &origin = backEnd.viewDef->renderView.vieworg;
@@ -1310,13 +1290,9 @@ void RB_GLES3_ShowOverdraw( void ) {
 	if ( r_showOverDraw.GetInteger() == 0 ) {
 		return;
 	}
-	const idMaterial *material = declManager->FindMaterial( "textures/common/overdrawtest", false );
+	// resolved by R_InitMaterials on the main thread (idMaterial::SetDefaultText makes it where the packs have none)
+	const idMaterial *material = tr.overdrawMaterial;
 	if ( material == NULL ) {
-		static bool warned = false;
-		if ( !warned ) {
-			warned = true;
-			common->Printf( "r_showOverDraw: the packs have no textures/common/overdrawtest material\n" );
-		}
 		return;
 	}
 	viewDef_t *view = const_cast<viewDef_t *>( backEnd.viewDef );
@@ -1389,7 +1365,7 @@ void RB_GLES3_ClassicDebugTools( bool afterDebugGeometry ) {
 	RB_GLES3_ShowShadowCount();
 	RB_GLES3_ShowSurfaceColors( drawSurfs, numDrawSurfs );
 	RB_GLES3_ShowTris( drawSurfs, numDrawSurfs );
-	RB_GLES3_ShowSurfaceInfo();
+	// r_showSurfaceInfo: traced by the front end (RenderWorld.cpp), its text drawn with the debug text
 	RB_GLES3_ShowEdges( drawSurfs, numDrawSurfs );
 	RB_GLES3_ShowNormals( drawSurfs, numDrawSurfs );
 	RB_GLES3_ShowViewEntitys();

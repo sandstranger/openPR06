@@ -6631,6 +6631,10 @@ void R_InitMaterials( void ) {
 	declManager->FindMaterial( "postprocess/smaa_weights", false );
 	declManager->FindMaterial( "postprocess/smaa_blend", false );
 
+	// openPR06: r_showOverDraw's material, read by the back end (the render thread must not parse decls); Prey's packs
+	// have none, idMaterial::SetDefaultText makes it then
+	tr.overdrawMaterial = declManager->FindMaterial( "textures/common/overdrawtest" );
+
 #if !defined(HUMANHEAD)
 	declManager->FindMaterial( "gfx/lights/flashlight" );
 
@@ -7018,6 +7022,7 @@ void idRenderSystemLocal::Clear( void ) {
 	specialALDepthRenderTexture = NULL;
 	specialALLightImage = NULL;
 	defaultMaterial = NULL;
+	overdrawMaterial = NULL;
 	testImage = NULL;
 	ambientCubeImage = NULL;
 	viewDef = NULL;
