@@ -725,6 +725,7 @@ public:
 	static idCVar		gui_configServerRate;
 
 	int					timeHitch;
+	bool				resumeTicResync;	// back from the Android background: drop the tics counted meanwhile
 
 	bool				menuActive;
 

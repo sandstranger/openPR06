@@ -4424,6 +4424,7 @@ void idSessionLocal::Clear() {
 	msgFireBack[ 1 ].Clear();
 
 	timeHitch = 0;
+	resumeTicResync = false;
 	lastCheckPoint = -1;
 	objectiveFailed = false;
 	ResetFramePacingStats();
@@ -11766,11 +11767,11 @@ idSessionLocal::Frame
 void idSessionLocal::HandleAppResume( bool afterMapLoad ) {
 #if defined( USE_SDL3 ) && defined( __ANDROID__ )
 	if ( !Sys_SDL_ConsumeAppSuspension() ) return;
-	// Do this outside SDL's event watch: the renderer is current again, and
-	// opening the menu switches off the gameplay sound world before unmuting.
-	if ( !afterMapLoad && mapSpawned && !insideExecuteMapChange && !IsGUIActive() &&
-		 !readDemo && !com_editorActive && !idAsyncNetwork::IsActive() ) {
-		StartMenu();
+	// The game goes on where it was left: no menu comes up. The tics that
+	// counted while the app was away are dropped at the next game frame, as an
+	// open menu drops them, rather than run at once (Frame, resumeTicResync).
+	if ( !afterMapLoad ) {
+		resumeTicResync = true;
 	}
 	S_SetDevicePaused( false );
 #else
@@ -11939,6 +11940,12 @@ void idSessionLocal::Frame() {
 		mapSpawnData.userInfo[0] = *cvarSystem->MoveCVarsToDict( CVAR_USERINFO );
 		game->SetUserInfo( 0, mapSpawnData.userInfo[0], false, false );
 		cvarSystem->ClearModifiedFlags( CVAR_USERINFO );
+	}
+
+	// back from the Android background: the time spent there is not played
+	if ( resumeTicResync ) {
+		resumeTicResync = false;
+		lastGameTic = latchedTicNumber;
 	}
 
 	// see how many usercmds we are going to run
