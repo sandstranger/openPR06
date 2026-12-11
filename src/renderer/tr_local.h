@@ -839,6 +839,9 @@ ID_INLINE void	R_RenderThread_Shutdown( void ) {}
 bool	R_RenderThread_FrameQualifies( void );
 void R_AdvanceFrameData( void );
 void R_FreeDeferredFrameSurfaces( void );
+// handoff: a frame is being handed to the render thread, the one before it
+// drawn; otherwise no frame is in flight (tr_main.cpp)
+void R_FreeRetiredTriArrays( bool handoff );
 viewDef_t *R_SubmittedPrimaryView( void );
 bool R_SubmittedTakingScreenshot( void );
 

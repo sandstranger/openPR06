@@ -320,7 +320,10 @@ void R_AdvanceFrameData( void ) {
 	if ( !R_RenderThread_InFlight() ) R_CountFrameData();
 	// Full overlap drains before waking the worker. Never touch either
 	// deferred list while the consumer can append defensive frees to its slot.
-	if ( !R_RenderThread_InFlight() ) R_FreeDeferredFrameSurfaces();
+	if ( !R_RenderThread_InFlight() ) {
+		R_FreeDeferredFrameSurfaces();
+		R_FreeRetiredTriArrays( false );
+	}
 	frameData = smpFrames[frameData->slot ^ 1];
 	frameData->alloc = frameData->memory;
 	for ( frameMemoryBlock_t *block = frameData->memory; block; block = block->next ) {
@@ -344,6 +347,7 @@ void R_ShutdownFrameData( void ) {
 	R_ClearRetainedSnapshotStreams();
 	R_ReleaseRetainedSnapshotLeases();
 	R_FreeDeferredFrameSurfaces();
+	R_FreeRetiredTriArrays( false );
 	frameData = NULL;
 	R_SetBackEndFrameData( NULL );
 	for ( int i = 0; i < 2; ++i ) {
@@ -524,6 +528,52 @@ static bool R_GeoDeferFree( srfTriangles_t *tri ) {
 	return true;
 }
 
+/*
+	Retired vertex and index arrays. A surface freed while frame n is being
+	built may still be read on the CPU by frame n - 1 on the render thread and
+	by frame n itself, whose views frozen so far point at its arrays (the
+	OpenGL ES 3.0 snapshot takes them by reference, as Doom 3 BFG's back end
+	reads the front end's data). Its arrays are held, tagged with the hand-offs
+	made so far, and given back at the hand-off after frame n's: by then frame n
+	has been drawn. With no frame on the render thread and none being handed
+	over, everything held goes back at once.
+*/
+struct retiredTriArray_t {
+	int		kind;
+	void *	array;
+	int		handoff;
+};
+// never deleted: nothing here may run a destructor at exit()
+static std::vector<retiredTriArray_t> &R_RetiredTriArrays( void ) {
+	static std::vector<retiredTriArray_t> *arrays = new std::vector<retiredTriArray_t>();
+	return *arrays;
+}
+static int retiredTriArrayHandoffs = 0;
+
+static bool R_GeoRetireArray( int kind, void *array ) {
+	if ( array == NULL || !R_RenderThread_OverlapRequested() || R_RenderThread_OnRenderThread() ) {
+		return false;
+	}
+	R_RetiredTriArrays().push_back( retiredTriArray_t{ kind, array, retiredTriArrayHandoffs } );
+	return true;
+}
+
+void R_FreeRetiredTriArrays( bool handoff ) {
+	std::vector<retiredTriArray_t> &arrays = R_RetiredTriArrays();
+	size_t kept = 0;
+	for ( size_t i = 0; i < arrays.size(); i++ ) {
+		if ( !handoff || arrays[i].handoff < retiredTriArrayHandoffs ) {
+			R_FreeRetiredTriArray( arrays[i].kind, arrays[i].array );
+		} else {
+			arrays[kept++] = arrays[i];
+		}
+	}
+	arrays.resize( kept );
+	if ( handoff ) {
+		retiredTriArrayHandoffs++;
+	}
+}
+
 static bool R_GeoTryTurboShadow( const idRenderEntityLocal *ent, const srfTriangles_t *tri,
 								 const idRenderLightLocal *light, srfCullInfo_t &cullInfo, srfTriangles_t **out ) {
 	if ( !r_useTurboShadow.GetBool() ) {
@@ -544,6 +594,7 @@ void R_InstallRenderGeoHooks( void ) {
 	geoHooks.countShadowVolume = R_GeoCountShadowVolume;
 	geoHooks.freeVertexCaches = R_GeoFreeVertexCaches;
 	geoHooks.deferFree = R_GeoDeferFree;
+	geoHooks.retireArray = R_GeoRetireArray;
 	geoHooks.tryTurboShadow = R_GeoTryTurboShadow;
 	// superOptimize/cleanupOptimizedShadowTris stay dmap-bound; SetHooks
 	// preserves them

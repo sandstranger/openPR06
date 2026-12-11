@@ -429,6 +429,42 @@ void R_FreeStaticTriSurfVertexCaches( srfTriangles_t *tri ) {
 
 /*
 ==============
+R_FreeRetiredTriArray / R_RetireTriVerts / R_RetireTriIndexes
+
+A freed surface's vertexes and indexes can still be read on the CPU by a frame
+the render thread draws, or by the frame being built, whose views frozen so
+far point at them (the OpenGL ES 3.0 snapshot takes them by reference). The
+renderer holds them until no such frame is left (retireArray); dmap, without
+that hook, frees them at once.
+==============
+*/
+void R_FreeRetiredTriArray( int kind, void *array ) {
+	if ( array == NULL ) {
+		return;
+	}
+	if ( kind == RENDERGEO_ARRAY_VERTS ) {
+		triVertexAllocator.Free( static_cast<idDrawVert *>( array ) );
+	} else {
+		triIndexAllocator.Free( static_cast<glIndex_t *>( array ) );
+	}
+}
+
+static void R_RetireTriVerts( idDrawVert *verts ) {
+	if ( RenderGeo_GetHooks().retireArray != NULL && RenderGeo_GetHooks().retireArray( RENDERGEO_ARRAY_VERTS, verts ) ) {
+		return;
+	}
+	triVertexAllocator.Free( verts );
+}
+
+static void R_RetireTriIndexes( glIndex_t *indexes ) {
+	if ( RenderGeo_GetHooks().retireArray != NULL && RenderGeo_GetHooks().retireArray( RENDERGEO_ARRAY_INDEXES, indexes ) ) {
+		return;
+	}
+	triIndexAllocator.Free( indexes );
+}
+
+/*
+==============
 R_ReallyFreeStaticTriSurf
 
 This does the actual free
@@ -469,7 +505,7 @@ void R_ReallyFreeStaticTriSurf( srfTriangles_t *tri ) {
 				// resource now and let the final referrer free tri->verts and tri.
 				keepForReferrers = true;
 			} else {
-				triVertexAllocator.Free( tri->verts );
+				R_RetireTriVerts( tri->verts );
 				tri->verts = NULL;
 			}
 		} else {
@@ -505,7 +541,7 @@ void R_ReallyFreeStaticTriSurf( srfTriangles_t *tri ) {
 	// were freed.
 	if ( tri->deformedSurface && tri->indexes != NULL && tri->numAllocedIndices > 0 ) {
 		if ( tri->ambientSurface == NULL || tri->indexes != tri->ambientSurface->indexes ) {
-			triIndexAllocator.Free( tri->indexes );
+			R_RetireTriIndexes( tri->indexes );
 		}
 		tri->indexes = NULL;
 		tri->numAllocedIndices = 0;
@@ -515,7 +551,7 @@ void R_ReallyFreeStaticTriSurf( srfTriangles_t *tri ) {
 		if ( tri->indexes != NULL ) {
 			// if a surface is completely inside a light volume R_CreateLightTris points tri->indexes at the indexes of the ambient surface
 			if ( tri->ambientSurface == NULL || tri->indexes != tri->ambientSurface->indexes ) {
-				triIndexAllocator.Free( tri->indexes );
+				R_RetireTriIndexes( tri->indexes );
 			}
 			tri->indexes = NULL;
 		}
@@ -2750,7 +2786,8 @@ void R_FreeDeformInfo( deformInfo_t *deformInfo ) {
 		return;
 	}
 	if ( deformInfo->indexes != NULL ) {
-		triIndexAllocator.Free( deformInfo->indexes );
+		// a dynamic model's surfaces index through these
+		R_RetireTriIndexes( deformInfo->indexes );
 	}
 	if ( deformInfo->silIndexes != NULL ) {
 		triSilIndexAllocator.Free( deformInfo->silIndexes );

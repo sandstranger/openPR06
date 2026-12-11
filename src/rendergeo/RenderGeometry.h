@@ -390,6 +390,12 @@ typedef struct renderGeoHooks_s {
 	// deletion; NULL or false means free immediately
 	bool	( *deferFree )( srfTriangles_t *tri );
 
+	// a freed surface's vertex or index array (renderGeoArray_t): return true
+	// when the renderer holds it until no frame it may have reached is being
+	// drawn, and gives it back with R_FreeRetiredTriArray; NULL or false means
+	// free immediately (dmap)
+	bool	( *retireArray )( int kind, void *array );
+
 	// SG_DYNAMIC turbo-shadow path (renderer-only); returns true when the
 	// turbo path handled the surface (writing *out, possibly NULL on
 	// overflow) and false to fall through to static generation. NULL in
@@ -403,6 +409,14 @@ typedef struct renderGeoHooks_s {
 										  idPlane projectionPlane, idVec3 projectionOrigin );
 	void	( *cleanupOptimizedShadowTris )( srfTriangles_t *tri );
 } renderGeoHooks_t;
+
+// the arrays retireArray is given
+enum renderGeoArray_t {
+	RENDERGEO_ARRAY_VERTS,		// idDrawVert, triVertexAllocator
+	RENDERGEO_ARRAY_INDEXES		// glIndex_t, triIndexAllocator
+};
+// gives a retired array back to its allocator
+void	R_FreeRetiredTriArray( int kind, void *array );
 
 // replaces the whole hook set (renderer init)
 void	RenderGeo_SetHooks( const renderGeoHooks_t &hooks );

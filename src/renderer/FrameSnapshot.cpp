@@ -65,6 +65,20 @@ idCVar r_vkSnapshotRetain( "r_vkSnapshotRetain", "2", CVAR_RENDERER | CVAR_INTEG
 idCVar r_snapshotWorkers( "r_snapshotWorkers", "-1", CVAR_RENDERER | CVAR_INTEGER,
 	"threads that resolve a frozen view's geometry streams together with the main thread (validate the retained versions, copy the rest): -1 = by core count, 0 = main thread only", -1, 8 );
 
+// The OpenGL ES 3.0 back end reads a static triangle's vertexes and indexes (the
+// world's, a static model's, their light triangles') where the front end keeps
+// them, as Doom 3 BFG's does: the snapshot copies the records (triangles, caches,
+// entities, lights) and not those two arrays, which were most of its work (6 MB
+// compared a frame on a phone). A freed surface's arrays are held until no frame
+// that may have reached them is being drawn (R_FreeRetiredTriArrays, tr_main.cpp),
+// and a static surface's do not change while it lives. The Vulkan back end
+// uploads from CPU copies and keeps copying them.
+#if defined( OPR06_GLES3 )
+const bool snapshotGeometryByReference = true;
+#else
+const bool snapshotGeometryByReference = false;
+#endif
+
 // The retained versions are split by source address into shards. While a view's
 // streams resolve, each shard belongs to one thread: a source always maps to the
 // same shard, so its versions, refusals and recency stay in one place and no
@@ -559,8 +573,16 @@ public:
 		const size_t numSilEdges = source->numSilEdges > 0 ? static_cast<size_t>( source->numSilEdges ) : 0;
 		const size_t numMirroredVerts = source->numMirroredVerts > 0 ? static_cast<size_t>( source->numMirroredVerts ) : 0;
 		const size_t numDupVerts = source->numDupVerts > 0 ? static_cast<size_t>( source->numDupVerts ) : 0;
-		StableStream( copy->verts, source->verts, numVerts, stable, BUCKET_GEOMETRY );
-		Indexes( copy->indexes, source->indexes, numIndexes, BUCKET_GEOMETRY );
+		// Only static geometry: posed and generated surfaces (animated meshes,
+		// particles, effects) may rewrite their arrays in place for the next
+		// frame, and keep their copies.
+		if ( snapshotGeometryByReference && stableSpace && StableGeometry( source ) ) {
+			copy->verts = numVerts > 0 ? source->verts : NULL;
+			copy->indexes = numIndexes > 0 ? source->indexes : NULL;
+		} else {
+			StableStream( copy->verts, source->verts, numVerts, stable, BUCKET_GEOMETRY );
+			Indexes( copy->indexes, source->indexes, numIndexes, BUCKET_GEOMETRY );
+		}
 		// A copy still deferring its skinning would be repaired on the render
 		// thread, which derives tangents from these tables. Preparation
 		// finishes that first, so this only guards a geometry it never saw.
@@ -968,6 +990,7 @@ void R_FrameOwnershipSelfTest_f( const idCmdArgs &args ) {
 	laterView.drawSurfs = laterDraws;
 	laterView.numDrawSurfs = 1;
 	R_SnapshotRenderViewInternal( &laterView );
+	// This entity has no static model: its geometry is copied by every back end.
 	const bool passed = surf.geo == submitted && submitted != &geometry
 		&& aliasSurf.geo != submitted && aliasSurf.geo->verts == submitted->verts
 		&& aliasSurf.geo->indexes == submitted->indexes
@@ -986,7 +1009,38 @@ void R_FrameOwnershipSelfTest_f( const idCmdArgs &args ) {
 	// are unchanged. A rewrite must reach neither that version nor a later
 	// view's bytes: the later view takes its own copy of the new contents.
 	bool retainedPassed = true;
-	if ( r_vkSnapshotRetain.GetInteger() >= 2 ) {
+	if ( snapshotGeometryByReference && r_vkSnapshotRetain.GetInteger() >= 2 ) {
+		// A static entity's geometry is frozen by reference: the records are
+		// the view's own, the arrays the surface's.
+		idDrawVert staticVerts[2] = {};
+		byte staticCacheBytes[sizeof( staticVerts )] = {};
+		vertCache_t staticCache = {};
+		staticCache.virtMem = staticCacheBytes;
+		staticCache.size = sizeof( staticVerts );
+		staticCache.tag = TAG_USED;
+		glIndex_t staticIndexes[3] = { 0, 1, 0 };
+		srfTriangles_t staticGeometry = {};
+		staticGeometry.verts = staticVerts;
+		staticGeometry.numVerts = 2;
+		staticGeometry.indexes = staticIndexes;
+		staticGeometry.numIndexes = 3;
+		staticGeometry.ambientCache = &staticCache;
+		idRenderEntityLocal staticEntity;
+		staticEntity.parms.hModel = renderModelManager->DefaultModel();
+		viewEntity_t staticSpace = {};
+		staticSpace.entityDef = &staticEntity;
+		drawSurf_t staticSurf = {};
+		staticSurf.geo = &staticGeometry;
+		staticSurf.space = &staticSpace;
+		drawSurf_t *list[1] = { &staticSurf };
+		viewDef_t staticView = {};
+		staticView.drawSurfs = list;
+		staticView.numDrawSurfs = 1;
+		staticView.viewEntitys = &staticSpace;
+		R_SnapshotRenderViewInternal( &staticView );
+		retainedPassed = staticEntity.parms.hModel != NULL && staticSurf.geo != &staticGeometry
+			&& staticSurf.geo->verts == staticVerts && staticSurf.geo->indexes == staticIndexes;
+	} else if ( r_vkSnapshotRetain.GetInteger() >= 2 ) {
 		// Stack fixtures reuse their addresses between runs of this command, and
 		// the cache remembers a rewritten range. Start and end without them;
 		// versions leased to a submitted frame are unaffected.

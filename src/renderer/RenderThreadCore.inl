@@ -287,7 +287,10 @@ bool R_RenderThread_Begin( const emptyCommand_t *cmds ) {
 	// All views are frozen and the preceding backend has retired. Earlier
 	// resource syncs can occur inside a still-building view, so they must not
 	// drain the producer's deferred geometry. Do it only at this handoff.
-	if ( R_RenderThread_OverlapRequested() ) R_FreeDeferredFrameSurfaces();
+	if ( R_RenderThread_OverlapRequested() ) {
+		R_FreeDeferredFrameSurfaces();
+		R_FreeRetiredTriArrays( true );
+	}
 	R_CountFrameData();
 	R_TemporalPresentation_SubmitFrame();
 	rt_frame = frameData;
