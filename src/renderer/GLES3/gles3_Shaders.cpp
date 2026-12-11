@@ -160,8 +160,8 @@ void main() {
 /*
 ===============================================================================
 
-	depth: the depth pre-pass (colour writes off), alpha tested surfaces
-	sampling their alpha
+	depth: the depth pre-pass, colour black (SS_SUBVIEW surfaces: modulating
+	the colour by 1 / overbright), alpha tested surfaces sampling their alpha
 
 ===============================================================================
 */
@@ -188,17 +188,25 @@ void main() {
 
 static const char *const gles3DepthFS = R"glsl(
 uniform sampler2D u_tex0;
+// x: the reference, y: the test as the stage program's (1 greater, 2 greater or equal, 3 less, 4 equal to 255)
 uniform mediump vec4 rp_alphaTest;
 uniform mediump vec4 rp_color;
 in vec2 v_texCoord;
 layout(location = 0) out mediump vec4 fragColor;
 void main() {
 #if defined( ALPHA_TEST )
-	if ( texture( u_tex0, v_texCoord ).a * rp_color.a <= rp_alphaTest.x ) {
+	mediump float a = texture( u_tex0, v_texCoord ).a * rp_color.a;
+	mediump float mode = rp_alphaTest.y;
+	bool pass = mode < 1.5 ? ( a > rp_alphaTest.x )
+		: mode < 2.5 ? ( a >= rp_alphaTest.x )
+		: mode < 3.5 ? ( a < rp_alphaTest.x )
+		: ( abs( a - 1.0 ) <= 0.5 / 255.0 );
+	if ( !pass ) {
 		discard;
 	}
 #endif
-	fragColor = vec4( 0.0 );
+	// the surfaces are drawn black (Doom 3's depth pass clears their colour), SS_SUBVIEW ones modulate by rp_color
+	fragColor = rp_color;
 }
 )glsl";
 
@@ -386,8 +394,9 @@ void main() {
 /*
 ===============================================================================
 
-	blendLight: the light's projected image times its falloff, the stage
-	colour
+	blendLight: the light's projected image (the stage's texture matrix
+	applied to the projective coordinates, as GL's texture matrix after the
+	texgen) times its falloff, the stage colour
 
 ===============================================================================
 */
@@ -397,11 +406,17 @@ uniform vec4 rp_texGen0S;
 uniform vec4 rp_texGen0T;
 uniform vec4 rp_texGen0Q;
 uniform vec4 rp_texGen1S;
+uniform vec4 rp_texMatrixS;
+uniform vec4 rp_texMatrixT;
 out vec3 v_projection;
 out vec2 v_falloff;
 void main() {
 	gl_Position = TRANSFORM_POSITION( a_position );
-	v_projection = vec3( dot( a_position, rp_texGen0S ), dot( a_position, rp_texGen0T ), dot( a_position, rp_texGen0Q ) );
+	vec4 p = vec4( dot( a_position, rp_texGen0S ), dot( a_position, rp_texGen0T ), 0.0, dot( a_position, rp_texGen0Q ) );
+#if defined( TEXMATRIX )
+	p = vec4( dot( p, rp_texMatrixS ), dot( p, rp_texMatrixT ), 0.0, p.w );
+#endif
+	v_projection = p.xyw;
 	v_falloff = vec2( dot( a_position, rp_texGen1S ), 0.5 );
 }
 )glsl";
@@ -448,22 +463,20 @@ void main() {
 /*
 ===============================================================================
 
-	colorMapping: brightness and gamma over the finished frame, through the
-	gamma ramp (u_tex1: 256 x 1, the red, green and blue ramps)
+	colorMapping: r_brightness and r_gamma over the finished frame, as the GL
+	module's program (draw_common.cpp): pow( clamp( c * brightness ), 1 / gamma ).
+	rp_color: x brightness, y 1 / gamma.
 
 ===============================================================================
 */
 static const char *const gles3ColorMappingFS = R"glsl(
 uniform sampler2D u_tex0;
-uniform sampler2D u_tex1;
+uniform mediump vec4 rp_color;
 in vec2 v_texCoord;
 layout(location = 0) out mediump vec4 fragColor;
 void main() {
 	mediump vec4 c = texture( u_tex0, v_texCoord );
-	// the ramp's texel centres: 256 entries
-	mediump vec3 i = clamp( c.rgb, 0.0, 1.0 ) * ( 255.0 / 256.0 ) + 0.5 / 256.0;
-	fragColor = vec4( texture( u_tex1, vec2( i.r, 0.5 ) ).r, texture( u_tex1, vec2( i.g, 0.5 ) ).g,
-		texture( u_tex1, vec2( i.b, 0.5 ) ).b, 1.0 );
+	fragColor = vec4( pow( clamp( c.rgb * rp_color.x, 0.0, 1.0 ), vec3( rp_color.y ) ), c.a );
 }
 )glsl";
 
@@ -478,6 +491,7 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_BLENDLIGHT:		return fragment ? gles3BlendLightFS : gles3BlendLightVS;
 		case GLES3_PROG_BLIT:			return fragment ? gles3BlitFS : gles3BlitVS;
 		case GLES3_PROG_COLOR_MAPPING:	return fragment ? gles3ColorMappingFS : gles3BlitVS;
+		case GLES3_PROG_FILL:			return fragment ? gles3ColorFS : gles3BlitVS;
 		default:						return NULL;
 	}
 }

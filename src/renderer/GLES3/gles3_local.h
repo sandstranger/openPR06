@@ -121,6 +121,7 @@ enum gles3ProgramId_t {
 	GLES3_PROG_BLENDLIGHT,
 	GLES3_PROG_BLIT,				// a texture over the viewport (resolution scale, captures)
 	GLES3_PROG_COLOR_MAPPING,		// gamma / brightness over the finished frame
+	GLES3_PROG_FILL,				// a colour over the viewport (the light scale's multiply)
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
@@ -176,6 +177,13 @@ bool			RB_GLES3_BindShadowVerts( const srfTriangles_t *tri );
 void			RB_GLES3_DrawElements( const srfTriangles_t *tri, int numIndexes = -1 );
 void			RB_GLES3_DrawShadowElements( const drawSurf_t *surf, int numIndexes );
 void			RB_GLES3_InvalidateGeometryState( void );
+// vertices of the backend's own (debug geometry, immediate draws) through its stream
+struct gles3StreamVert_t {
+	float	xyz[3];
+	byte	color[4];
+	float	st[2];
+};
+void			RB_GLES3_DrawStreamVerts( const gles3StreamVert_t *verts, int numVerts, GLenum mode );
 
 /*
 ===============================================================================
@@ -192,11 +200,18 @@ void			RB_GLES3_LeaveDepthHack( const viewEntity_t *space );
 void			RB_GLES3_SetSpaceMatrices( const viewEntity_t *space );
 
 // the passes (gles3_Passes.cpp)
+typedef bool ( *gles3SurfFilter_t )( const drawSurf_t *surf );
+void			RB_GLES3_BeginDrawingView( void );
 void			RB_GLES3_FillDepthBuffer( drawSurf_t **drawSurfs, int numDrawSurfs );
-int				RB_GLES3_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs, bool postProcessOnly );
+int				RB_GLES3_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs, gles3SurfFilter_t filter );
 void			RB_GLES3_DrawInteractions( void );
+void			RB_GLES3_LightScale( void );
 void			RB_GLES3_FogAllLights( void );
 void			RB_GLES3_RenderShaderPassesForSurf( const drawSurf_t *surf );
+void			RB_GLES3_CaptureCurrentRender( void );
+void			RB_GLES3_CaptureCurrentDepth( void );
+// a colour over the viewport, the current GL_State's blend
+void			RB_GLES3_FillViewport( const float color[4] );
 
 #endif /* OPR06_GLES3 */
 

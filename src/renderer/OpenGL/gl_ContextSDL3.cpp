@@ -854,6 +854,11 @@ void GLimp_Shutdown(void) {
 	// the ARB programs' objects went with the context; the shader cache's writer stopped
 	opr06arb::Shutdown();
 #endif
+#if defined(OPR06_GLES3)
+	// the GLES3 backend's objects go with the context; the shader cache's writer stopped
+	extern void R_GLES3_ContextShutdown(void);
+	R_GLES3_ContextShutdown();
+#endif
 	R_DisplayPresentationShutdown();
 	const renderWindowServices_t *windowServices = s_glWindowServices != NULL ? s_glWindowServices : Sys_GetRenderWindowServices();
 

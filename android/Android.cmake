@@ -159,6 +159,38 @@ target_link_libraries(opr06_renderer_gl PRIVATE
 target_link_options(opr06_renderer_gl PRIVATE "LINKER:-z,relro" "LINKER:-z,now" "LINKER:-z,noexecstack"
     "LINKER:--version-script=${OPR06_ROOT}/tools/build/linux_renderer_module.map")
 
+# --- librenderer-gles_<arch>.so: PREY's own OpenGL ES 3.0 tile renderer (android/GLES3_RENDERER.md) --------------
+# The GL module's sources without its backend (the ARB2 and the modern draw passes, tr_render, the debug tools) and
+# the GLES3 backend in their place (src/renderer/GLES3): GLSL ES 3.00 only, glad for OpenGL ES 3.0
+# (android/glad_gles3) through SDL_GL_GetProcAddress, i.e. on the driver's EGL or ANGLE's; no gl4es.
+# r_renderApi gles loads it, the launcher's PREY renderer setting.
+set(OPR06_RENDERER_GLES3_SOURCES ${OPR06_RENDERER_GL_SOURCES})
+foreach(GL_BACKEND_SOURCE draw_arb2 draw_common draw_pbr draw_volumetric tr_render tr_rendertools)
+    list(REMOVE_ITEM OPR06_RENDERER_GLES3_SOURCES "${OPR06_ROOT}/src/renderer/${GL_BACKEND_SOURCE}.cpp")
+endforeach()
+file(GLOB OPR06_GLES3_BACKEND_SOURCES CONFIGURE_DEPENDS "${OPR06_ROOT}/src/renderer/GLES3/*.cpp")
+list(APPEND OPR06_RENDERER_GLES3_SOURCES ${OPR06_GLES3_BACKEND_SOURCES})
+# the GL module's flags with the ES module's define in place of the GL one
+foreach(FLAG_KIND INCLUDES OPTIONS)
+    set(OPR06_RENDERER_GLES3_CXX_${FLAG_KIND} ${OPR06_RENDERER_GL_CXX_${FLAG_KIND}})
+endforeach()
+set(OPR06_RENDERER_GLES3_CXX_DEFINES ${OPR06_RENDERER_GL_CXX_DEFINES})
+list(REMOVE_ITEM OPR06_RENDERER_GLES3_CXX_DEFINES "OPENQ4_RENDERER_GL_MODULE")
+list(APPEND OPR06_RENDERER_GLES3_CXX_DEFINES "OPENQ4_RENDERER_GLES_MODULE")
+add_library(opr06_renderer_gles SHARED ${OPR06_RENDERER_GLES3_SOURCES} "${OPR06_ANDROID}/glad_gles3/glad.c")
+opr06_configure(opr06_renderer_gles OPR06_RENDERER_GLES3)
+target_compile_definitions(opr06_renderer_gles PRIVATE OPR06_GLES3
+    "OPENQ4_RENDERER_BACKEND_NAME=\"gles\""
+    "OPENQ4_RENDERER_BACKEND_DESC=\"openPR06 OpenGL ES 3.0 tile renderer\"")
+target_include_directories(opr06_renderer_gles PRIVATE "${OPR06_ANDROID}/glad_gles3" "${OPR06_ANDROID}/src"
+    "${SDL3_INCLUDE_DIR}")
+set_target_properties(opr06_renderer_gles PROPERTIES OUTPUT_NAME "renderer-gles_${OPR06_MODULE_ARCH}")
+target_link_libraries(opr06_renderer_gles PRIVATE
+    "$<LINK_GROUP:RESCAN,opr06_renderer_idlib,opr06_imagetools,opr06_render_geo>"
+    opr06_etc2 ${SDL3_LIBRARY} AndroidGraphicsLayer log dl m)
+target_link_options(opr06_renderer_gles PRIVATE "LINKER:-z,relro" "LINKER:-z,now" "LINKER:-z,noexecstack"
+    "LINKER:--version-script=${OPR06_ROOT}/tools/build/linux_renderer_module.map")
+
 # --- libgame_<arch>.so: the PREY game module ----------------------------------------------------------------------
 add_library(opr06_game SHARED ${OPR06_GAME_SOURCES})
 opr06_configure(opr06_game OPR06_GAME)

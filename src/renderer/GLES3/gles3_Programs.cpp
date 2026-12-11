@@ -122,7 +122,7 @@ struct gles3Program_t {
 };
 
 static const char *const gles3ProgramNames[GLES3_NUM_BUILTIN_PROGRAMS] = {
-	"color", "stage", "depth", "shadowVolume", "interaction", "fog", "blendLight", "blit", "colorMapping"
+	"color", "stage", "depth", "shadowVolume", "interaction", "fog", "blendLight", "blit", "colorMapping", "fill"
 };
 
 static std::unordered_map<uint64, gles3Program_t *>	gles3Programs;

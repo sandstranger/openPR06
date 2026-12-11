@@ -192,6 +192,11 @@ bool idRenderWorldLocal::PortalIsFoggedOut( const portal_t *p ) {
 	return true;
 }
 
+#if defined( OPR06_GLES3 )
+// the OpenGL ES 3.0 tile renderer draws the fade itself (GLES3/gles3_Backend.cpp): no fixed function there
+void RB_GLES3_DrawPortalFade( idImage *image, const idVec3 *points, const idVec2 *st, int numPoints, float alpha );
+#endif
+
 /*
 ===================
 idRenderWorldLocal::RenderPortalFades
@@ -222,6 +227,10 @@ void idRenderWorldLocal::RenderPortalFades( void ) {
 	GL_State( GLS_DEPTHMASK | GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA );
 	GL_Cull( CT_FRONT_SIDED );
 	GL_SelectTexture( 0 );
+#if defined( OPR06_GLES3 )
+	idList<idVec3> fadePoints;
+	idList<idVec2> fadeTexCoords;
+#endif
 
 	for ( int areaIndex = 0; areaIndex < numPortalAreas; areaIndex++ ) {
 		portalArea_t *area = &portalAreas[areaIndex];
@@ -279,6 +288,18 @@ void idRenderWorldLocal::RenderPortalFades( void ) {
 				continue;
 			}
 
+#if defined( OPR06_GLES3 )
+			fadePoints.SetNum( windingPointCount, false );
+			fadeTexCoords.SetNum( windingPointCount, false );
+			for ( int pointIndex = 0; pointIndex < windingPointCount; pointIndex++ ) {
+				const idVec3 &point = ( *w )[pointIndex].ToVec3();
+				const idVec3 delta = point - origin;
+				fadePoints[pointIndex] = point;
+				fadeTexCoords[pointIndex].Set( ( ( delta * edge ) - minU ) / uRange, 1.0f - ( ( delta * vAxis ) - minV ) / vRange );
+			}
+			RB_GLES3_DrawPortalFade( portal->image, fadePoints.Ptr(), fadeTexCoords.Ptr(), windingPointCount, alpha );
+			continue;
+#endif
 			glColor4f( 1.0f, 1.0f, 1.0f, alpha );
 			portal->image->Bind();
 

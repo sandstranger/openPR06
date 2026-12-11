@@ -290,6 +290,31 @@ bool RB_GLES3_BindShadowVerts( const srfTriangles_t *tri ) {
 	return true;
 }
 
+void RB_GLES3_DrawStreamVerts( const gles3StreamVert_t *verts, int numVerts, GLenum mode ) {
+	if ( verts == NULL || numVerts <= 0 ) {
+		return;
+	}
+	const int offset = R_GLES3_Stream( gles3Streams[0], verts, numVerts * static_cast<int>( sizeof( gles3StreamVert_t ) ) );
+	if ( offset < 0 ) {
+		return;
+	}
+	const GLsizei stride = sizeof( gles3StreamVert_t );
+	const uintptr_t base = static_cast<uintptr_t>( offset );
+	for ( int i = GLES3_ATTRIB_NORMAL; i <= GLES3_ATTRIB_COLOR2; i++ ) {
+		glDisableVertexAttribArray( i );
+	}
+	glEnableVertexAttribArray( GLES3_ATTRIB_POSITION );
+	glEnableVertexAttribArray( GLES3_ATTRIB_TEXCOORD );
+	glEnableVertexAttribArray( GLES3_ATTRIB_COLOR );
+	glVertexAttribPointer( GLES3_ATTRIB_POSITION, 3, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void *>( base + offsetof( gles3StreamVert_t, xyz ) ) );
+	glVertexAttribPointer( GLES3_ATTRIB_TEXCOORD, 2, GL_FLOAT, GL_FALSE, stride, reinterpret_cast<const void *>( base + offsetof( gles3StreamVert_t, st ) ) );
+	glVertexAttribPointer( GLES3_ATTRIB_COLOR, 4, GL_UNSIGNED_BYTE, GL_TRUE, stride, reinterpret_cast<const void *>( base + offsetof( gles3StreamVert_t, color ) ) );
+	// the next drawVert bind points every attribute again
+	gles3Bound.layout = GLES3_LAYOUT_NONE;
+	R_GLES3_CommitParms();
+	glDrawArrays( mode, 0, numVerts );
+}
+
 /*
 ===============================================================================
 

@@ -9,7 +9,9 @@ What differs from upstream's Android build:
 - **Renderer**: the desktop OpenGL module (`librenderer-gl_<arch>.so`, the ARB2 path PREY's interaction programs,
   portals, spirit walk, glow and beams need) instead of the GLES module, on gl4es (OpenGL ES 2.0) or NG-GL4ES
   (OpenGL ES 3.x) through glad (`android/glad`, GLEW's names mapped by `opr06_glew.h`), ANGLE's program cache and
-  Swappy frame pacing from the app's AndroidGraphicsLayer (`src/renderer/OpenGL/gl_ContextSDL3.cpp`).
+  Swappy frame pacing from the app's AndroidGraphicsLayer (`src/renderer/OpenGL/gl_ContextSDL3.cpp`). Next to it,
+  PREY's own OpenGL ES 3.0 tile renderer (`librenderer-gles_<arch>.so`, `src/renderer/GLES3`, no gl4es), the
+  launcher's choice: `android/GLES3_RENDERER.md`.
 - **Textures** (`android/etc2`, from the app's Doom 3 BFG port): gl4es reports S3TC whatever the GPU does, so the
   GPU's own support is asked of the GLES library gl4es drives (ANGLE's or the system's). DXT in hardware: DXT goes
   to the GPU as it is. No DXT but ETC2 (always with NG-GL4ES, OpenGL ES 3; with gl4es when the context has it):
@@ -54,8 +56,8 @@ What differs from upstream's Android build:
   stays: the background and foreground through SDL's lifecycle events (OpenAL paused with `alcDevicePauseSOFT`,
   the config and a suspend save written, single player paused on the menu on return), the surface's size through
   `SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED`. All of it under `OPR06_APP_LAUNCHER`.
-- **ABIs**: arm64-v8a, armeabi-v7a, x86_64 (the app's). The modules are `libgame_<arch>.so` and
-  `librenderer-gl_<arch>.so`, `<arch>` the engine's tag: `arm64`, `arm32`, `x64` (`arm32` added here, the tag the
+- **ABIs**: arm64-v8a, armeabi-v7a, x86_64 (the app's). The modules are `libgame_<arch>.so`,
+  `librenderer-gl_<arch>.so` and `librenderer-gles_<arch>.so`, `<arch>` the engine's tag: `arm64`, `arm32`, `x64` (`arm32` added here, the tag the
   save-game ABI stamps already used; `meson.build` and `tools/build/android_{elf,cross}.py` know armeabi-v7a).
 
 ## The generated parts

@@ -80,3 +80,16 @@ reads them (the rings).
 6. GPU instancing for every pass, skinned models included (joints per instance), and the world merge.
 7. MSAA and the render target formats on device; the switch: the launcher stops loading gl4es for PREY, the GL module,
    gl4es' PREY cache and `android/arbglsl` leave the Android build.
+
+## Where it stands
+
+- The module builds (`opr06_renderer_gles` in `android/Android.cmake`); the launcher picks it by a PREY setting (off by
+  default until it draws everything), which loads no gl4es and starts the engine with `+set r_renderApi gles` (off:
+  `gl`, the GL module on gl4es / NG-GL4ES). Not run on a device yet.
+- Drawn: the classic order of `RB_STD_DrawView` (`GLES3/gles3_Backend.cpp`, `gles3_Passes.cpp`): the depth pre-pass,
+  stencil shadow volumes and the interactions (the mod's `interaction.vfp` as GLSL), every material stage (texgens,
+  texture matrices, vertex colour, alpha test, cube maps, decal colours), fog and blend lights, post process stages,
+  2D, cinematics, PREY's portal fades, r_screenFraction, r_brightness / r_gamma, the debug lines, polygons and text.
+- Not yet: the materials' ARB programs (`gles3_MaterialPrograms.cpp`: named, classified, their stages skipped and
+  named once in the log until each has its rewrite), glasswarp and bumpy environment texgens, glow, PREY's screen
+  effects; multilight, the shadow atlas, instancing, the render target pool and MSAA (steps 3 to 7).

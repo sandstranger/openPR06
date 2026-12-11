@@ -42,10 +42,7 @@ extern "C" {
 
 typedef double				GLdouble;
 typedef double				GLclampd;
-typedef unsigned int		GLhandleARB;
-typedef char				GLcharARB;
-typedef ptrdiff_t			GLsizeiptrARB;
-typedef ptrdiff_t			GLintptrARB;
+// GLhandleARB, GLcharARB, GLsizeiptrARB, GLintptrARB: glad's (khronos types: long, not ptrdiff_t's int, on arm32)
 
 #ifndef GL_BGRA
 #define GL_BGRA					0x80E1
