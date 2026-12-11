@@ -5854,10 +5854,10 @@ bool idMaterial::SetDefaultText( void ) {
 	}
 	// openQ4: a skipped cinematic's captured picture and its blurred copy, added
 	// in weighted taps over black (idPlayerView::DrawCinematicSkip)
-	// openPR06: r_showOverDraw's material where the packs have none (Prey's do not): every fragment adds a tenth of
-	// white, so ten layers saturate; it writes no depth, so hidden layers count too
-	if ( idStr::Icmp( GetName(), "textures/common/overdrawtest" ) == 0 ) {
-		SetText( "material textures/common/overdrawtest { noShadows twoSided { blend gl_one, gl_one map _white rgb 0.1 } }" );
+	// openPR06: r_showOverDraw's material (R_InitMaterials): every fragment adds a tenth of white, so ten layers
+	// saturate; it writes no depth, so hidden layers count too
+	if ( idStr::Icmp( GetName(), "_overdrawtest" ) == 0 ) {
+		SetText( "material _overdrawtest { noShadows twoSided { blend gl_one, gl_one map _white rgb 0.1 } }" );
 		return true;
 	}
 	if ( idStr::Icmp( GetName(), "_cinematicSkipScene" ) == 0 ) {

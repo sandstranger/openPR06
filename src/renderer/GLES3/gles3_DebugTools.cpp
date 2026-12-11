@@ -1283,14 +1283,14 @@ static void RB_GLES3_TestImage( void ) {
 RB_GLES3_ShowOverdraw
 
 tr_render.cpp's RB_ShowOverdraw, before the view draws: every surface (1), every interaction (2) or both (3) with
-textures/common/overdrawtest
+_overdrawtest (Prey's textures/common/overdrawtest filters by an image no retail pack has)
 =================
 */
 void RB_GLES3_ShowOverdraw( void ) {
 	if ( r_showOverDraw.GetInteger() == 0 ) {
 		return;
 	}
-	// resolved by R_InitMaterials on the main thread (idMaterial::SetDefaultText makes it where the packs have none)
+	// resolved by R_InitMaterials on the main thread: _overdrawtest, a tenth of white added per layer
 	const idMaterial *material = tr.overdrawMaterial;
 	if ( material == NULL ) {
 		return;

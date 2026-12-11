@@ -6631,9 +6631,10 @@ void R_InitMaterials( void ) {
 	declManager->FindMaterial( "postprocess/smaa_weights", false );
 	declManager->FindMaterial( "postprocess/smaa_blend", false );
 
-	// openPR06: r_showOverDraw's material, read by the back end (the render thread must not parse decls); Prey's packs
-	// have none, idMaterial::SetDefaultText makes it then
-	tr.overdrawMaterial = declManager->FindMaterial( "textures/common/overdrawtest" );
+	// openPR06: r_showOverDraw's material, read by the back end (the render thread must not parse decls). Prey's
+	// textures/common/overdrawtest (materials/invisible.mtr) filters the view by textures/editor/overdraw.tga, which no
+	// retail pack has: over the cleared view it drew black. This one adds a tenth per layer (idMaterial::SetDefaultText).
+	tr.overdrawMaterial = declManager->FindMaterial( "_overdrawtest" );
 
 #if !defined(HUMANHEAD)
 	declManager->FindMaterial( "gfx/lights/flashlight" );
