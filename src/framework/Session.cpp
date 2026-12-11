@@ -9990,17 +9990,16 @@ bool idSessionLocal::SaveGame( const char *saveName, saveType_t saveType ) {
 	Session_EscapeSaveDescription( escapedSlotName );
 
 	idStr mapDisplayName = mapName;
-	idStr saveImage = "gfx/guis/loadscreens/generic";
 	idDict mapDeclDict;
 	const char *entityFilter = mapSpawnData.serverInfo.GetString( "si_entityFilter", "" );
 	const idDict *mapDef = Session_GetMapDeclDict( mapName, entityFilter, mapDeclDict ) ? &mapDeclDict : NULL;
 	if ( mapDef ) {
 		mapDisplayName = common->GetLanguageDict()->GetString( mapDef->GetString( "name", mapName ) );
-		const char *loadImage = mapDef->GetString( "loadimage", "" );
-		if ( loadImage[0] != '\0' ) {
-			saveImage = loadImage;
-		}
 	}
+	// An autosave's picture is its level's, chosen as the loading screen and the pause screen choose it: the mapDef's
+	// loadimage, the intro art, then guis/assets/loading/<map>. Prey's mapDefs name no loadimage, so taking that alone
+	// left every autosave (a level start, the app going to the background, a renderer restart) with the generic art.
+	const idStr saveImage = RetainedPauseShot( mapName, entityFilter );
 
 	idStr menuDescription = "^:";
 	if ( explicitSaveName && saveType == ST_REGULAR ) {
