@@ -303,6 +303,9 @@ static bool					gles3SceneActive = false;
 static bool					gles3SceneSMAA = false;		// r_postAA: the end of the scene target is SMAA's blend
 static bool					gles3SceneTemporal = false;	// temporal AA, SSR, SSGI: it ends through the temporal tail
 static bool					gles3SceneDepthCopied = false;	// its end copied the depth to _currentDepth before the samples went
+// the frame's region the subviews drew into before the scene target began (RB_GLES3_NoteFrameSubview)
+static bool					gles3FrameSubviews = false;
+static int					gles3FrameSubviewRect[4];
 static int					gles3SceneLastFrame = 0;
 
 static void R_GLES3_SwapSurfaces( void ) {
@@ -624,6 +627,7 @@ bool RB_GLES3_BeginFrame( GLenum drawBuffer ) {
 		return false;
 	}
 	gles3Frame.active = true;
+	gles3FrameSubviews = false;
 	R_SetDefaultFramebufferStandIn( gles3Frame.fbo );
 	idRenderTexture::BindNull();
 	RB_GLES3_InvalidateGeometryState();
@@ -657,6 +661,7 @@ once at the end of the view; the scene's depth and stencil are never stored. Fal
 */
 static GLuint RB_GLES3_FrameReadFramebuffer( int x, int y, int width, int height );
 static void RB_GLES3_DiscardFrameSamples( bool depthStencil );
+static void RB_GLES3_SceneTakeFrameSubviews( GLuint frameColor );
 
 bool RB_GLES3_BeginSceneTarget( void ) {
 	if ( !gles3Frame.active || gles3SceneActive || backEnd.renderTexture != NULL ) {
@@ -674,6 +679,16 @@ bool RB_GLES3_BeginSceneTarget( void ) {
 	}
 	gles3SceneSMAA = smaa;
 	gles3SceneTemporal = temporal;
+	// the subviews drawn into the frame so far (mirrors): the frame's colour, resolved on the renderbuffer path
+	GLuint frameSubviewColor = 0;
+	if ( gles3FrameSubviews ) {
+		R_GLES3_SwapSurfaces();
+		( void )RB_GLES3_FrameReadFramebuffer( Max( 0, gles3FrameSubviewRect[0] ), Max( 0, gles3FrameSubviewRect[1] ),
+			gles3FrameSubviewRect[2] - Max( 0, gles3FrameSubviewRect[0] ) + 1,
+			gles3FrameSubviewRect[3] - Max( 0, gles3FrameSubviewRect[1] ) + 1 );
+		frameSubviewColor = gles3Frame.colorTexture;
+		R_GLES3_SwapSurfaces();
+	}
 	gles3SceneActive = true;
 	gles3SceneLastFrame = backEnd.frameCount;
 	R_SetDefaultFramebufferStandIn( gles3Frame.fbo );
@@ -689,12 +704,73 @@ bool RB_GLES3_BeginSceneTarget( void ) {
 	glClearStencil( 1 << ( idMath::ClampInt( 1, 8, glConfig.stencilBits > 0 ? glConfig.stencilBits : 8 ) - 1 ) );
 	glClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT );
 	glEnable( GL_SCISSOR_TEST );
+	if ( frameSubviewColor != 0 ) {
+		RB_GLES3_SceneTakeFrameSubviews( frameSubviewColor );
+		gles3FrameSubviews = false;
+	}
 	backEnd.glState.forceGlState = true;
 	return true;
 }
 
 bool RB_GLES3_SceneTargetActive( void ) {
 	return gles3SceneActive;
+}
+
+/*
+====================
+RB_GLES3_NoteFrameSubview
+
+A subview drawn straight into the frame: a mirror is such a direct subview, its picture left where it was drawn while
+the main view only writes the mirror surface's depth over it. The scene target the main view draws into starts
+cleared, so without its region the mirror came out black under temporal AA or SMAA.
+====================
+*/
+void RB_GLES3_NoteFrameSubview( int x1, int y1, int x2, int y2 ) {
+	if ( !gles3Frame.active || gles3SceneActive || x2 < x1 || y2 < y1 ) {
+		return;
+	}
+	if ( !gles3FrameSubviews ) {
+		gles3FrameSubviewRect[0] = x1;
+		gles3FrameSubviewRect[1] = y1;
+		gles3FrameSubviewRect[2] = x2;
+		gles3FrameSubviewRect[3] = y2;
+		gles3FrameSubviews = true;
+		return;
+	}
+	gles3FrameSubviewRect[0] = Min( gles3FrameSubviewRect[0], x1 );
+	gles3FrameSubviewRect[1] = Min( gles3FrameSubviewRect[1], y1 );
+	gles3FrameSubviewRect[2] = Max( gles3FrameSubviewRect[2], x2 );
+	gles3FrameSubviewRect[3] = Max( gles3FrameSubviewRect[3], y2 );
+}
+
+// the subviews' region of the frame drawn into the scene target just cleared (the frame's colour resolved before the
+// swap: frameColor)
+static void RB_GLES3_SceneTakeFrameSubviews( GLuint frameColor ) {
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_BLIT, 0 );
+	if ( program == NULL || frameColor == 0 ) {
+		return;
+	}
+	const int x1 = Max( 0, gles3FrameSubviewRect[0] );
+	const int y1 = Max( 0, gles3FrameSubviewRect[1] );
+	const int x2 = Min( gles3Frame.width - 1, gles3FrameSubviewRect[2] );
+	const int y2 = Min( gles3Frame.height - 1, gles3FrameSubviewRect[3] );
+	if ( x2 < x1 || y2 < y1 ) {
+		return;
+	}
+	glViewport( 0, 0, gles3Frame.width, gles3Frame.height );
+	glScissor( x1, y1, x2 - x1 + 1, y2 - y1 + 1 );
+	glEnable( GL_SCISSOR_TEST );
+	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+	GL_Cull( CT_TWO_SIDED );
+	glDisable( GL_STENCIL_TEST );
+	GL_SelectTexture( 0 );
+	R_BindTextureForDirectAccess( GL_TEXTURE_2D, frameColor );
+	R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
+	R_GLES3_UseProgram( program );
+	RB_GLES3_DrawFullscreenTriangle();
+	R_BindTextureForDirectAccess( GL_TEXTURE_2D, 0 );
+	glEnable( GL_STENCIL_TEST );
+	GL_Cull( CT_FRONT_SIDED );
 }
 
 bool RB_GLES3_SceneDepthCopied( void ) {

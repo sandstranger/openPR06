@@ -520,6 +520,7 @@ bool			RB_GLES3_BeginFrame( GLenum drawBuffer );
 bool			RB_GLES3_PresentFrame( void );
 bool			RB_GLES3_FramePresentedOpaque( void );
 bool			RB_GLES3_FrameTargetActive( void );
+void			RB_GLES3_NoteFrameSubview( int x1, int y1, int x2, int y2 );	// a subview drawn into the frame (a mirror)
 int				RB_GLES3_FrameSamples( void );
 GLuint			RB_GLES3_FrameFramebuffer( void );
 // reads of the frame

@@ -297,6 +297,14 @@ static void RB_GLES3_DrawView( void ) {
 	const int numDrawSurfs = backEnd.viewDef->numDrawSurfs;
 	backEnd.depthFunc = GLS_DEPTHFUNC_EQUAL;
 
+	// a subview drawn into the frame (a mirror): the main view's scene target takes its region (gles3_Targets.cpp)
+	if ( backEnd.viewDef->isSubview && backEnd.renderTexture == NULL && RB_GLES3_FrameTargetActive() ) {
+		const int x = RB_TileOffsetX() + backEnd.viewDef->viewport.x1;
+		const int y = RB_TileOffsetY() + backEnd.viewDef->viewport.y1;
+		RB_GLES3_NoteFrameSubview( x + backEnd.viewDef->scissor.x1, y + backEnd.viewDef->scissor.y1,
+			x + backEnd.viewDef->scissor.x2, y + backEnd.viewDef->scissor.y2 );
+	}
+
 	// the main 3D view into the HDR scene target while an effect reads its range (gles3_Post.cpp)
 	const bool sceneTarget = RB_GLES3_IsMainSceneView( backEnd.viewDef ) && RB_GLES3_SceneTargetWanted()
 		&& RB_GLES3_BeginSceneTarget();
