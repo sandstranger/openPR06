@@ -213,6 +213,7 @@ enum gles3ProgramId_t {
 	GLES3_PROG_POST_VOLUMETRIC_COMPOSITE,	// and its composite
 	GLES3_PROG_SHADOW_TRANSLUCENT,	// r_shadowMapTranslucentMoments' casters into the moments atlas; PROGRAM_B a point light's
 	GLES3_PROG_SHADOW_OVERLAY,		// r_shadowMapDebugOverlay: a tile of a shadow atlas, its depth as grey
+	GLES3_PROG_DEBUG_VIEW,			// r_showDepth's grey, PROGRAM_A r_showIntensity's ramp, of a copy (gles3_DebugTools.cpp)
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
@@ -342,6 +343,14 @@ struct gles3StreamVert_t {
 	float	st[2];
 };
 void			RB_GLES3_DrawStreamVerts( const gles3StreamVert_t *verts, int numVerts, GLenum mode );
+// the debug tools (gles3_DebugTools.cpp, gles3_Backend.cpp): a coloured vertex, the simplex strokes of a world text
+void			RB_GLES3_AppendDebugVert( idList<gles3StreamVert_t> &verts, const idVec3 &p, const idVec4 &color );
+void			RB_GLES3_AppendDebugText( idList<gles3StreamVert_t> &verts, const char *text, const idVec3 &origin, float scale,
+					const idVec4 &color, const idMat3 &viewAxis, int align );
+void			RB_GLES3_ClassicDebugTools( bool afterDebugGeometry );
+void			RB_GLES3_ShowOverdraw( void );
+void			RB_GLES3_DebugShadowVolume( const drawSurf_t *surf, const viewLight_t *vLight );
+bool			RB_GLES3_ReadFrameColor( int x, int y, int width, int height, float *rgba );
 // the triangle over the whole viewport of the screen programs (gl_VertexID, no attributes), the parms set since
 // R_GLES3_UseProgram committed first
 void			RB_GLES3_DrawFullscreenTriangle( void );

@@ -412,6 +412,9 @@ void RB_DrawView( const void *data ) {
 		return;
 	}
 	backEnd.pc.c_surfaces += backEnd.viewDef->numDrawSurfs;
+	if ( backEnd.viewDef->viewEntitys != NULL ) {
+		RB_GLES3_ShowOverdraw();		// tr_render.cpp's: the surfaces' material swapped before the view draws
+	}
 	RB_GLES3_DrawView();
 }
 
@@ -790,6 +793,24 @@ r_shadowMapDebugOverlay (draw_arb2.cpp's RB_ShadowMapDebugOverlayDraw): the top 
 tiles (raw depth as grey) over a dark panel, each tile's index and the stats lines in the simplex strokes
 ====================
 */
+void RB_GLES3_AppendDebugVert( idList<gles3StreamVert_t> &verts, const idVec3 &p, const idVec4 &color ) {
+	RB_GLES3_DebugVert( verts, p, color );
+}
+
+void RB_GLES3_AppendDebugText( idList<gles3StreamVert_t> &verts, const char *text, const idVec3 &origin, float scale,
+		const idVec4 &color, const idMat3 &viewAxis, int align ) {
+	gles3DebugText_t t;
+	t.text = text;
+	t.origin = origin;
+	t.scale = scale;
+	t.color = color;
+	t.viewAxis = viewAxis;
+	t.align = align;
+	t.lifeTime = 0;
+	t.depthTest = false;
+	RB_GLES3_DebugText( verts, t );
+}
+
 static void RB_GLES3_ScreenText( idList<gles3StreamVert_t> &verts, float x, float y, float scale, const idVec4 &color,
 		const char *text ) {
 	for ( ; text != NULL && *text; text++ ) {
@@ -919,8 +940,13 @@ static void RB_GLES3_ShadowDebugOverlay( void ) {
 }
 
 static void RB_GLES3_RenderDebugTools( void ) {
-	if ( backEnd.viewDef->viewEntitys == NULL
-			|| ( rb_numDebugLines == 0 && rb_numDebugText == 0 && rb_numDebugPolygons == 0 ) ) {
+	if ( backEnd.viewDef->viewEntitys == NULL ) {
+		return;
+	}
+	// tr_rendertools.cpp's tools (gles3_DebugTools.cpp), then the game's debug geometry, then r_showTrace
+	RB_GLES3_ClassicDebugTools( false );
+	if ( rb_numDebugLines == 0 && rb_numDebugText == 0 && rb_numDebugPolygons == 0 ) {
+		RB_GLES3_ClassicDebugTools( true );
 		return;
 	}
 	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_STAGE, GLES3_VAR_VERTEX_COLOR );
@@ -952,14 +978,22 @@ static void RB_GLES3_RenderDebugTools( void ) {
 				RB_GLES3_DebugText( verts, rb_debugText[i] );
 			}
 		}
-		GL_State( depthTested ? GLS_DEPTHFUNC_LESS : GLS_DEPTHFUNC_ALWAYS );
+		// r_debugLineDepthTest: every line depth tested; r_debugLineWidth (the driver's aliased range bounds it)
+		GL_State( depthTested || r_debugLineDepthTest.GetBool() ? GLS_DEPTHFUNC_LESS : GLS_DEPTHFUNC_ALWAYS );
+		glLineWidth( static_cast<float>( idMath::ClampInt( 1, 10, r_debugLineWidth.GetInteger() ) ) );
 		RB_GLES3_DrawStreamVerts( verts.Ptr(), verts.Num(), GL_LINES );
+		glLineWidth( 1.0f );
 	}
 
 	// the polygons as fans of triangles, blended over what is there
 	GL_State( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA | GLS_DEPTHMASK );
 	glPolygonOffset( -1, -2 );
 	glEnable( GL_POLYGON_OFFSET_FILL );
+	// r_debugPolygonFilled 0: their outlines, pulled toward the eye in place of GL_POLYGON_OFFSET_LINE
+	const bool filled = r_debugPolygonFilled.GetBool();
+	if ( !filled ) {
+		GL_State( 0 );
+	}
 	for ( int i = 0; i < rb_numDebugPolygons; i++ ) {
 		const gles3DebugPolygon_t &poly = rb_debugPolygons[i];
 		const int numPoints = poly.winding.GetNumPoints();
@@ -968,14 +1002,19 @@ static void RB_GLES3_RenderDebugTools( void ) {
 		}
 		verts.SetNum( 0, false );
 		for ( int j = 0; j < numPoints; j++ ) {
-			RB_GLES3_DebugVert( verts, poly.winding[j].ToVec3(), poly.rgb );
+			idVec3 p = poly.winding[j].ToVec3();
+			if ( !filled ) {
+				p += ( backEnd.viewDef->renderView.vieworg - p ) * 0.002f;
+			}
+			RB_GLES3_DebugVert( verts, p, poly.rgb );
 		}
-		RB_GLES3_DrawStreamVerts( verts.Ptr(), verts.Num(), GL_TRIANGLE_FAN );
+		RB_GLES3_DrawStreamVerts( verts.Ptr(), verts.Num(), filled ? GL_TRIANGLE_FAN : GL_LINE_LOOP );
 	}
 	glDisable( GL_POLYGON_OFFSET_FILL );
 	glEnable( GL_STENCIL_TEST );
 	GL_Cull( CT_FRONT_SIDED );
 	backEnd.currentSpace = NULL;
+	RB_GLES3_ClassicDebugTools( true );
 }
 
 void RB_DrawBounds( const idBounds &bounds ) {

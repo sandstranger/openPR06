@@ -1957,6 +1957,26 @@ static void RB_GLES3_T_Shadow( const drawSurf_t *surf, gles3Program_t *program )
 	RB_GLES3_DrawShadowElements( surf, numIndexes );
 }
 
+// r_showShadowCount (gles3_DebugTools.cpp): a shadow volume as it is, the stencil and cull state the caller's
+void RB_GLES3_DebugShadowVolume( const drawSurf_t *surf, const viewLight_t *vLight ) {
+	const srfTriangles_t *tri = surf->geo;
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_SHADOW_VOLUME, 0 );
+	if ( tri == NULL || tri->shadowCache == NULL || surf->space == NULL || program == NULL ) {
+		return;
+	}
+	RB_GLES3_SetSurfaceSpace( surf );
+	idVec3 localLight;
+	R_GlobalPointToLocal( surf->space->modelMatrix, vLight->globalLightOrigin, localLight );
+	R_GLES3_SetParm( RP_LOCAL_LIGHT_ORIGIN, localLight.x, localLight.y, localLight.z, 0.0f );
+	if ( !RB_GLES3_BindShadowVerts( tri ) ) {
+		return;
+	}
+	bool external;
+	const int numIndexes = RB_GLES3_ShadowVolumeIndexes( surf, external );
+	R_GLES3_UseProgram( program );
+	RB_GLES3_DrawShadowElements( surf, numIndexes );
+}
+
 static void RB_GLES3_StencilShadowPass( const drawSurf_t *drawSurfs ) {
 	if ( !r_shadows.GetBool() || drawSurfs == NULL ) {
 		return;

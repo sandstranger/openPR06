@@ -1102,6 +1102,23 @@ void main() {
 }
 )glsl";
 
+// debugView (gles3_DebugTools.cpp): a copy of the view on u_tex0; tr_rendertools.cpp's RB_ShowDepthBuffer's grey, or with
+// PROGRAM_A RB_ShowIntensity's ramp of the brightest channel (red, green, blue as it brightens)
+static const char *const gles3DebugViewFS = R"glsl(
+uniform highp sampler2D u_tex0;
+in vec2 v_texCoord;
+layout(location = 0) out vec4 fragColor;
+void main() {
+#if defined( PROGRAM_A )
+	vec3 c = texture( u_tex0, v_texCoord ).rgb;
+	float j = clamp( max( c.r, max( c.g, c.b ) ), 0.0, 1.0 );
+	fragColor = vec4( j < 0.5 ? vec3( 1.0 - 2.0 * j, 2.0 * j, 0.0 ) : vec3( 0.0, 2.0 - 2.0 * j, 2.0 * j - 1.0 ), 1.0 );
+#else
+	fragColor = vec4( vec3( texture( u_tex0, v_texCoord ).r ), 1.0 );
+#endif
+}
+)glsl";
+
 // shadowOverlay: r_shadowMapDebugOverlay's tile of a shadow atlas (read raw, a sampler object without the compare), its
 // depth as grey; rp_user0 the tile's rectangle (min, max)
 static const char *const gles3ShadowOverlayFS = R"glsl(
@@ -4313,6 +4330,7 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_POST_VOLUMETRIC_COMPOSITE:	return fragment ? gles3PostVolumetricCompositeFS : gles3BlitVS;
 		case GLES3_PROG_SHADOW_TRANSLUCENT:	return fragment ? gles3ShadowTranslucentFS : gles3ShadowTranslucentVS;
 		case GLES3_PROG_SHADOW_OVERLAY:	return fragment ? gles3ShadowOverlayFS : gles3BlitVS;
+		case GLES3_PROG_DEBUG_VIEW:		return fragment ? gles3DebugViewFS : gles3BlitVS;
 		default:						return R_GLES3_MaterialProgramSource( id, fragment );
 	}
 }

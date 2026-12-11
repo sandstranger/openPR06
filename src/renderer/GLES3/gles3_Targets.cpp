@@ -824,6 +824,30 @@ static void RB_GLES3_RebindDrawTarget( void ) {
 	}
 }
 
+// tr_rendertools.cpp's stencil counts (gles3_DebugTools.cpp): a region of the frame's colour read back as floats, in
+// either of the frame's formats (RGBA8 as bytes, a float format as floats)
+bool RB_GLES3_ReadFrameColor( int x, int y, int width, int height, float *rgba ) {
+	if ( !gles3Frame.active || backEnd.renderTexture != NULL || width <= 0 || height <= 0 ) {
+		return false;
+	}
+	const GLuint readFbo = RB_GLES3_FrameReadFramebuffer( x, y, width, height );
+	R_GLStateCache().BindFramebuffer( GL_READ_FRAMEBUFFER, readFbo );
+	glPixelStorei( GL_PACK_ALIGNMENT, 1 );
+	if ( gles3Frame.colorFormat == GL_RGBA8 ) {
+		byte *bytes = static_cast<byte *>( R_StaticAlloc( width * height * 4 ) );
+		glReadPixels( x, y, width, height, GL_RGBA, GL_UNSIGNED_BYTE, bytes );
+		for ( int i = 0; i < width * height * 4; i++ ) {
+			rgba[i] = bytes[i] / 255.0f;
+		}
+		R_StaticFree( bytes );
+	} else {
+		glReadPixels( x, y, width, height, GL_RGBA, GL_FLOAT, rgba );
+	}
+	RB_GLES3_RebindDrawTarget();
+	return true;
+}
+
+
 /*
 ====================
 RB_GLES3_CopyFrameToTexture
