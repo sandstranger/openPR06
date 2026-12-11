@@ -236,6 +236,15 @@ void			RB_GLES3_DrawShadowElements( const drawSurf_t *surf, int numIndexes );
 // instances of the triangles, three model rows each (attributes 7..9, INSTANCED programs)
 bool			RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *rows, int instances );
 bool			RB_GLES3_GeometryInstanceable( const srfTriangles_t *tri );
+void			RB_GLES3_PointPositions( GLuint vbo );
+bool			RB_GLES3_DrawStreamIndexes( const glIndex_t *indexes, int numIndexes );
+
+// the merged world (gles3_WorldMerge.cpp): positions-only passes draw the visible world surfaces in a few draws
+bool			RB_GLES3_BeginWorldMerge( void );
+int				RB_GLES3_WorldBase( const srfTriangles_t *tri );
+bool			RB_GLES3_DrawMergedWorld( const drawSurf_t *const *surfs, int count );
+void			R_GLES3_WorldMerge_PurgeGL( void );
+void			R_GLES3_WorldMerge_Shutdown( void );
 // a model matrix's three rows as an instance's
 ID_INLINE void	R_GLES3_InstanceRows( const float modelMatrix[16], float rows[12] ) {
 	for ( int row = 0; row < 3; row++ ) {

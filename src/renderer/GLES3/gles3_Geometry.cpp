@@ -415,6 +415,28 @@ bool RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *row
 	return drawn;
 }
 
+// positions alone (three floats a vertex) from the buffer: the merged world (gles3_WorldMerge.cpp)
+void RB_GLES3_PointPositions( GLuint vbo ) {
+	for ( int i = GLES3_ATTRIB_TEXCOORD; i <= GLES3_ATTRIB_COLOR2; i++ ) {
+		glDisableVertexAttribArray( i );
+	}
+	idVertexCache::BindArrayBuffer( vbo );
+	glEnableVertexAttribArray( GLES3_ATTRIB_POSITION );
+	glVertexAttribPointer( GLES3_ATTRIB_POSITION, 3, GL_FLOAT, GL_FALSE, 3 * sizeof( float ), NULL );
+	// the next drawVert bind points every attribute again
+	gles3Bound.layout = GLES3_LAYOUT_NONE;
+}
+
+// the indexes through the backend's stream; false: they did not fit
+bool RB_GLES3_DrawStreamIndexes( const glIndex_t *indexes, int numIndexes ) {
+	const int offset = R_GLES3_Stream( gles3Streams[1], indexes, numIndexes * sizeof( glIndex_t ) );
+	if ( offset < 0 ) {
+		return false;
+	}
+	glDrawElements( GL_TRIANGLES, numIndexes, GL_INDEX_TYPE, reinterpret_cast<const void *>( static_cast<uintptr_t>( offset ) ) );
+	return true;
+}
+
 // a surface whose triangles can be drawn as instances: its vertices in a buffer of the cache, shared by every
 // entity of its model
 bool RB_GLES3_GeometryInstanceable( const srfTriangles_t *tri ) {

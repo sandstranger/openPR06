@@ -487,6 +487,89 @@ static void RB_GLES3_FillDepthInstances( drawSurf_t **drawSurfs, int numDrawSurf
 	}
 }
 
+/*
+====================
+The depth pre-pass's merged world
+
+The opaque world surfaces left after the instances, a few draws of the world's
+positions (gles3_WorldMerge.cpp): one for each culling of each space.
+====================
+*/
+static const drawSurf_t **	gles3MergeSurfs = NULL;
+static int					gles3MergeSurfCapacity = 0;
+
+static bool RB_GLES3_DepthMergeable( const drawSurf_t *surf ) {
+	const idMaterial *shader = surf->material;
+	if ( shader == NULL || !shader->IsDrawn() || shader->Coverage() != MC_OPAQUE || shader->TestMaterialFlag( MF_POLYGONOFFSET )
+			|| shader->GetSort() == SS_SUBVIEW || surf->geo == NULL || surf->geo->numIndexes <= 0 ) {
+		return false;
+	}
+	if ( surf->space == NULL || surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f
+			|| RB_GLES3_WorldBase( surf->geo ) < 0 ) {
+		return false;
+	}
+	const float *regs = surf->shaderRegisters;
+	for ( int stage = 0; stage < shader->GetNumStages(); stage++ ) {
+		if ( regs[ shader->GetStage( stage )->conditionRegister ] != 0 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static int RB_GLES3_CompareMergeSurfs( const void *a, const void *b ) {
+	const drawSurf_t *sa = *static_cast<const drawSurf_t *const *>( a );
+	const drawSurf_t *sb = *static_cast<const drawSurf_t *const *>( b );
+	if ( sa->space != sb->space ) {
+		return reinterpret_cast<uintptr_t>( sa->space ) < reinterpret_cast<uintptr_t>( sb->space ) ? -1 : 1;
+	}
+	return static_cast<int>( sa->material->GetCullType() ) - static_cast<int>( sb->material->GetCullType() );
+}
+
+static void RB_GLES3_FillDepthWorld( drawSurf_t **drawSurfs, int numDrawSurfs, bool *handled ) {
+	if ( gles3MergeSurfCapacity < numDrawSurfs ) {
+		if ( gles3MergeSurfs != NULL ) {
+			Mem_Free( gles3MergeSurfs );
+		}
+		gles3MergeSurfCapacity = Max( numDrawSurfs, Max( 1024, gles3MergeSurfCapacity * 2 ) );
+		gles3MergeSurfs = static_cast<const drawSurf_t **>( Mem_Alloc( gles3MergeSurfCapacity * sizeof( drawSurf_t * ), MA_RENDER ) );
+	}
+	int count = 0;
+	for ( int i = 0; i < numDrawSurfs; i++ ) {
+		if ( !handled[i] && RB_GLES3_DepthMergeable( drawSurfs[i] ) ) {
+			gles3MergeSurfs[ count++ ] = drawSurfs[i];
+			handled[i] = true;		// drawn below, merged or alone
+		}
+	}
+	if ( count == 0 ) {
+		return;
+	}
+	qsort( gles3MergeSurfs, count, sizeof( drawSurf_t * ), RB_GLES3_CompareMergeSurfs );
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_DEPTH, 0 );
+	for ( int first = 0; first < count; ) {
+		int run = 1;
+		while ( first + run < count && gles3MergeSurfs[ first + run ]->space == gles3MergeSurfs[first]->space
+				&& gles3MergeSurfs[ first + run ]->material->GetCullType() == gles3MergeSurfs[first]->material->GetCullType() ) {
+			run++;
+		}
+		bool drawn = false;
+		if ( run > 1 && program != NULL ) {
+			RB_GLES3_SetSurfaceSpace( gles3MergeSurfs[first] );
+			RB_GLES3_SetScissor( backEnd.viewDef->scissor );
+			GL_Cull( gles3MergeSurfs[first]->material->GetCullType() );
+			R_GLES3_SetParm( RP_COLOR, 0.0f, 0.0f, 0.0f, 1.0f );
+			R_GLES3_UseProgram( program );
+			drawn = RB_GLES3_DrawMergedWorld( gles3MergeSurfs + first, run );
+		}
+		if ( !drawn ) {
+			for ( int k = 0; k < run; k++ ) {
+				RB_GLES3_T_FillDepthBuffer( gles3MergeSurfs[ first + k ] );
+			}
+		}
+		first += run;
+	}
+}
+
 void RB_GLES3_FillDepthBuffer( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 	if ( !backEnd.viewDef->viewEntitys ) {
 		return;	// 2D
@@ -506,6 +589,9 @@ void RB_GLES3_FillDepthBuffer( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 	memset( gles3DepthHandled, 0, numDrawSurfs * sizeof( bool ) );
 	if ( r_gles3Instancing.GetBool() && !gles3OffscreenView ) {
 		RB_GLES3_FillDepthInstances( drawSurfs, numDrawSurfs, gles3DepthHandled );
+	}
+	if ( !gles3OffscreenView && RB_GLES3_BeginWorldMerge() ) {
+		RB_GLES3_FillDepthWorld( drawSurfs, numDrawSurfs, gles3DepthHandled );
 	}
 	for ( int i = 0; i < numDrawSurfs; i++ ) {
 		if ( !gles3DepthHandled[i] ) {

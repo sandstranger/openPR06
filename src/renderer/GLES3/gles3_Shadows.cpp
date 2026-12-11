@@ -429,7 +429,10 @@ struct gles3Caster_t {
 	const drawSurf_t *	surf;
 	int					cull;
 	bool				instanceable;
+	bool				world;			// a static world surface: merged (gles3_WorldMerge.cpp)
 };
+
+static bool gles3CasterWorldMerge = false;	// the view's world positions are ready
 
 // grown, never freed: nothing here may run a destructor at exit()
 static gles3Caster_t *	gles3Casters = NULL;
@@ -437,12 +440,22 @@ static int				gles3NumCasters = 0;
 static int				gles3CasterCapacity = 0;
 static float *			gles3CasterRows = NULL;
 static int				gles3CasterRowsCapacity = 0;
+static const drawSurf_t **gles3CasterMerge = NULL;
+static int				gles3CasterMergeCapacity = 0;
 
 static int RB_GLES3_CompareCasters( const void *a, const void *b ) {
 	const gles3Caster_t *ca = static_cast<const gles3Caster_t *>( a );
 	const gles3Caster_t *cb = static_cast<const gles3Caster_t *>( b );
-	if ( ca->instanceable != cb->instanceable ) {
-		return ca->instanceable ? 1 : -1;
+	const int kindA = ca->world ? 2 : ca->instanceable ? 1 : 0;
+	const int kindB = cb->world ? 2 : cb->instanceable ? 1 : 0;
+	if ( kindA != kindB ) {
+		return kindA - kindB;
+	}
+	if ( ca->world ) {
+		if ( ca->surf->space != cb->surf->space ) {
+			return reinterpret_cast<uintptr_t>( ca->surf->space ) < reinterpret_cast<uintptr_t>( cb->surf->space ) ? -1 : 1;
+		}
+		return ca->cull - cb->cull;
 	}
 	if ( ca->surf->geo != cb->surf->geo ) {
 		return reinterpret_cast<uintptr_t>( ca->surf->geo ) < reinterpret_cast<uintptr_t>( cb->surf->geo ) ? -1 : 1;
@@ -476,8 +489,9 @@ static void RB_GLES3_GatherCasters( const viewLight_t *vLight, bool localCasters
 			gles3Caster_t &caster = gles3Casters[ gles3NumCasters++ ];
 			caster.surf = surf;
 			caster.cull = RB_GLES3_CasterCullFace( surf );
-			caster.instanceable = instancing && RB_GLES3_CasterAlphaStage( surf ) == NULL
-				&& RB_GLES3_GeometryInstanceable( surf->geo );
+			const bool solid = RB_GLES3_CasterAlphaStage( surf ) == NULL;
+			caster.world = gles3CasterWorldMerge && solid && RB_GLES3_WorldBase( surf->geo ) >= 0;
+			caster.instanceable = !caster.world && instancing && solid && RB_GLES3_GeometryInstanceable( surf->geo );
 		}
 	}
 	if ( gles3NumCasters > 1 ) {
@@ -533,6 +547,38 @@ static void RB_GLES3_DrawCasters( const float worldClip[16], const idPlane *dept
 	for ( int i = 0; i < gles3NumCasters; ) {
 		const gles3Caster_t &first = gles3Casters[i];
 		int count = 1;
+		if ( first.world ) {
+			// the world's casters of one space and culling, merged
+			while ( i + count < gles3NumCasters && gles3Casters[ i + count ].world
+					&& gles3Casters[ i + count ].surf->space == first.surf->space && gles3Casters[ i + count ].cull == first.cull ) {
+				count++;
+			}
+			gles3Program_t *program = count > 1 ? R_GLES3_Program( GLES3_PROG_SHADOW_CASTER, point ? GLES3_VAR_PROGRAM_B : 0 ) : NULL;
+			bool drawn = false;
+			if ( program != NULL ) {
+				if ( gles3CasterMergeCapacity < count ) {
+					if ( gles3CasterMerge != NULL ) {
+						Mem_Free( gles3CasterMerge );
+					}
+					gles3CasterMergeCapacity = Max( count, Max( 512, gles3CasterMergeCapacity * 2 ) );
+					gles3CasterMerge = static_cast<const drawSurf_t **>( Mem_Alloc( gles3CasterMergeCapacity * sizeof( drawSurf_t * ), MA_RENDER ) );
+				}
+				for ( int k = 0; k < count; k++ ) {
+					gles3CasterMerge[k] = gles3Casters[ i + k ].surf;
+				}
+				R_GLES3_SetMatrixRows( RP_MODEL_X, first.surf->space->modelMatrix, 3 );
+				RB_GLES3_SetCasterCull( first.cull );
+				R_GLES3_UseProgram( program );
+				drawn = RB_GLES3_DrawMergedWorld( gles3CasterMerge, count );
+			}
+			if ( !drawn ) {
+				for ( int k = 0; k < count; k++ ) {
+					RB_GLES3_DrawCaster( gles3Casters[ i + k ], point );
+				}
+			}
+			i += count;
+			continue;
+		}
 		if ( first.instanceable ) {
 			while ( i + count < gles3NumCasters && gles3Casters[ i + count ].instanceable
 					&& gles3Casters[ i + count ].surf->geo == first.surf->geo && gles3Casters[ i + count ].cull == first.cull ) {
@@ -686,8 +732,7 @@ void RB_GLES3_ShadowAtlasPass( void ) {
 		return;
 	}
 
-	const viewEntity_t *savedSpace = backEnd.currentSpace;
-	( void )savedSpace;
+	gles3CasterWorldMerge = RB_GLES3_BeginWorldMerge();
 	RB_GLES3_InvalidateGeometryState();
 	if ( projected ) {
 		RB_GLES3_BeginCasterPass( GLES3_ATLAS_PROJECTED );

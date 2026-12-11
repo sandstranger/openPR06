@@ -64,6 +64,7 @@ void R_ARB2_Init( void ) {
 // the context is still there: its objects are deleted
 void RB_ShutdownScenePostProcess( void ) {
 	if ( glConfig.isInitialized ) {
+		R_GLES3_WorldMerge_PurgeGL();
 		R_GLES3_Shadows_PurgeGL();
 		R_GLES3_Targets_PurgeGL();
 		R_GLES3_Programs_PurgeGL();
@@ -73,6 +74,7 @@ void RB_ShutdownScenePostProcess( void ) {
 // GLimp_Shutdown: the context goes, its objects with it; the shader cache's writer stopped
 void R_GLES3_ContextShutdown( void ) {
 	R_GLES3_LightBatch_Shutdown();
+	R_GLES3_WorldMerge_Shutdown();
 	R_GLES3_Shadows_Shutdown();
 	R_GLES3_Targets_Shutdown();
 	R_GLES3_Programs_Shutdown();
