@@ -22,6 +22,8 @@ std::string OPR06_Android_GameDataPath(void);
 std::string OPR06_Android_UserFolderPath(void);
 std::string OPR06_Android_NativeLibsPath(void);
 std::string OPR06_Android_ControllerDBPath(void);
+// the launcher's frame pacing target, frames a second (setTargetFPS)
+int OPR06_Android_TargetFps(void);
 
 // opr06_engine.cpp, called by src/sys/android/android_main.cpp: before common->Init, after it, after every frame
 void OPR06_Android_PrepareStart(void);

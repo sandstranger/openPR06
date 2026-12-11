@@ -25,6 +25,9 @@ static std::atomic<int> g_showScreenControls{0};
 static std::atomic<int> g_invokeMouseButtonsEvents{1};
 static std::atomic<int> g_mouseCursorCanBeDrawn{0};
 static std::atomic<int> g_attackButtonIsEnter{0};
+// the launcher's frame pacing target (its framePacingTargetFPS, as the other engines take it): the engine makes that
+// many frames a second, Swappy presents them (Common_GetRequestedPresentationCap)
+static std::atomic<int> g_targetFps{60};
 // the engine restarted its joystick subsystem with the launcher's virtual gamepad attached (in_joystick turned
 // off and on, the renderer's input restart): SDL dropped the gamepad with it
 static std::atomic<int> g_reinitGameControllers{0};
@@ -62,6 +65,11 @@ OPR06_JNA void setPathToNativeLibs(const char *pathToNativeLibs) {
 OPR06_JNA void setPathToSDLControllerDB(const char *pathToSDLControllerDB) {
     std::lock_guard<std::mutex> lock(g_settingsMutex);
     g_controllerDBPath = pathToSDLControllerDB != nullptr ? pathToSDLControllerDB : "";
+}
+
+// EngineInfo's frame pacing settings, before the start (and again whenever the launcher sends them)
+OPR06_JNA void setTargetFPS(const int targetFPS) {
+    g_targetFps.store(targetFPS, std::memory_order_relaxed);
 }
 
 // whether the launcher draws its on-screen controls: the game reads only their virtual gamepad then, the real
@@ -131,3 +139,7 @@ std::string OPR06_Android_GameDataPath(void) { return CopySetting(g_gameDataPath
 std::string OPR06_Android_UserFolderPath(void) { return CopySetting(g_userFolderPath); }
 std::string OPR06_Android_NativeLibsPath(void) { return CopySetting(g_nativeLibsPath); }
 std::string OPR06_Android_ControllerDBPath(void) { return CopySetting(g_controllerDBPath); }
+
+int OPR06_Android_TargetFps(void) {
+    return g_targetFps.load(std::memory_order_relaxed);
+}
