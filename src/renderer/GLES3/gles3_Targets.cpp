@@ -94,10 +94,12 @@ static int R_GLES3_FormatBytes( GLenum internalFormat ) {
 	switch ( internalFormat ) {
 		case GL_R8:					return 1;
 		case GL_RG8:
+		case GL_R16F:
 		case GL_RGB565:
 		case GL_DEPTH_COMPONENT16:	return 2;
 		case GL_RGBA16F:			return 8;
-		default:					return 4;	// RGBA8, R11F_G11F_B10F, DEPTH24_STENCIL8, DEPTH_COMPONENT24
+		// RGBA8, RG16F, R11F_G11F_B10F, DEPTH24_STENCIL8, DEPTH_COMPONENT24 (as the drivers store it)
+		default:					return 4;
 	}
 }
 

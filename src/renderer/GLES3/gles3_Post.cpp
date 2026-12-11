@@ -809,7 +809,8 @@ static bool RB_GLES3_DofFocusTarget( int index ) {
 		glGenFramebuffers( 1, &gles3DofFocusFbo[index] );
 	}
 	if ( gles3DofFocusTexture[index] == 0 ) {
-		const gles3TargetDesc_t desc = { false, 1, 1, GL_RGBA16F, 0, false, false };
+		// FocusPass writes the log2 focus distance in .r, every reader takes .r alone (FocusDistance, the history)
+		const gles3TargetDesc_t desc = { false, 1, 1, GL_R16F, 0, false, false };
 		gles3DofFocusTexture[index] = R_GLES3_AcquireTarget( desc, "depth of field focus" );
 		if ( gles3DofFocusTexture[index] == 0 ) {
 			return false;
@@ -901,8 +902,12 @@ static bool RB_GLES3_DrawDepthOfField( const viewDef_t *view, int viewWidth, int
 	for ( int i = 0; i < static_cast<int>( sizeof( passes ) / sizeof( passes[0] ) ); i++ ) {
 		const dofPass_t &pass = passes[i];
 		gles3PostTarget_t &target = gles3DofTargets[pass.target];
+		// the tile passes write ( near CoC max, CoC max, 0, 1 ) in pixels and their readers (TileDilatePass, the
+		// gather's near reach) take .r and .g: RG16F. The prefilter, gather and postfilter keep colour and a signed
+		// CoC or the near cover in .a: RGBA16F
+		const GLenum format = pass.tiles ? GL_RG16F : GL_RGBA16F;
 		if ( !RB_GLES3_PostTarget( target, pass.tiles ? settings.tileWidth : settings.gatherWidth,
-				pass.tiles ? settings.tileHeight : settings.gatherHeight, GL_RGBA16F, names[pass.target] ) ) {
+				pass.tiles ? settings.tileHeight : settings.gatherHeight, format, names[pass.target] ) ) {
 			return false;
 		}
 		RB_GLES3_PostBeginPass( target );

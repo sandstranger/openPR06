@@ -2099,7 +2099,12 @@ void RB_GLES3_ShadowAtlasPass( void ) {
 	// the cache: its size, the entries the view reads and those drawn again
 	int cacheSize = 0;
 	if ( r_gles3ShadowCache.GetBool() && R_GLES3_Program( GLES3_PROG_SHADOW_CACHE_COPY, 0 ) != NULL ) {
-		const int wanted = Min( r_gles3ShadowCacheSize.GetInteger(), glConfig.maxTextureSize > 0 ? glConfig.maxTextureSize : 4096 );
+		int wanted = Min( r_gles3ShadowCacheSize.GetInteger(), glConfig.maxTextureSize > 0 ? glConfig.maxTextureSize : 4096 );
+		// the device's renderer budget (DeviceMemoryClass.h) caps the cache as the frame atlases
+		const int budgetLimit = R_RendererMemoryLimits().shadowAtlasSize;
+		if ( budgetLimit > 0 ) {
+			wanted = Min( wanted, budgetLimit );
+		}
 		if ( wanted >= 256 ) {
 			cacheSize = 256;
 			while ( cacheSize * 2 <= wanted ) {
