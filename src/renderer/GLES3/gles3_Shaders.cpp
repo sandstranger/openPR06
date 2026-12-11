@@ -92,6 +92,9 @@ uniform mediump vec4 rp_vertexColorAdd;
 uniform mediump vec4 rp_color;
 out vec4 v_texCoord;
 out mediump vec4 v_color;
+#if defined( TEXGEN ) && TEXGEN == TG_REFLECT_CUBE
+out vec3 v_toEye;
+#endif
 void main() {
 	gl_Position = TRANSFORM_POSITION( a_position );
 #if defined( TEXGEN ) && ( TEXGEN == TG_SCREEN || TEXGEN == TG_SCREEN2 || TEXGEN == TG_GLASSWARP )
@@ -99,11 +102,10 @@ void main() {
 #elif defined( TEXGEN ) && TEXGEN == TG_DIFFUSE_CUBE
 	vec4 tc = vec4( a_normal, 1.0 );
 #elif defined( TEXGEN ) && TEXGEN == TG_REFLECT_CUBE
-	// GL's reflection map in eye space, its texture matrix the view's rotation back to world space: the reflection
-	// in the surface's space, turned to world space by the model's rotation
-	vec3 toEye = normalize( rp_localViewOrigin.xyz - a_position.xyz );
-	vec3 r = reflect( -toEye, normalize( a_normal ) );
-	vec4 tc = vec4( dot( rp_modelX.xyz, r ), dot( rp_modelY.xyz, r ), dot( rp_modelZ.xyz, r ), 1.0 );
+	// environment.vfp, the ARB2 path's reflection: the normal and the vector to the eye in the surface's own space,
+	// reflected per pixel
+	vec4 tc = vec4( a_normal, 1.0 );
+	v_toEye = rp_localViewOrigin.xyz - a_position.xyz;
 #elif defined( TEXGEN ) && ( TEXGEN == TG_SKYBOX_CUBE || TEXGEN == TG_WOBBLESKY_CUBE )
 	vec4 tc = vec4( a_texCoord.xyz, 1.0 );
 #else
@@ -131,10 +133,17 @@ uniform sampler2D u_tex0;
 uniform mediump vec4 rp_alphaTest;
 in vec4 v_texCoord;
 in mediump vec4 v_color;
+#if defined( TEXGEN ) && TEXGEN == TG_REFLECT_CUBE
+in vec3 v_toEye;
+#endif
 layout(location = 0) out mediump vec4 fragColor;
 void main() {
 #if !defined( TEXGEN )
 	mediump vec4 t = vec4( 1.0 );
+#elif defined( CUBE_SAMPLER ) && TEXGEN == TG_REFLECT_CUBE
+	vec3 normal = normalize( v_texCoord.xyz );
+	vec3 toEye = normalize( v_toEye );
+	mediump vec4 t = texture( u_tex0, dot( toEye, normal ) * normal * 2.0 - toEye );
 #elif defined( CUBE_SAMPLER )
 	mediump vec4 t = texture( u_tex0, v_texCoord.xyz );
 #elif TEXGEN == TG_SCREEN || TEXGEN == TG_SCREEN2 || TEXGEN == TG_GLASSWARP
@@ -499,7 +508,7 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_BLIT:			return fragment ? gles3BlitFS : gles3BlitVS;
 		case GLES3_PROG_COLOR_MAPPING:	return fragment ? gles3ColorMappingFS : gles3BlitVS;
 		case GLES3_PROG_FILL:			return fragment ? gles3ColorFS : gles3BlitVS;
-		default:						return NULL;
+		default:						return R_GLES3_MaterialProgramSource( id, fragment );
 	}
 }
 

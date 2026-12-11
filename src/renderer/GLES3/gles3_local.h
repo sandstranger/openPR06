@@ -94,6 +94,10 @@ enum gles3RenderParm_t {
 	// and environment parameters the ARB programs read (program.env[n]: n 0..15)
 	RP_ENV_0, RP_ENV_1, RP_ENV_2, RP_ENV_3, RP_ENV_4, RP_ENV_5, RP_ENV_6, RP_ENV_7,
 	RP_ENV_8, RP_ENV_9, RP_ENV_10, RP_ENV_11, RP_ENV_12, RP_ENV_13, RP_ENV_14, RP_ENV_15,
+	// a material's vertex program's own locals (vertexParm 0, 1) where its fragment program has others
+	RP_VERTEX_PARM_0, RP_VERTEX_PARM_1,
+	// the heat haze's scene depth test: xy the depth image's share of the view, z the bias
+	RP_HAZE_DEPTH,
 
 	RP_COUNT
 };
@@ -122,6 +126,29 @@ enum gles3ProgramId_t {
 	GLES3_PROG_BLIT,				// a texture over the viewport (resolution scale, captures)
 	GLES3_PROG_COLOR_MAPPING,		// gamma / brightness over the finished frame
 	GLES3_PROG_FILL,				// a colour over the viewport (the light scale's multiply)
+
+	// PREY's ARB programs rewritten (gles3_MaterialShaders.cpp): material stages
+	GLES3_PROG_MAT_HEATHAZE,		// heatHaze, heatHazeWithMask (PROGRAM_A), ...AndVertex (PROGRAM_B); PROGRAM_C: scene depth test
+	GLES3_PROG_MAT_DISTORT,			// PROGRAM_C: scene depth test
+	GLES3_PROG_MAT_REFRACTION,
+	GLES3_PROG_MAT_LIQUID,
+	GLES3_PROG_MAT_MEMBRANE,
+	GLES3_PROG_MAT_BUMPY_ENVIRONMENT,
+	GLES3_PROG_MAT_DEPTH_SPRITE,
+	GLES3_PROG_MAT_SCREEN_EFFECT,
+	GLES3_PROG_MAT_RADIAL_BLUR,
+	GLES3_PROG_MAT_SCREEN_PROCESS,
+	// and interaction stages (one vertex shader, PROGRAM_D: vertexScale.vp's texture coordinates)
+	GLES3_PROG_INT_SKIN,
+	GLES3_PROG_INT_MASKED,
+	GLES3_PROG_INT_CLOTH,
+	GLES3_PROG_INT_HAIR,
+	GLES3_PROG_INT_PARALLAX_EXP,
+	GLES3_PROG_INT_DEFORM,
+	GLES3_PROG_INT_PARALLAX,
+	GLES3_PROG_INT_EXP,
+	GLES3_PROG_INT_ATMOSPHERE,
+	GLES3_PROG_INT_LIQUID,
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
@@ -157,8 +184,9 @@ void			R_GLES3_Programs_Shutdown( void );		// the context is gone: nothing is de
 void			R_GLES3_Programs_PurgeGL( void );		// deletes every program (renderer restart with the context)
 void			R_GLES3_ListPrograms_f( const idCmdArgs &args );
 
-// the GLSL of a built-in program (gles3_Shaders.cpp)
+// the GLSL of a built-in program (gles3_Shaders.cpp), of a rewritten ARB program (gles3_MaterialShaders.cpp)
 const char *	R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment );
+const char *	R_GLES3_MaterialProgramSource( gles3ProgramId_t id, bool fragment );
 
 /*
 ===============================================================================
@@ -217,6 +245,12 @@ void			RB_GLES3_CaptureCurrentRender( void );
 void			RB_GLES3_CaptureCurrentDepth( void );
 // a colour over the viewport, the current GL_State's blend
 void			RB_GLES3_FillViewport( const float color[4] );
+
+// PREY's ARB programs through their GLSL rewrites (gles3_MaterialPrograms.cpp); false: not drawn
+bool			RB_GLES3_DrawProgramStage( const drawSurf_t *surf, const shaderStage_t *pStage, int stageNum );
+bool			RB_GLES3_DrawBumpyReflectionStage( const drawSurf_t *surf, const shaderStage_t *pStage );
+bool			RB_GLES3_DrawInteractionProgramStage( const drawInteraction_t *din, const shaderStage_t *surfaceStage,
+					const float *surfaceRegs, const float lightColor[4] );
 
 /*
 ===============================================================================

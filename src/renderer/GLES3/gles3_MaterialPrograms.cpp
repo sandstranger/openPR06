@@ -5,8 +5,11 @@
 ===============================================================================
 
 	Material programs: the ARB vertex / fragment programs materials name
-	("program heatHaze.vfp", PREY's interaction stages), drawn through GLSL
-	ES 3.00 rewritten by hand for each of them.
+	("program heatHaze.vfp", PREY's interaction stages), drawn through their
+	GLSL ES 3.00 rewrites (gles3_MaterialShaders.cpp), bound as the ARB2 path
+	binds the originals (draw_common.cpp's RB_STD_T_RenderShaderPasses for
+	material stages, draw_arb2.cpp's RB_ARB2_DrawShaderInteraction for
+	interaction stages).
 
 	The registry follows upstream's GLES module (GLES/gles_Backend.cpp): a
 	name gets a non-zero handle whether or not a rewrite exists -- idMaterial
@@ -16,7 +19,9 @@
 	samples the light's falloff and projection (texture[2] and texture[3]) is
 	an interaction program (SL_INTERACTION), as draw_arb2.cpp classifies it.
 
-	A program with no rewrite yet is skipped, and named once in the log.
+	The programs PREY's packs have and its materials name are all rewritten;
+	a name without one (colorMatrix.vfp, screenBlur.vfp: in no pack, so no
+	retail renderer drew them either) is skipped and named once in the log.
 
 ===============================================================================
 */
@@ -27,6 +32,14 @@
 #pragma hdrstop
 
 #include "gles3_local.h"
+
+/*
+===============================================================================
+
+	The names
+
+===============================================================================
+*/
 
 static const int GLES3_MAX_MATERIAL_PROGRAMS = 256;
 static char gles3MaterialProgramNames[ GLES3_MAX_MATERIAL_PROGRAMS ][ MAX_OSPATH ];
@@ -60,10 +73,72 @@ static const char *R_GLES3_MaterialProgramName( int ident ) {
 	return gles3MaterialProgramNames[ ident - 1 ];
 }
 
+/*
+===============================================================================
+
+	The rewrites
+
+===============================================================================
+*/
+
+enum gles3MaterialProgramKind_t {
+	GLES3_MATERIAL_STAGE,			// a vertex and fragment program of a material stage
+	GLES3_INTERACTION_STAGE,		// a fragment program of an interaction stage (texture[2] and texture[3])
+	GLES3_INTERACTION_VERTEX		// a vertex program for interaction fragment programs
+};
+
+struct gles3MaterialProgramDef_t {
+	const char *				name;
+	gles3MaterialProgramKind_t	kind;
+	gles3ProgramId_t			program;
+	int							variant;
+	bool						depthReject;	// the heat haze's scene depth test applies
+};
+
+static const gles3MaterialProgramDef_t gles3MaterialProgramDefs[] = {
+	{ "heatHaze.vfp",					GLES3_MATERIAL_STAGE,		GLES3_PROG_MAT_HEATHAZE,			0, true },
+	{ "heatHazeWithMask.vfp",			GLES3_MATERIAL_STAGE,		GLES3_PROG_MAT_HEATHAZE,			GLES3_VAR_PROGRAM_A, true },
+	{ "heatHazeWithMaskAndVertex.vfp",	GLES3_MATERIAL_STAGE,		GLES3_PROG_MAT_HEATHAZE,			GLES3_VAR_PROGRAM_A | GLES3_VAR_PROGRAM_B, true },
+	{ "distort.vfp",					GLES3_MATERIAL_STAGE,		GLES3_PROG_MAT_DISTORT,				0, true },
+	{ "refraction.vfp",					GLES3_MATERIAL_STAGE,		GLES3_PROG_MAT_REFRACTION,			0, false },
+	{ "liquid.vfp",						GLES3_MATERIAL_STAGE,		GLES3_PROG_MAT_LIQUID,				0, false },
+	{ "membrane.vfp",					GLES3_MATERIAL_STAGE,		GLES3_PROG_MAT_MEMBRANE,			0, false },
+	{ "bumpyEnvironment.vfp",			GLES3_MATERIAL_STAGE,		GLES3_PROG_MAT_BUMPY_ENVIRONMENT,	0, false },
+	{ "depthSprite.vfp",				GLES3_MATERIAL_STAGE,		GLES3_PROG_MAT_DEPTH_SPRITE,		0, false },
+	{ "screenEffect.vfp",				GLES3_MATERIAL_STAGE,		GLES3_PROG_MAT_SCREEN_EFFECT,		0, false },
+	{ "radialBlur.vfp",					GLES3_MATERIAL_STAGE,		GLES3_PROG_MAT_RADIAL_BLUR,			0, false },
+	{ "screenProcess.vfp",				GLES3_MATERIAL_STAGE,		GLES3_PROG_MAT_SCREEN_PROCESS,		0, false },
+	{ "skin.vfp",						GLES3_INTERACTION_STAGE,	GLES3_PROG_INT_SKIN,				0, false },
+	{ "interactionMasked.vfp",			GLES3_INTERACTION_STAGE,	GLES3_PROG_INT_MASKED,				0, false },
+	{ "cloth.vfp",						GLES3_INTERACTION_STAGE,	GLES3_PROG_INT_CLOTH,				0, false },
+	{ "hair.vfp",						GLES3_INTERACTION_STAGE,	GLES3_PROG_INT_HAIR,				0, false },
+	{ "parallaxExp.vfp",				GLES3_INTERACTION_STAGE,	GLES3_PROG_INT_PARALLAX_EXP,		0, false },
+	{ "deformInteraction.vfp",			GLES3_INTERACTION_STAGE,	GLES3_PROG_INT_DEFORM,				0, false },
+	{ "parallax.vfp",					GLES3_INTERACTION_STAGE,	GLES3_PROG_INT_PARALLAX,			0, false },
+	{ "interactionexp.vfp",				GLES3_INTERACTION_STAGE,	GLES3_PROG_INT_EXP,					0, false },
+	{ "atmosphere.vfp",					GLES3_INTERACTION_STAGE,	GLES3_PROG_INT_ATMOSPHERE,			0, false },
+	{ "interactionLiquid.vfp",			GLES3_INTERACTION_STAGE,	GLES3_PROG_INT_LIQUID,				0, false },
+	{ "vertexScale.vp",					GLES3_INTERACTION_VERTEX,	GLES3_PROG_INT_SKIN,				GLES3_VAR_PROGRAM_D, false },
+};
+
+static const gles3MaterialProgramDef_t *R_GLES3_FindMaterialProgramDef( const char *name ) {
+	if ( name == NULL ) {
+		return NULL;
+	}
+	idStr file = name;
+	file.BackSlashesToSlashes();
+	file.StripPath();
+	for ( int i = 0; i < static_cast<int>( sizeof( gles3MaterialProgramDefs ) / sizeof( gles3MaterialProgramDefs[0] ) ); i++ ) {
+		if ( file.Icmp( gles3MaterialProgramDefs[i].name ) == 0 ) {
+			return &gles3MaterialProgramDefs[i];
+		}
+	}
+	return NULL;
+}
+
 // whether this backend draws the program: a GLSL rewrite of it exists
 static bool R_GLES3_MaterialProgramImplemented( const char *name ) {
-	( void )name;
-	return false;
+	return R_GLES3_FindMaterialProgramDef( name ) != NULL;
 }
 
 bool R_IsARBProgramValid( unsigned int target, unsigned int ident ) {
@@ -79,7 +154,9 @@ static bool R_GLES3_ProgramSourceUsesInteractionInputs( const char *program ) {
 	fullPath.BackSlashesToSlashes();
 	char *fileBuffer = NULL;
 	if ( fileSystem->ReadFile( fullPath.c_str(), reinterpret_cast<void **>( &fileBuffer ), NULL ) < 0 || fileBuffer == NULL ) {
-		return false;
+		// no file: the rewrite's own kind
+		const gles3MaterialProgramDef_t *def = R_GLES3_FindMaterialProgramDef( program );
+		return def != NULL && def->kind == GLES3_INTERACTION_STAGE;
 	}
 	const char *start = strstr( fileBuffer, "!!ARBfp" );
 	const char *end = start != NULL ? strstr( start, "END" ) : NULL;
@@ -131,41 +208,267 @@ static void R_GLES3_ReportMissingProgram( int ident ) {
 		return;
 	}
 	gles3MaterialProgramReported[ ident - 1 ] = true;
-	common->Printf( "GLES3: material program %s has no GLSL rewrite yet: its stages are not drawn\n", name );
+	common->Printf( "GLES3: material program %s has no GLSL rewrite: its stages are not drawn\n", name );
 }
 
+/*
+===============================================================================
+
+	Material stages
+
+===============================================================================
+*/
+
+static void R_GLES3_SetLocals( gles3RenderParm_t first, int count, const int ( *parms )[4], int numParms, const float *regs ) {
+	for ( int i = 0; i < count; i++ ) {
+		if ( i < numParms ) {
+			R_GLES3_SetParm( static_cast<gles3RenderParm_t>( first + i ), regs[ parms[i][0] ], regs[ parms[i][1] ],
+				regs[ parms[i][2] ], regs[ parms[i][3] ] );
+		} else {
+			R_GLES3_SetParm( static_cast<gles3RenderParm_t>( first + i ), 0.0f, 0.0f, 0.0f, 0.0f );
+		}
+	}
+}
+
+// RB_SetProgramEnvironment's: the view's share of _currentRender, fragment positions to 0..1
+static void RB_GLES3_SetScreenEnvironment( void ) {
+	const int width = backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1;
+	const int height = backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
+	const idImage *currentRender = globalImages->currentRenderImage;
+	const float imageWidth = currentRender != NULL && currentRender->GetOpts().width > 0
+		? static_cast<float>( currentRender->GetOpts().width ) : static_cast<float>( width );
+	const float imageHeight = currentRender != NULL && currentRender->GetOpts().height > 0
+		? static_cast<float>( currentRender->GetOpts().height ) : static_cast<float>( height );
+	R_GLES3_SetParm( RP_ENV_0, width / imageWidth, height / imageHeight, 0.0f, 1.0f );
+	R_GLES3_SetParm( RP_ENV_1, 1.0f / width, 1.0f / height, 0.0f, 1.0f );
+}
+
+static void RB_GLES3_SetLocalViewOrigin( const viewEntity_t *space ) {
+	idVec3 local;
+	R_GlobalPointToLocal( space->modelMatrix, backEnd.viewDef->renderView.vieworg, local );
+	R_GLES3_SetParm( RP_LOCAL_VIEW_ORIGIN, local.x, local.y, local.z, 1.0f );
+}
+
+// the heat haze's test against the scene depth (ARBHeatHazeDepthReject.h): PROGRAM_C, the depth on unit 7
+static int RB_GLES3_PrepareDepthReject( void ) {
+	if ( R_HeatHazeDepthRejectCaptures() && !backEnd.currentDepthCopied ) {
+		RB_GLES3_CaptureCurrentDepth();
+	}
+	idImage *depth = globalImages->currentDepthImage;
+	if ( !R_HeatHazeDepthRejectEnabled() || !backEnd.currentDepthCopied || depth == NULL || !depth->IsLoaded()
+			|| depth->GetOpts().format != FMT_DEPTH_STENCIL || depth->GetOpts().width <= 0 || depth->GetOpts().height <= 0 ) {
+		return 0;
+	}
+	const int width = backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1;
+	const int height = backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
+	GL_SelectTexture( 7 );
+	depth->Bind();
+	R_GLES3_SetParm( RP_HAZE_DEPTH, static_cast<float>( width ) / depth->GetOpts().width,
+		static_cast<float>( height ) / depth->GetOpts().height, 0.0f, 0.0f );
+	return GLES3_VAR_PROGRAM_C;
+}
+
+/*
+====================
+RB_GLES3_DrawProgramStage
+
+A material stage with programs of its own (RB_STD_T_RenderShaderPasses'
+newStage path): the vertex parms are the vertex program's locals and, when the
+stage has no fragment parms, the fragment program's too; fragment map n is on
+unit n. False: the stage has no rewrite and was not drawn.
+====================
+*/
 bool RB_GLES3_DrawProgramStage( const drawSurf_t *surf, const shaderStage_t *pStage, int stageNum ) {
-	( void )surf;
-	( void )stageNum;
 	const newShaderStage_t *newStage = pStage->newStage;
 	if ( newStage == NULL || newStage->glslProgram ) {
 		return false;	// Quake 4's material GLSL: no PREY material has it
 	}
 	const int ident = newStage->fragmentProgram != 0 ? newStage->fragmentProgram : newStage->vertexProgram;
-	const char *name = R_GLES3_MaterialProgramName( ident );
-	if ( name == NULL || !R_GLES3_MaterialProgramImplemented( name ) ) {
+	const gles3MaterialProgramDef_t *def = R_GLES3_FindMaterialProgramDef( R_GLES3_MaterialProgramName( ident ) );
+	if ( def == NULL || def->kind != GLES3_MATERIAL_STAGE ) {
 		R_GLES3_ReportMissingProgram( ident );
 		return false;
 	}
-	return false;
-}
+	const float *regs = surf->shaderRegisters;
+	int variant = def->variant;
 
-bool RB_GLES3_DrawInteractionProgramStage( const drawInteraction_t *din, const shaderStage_t *surfaceStage,
-		const float *surfaceRegs, const float lightColor[4] ) {
-	( void )din;
-	( void )surfaceRegs;
-	( void )lightColor;
-	const newShaderStage_t *newStage = surfaceStage->newStage;
-	if ( newStage == NULL || !newStage->interactionProgram || newStage->fragmentProgram == 0 ) {
+	R_GLES3_SetLocals( RP_VERTEX_PARM_0, 2, newStage->vertexParms, newStage->numVertexParms, regs );
+	if ( newStage->numFragmentParms > 0 ) {
+		R_GLES3_SetLocals( RP_USER_0, 8, newStage->fragmentParms, newStage->numFragmentParms, regs );
+	} else {
+		R_GLES3_SetLocals( RP_USER_0, 8, newStage->vertexParms, newStage->numVertexParms, regs );
+	}
+	RB_GLES3_SetScreenEnvironment();
+	RB_GLES3_SetLocalViewOrigin( surf->space );
+
+	if ( def->depthReject ) {
+		variant |= RB_GLES3_PrepareDepthReject();
+	}
+	gles3Program_t *program = R_GLES3_Program( def->program, variant );
+	if ( program == NULL ) {
 		return false;
 	}
-	const char *name = R_GLES3_MaterialProgramName( newStage->fragmentProgram );
-	if ( name == NULL || !R_GLES3_MaterialProgramImplemented( name ) ) {
+
+	for ( int i = 0; i < newStage->numFragmentProgramImages && i < MAX_MULTITEXTURE_UNITS; i++ ) {
+		if ( newStage->fragmentProgramImages[i] != NULL ) {
+			GL_SelectTexture( i );
+			newStage->fragmentProgramImages[i]->Bind();
+		}
+	}
+
+	// the decal's baked stage colours in place of the vertices'
+	const bool decalStream = surf->decalColorCache != NULL && stageNum >= 0 && stageNum < surf->decalColorStageCount
+		&& surf->decalColorStride > 0 && RB_GLES3_BindDecalColors( surf, stageNum );
+
+	GL_State( pStage->drawStateBits );
+	if ( pStage->privatePolygonOffset ) {
+		glEnable( GL_POLYGON_OFFSET_FILL );
+		glPolygonOffset( r_offsetFactor.GetFloat(), r_offsetUnits.GetFloat() * pStage->privatePolygonOffset );
+	}
+	R_GLES3_UseProgram( program );
+	RB_GLES3_DrawElements( surf->geo );
+	if ( pStage->privatePolygonOffset && !surf->material->TestMaterialFlag( MF_POLYGONOFFSET ) ) {
+		glDisable( GL_POLYGON_OFFSET_FILL );
+	}
+	if ( decalStream ) {
+		RB_GLES3_RestoreColorStream();
+	}
+	GL_SelectTexture( 0 );
+	return true;
+}
+
+/*
+====================
+RB_GLES3_DrawBumpyReflectionStage
+
+A "texgen reflect" stage of a material with a bump map: draw_common.cpp draws
+those through bumpyEnvironment.vfp, the stage's cube map on unit 0 and the
+material's bump map on unit 1. False: drawn the plain way.
+====================
+*/
+bool RB_GLES3_DrawBumpyReflectionStage( const drawSurf_t *surf, const shaderStage_t *pStage ) {
+	const shaderStage_t *bumpStage = surf->material->GetBumpStage();
+	if ( bumpStage == NULL || bumpStage->texture.image == NULL || pStage->texture.image == NULL ) {
+		return false;
+	}
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_MAT_BUMPY_ENVIRONMENT, 0 );
+	if ( program == NULL ) {
+		return false;
+	}
+	RB_GLES3_SetLocalViewOrigin( surf->space );
+	R_GLES3_SetParm( RP_VERTEX_PARM_1, 0.0f, 0.0f, 0.0f, 0.0f );
+	GL_SelectTexture( 1 );
+	bumpStage->texture.image->Bind();
+	GL_SelectTexture( 0 );
+	RB_BindVariableStageImage( &pStage->texture, surf->shaderRegisters );
+	GL_State( pStage->drawStateBits );
+	R_GLES3_UseProgram( program );
+	RB_GLES3_DrawElements( surf->geo );
+	return true;
+}
+
+/*
+===============================================================================
+
+	Interaction stages
+
+===============================================================================
+*/
+
+/*
+====================
+RB_GLES3_DrawInteractionProgramStage
+
+draw_arb2.cpp's RB_ARB2_DrawShaderInteraction: an interaction stage's own
+programs for one light stage. Units: 0 the normalization cube (the ambient one
+for an ambient light), 1 fragment map 1 or a flat normal map, 2 the light's
+falloff, 3 its image, 4 and 5 black, 6 the specular table, 7 black, fragment
+maps 4 and up over them; the stage's colour times the light's in env[0].
+====================
+*/
+bool RB_GLES3_DrawInteractionProgramStage( const drawInteraction_t *din, const shaderStage_t *surfaceStage,
+		const float *surfaceRegs, const float lightColor[4] ) {
+	const newShaderStage_t *newStage = surfaceStage->newStage;
+	if ( din == NULL || din->surf == NULL || newStage == NULL || !newStage->interactionProgram || newStage->fragmentProgram == 0 ) {
+		return false;
+	}
+	const gles3MaterialProgramDef_t *fragmentDef = R_GLES3_FindMaterialProgramDef( R_GLES3_MaterialProgramName( newStage->fragmentProgram ) );
+	if ( fragmentDef == NULL || fragmentDef->kind != GLES3_INTERACTION_STAGE ) {
 		R_GLES3_ReportMissingProgram( newStage->fragmentProgram );
 		return false;
 	}
-	return false;
+	int variant = fragmentDef->variant;
+	if ( newStage->vertexProgram != 0 && newStage->vertexProgram != newStage->fragmentProgram ) {
+		const gles3MaterialProgramDef_t *vertexDef = R_GLES3_FindMaterialProgramDef( R_GLES3_MaterialProgramName( newStage->vertexProgram ) );
+		if ( vertexDef != NULL && vertexDef->kind == GLES3_INTERACTION_VERTEX ) {
+			variant |= vertexDef->variant;
+		}
+	}
+	gles3Program_t *program = R_GLES3_Program( fragmentDef->program, variant );
+	if ( program == NULL ) {
+		return false;
+	}
+
+	float interactionColor[4];
+	for ( int i = 0; i < 4; i++ ) {
+		interactionColor[i] = idMath::ClampFloat( 0.0f, 1.0f, surfaceRegs[ surfaceStage->color.registers[i] ] ) * lightColor[i];
+	}
+	R_GLES3_SetParm( RP_ENV_0, interactionColor );
+	R_GLES3_SetParm( RP_LOCAL_LIGHT_ORIGIN, din->localLightOrigin.ToFloatPtr() );
+	R_GLES3_SetParm( RP_LOCAL_VIEW_ORIGIN, din->localViewOrigin.ToFloatPtr() );
+	R_GLES3_SetParm( RP_LIGHT_PROJECT_S, din->lightProjection[0].ToFloatPtr() );
+	R_GLES3_SetParm( RP_LIGHT_PROJECT_T, din->lightProjection[1].ToFloatPtr() );
+	R_GLES3_SetParm( RP_LIGHT_PROJECT_Q, din->lightProjection[2].ToFloatPtr() );
+	R_GLES3_SetParm( RP_LIGHT_FALLOFF_S, din->lightProjection[3].ToFloatPtr() );
+	// the packed colour mode: colour * modulate + add
+	float modulate = 0.0f;
+	float add = 1.0f;
+	if ( surfaceStage->vertexColor == SVC_MODULATE ) {
+		modulate = 1.0f;
+		add = 0.0f;
+	} else if ( surfaceStage->vertexColor == SVC_INVERSE_MODULATE ) {
+		modulate = -1.0f;
+	}
+	R_GLES3_SetParm( RP_VERTEX_COLOR_MODULATE, modulate, modulate, modulate, modulate );
+	R_GLES3_SetParm( RP_VERTEX_COLOR_ADD, add, add, add, add );
+	R_GLES3_SetLocals( RP_VERTEX_PARM_0, 2, newStage->vertexParms, newStage->numVertexParms, surfaceRegs );
+	R_GLES3_SetLocals( RP_USER_0, 8, newStage->fragmentParms, newStage->numFragmentParms, surfaceRegs );
+
+	GL_SelectTexture( 0 );
+	( din->ambientLight ? globalImages->ambientNormalMap : globalImages->normalCubeMapImage )->Bind();
+	GL_SelectTexture( 1 );
+	if ( newStage->numFragmentProgramImages > 1 && newStage->fragmentProgramImages[1] != NULL ) {
+		newStage->fragmentProgramImages[1]->Bind();
+	} else {
+		globalImages->flatNormalMap->Bind();
+	}
+	GL_SelectTexture( 2 );
+	din->lightFalloffImage->Bind();
+	GL_SelectTexture( 3 );
+	din->lightImage->Bind();
+	for ( int unit = 4; unit < MAX_MULTITEXTURE_UNITS; unit++ ) {
+		idImage *image = unit == 6 ? globalImages->specularTableImage : globalImages->blackImage;
+		if ( unit < newStage->numFragmentProgramImages && newStage->fragmentProgramImages[unit] != NULL ) {
+			image = newStage->fragmentProgramImages[unit];
+		}
+		GL_SelectTexture( unit );
+		image->Bind();
+	}
+
+	GL_State( surfaceStage->drawStateBits | GLS_DEPTHMASK | backEnd.depthFunc );
+	R_GLES3_UseProgram( program );
+	RB_GLES3_DrawElements( din->surf->geo );
+	GL_SelectTexture( 0 );
+	return true;
 }
+
+/*
+===============================================================================
+
+	Commands and the rest of the ARB2 registry's interface
+
+===============================================================================
+*/
 
 void R_LoadARBProgramsForStartup( void ) {
 }
@@ -179,7 +482,6 @@ void R_ReloadARBPrograms_f( const idCmdArgs &args ) {
 }
 
 void R_ReportShaderPrograms_f( const idCmdArgs &args ) {
-	( void )args;
 	for ( int i = 0; i < gles3NumMaterialPrograms; i++ ) {
 		common->Printf( "%-32s %s%s\n", gles3MaterialProgramNames[i],
 			R_GLES3_MaterialProgramImplemented( gles3MaterialProgramNames[i] ) ? "GLSL rewrite" : "not drawn",

@@ -64,6 +64,8 @@ static const char *const rp_names[RP_COUNT] = {
 	"rp_user0", "rp_user1", "rp_user2", "rp_user3", "rp_user4", "rp_user5", "rp_user6", "rp_user7",
 	"rp_env0", "rp_env1", "rp_env2", "rp_env3", "rp_env4", "rp_env5", "rp_env6", "rp_env7",
 	"rp_env8", "rp_env9", "rp_env10", "rp_env11", "rp_env12", "rp_env13", "rp_env14", "rp_env15",
+	"rp_vertexParm0", "rp_vertexParm1",
+	"rp_hazeDepth",
 };
 
 static float		rp_values[RP_COUNT][4];
@@ -122,7 +124,11 @@ struct gles3Program_t {
 };
 
 static const char *const gles3ProgramNames[GLES3_NUM_BUILTIN_PROGRAMS] = {
-	"color", "stage", "depth", "shadowVolume", "interaction", "fog", "blendLight", "blit", "colorMapping", "fill"
+	"color", "stage", "depth", "shadowVolume", "interaction", "fog", "blendLight", "blit", "colorMapping", "fill",
+	"heatHaze", "distort", "refraction", "liquid", "membrane", "bumpyEnvironment", "depthSprite", "screenEffect",
+	"radialBlur", "screenProcess",
+	"skin", "interactionMasked", "cloth", "hair", "parallaxExp", "deformInteraction", "parallax", "interactionExp",
+	"atmosphere", "interactionLiquid"
 };
 
 static std::unordered_map<uint64, gles3Program_t *>	gles3Programs;

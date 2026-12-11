@@ -330,9 +330,6 @@ void RB_GLES3_FillDepthBuffer( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 ===============================================================================
 */
 
-// the GLSL rewrite of a material stage's ARB programs (gles3_MaterialPrograms.cpp); false: the stage is skipped
-bool RB_GLES3_DrawProgramStage( const drawSurf_t *surf, const shaderStage_t *pStage, int stageNum );
-
 static void RB_GLES3_DrawStage( const drawSurf_t *surf, const shaderStage_t *pStage, int stageNum, const float color[4] ) {
 	const float *regs = surf->shaderRegisters;
 	const textureStage_t &texture = pStage->texture;
@@ -346,6 +343,15 @@ static void RB_GLES3_DrawStage( const drawSurf_t *surf, const shaderStage_t *pSt
 	}
 	if ( texture.cinematic == NULL && image != NULL && RB_GLES3_ImageIsCube( image ) != cubeTexgen ) {
 		return;	// a cube map without a cube texgen, or the other way round
+	}
+	if ( texgen == TG_REFLECT_CUBE && surf->material->GetBumpStage() != NULL ) {
+		// bumpyEnvironment.vfp, as draw_common.cpp draws a reflection of a bump mapped material
+		float localViewOrigin[4];
+		RB_GLES3_LocalViewOrigin( surf->space, localViewOrigin );
+		R_GLES3_SetParm( RP_LOCAL_VIEW_ORIGIN, localViewOrigin );
+		if ( RB_GLES3_DrawBumpyReflectionStage( surf, pStage ) ) {
+			return;
+		}
 	}
 
 	int variant = ( static_cast<int>( texgen ) + 1 ) << GLES3_VAR_TEXGEN_SHIFT;
@@ -428,7 +434,12 @@ void RB_GLES3_RenderShaderPassesForSurf( const drawSurf_t *surf ) {
 	if ( !shader->HasAmbient() || shader->IsPortalSky() || tri == NULL || !tri->numIndexes ) {
 		return;
 	}
-	if ( !RB_GLES3_BindDrawVerts( tri, shader->ReceivesLighting() ) ) {
+	// the tangent frame for the lights and for the stages with programs (packed MD5R surfaces derive it on demand)
+	bool needsTangents = shader->ReceivesLighting();
+	for ( int stage = 0; stage < shader->GetNumStages() && !needsTangents; stage++ ) {
+		needsTangents = shader->GetStage( stage )->newStage != NULL;
+	}
+	if ( !RB_GLES3_BindDrawVerts( tri, needsTangents ) ) {
 		return;
 	}
 	RB_GLES3_SetSurfaceSpace( surf );
@@ -626,9 +637,6 @@ their own (SL_INTERACTION) draw through their GLSL rewrites
 (gles3_MaterialPrograms.cpp).
 ====================
 */
-bool RB_GLES3_DrawInteractionProgramStage( const drawInteraction_t *din, const shaderStage_t *surfaceStage,
-	const float *surfaceRegs, const float lightColor[4] );
-
 void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void ( *DrawInteraction )( const drawInteraction_t * ) ) {
 	const idMaterial *surfaceShader = surf->material;
 	const float *surfaceRegs = surf->shaderRegisters;
@@ -781,6 +789,9 @@ static void RB_GLES3_BindInteractionImage( int unit, idImage *image ) {
 }
 
 static void RB_GLES3_DrawInteraction( const drawInteraction_t *din ) {
+	// blend the lighting over what is there, only where the depth pass put the nearest surface (an interaction
+	// stage's own program may have drawn with its own blend before)
+	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | backEnd.depthFunc );
 	const bool alphaTest = din->alphaTestThreshold > 0.0f;
 	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_INTERACTION, alphaTest ? GLES3_VAR_ALPHA_TEST : 0 );
 	if ( program == NULL ) {
