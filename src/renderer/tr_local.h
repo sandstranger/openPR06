@@ -160,9 +160,6 @@ typedef struct drawSurf_s {
 	idScreenRect			scissorRect;	// for scissor clipping, local inside renderView viewport
 	const struct portalArea_s *area;	// portal area used for light-grid lookup, if available
 	int						dsFlags;			// DSF_VIEW_INSIDE_SHADOW, etc
-	// an interaction's light tris keep the triangles facing away from the light (R_LightIncludesBackFaces): a back
-	// end drawing more of the surface for the light (the GLES3 multi light draws) need not darken those
-	bool					lightBackFaces;
 	struct vertCache_s		*dynamicTexCoords;	// float * in vertex cache memory
 	float					*texGenTransformAndViewOrg;	// packed MD5R texgen rows + local view origin
 	struct vertCache_s		*decalColorCache;	// optional per-stage color blocks for decals

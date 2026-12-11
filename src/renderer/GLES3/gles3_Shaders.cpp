@@ -542,19 +542,14 @@ void main() {
 	falloff planes (localized, the light stage's texture matrix baked in), 4 the
 	light's local origin (w: its shadow, 0 none, 1 projected, 2 point in the frame
 	atlases, 3 projected, 4 point in the shadow cache), 5 its
-	colour (w 1: the triangles facing away from the light stay dark, as its
-	own triangles left them out), 6 the projected map's atlas rectangle or the point light's
+	colour, 6 the projected map's atlas rectangle or the point light's
 	constant bias, 7 the map's parms (projected: texel bias, normal offset,
 	constant bias; point: 1 / far, texel bias, normal offset per distance,
-	normal bias), 8..11 the projected rows (localized), 12..17 the point faces,
-	18..19 the light's S and T planes without the texture matrix (with Q and
-	the falloff: its volume, s, t, falloff in [0, 1]).
+	normal bias), 8..11 the projected rows (localized), 12..17 the point faces.
 	Units: 0 bump, 1 diffuse, 2 specular, 3 specular table, 4..7 the slots'
 	light images, 8..11 their falloffs, 12 the projected atlas, 13 the point
 	atlas, 14 the shadow cache. rp_user0: x slots, y a projected atlas texel, z
-	a point atlas texel, w lookups; rp_user1: x a shadow cache texel, y 1 when
-	the draw holds more than the lights' own triangles (each slot lit only
-	inside its light's volume).
+	a point atlas texel, w lookups; rp_user1.x a shadow cache texel.
 
 ===============================================================================
 */
@@ -624,7 +619,6 @@ uniform vec4 rp_modelY;
 uniform vec4 rp_modelZ;
 uniform vec4 rp_user0;
 uniform vec4 rp_user1;
-uniform vec4 rp_localViewOrigin;
 uniform vec4 u_slots[80];
 in vec4 v_position;
 in vec3 v_tangent0;
@@ -709,25 +703,16 @@ float PointShadow( int base, vec3 n, vec3 toLight, bool cached ) {
 
 // one slot's light on the pixel: the interaction program's, clamped at zero
 mediump vec3 SlotLight( int base, sampler2D lightImage, sampler2D lightFalloff, mediump vec3 n, mediump vec3 diffuse,
-		mediump vec3 specularMap, vec3 view, vec3 faceNormal ) {
+		mediump vec3 specularMap, vec3 view ) {
 	vec4 pos = v_position;
 	vec3 projection = vec3( dot( pos, u_slots[base] ), dot( pos, u_slots[base + 1] ), dot( pos, u_slots[base + 2] ) );
-	float falloff = dot( pos, u_slots[base + 3] );
-	// the light's volume: its projection without the texture matrix (a scrolling or turning light image)
-	vec3 volume = vec3( dot( pos, u_slots[base + 18] ), dot( pos, u_slots[base + 19] ), projection.z );
-	// sampled before any branch: their implicit derivatives need every pixel of the quad
 	mediump vec3 lightTex = textureProj( lightImage, projection ).rgb
-		* texture( lightFalloff, vec2( falloff, 0.5 ) ).rgb;
-	vec4 origin = u_slots[base + 4];
-	vec3 toLight = origin.xyz - pos.xyz;
-	// outside the light's volume nothing where the draw holds more than the light's own triangles (they end at it);
-	// nor on a triangle facing away from a light whose triangles left those out
-	bool outside = volume.z <= 0.0 || any( lessThan( volume.xy, vec2( 0.0 ) ) ) || any( greaterThan( volume.xy, vec2( volume.z ) ) )
-		|| falloff < 0.0 || falloff > 1.0;
-	if ( ( rp_user1.y > 0.5 && outside ) || ( u_slots[base + 5].w > 0.5 && dot( faceNormal, toLight ) < 0.0 )
-			|| max( max( lightTex.r, lightTex.g ), lightTex.b ) <= 0.0 ) {
+		* texture( lightFalloff, vec2( dot( pos, u_slots[base + 3] ), 0.5 ) ).rgb;
+	if ( max( max( lightTex.r, lightTex.g ), lightTex.b ) <= 0.0 ) {
 		return vec3( 0.0 );
 	}
+	vec4 origin = u_slots[base + 4];
+	vec3 toLight = origin.xyz - pos.xyz;
 	vec3 l = normalize( vec3( dot( v_tangent0, toLight ), dot( v_tangent1, toLight ), dot( v_normal, toLight ) ) );
 	vec3 h = normalize( view + l );
 	mediump float nh = clamp( dot( h, n ), 0.0, 1.0 );
@@ -749,32 +734,26 @@ mediump vec3 SlotLight( int base, sampler2D lightImage, sampler2D lightFalloff, 
 }
 
 void main() {
-	// the triangle's plane turned to the viewer, before anything may branch: what an interaction's light triangles
-	// were culled by (the BFG port's forward light batches)
-	vec3 faceNormal = cross( dFdx( v_position.xyz ), dFdy( v_position.xyz ) );
-	if ( dot( faceNormal, rp_localViewOrigin.xyz - v_position.xyz ) < 0.0 ) {
-		faceNormal = -faceNormal;
-	}
 	mediump vec4 diffuseMap = texture( u_tex1, v_bumpDiffuse.zw );
-	mediump vec4 bump = BumpTexel( texture( u_tex0, v_bumpDiffuse.xy ) );
-	mediump vec3 specularMap = texture( u_tex2, v_specular ).rgb;
 #if defined( ALPHA_TEST )
 	if ( diffuseMap.a < rp_alphaTest.x ) {
 		discard;
 	}
 #endif
+	mediump vec4 bump = BumpTexel( texture( u_tex0, v_bumpDiffuse.xy ) );
 	mediump vec3 n = vec3( bump.a, bump.g, bump.b ) * 2.0 - 1.0;
 	n = mix( n, n * inversesqrt( max( dot( n, n ), 0.00000001 ) ), rp_specularParms.w );
+	mediump vec3 specularMap = texture( u_tex2, v_specular ).rgb;
 	vec3 view = normalize( v_viewVector );
-	mediump vec3 color = SlotLight( 0, u_tex4, u_tex8, n, diffuseMap.rgb, specularMap, view, faceNormal );
+	mediump vec3 color = SlotLight( 0, u_tex4, u_tex8, n, diffuseMap.rgb, specularMap, view );
 	if ( rp_user0.x > 1.5 ) {
-		color += SlotLight( SLOT_VEC4S, u_tex5, u_tex9, n, diffuseMap.rgb, specularMap, view, faceNormal );
+		color += SlotLight( SLOT_VEC4S, u_tex5, u_tex9, n, diffuseMap.rgb, specularMap, view );
 	}
 	if ( rp_user0.x > 2.5 ) {
-		color += SlotLight( SLOT_VEC4S * 2, u_tex6, u_tex10, n, diffuseMap.rgb, specularMap, view, faceNormal );
+		color += SlotLight( SLOT_VEC4S * 2, u_tex6, u_tex10, n, diffuseMap.rgb, specularMap, view );
 	}
 	if ( rp_user0.x > 3.5 ) {
-		color += SlotLight( SLOT_VEC4S * 3, u_tex7, u_tex11, n, diffuseMap.rgb, specularMap, view, faceNormal );
+		color += SlotLight( SLOT_VEC4S * 3, u_tex7, u_tex11, n, diffuseMap.rgb, specularMap, view );
 	}
 	fragColor = vec4( color * v_color.rgb, 1.0 );
 }

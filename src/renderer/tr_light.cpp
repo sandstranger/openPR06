@@ -1298,7 +1298,6 @@ bool R_LinkLightSurf( const drawSurf_t **link, const srfTriangles_t *tri, const 
 	drawSurf->scissorRect = scissor;
 	drawSurf->area = NULL;
 	drawSurf->dsFlags = 0;
-	drawSurf->lightBackFaces = true;	// the interactions say what their light tris left out
 	drawSurf->dynamicTexCoords = NULL;
 	drawSurf->texGenTransformAndViewOrg = NULL;
 	drawSurf->decalColorCache = NULL;

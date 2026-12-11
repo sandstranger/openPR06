@@ -1079,6 +1079,18 @@ void RB_GLES3_FillDepthBuffer( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 		gles3DepthHandled = static_cast<bool *>( Mem_Alloc( gles3DepthHandledCapacity * sizeof( bool ), MA_RENDER ) );
 	}
 	memset( gles3DepthHandled, 0, numDrawSurfs * sizeof( bool ) );
+	// the surfaces sorted before the opaque ones first, in their order, as retail draws them: a subview's surface
+	// (a mirror, a portal, the sky) keeps the subview drawn under it, modulated, and writes the depth that keeps the
+	// black every surface behind it writes off it. The instances and the merged world below are drawn before every
+	// other surface: first, they blacked the mirrors out.
+	for ( int i = 0; i < numDrawSurfs; i++ ) {
+		const idMaterial *material = drawSurfs[i]->material;
+		if ( material == NULL || material->GetSort() >= SS_OPAQUE ) {
+			continue;
+		}
+		RB_GLES3_T_FillDepthBuffer( drawSurfs[i] );
+		gles3DepthHandled[i] = true;
+	}
 	if ( r_gles3Instancing.GetBool() && !gles3OffscreenView ) {
 		RB_GLES3_FillDepthInstances( drawSurfs, numDrawSurfs, gles3DepthHandled );
 	}

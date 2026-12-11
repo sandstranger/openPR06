@@ -2810,12 +2810,15 @@ void idInteraction::AddActiveInteraction( void ) {
 					// Retail Quake 4 keeps the interaction ownership split anchored to
 					// the original surface material, even if a global shader override
 					// swaps the shader that will actually be drawn for the light pass.
-					const drawSurf_t **chain = surfaceCoverage == MC_TRANSLUCENT ? &vLight->translucentInteractions
-						: ( !lightDef->parms.noShadows && materialNoSelfShadow ) ? &vLight->localInteractions
-						: &vLight->globalInteractions;
-					if ( R_LinkLightSurf( chain, lightTris, vEntity, lightDef, shader, lightScissor, false, pbrLightGeo ) ) {
-						// what R_CreateLightTris left out of the light's triangles: those facing away from it unless
-						const_cast<drawSurf_t *>( *chain )->lightBackFaces = R_LightIncludesBackFaces( entityDef, lightDef, surfaceShader );
+					if ( surfaceCoverage == MC_TRANSLUCENT ) {
+						R_LinkLightSurf( &vLight->translucentInteractions, lightTris, 
+							vEntity, lightDef, shader, lightScissor, false, pbrLightGeo );
+					} else if ( !lightDef->parms.noShadows && materialNoSelfShadow ) {
+						R_LinkLightSurf( &vLight->localInteractions, lightTris, 
+							vEntity, lightDef, shader, lightScissor, false, pbrLightGeo );
+					} else {
+						R_LinkLightSurf( &vLight->globalInteractions, lightTris, 
+							vEntity, lightDef, shader, lightScissor, false, pbrLightGeo );
 					}
 				}
 			}

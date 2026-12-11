@@ -199,13 +199,12 @@ bool RB_GLES3_DrawMergedWorld( const drawSurf_t *const *surfs, int count ) {
 	return drawn;
 }
 
-// indexes of the world's vertexes (rebased already) in one draw, or in pieces the stream takes
-void RB_GLES3_DrawWorldIndexes( const glIndex_t *indexes, int numIndexes ) {
-	if ( gles3WorldVbo == 0 || indexes == NULL || numIndexes <= 0 ) {
+// indexes of the bound vertexes through the stream, in one draw or in pieces it takes; the parms committed first
+void RB_GLES3_DrawIndexList( const glIndex_t *indexes, int numIndexes ) {
+	if ( indexes == NULL || numIndexes <= 0 ) {
 		return;
 	}
 	static const int MAX_DRAW_INDEXES = ( ( 2 * 1024 * 1024 ) / sizeof( glIndex_t ) / 3 ) * 3;
-	RB_GLES3_PointDrawVertsBuffer( gles3WorldVbo );
 	R_GLES3_CommitParms();
 	for ( int first = 0; first < numIndexes; first += MAX_DRAW_INDEXES ) {
 		const int count = Min( MAX_DRAW_INDEXES, numIndexes - first );
@@ -213,6 +212,15 @@ void RB_GLES3_DrawWorldIndexes( const glIndex_t *indexes, int numIndexes ) {
 		backEnd.pc.c_drawIndexes += count;
 		RB_GLES3_DrawStreamIndexes( indexes + first, count );
 	}
+}
+
+// indexes of the world's vertexes (rebased already)
+void RB_GLES3_DrawWorldIndexes( const glIndex_t *indexes, int numIndexes ) {
+	if ( gles3WorldVbo == 0 || indexes == NULL || numIndexes <= 0 ) {
+		return;
+	}
+	RB_GLES3_PointDrawVertsBuffer( gles3WorldVbo );
+	RB_GLES3_DrawIndexList( indexes, numIndexes );
 }
 
 void R_GLES3_WorldMerge_PurgeGL( void ) {

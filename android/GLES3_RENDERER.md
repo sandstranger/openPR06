@@ -32,7 +32,7 @@ It is the app's only PREY renderer: the OpenGL module, gl4es for PREY and the AR
 | frame fences, buffer rings for the dynamic vertex, index and uniform data (persistent with `EXT_buffer_storage`, else a CPU copy given to fresh storage of the written size), static buffers grown with `glCopyBufferSubData` | `idGLFrameFenceRing`, `idGLBufferRing` (`OpenGL/BufferObject_GL.cpp`, f56cdb4e) |
 | uniforms uploaded only when a parameter a program reads changed (change serials) | `RenderProgs_GL.cpp` (7f6f25d1) |
 | render target pool: formats for tiles, targets made on first use and aged out, transient depth/stencil invalidated, MSAA rendered to texture and resolved on the tile | `RenderTargetPool`, `Framebuffer_GL.cpp` (39fa6721, bd55cdd7, 6e380ee8, f5bfe021) |
-| forward multi light interactions: grouped by model surface, a model's surface drawn whole, a world surface the union of its lights' triangles merged by material and light set, each slot lit only inside its light and (where its triangles left them out) not on triangles facing away from it | `LightBatch*`, `DrawForwardLightBatches`, `R_AppendForwardTris` (5514000c) |
+| forward multi light interactions: grouped by model surface; every triangle gets the lights whose triangles hold it (a walk along the surface: light triangles keep its order), the triangles of the same lights are one draw with only those lights, the world's merged by material and lights. BFG drew a model whole and tested volume and facing per pixel: not taken, it differed from one light at a time | `LightBatch*`, `DrawForwardLightBatches`, `R_AppendForwardTris` (5514000c) |
 | shadow maps in one atlas pass per frame before the scene, sized to what the frame uses; a persistent cache (buddy allocator, LRU, static casters checked every frame, copied under dynamic casters); point light faces culled per caster; a budget of shadowed lights (`r_shadowedLightBudget`, off) | `ShadowAtlasPass`, `ShadowCache*`, `R_SelectShadowedLights` (39fa6721, bb8e4df7, 32e1d1a7) |
 | GPU instancing of depth, ambient and material stages, interactions, blend lights, fog, shadow casters and stencil volumes, batches found through same geometry chains | `R_BuildGPUInstanceBatch` & co. (5f050138 … ccdf1085) |
 | the visible world's draws merged every frame over one buffer of its vertexes, fog lights merged, redundant texture binds skipped (never merging pre-transformed geometry: it flickered against its own shadows) | `R_WorldMerge*` (cda0c683, c015c0cf, 5e4ace5f) |
@@ -103,6 +103,8 @@ Every step above is written; none was run on a device before it was committed (t
   same registers and the same scissor rules is drawn as instances (the programs' INSTANCED variants work in world
   space; `r_gles3ShowGroups`). The render thread draws snapshot copies: the back end knows triangles by
   `srfTriangles_t::snapshotSource` from frame to frame (the world's vertexes, the shadow cache's contents).
+  The depth pass draws the surfaces sorted before the opaque ones (subviews: mirrors, portals, the sky) before
+  its merged and instanced draws: drawn after them, the black those wrote covered the mirrors.
 - PREY's ARB programs (`gles3_MaterialShaders.cpp`, `gles3_MaterialPrograms.cpp`): every one its packs have and its
   materials name, rewritten statement for statement and bound as the ARB2 path binds them; the haze family with
   the scene depth test.

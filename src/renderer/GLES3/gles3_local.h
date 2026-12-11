@@ -268,6 +268,8 @@ int				RB_GLES3_WorldBase( const srfTriangles_t *tri );
 bool			RB_GLES3_DrawMergedWorld( const drawSurf_t *const *surfs, int count );
 // indexes of the world's vertexes, rebased already (the multi light draws' world triangles)
 void			RB_GLES3_DrawWorldIndexes( const glIndex_t *indexes, int numIndexes );
+// indexes of the bound vertexes through the stream, the parms committed first (the multi light draws' triangles)
+void			RB_GLES3_DrawIndexList( const glIndex_t *indexes, int numIndexes );
 void			R_GLES3_WorldMerge_PurgeGL( void );
 void			R_GLES3_WorldMerge_Shutdown( void );
 // a model matrix's three rows as an instance's
