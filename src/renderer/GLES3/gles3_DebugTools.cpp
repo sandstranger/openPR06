@@ -1306,12 +1306,34 @@ void RB_GLES3_ShowOverdraw( void ) {
 			interactions++;
 		}
 	}
-	drawSurf_t **newDrawSurfs = static_cast<drawSurf_t **>( R_FrameAlloc( ( numDrawSurfs + interactions ) * sizeof( newDrawSurfs[0] ) ) );
+	// the list and the material's registers in the back end's own storage (heap, never freed: nothing runs at exit):
+	// R_FrameAlloc is the front end's, which on the render thread is filling the next frame
+	static drawSurf_t **overdrawSurfs = NULL;
+	static int overdrawCapacity = 0;
+	static float *overdrawRegisters = NULL;
+	static int overdrawRegisterCount = 0;
+	if ( numDrawSurfs + interactions > overdrawCapacity ) {
+		delete[] overdrawSurfs;
+		overdrawCapacity = numDrawSurfs + interactions + 1024;
+		overdrawSurfs = new drawSurf_t *[ overdrawCapacity ];
+	}
+	if ( material->GetNumRegisters() > overdrawRegisterCount ) {
+		delete[] overdrawRegisters;
+		overdrawRegisterCount = material->GetNumRegisters();
+		overdrawRegisters = new float[ overdrawRegisterCount ];
+	}
+	// the surfaces' registers are their own material's: the stages' conditions and colour read the overdraw
+	// material's registers by its own indexes (with the old ones a stage drew white or not at all)
+	float entityParms[MAX_ENTITY_SHADER_PARMS];
+	memset( entityParms, 0, sizeof( entityParms ) );
+	material->EvaluateRegisters( overdrawRegisters, entityParms, view, NULL );
+	drawSurf_t **newDrawSurfs = overdrawSurfs;
 	int i = 0;
 	for ( ; i < numDrawSurfs; i++ ) {
 		drawSurf_t *surf = view->drawSurfs[i];
 		if ( surf->material != NULL ) {
 			surf->material = material;
+			surf->shaderRegisters = overdrawRegisters;
 		}
 		newDrawSurfs[i] = surf;
 	}
@@ -1319,6 +1341,7 @@ void RB_GLES3_ShowOverdraw( void ) {
 		for ( int list = 0; list < 2; list++ ) {
 			for ( const drawSurf_t *surf = list ? vLight->globalInteractions : vLight->localInteractions; surf != NULL; surf = surf->nextOnLight ) {
 				const_cast<drawSurf_t *>( surf )->material = material;
+				const_cast<drawSurf_t *>( surf )->shaderRegisters = overdrawRegisters;
 				newDrawSurfs[i++] = const_cast<drawSurf_t *>( surf );
 			}
 		}

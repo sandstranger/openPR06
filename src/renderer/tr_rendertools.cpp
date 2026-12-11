@@ -829,10 +829,17 @@ void RB_ShowOverdraw( void ) {
 
 	drawSurf_t **newDrawSurfs = (drawSurf_t **)R_FrameAlloc( ( numDrawSurfs + interactions ) * sizeof( newDrawSurfs[0] ) );
 
+	// openPR06: the material's own registers (its stages read them by its own indexes)
+	float *overdrawRegisters = (float *)R_FrameAlloc( Max( 1, material->GetNumRegisters() ) * sizeof( float ) );
+	float entityParms[MAX_ENTITY_SHADER_PARMS];
+	memset( entityParms, 0, sizeof( entityParms ) );
+	material->EvaluateRegisters( overdrawRegisters, entityParms, backEnd.viewDef, NULL );
+
 	for ( i = 0; i < numDrawSurfs; i++ ) {
 		surf = drawSurfs[i];
 		if ( surf->material ) {
 			const_cast<drawSurf_t *>(surf)->material = material;
+			const_cast<drawSurf_t *>(surf)->shaderRegisters = overdrawRegisters;
 		}
 		newDrawSurfs[i] = const_cast<drawSurf_t *>(surf);
 	}
@@ -840,10 +847,12 @@ void RB_ShowOverdraw( void ) {
 	for ( vLight = backEnd.viewDef->viewLights; vLight; vLight = vLight->next ) {
 		for ( surf = vLight->localInteractions; surf; surf = surf->nextOnLight ) {
 			const_cast<drawSurf_t *>(surf)->material = material;
+			const_cast<drawSurf_t *>(surf)->shaderRegisters = overdrawRegisters;
 			newDrawSurfs[i++] = const_cast<drawSurf_t *>(surf);
 		}
 		for ( surf = vLight->globalInteractions; surf; surf = surf->nextOnLight ) {
 			const_cast<drawSurf_t *>(surf)->material = material;
+			const_cast<drawSurf_t *>(surf)->shaderRegisters = overdrawRegisters;
 			newDrawSurfs[i++] = const_cast<drawSurf_t *>(surf);
 		}
 		vLight->localInteractions = NULL;
