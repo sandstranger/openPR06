@@ -50,9 +50,11 @@
 #include "../GLStateCache.h"
 #include "../RenderTexture.h"
 
+#include <SDL3/SDL_video.h>
+
 idCVar r_gles3FrameTarget( "r_gles3FrameTarget", "1", CVAR_RENDERER | CVAR_BOOL,
 	"the frame draws into a target of its own and is presented to the window at the swap (MSAA on the tile, captures without the window); 0 = straight into the window, without MSAA" );
-idCVar r_gles3MsaaPath( "r_gles3MsaaPath", "1", CVAR_RENDERER | CVAR_INTEGER,
+idCVar r_gles3MsaaPath( "r_gles3MsaaPath", "0", CVAR_RENDERER | CVAR_INTEGER,
 	"MSAA of the frame target (r_multiSamples): 0 = EXT_multisampled_render_to_texture where the driver has it, else multisampled renderbuffers resolved by blits; 1 = only the extension; 2 = only renderbuffers", 0, 2 );
 idCVar r_gles3TargetAge( "r_gles3TargetAge", "10", CVAR_RENDERER | CVAR_INTEGER,
 	"frames a render target nobody holds stays cached before it is deleted", 1, 600 );
@@ -313,9 +315,64 @@ static void R_GLES3_FrameReleaseAttachments( void ) {
 	gles3Frame.colorTexture = gles3Frame.colorRenderbuffer = gles3Frame.depthStencil = 0;
 }
 
+/*
+====================
+R_GLES3_OnTileMsaaAvailable
+
+Whether this context multisamples textures on the tile (EXT_multisampled_render_to_texture), asked once per context
+and logged: under ANGLE on the phone it answered no with the extension in the context's list (glad's flag or its
+entry points missing), and the frame was drawn without MSAA while r_multiSamples said 4. The extension counts when
+glad found it or the context lists it; an entry point glad left out comes from SDL's loader or EGL's.
+====================
+*/
+static int	gles3OnTileGeneration = -1;
+static bool	gles3OnTileAvailable = false;
+
+static bool R_GLES3_ContextListsExtension( const char *name ) {
+	GLint count = 0;
+	glGetIntegerv( GL_NUM_EXTENSIONS, &count );
+	for ( GLint i = 0; i < count; i++ ) {
+		const char *extension = reinterpret_cast<const char *>( glGetStringi( GL_EXTENSIONS, i ) );
+		if ( extension != NULL && strcmp( extension, name ) == 0 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+template<class T> static void R_GLES3_ResolveMissingEntryPoint( T &pointer, const char *name ) {
+	if ( pointer == NULL ) {
+		pointer = reinterpret_cast<T>( SDL_GL_GetProcAddress( name ) );
+	}
+	if ( pointer == NULL ) {
+		pointer = reinterpret_cast<T>( SDL_EGL_GetProcAddress( name ) );
+	}
+}
+
 static bool R_GLES3_OnTileMsaaAvailable( void ) {
-	return GLAD_GL_EXT_multisampled_render_to_texture && glFramebufferTexture2DMultisampleEXT != NULL
-		&& glRenderbufferStorageMultisampleEXT != NULL;
+	if ( gles3OnTileGeneration == tr.glContextGeneration ) {
+		return gles3OnTileAvailable;
+	}
+	gles3OnTileGeneration = tr.glContextGeneration;
+	const bool flagged = GLAD_GL_EXT_multisampled_render_to_texture != 0;
+	const bool listed = R_GLES3_ContextListsExtension( "GL_EXT_multisampled_render_to_texture" );
+	const bool gladTexture = glFramebufferTexture2DMultisampleEXT != NULL;
+	const bool gladStorage = glRenderbufferStorageMultisampleEXT != NULL;
+	GLint maxSamples = 0;
+	if ( flagged || listed ) {
+		R_GLES3_ResolveMissingEntryPoint( glad_glFramebufferTexture2DMultisampleEXT, "glFramebufferTexture2DMultisampleEXT" );
+		R_GLES3_ResolveMissingEntryPoint( glad_glRenderbufferStorageMultisampleEXT, "glRenderbufferStorageMultisampleEXT" );
+		glGetIntegerv( GL_MAX_SAMPLES_EXT, &maxSamples );
+	}
+	gles3OnTileAvailable = ( flagged || listed ) && glFramebufferTexture2DMultisampleEXT != NULL
+		&& glRenderbufferStorageMultisampleEXT != NULL && maxSamples > 1;
+	common->Printf( "GLES3: MSAA on the tile %s: EXT_multisampled_render_to_texture glad %s, context %s; "
+		"entry points %s/%s from glad, %s/%s now; GL_MAX_SAMPLES_EXT %d\n",
+		gles3OnTileAvailable ? "available" : "unavailable", flagged ? "yes" : "no", listed ? "yes" : "no",
+		gladTexture ? "yes" : "no", gladStorage ? "yes" : "no",
+		glFramebufferTexture2DMultisampleEXT != NULL ? "yes" : "no", glRenderbufferStorageMultisampleEXT != NULL ? "yes" : "no",
+		static_cast<int>( maxSamples ) );
+	return gles3OnTileAvailable;
 }
 
 // r_multiSamples as the driver can take it: a power of two up to its maximum, 0 for none
