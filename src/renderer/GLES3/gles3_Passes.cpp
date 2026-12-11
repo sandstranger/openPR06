@@ -33,17 +33,29 @@ static float gles3Projection[16];			// the projection the MVP parms were made wi
 static bool gles3ProjectionHacked = false;
 static bool gles3OffscreenView = false;		// a view drawn into a target of its own: no view scissors
 
+// A 2D view (idGuiModel::EmitFullScreen: menus, HUD, console, text, the retained interface) sets only its world
+// space's model view matrix, an identity; the model matrices of its spaces stay zero (R_ClearedFrameAlloc). Its
+// vertices are in view space already: the projection alone is its view projection, and a space's model view
+// matrix stands for its model matrix, i.e. the classic projection x model view.
+static bool RB_GLES3_ViewIs2D( void ) {
+	return backEnd.viewDef != NULL && backEnd.viewDef->viewEntitys == NULL;
+}
+
 // the view's projection of world space (TRANSFORM_POSITION's rp_vp*), after the projection changed
 static void RB_GLES3_UpdateViewProjection( void ) {
-	float vp[16];
-	myGlMultMatrix( backEnd.viewDef->worldSpace.modelViewMatrix, gles3Projection, vp );
-	R_GLES3_SetMatrixRows( RP_VP_X, vp );
+	if ( RB_GLES3_ViewIs2D() ) {
+		R_GLES3_SetMatrixRows( RP_VP_X, gles3Projection );
+	} else {
+		float vp[16];
+		myGlMultMatrix( backEnd.viewDef->worldSpace.modelViewMatrix, gles3Projection, vp );
+		R_GLES3_SetMatrixRows( RP_VP_X, vp );
+	}
 	R_GLES3_SetMatrixRows( RP_PROJECTION_X, gles3Projection );
 }
 
 void RB_GLES3_SetSpaceMatrices( const viewEntity_t *space ) {
 	R_GLES3_SetMatrixRows( RP_MODELVIEW_X, space->modelViewMatrix );
-	R_GLES3_SetMatrixRows( RP_MODEL_X, space->modelMatrix, 3 );
+	R_GLES3_SetMatrixRows( RP_MODEL_X, RB_GLES3_ViewIs2D() ? space->modelViewMatrix : space->modelMatrix, 3 );
 }
 
 void RB_GLES3_SetSurfaceSpace( const drawSurf_t *surf ) {
