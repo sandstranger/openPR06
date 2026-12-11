@@ -291,6 +291,7 @@ static bool RB_GLES3_MaterialUsesImage( const idMaterial *material, const idImag
 */
 extern idCVar r_gles3Instancing;
 extern idCVar r_softParticleFadeDistance;
+extern idCVar r_msaaAlphaToCoverage;
 extern idCVar r_gles3InstancingMin;
 idCVar r_gles3ShowGroups( "r_gles3ShowGroups", "0", CVAR_RENDERER | CVAR_BOOL,
 	"print for every view the merged and instanced draws of the OpenGL ES 3.0 renderer's passes" );
@@ -806,6 +807,12 @@ static void RB_GLES3_T_FillDepthBuffer( const drawSurf_t *surf ) {
 
 	bool drawSolid = shader->Coverage() == MC_OPAQUE;
 	if ( shader->Coverage() == MC_PERFORATED ) {
+		// r_msaaAlphaToCoverage: the GL module's RB_UseAlphaToCoverage, a perforated surface into a multisampled target
+		const bool alphaCoverage = r_msaaAlphaToCoverage.GetBool() && !gles3OffscreenView && backEnd.renderTexture == NULL
+			&& RB_GLES3_FrameSamples() > 1;
+		if ( alphaCoverage ) {
+			glEnable( GL_SAMPLE_ALPHA_TO_COVERAGE );
+		}
 		bool didDraw = false;
 		for ( stage = 0; stage < stageCount; stage++ ) {
 			const shaderStage_t *pStage = shader->GetStage( stage );
@@ -817,7 +824,7 @@ static void RB_GLES3_T_FillDepthBuffer( const drawSurf_t *surf ) {
 			if ( color[3] <= 0 || pStage->texture.image == NULL || RB_GLES3_ImageIsCube( pStage->texture.image ) ) {
 				continue;
 			}
-			int variant = GLES3_VAR_ALPHA_TEST | RB_GLES3_GroupVariant();
+			int variant = GLES3_VAR_ALPHA_TEST | RB_GLES3_GroupVariant() | ( alphaCoverage ? GLES3_VAR_ALPHA_COVERAGE : 0 );
 			if ( pStage->texture.hasMatrix ) {
 				variant |= GLES3_VAR_TEXMATRIX;
 				RB_GLES3_SetStageTextureMatrix( regs, &pStage->texture );
@@ -832,6 +839,9 @@ static void RB_GLES3_T_FillDepthBuffer( const drawSurf_t *surf ) {
 			pStage->texture.image->Bind();
 			R_GLES3_UseProgram( program );
 			RB_GLES3_DrawElements( tri );
+		}
+		if ( alphaCoverage ) {
+			glDisable( GL_SAMPLE_ALPHA_TO_COVERAGE );
 		}
 		if ( !didDraw ) {
 			drawSolid = true;

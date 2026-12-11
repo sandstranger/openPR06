@@ -274,6 +274,18 @@ void main() {
 #if defined( ALPHA_TEST )
 	mediump float a = texture( u_tex0, v_texCoord ).a * rp_color.a;
 	mediump float mode = rp_alphaTest.y;
+#if defined( ALPHA_COVERAGE )
+	// r_msaaAlphaToCoverage (GL_SAMPLE_ALPHA_TO_COVERAGE on): the alpha test's edge as the samples' coverage, sharpened
+	// to a pixel wide so the cutout keeps its shape and only its edge is antialiased
+	if ( mode < 2.5 ) {
+		mediump float coverage = clamp( ( a - rp_alphaTest.x ) / max( fwidth( a ), 0.0001 ) + 0.5, 0.0, 1.0 );
+		if ( coverage <= 0.0 ) {
+			discard;
+		}
+		fragColor = vec4( rp_color.rgb, coverage );
+		return;
+	}
+#endif
 	bool pass = mode < 1.5 ? ( a > rp_alphaTest.x )
 		: mode < 2.5 ? ( a >= rp_alphaTest.x )
 		: mode < 3.5 ? ( a < rp_alphaTest.x )
@@ -283,7 +295,11 @@ void main() {
 	}
 #endif
 	// the surfaces are drawn black (Doom 3's depth pass clears their colour), SS_SUBVIEW ones modulate by rp_color
+#if defined( ALPHA_COVERAGE )
+	fragColor = vec4( rp_color.rgb, 1.0 );
+#else
 	fragColor = rp_color;
+#endif
 }
 )glsl";
 
