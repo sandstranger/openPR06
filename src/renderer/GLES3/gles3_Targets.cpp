@@ -719,7 +719,7 @@ void RB_GLES3_ResolveSceneResolutionScale( void ) {
 		R_BindTextureForDirectAccess( GL_TEXTURE_2D, gles3ScaleTexture );
 		R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
 		R_GLES3_UseProgram( program );
-		glDrawArrays( GL_TRIANGLES, 0, 3 );
+		RB_GLES3_DrawFullscreenTriangle();
 		GL_Cull( CT_FRONT_SIDED );
 	}
 	glEnable( GL_SCISSOR_TEST );
@@ -778,7 +778,7 @@ bool RB_GLES3_PresentFrame( void ) {
 			static_cast<float>( glConfig.vidHeight ) / gles3Frame.height, 0.0f, 0.0f );
 		R_GLES3_SetParm( RP_COLOR, brightness, 1.0f / gamma, 0.0f, 0.0f );
 		R_GLES3_UseProgram( program );
-		glDrawArrays( GL_TRIANGLES, 0, 3 );
+		RB_GLES3_DrawFullscreenTriangle();
 		gles3Frame.presented = true;
 	}
 	glEnable( GL_SCISSOR_TEST );

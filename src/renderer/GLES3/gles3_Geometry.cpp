@@ -315,6 +315,11 @@ void RB_GLES3_DrawStreamVerts( const gles3StreamVert_t *verts, int numVerts, GLe
 	glDrawArrays( mode, 0, numVerts );
 }
 
+void RB_GLES3_DrawFullscreenTriangle( void ) {
+	R_GLES3_CommitParms();
+	glDrawArrays( GL_TRIANGLES, 0, 3 );
+}
+
 /*
 ===============================================================================
 

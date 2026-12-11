@@ -1343,7 +1343,7 @@ void RB_GLES3_FillViewport( const float color[4] ) {
 	R_GLES3_SetParm( RP_COLOR, color );
 	R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
 	R_GLES3_UseProgram( program );
-	glDrawArrays( GL_TRIANGLES, 0, 3 );
+	RB_GLES3_DrawFullscreenTriangle();
 }
 
 void RB_GLES3_LightScale( void ) {

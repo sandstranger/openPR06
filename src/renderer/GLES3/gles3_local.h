@@ -262,6 +262,9 @@ struct gles3StreamVert_t {
 	float	st[2];
 };
 void			RB_GLES3_DrawStreamVerts( const gles3StreamVert_t *verts, int numVerts, GLenum mode );
+// the triangle over the whole viewport of the screen programs (gl_VertexID, no attributes), the parms set since
+// R_GLES3_UseProgram committed first
+void			RB_GLES3_DrawFullscreenTriangle( void );
 
 /*
 ===============================================================================

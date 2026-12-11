@@ -373,7 +373,7 @@ void RB_ApplyColorMappingsToBackBuffer( void ) {
 	R_GLES3_SetParm( RP_TEXMATRIX_S, width / textureWidth, height / textureHeight, 0.0f, 0.0f );
 	R_GLES3_SetParm( RP_COLOR, brightness, 1.0f / gamma, 0.0f, 0.0f );
 	R_GLES3_UseProgram( program );
-	glDrawArrays( GL_TRIANGLES, 0, 3 );
+	RB_GLES3_DrawFullscreenTriangle();
 	GL_Cull( CT_FRONT_SIDED );
 }
 

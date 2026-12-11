@@ -139,7 +139,7 @@ static void RB_GLES3_GlowDrawTexture( GLuint texture ) {
 	GL_SelectTexture( 0 );
 	R_BindTextureForDirectAccess( GL_TEXTURE_2D, texture );
 	R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
-	glDrawArrays( GL_TRIANGLES, 0, 3 );
+	RB_GLES3_DrawFullscreenTriangle();
 }
 
 /*
