@@ -1898,11 +1898,15 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 	// needed for editor rendering
 	RB_SetDefaultGLState();
 	backEnd.renderTexture = NULL;
-	backEnd.postProcessTexelSize = tr.postProcessTexelSize;
-	backEnd.resolutionScaleWidth = tr.resolutionScaleWidth;
-	backEnd.resolutionScaleHeight = tr.resolutionScaleHeight;
-	backEnd.postProcessSourceColorSpace = tr.postProcessSourceColorSpace;
-	backEnd.postProcessSMAAQuality = tr.postProcessSMAAQuality;
+	// a render thread was handed the frame's own (RenderThreadCore.inl): by now tr may hold the next frame's, the
+	// resolution scale crop reset to none, and the scene would stay in its corner of the view
+	if ( !R_RenderThread_OnRenderThread() ) {
+		backEnd.postProcessTexelSize = tr.postProcessTexelSize;
+		backEnd.resolutionScaleWidth = tr.resolutionScaleWidth;
+		backEnd.resolutionScaleHeight = tr.resolutionScaleHeight;
+		backEnd.postProcessSourceColorSpace = tr.postProcessSourceColorSpace;
+		backEnd.postProcessSMAAQuality = tr.postProcessSMAAQuality;
+	}
 	RB_VR_BeginBackEnd();
 	idRenderTexture::BindNull();
 	const classicSubviewDomainView_t *pendingSharedSubview = NULL;

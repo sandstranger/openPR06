@@ -297,9 +297,13 @@ bool R_RenderThread_Begin( const emptyCommand_t *cmds ) {
 	rt_primaryView = tr.primaryView;
 	rt_takingScreenshot = tr.takingScreenshot;
 	rt_frontEndOverlap = R_RenderThread_OverlapRequested();
+	// the frame's own post process state: the next BeginFrame resets tr's while this frame draws (mode 2 builds the
+	// next front end meanwhile), so RB_ExecuteBackEndCommands reads these on the render thread, never tr's
 	backEnd.postProcessTexelSize = tr.postProcessTexelSize;
 	backEnd.postProcessSourceColorSpace = tr.postProcessSourceColorSpace;
 	backEnd.postProcessSMAAQuality = tr.postProcessSMAAQuality;
+	backEnd.resolutionScaleWidth = tr.resolutionScaleWidth;
+	backEnd.resolutionScaleHeight = tr.resolutionScaleHeight;
 	{
 		std::lock_guard<std::mutex> lock( rt_mutex );
 		assert( !rt_busy );

@@ -1144,11 +1144,42 @@ void RB_GLES3_FillDepthBuffer( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 
 /*
 ====================
+RB_GLES3_SoftParticleFade
+
+How a stage's blend fades a particle out (soft_particle.fs' rp_post1.w), or -1 for a blend it cannot. The GL module's
+BSE effects blend or add (its two blends: the alpha, the colour); PREY's particles blend in ten ways
+(materials/particles.mtr): each fades toward the colour that leaves the scene as it was. The alpha where the source
+is weighed by it, black and clear where the destination's factor goes to one with them (add, screen, inverse, the
+premultiplied blend), white for a filter.
+====================
+*/
+static const int GLES3_SOFT_FADE_ALPHA = 0;
+static const int GLES3_SOFT_FADE_COLOR = 1;
+static const int GLES3_SOFT_FADE_WHITE = 2;
+
+static int RB_GLES3_SoftParticleFade( int drawStateBits ) {
+	const int src = drawStateBits & GLS_SRCBLEND_BITS;
+	const int dst = drawStateBits & GLS_DSTBLEND_BITS;
+	if ( src == GLS_SRCBLEND_SRC_ALPHA && ( dst == GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA || dst == GLS_DSTBLEND_ONE ) ) {
+		return GLES3_SOFT_FADE_ALPHA;
+	}
+	if ( ( src == GLS_SRCBLEND_DST_COLOR && dst == GLS_DSTBLEND_ZERO ) || ( src == GLS_SRCBLEND_ZERO && dst == GLS_DSTBLEND_SRC_COLOR ) ) {
+		return GLES3_SOFT_FADE_WHITE;
+	}
+	if ( dst == GLS_DSTBLEND_ONE || dst == GLS_DSTBLEND_ONE_MINUS_SRC_COLOR || dst == GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA ) {
+		return GLES3_SOFT_FADE_COLOR;
+	}
+	return -1;
+}
+
+/*
+====================
 RB_GLES3_SoftParticleStage
 
 draw_common.cpp's soft particle contract (RB_SoftParticleStageContractSupported), for the BSE effects and PREY's own
-particles (both mark STF_SOFT_PARTICLE_CANDIDATE): a plain blended or additive ambient stage of a particle surface
-between SS_FAR and the post process. The view's depth is copied the first time one is drawn.
+particles (both mark STF_SOFT_PARTICLE_CANDIDATE): a blended ambient stage of a particle surface between SS_FAR and the
+post process whose blend can fade it (RB_GLES3_SoftParticleFade). The view's depth is copied the first time one is
+drawn.
 ====================
 */
 static bool RB_GLES3_SoftParticleContract( const drawSurf_t *surf, const shaderStage_t *pStage ) {
@@ -1167,8 +1198,7 @@ static bool RB_GLES3_SoftParticleContract( const drawSurf_t *surf, const shaderS
 	if ( pStage->texture.texgen != TG_EXPLICIT && pStage->texture.texgen != TG_POT_CORRECTION ) {
 		return false;
 	}
-	const int blend = pStage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS );
-	if ( blend != ( GLS_SRCBLEND_SRC_ALPHA | GLS_DSTBLEND_ONE_MINUS_SRC_ALPHA ) && blend != ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE ) ) {
+	if ( RB_GLES3_SoftParticleFade( pStage->drawStateBits ) < 0 ) {
 		return false;
 	}
 	const idMaterial *shader = surf->material;
@@ -1270,7 +1300,7 @@ static void RB_GLES3_DrawStage( const drawSurf_t *surf, const shaderStage_t *pSt
 			static_cast<float>( RB_TileOffsetX() + backEnd.viewDef->viewport.x1 ), static_cast<float>( RB_TileOffsetY() + backEnd.viewDef->viewport.y1 ) );
 		R_GLES3_SetParm( RP_POST_1, 1.0f / Max( 1, viewWidth ), 1.0f / Max( 1, viewHeight ),
 			idMath::ClampFloat( 1.0f, 512.0f, r_softParticleFadeDistance.GetFloat() ),
-			( pStage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) == ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE ) ? 1.0f : 0.0f );
+			static_cast<float>( RB_GLES3_SoftParticleFade( pStage->drawStateBits ) ) );
 		GL_SelectTexture( 1 );
 		globalImages->currentDepthImage->Bind();
 	}

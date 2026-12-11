@@ -166,7 +166,7 @@ layout(location = 0) out mediump vec4 fragColor;
 // soft_particle.fs: the particle faded where it nears the scene's depth (the view's copy)
 uniform highp sampler2D u_tex1;
 uniform vec4 rp_post0;		// xy depthProjection, zw the view's origin in the window
-uniform vec4 rp_post1;		// xy one depth texel, z the fade distance, w 1 for an additive blend
+uniform vec4 rp_post1;		// xy one depth texel, z the fade distance, w the fade: 0 alpha, 1 colour and alpha, 2 toward white
 float SoftViewZ( float depth ) {
 	float denom = depth * 2.0 - 1.0 + rp_post0.x;
 	if ( abs( denom ) < 0.00001 ) {
@@ -191,6 +191,11 @@ mediump vec4 SoftParticle( mediump vec4 particle ) {
 			}
 			fade = smoothstep( 0.0, max( rp_post1.z, 1.0 ), separation );
 		}
+	}
+	if ( rp_post1.w > 1.5 ) {
+		// a filter: white leaves the scene as it was
+		particle.rgb = mix( vec3( 1.0 ), particle.rgb, fade );
+		return particle;
 	}
 	if ( rp_post1.w > 0.5 ) {
 		particle.rgb *= fade;
@@ -225,7 +230,8 @@ void main() {
 	}
 #endif
 #if defined( SOFT_PARTICLE )
-	if ( max( c.a, max( max( c.r, c.g ), c.b ) ) <= 0.00001 ) {
+	// a clear black fragment changes nothing (but a filter's darkens the scene)
+	if ( rp_post1.w < 1.5 && max( c.a, max( max( c.r, c.g ), c.b ) ) <= 0.00001 ) {
 		discard;
 	}
 	c = SoftParticle( c );
