@@ -834,10 +834,18 @@ static GLuint R_GLES3_CopyFramebuffer( void ) {
 // the framebuffer the region of the frame is read from: the frame's colour single-sampled
 static GLuint RB_GLES3_FrameReadFramebuffer( int x, int y, int width, int height ) {
 	if ( gles3Frame.mode == GLES3_MSAA_RENDERBUFFERS ) {
-		// the samples resolved into the colour texture (a resolve blit takes the same rectangle on both sides)
+		// the samples resolved into the colour texture (a resolve blit takes the same rectangle on both sides). The
+		// scissor test applies to a blit: under the last draw's scissor (a light's, a surface's) only that part was
+		// resolved and the rest of the read target kept an older frame, so a heat haze read its own last frame and
+		// the roadhouse's rain glass fed on itself to white (the renderbuffer path: ANGLE, r_gles3MsaaPath 2)
+		const GLboolean scissor = glIsEnabled( GL_SCISSOR_TEST );
+		glDisable( GL_SCISSOR_TEST );
 		R_GLStateCache().BindFramebuffer( GL_READ_FRAMEBUFFER, gles3Frame.fbo );
 		R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, gles3Frame.readFbo );
 		glBlitFramebuffer( x, y, x + width, y + height, x, y, x + width, y + height, GL_COLOR_BUFFER_BIT, GL_NEAREST );
+		if ( scissor ) {
+			glEnable( GL_SCISSOR_TEST );
+		}
 		R_CountMSAAResolve( false );
 	}
 	return gles3Frame.readFbo;
