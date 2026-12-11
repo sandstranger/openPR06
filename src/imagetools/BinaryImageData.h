@@ -46,8 +46,9 @@ This is where the Binary image headers go that are also included by external too
 #if defined( OPR06_APP_LAUNCHER )
 // The com.mobilerpgpack.phone build's ETC2 RGB8 / RGBA8 files (etcpak, android/etc2/opr06_etc2_encode.cpp) carry a
 // magic of their own with the encoder's revision, so a change of the encoder regenerates them and nothing else.
-// 2: each pixel's index chosen again against the decoder's clamped colours (pure black and white kept exact).
-#define BIMAGE_ETC2_ENCODER_REVISION 2
+// 2: each pixel's colour index chosen again against the decoder's clamped colours (pure black and white kept exact);
+// 3: the same in the app's etcpak (app/src/main/jni/etcpaksources/Etc2ExactIndices.cpp), the EAC alpha's indices too.
+#define BIMAGE_ETC2_ENCODER_REVISION 3
 #define BIMAGE_MAGIC_ETC2 (unsigned int)( ('B'<<0)|('I'<<8)|('E'<<16)|(BIMAGE_ETC2_ENCODER_REVISION<<24) )
 #endif
 
