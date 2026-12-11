@@ -229,6 +229,7 @@ static bool							gles3DofFocusValid = false;
 static int							gles3DofFocusMsec = 0;
 static const idRenderWorld *		gles3DofFocusWorld = NULL;
 static int							gles3DofFocusRestart = -1;
+static int							gles3DofFocusLastFrame = 0;	// backEnd.frameCount when the focus pass last ran
 
 // motion blur: the previous main view and the entities' model matrices then (draw_common.cpp's rbMotionBlur*); plain
 // data and heap arrays, nothing for exit() to destroy
@@ -281,8 +282,9 @@ struct gles3TemporalHistory_t {
 	unsigned int		generation;
 	unsigned long long	viewIdentity;
 	bool				valid;
+	int					lastFrame;			// backEnd.frameCount when the resolve last used it
 };
-static gles3TemporalHistory_t		gles3TemporalHistory = { { 0, 0 }, { 0, 0 }, 0, 0, 0, -1, -1, 0, 0, false };
+static gles3TemporalHistory_t		gles3TemporalHistory = { { 0, 0 }, { 0, 0 }, 0, 0, 0, -1, -1, 0, 0, false, 0 };
 static bool							gles3TemporalNeedsReprime = false;
 static unsigned int					gles3TemporalRejectedGeneration = 0;
 static gles3MotionEntities_t		gles3TemporalEntities[2];
@@ -518,6 +520,18 @@ static bool RB_GLES3_PostCopyScene( const viewDef_t *view, int viewWidth, int vi
 	return true;
 }
 
+// a bloom target; a packed float one the driver does not complete turns that format off for the context
+static bool RB_GLES3_BloomTarget( gles3PostTarget_t &target, int width, int height, GLenum format, const char *owner ) {
+	if ( RB_GLES3_PostTarget( target, width, height, format, owner ) ) {
+		return true;
+	}
+	if ( format == GL_R11F_G11F_B10F ) {
+		R_GLES3_RefusePackedFloatTarget();
+		RB_GLES3_PostReleaseTarget( target );
+	}
+	return false;
+}
+
 /*
 ====================
 RB_GLES3_DrawBloomLevels
@@ -534,7 +548,9 @@ static bool RB_GLES3_DrawBloomLevels( const gles3PostScene_t &scene, int viewWid
 	if ( extract == NULL || downsample == NULL || blur == NULL ) {
 		return false;
 	}
-	const GLenum format = scene.hdr ? GL_RGBA16F : GL_RGBA8;
+	// the levels hold colour alone, never negative: R11F_G11F_B10F, half the bytes of RGBA16F, where the context
+	// renders into it (a driver that refuses it gets RGBA16F from then on)
+	const GLenum format = !scene.hdr ? GL_RGBA8 : R_GLES3_PackedFloatTargetAvailable() ? GL_R11F_G11F_B10F : GL_RGBA16F;
 	const int count = idMath::ClampInt( 1, GLES3_BLOOM_LEVELS, r_bloomMipCount.GetInteger() );
 	const float radius = Max( r_bloomRadius.GetFloat(), 0.1f );
 	float weightSum = 0.0f;
@@ -552,7 +568,7 @@ static bool RB_GLES3_DrawBloomLevels( const gles3PostScene_t &scene, int viewWid
 		gles3PostTarget_t &ping = gles3BloomTargets[level][1];
 
 		// the level: the scene's bright part, or the level above reduced
-		if ( !RB_GLES3_PostTarget( main, width, height, format, "bloom level" ) ) {
+		if ( !RB_GLES3_BloomTarget( main, width, height, format, "bloom level" ) ) {
 			return false;
 		}
 		RB_GLES3_PostBeginPass( main );
@@ -573,14 +589,14 @@ static bool RB_GLES3_DrawBloomLevels( const gles3PostScene_t &scene, int viewWid
 
 		// blurred along x into the ping target, along y back (the GL module's radius of the level this one's size)
 		const float levelRadius = radius * ( 1.0f + static_cast<float>( level + 1 ) * 0.65f );
-		if ( !RB_GLES3_PostTarget( ping, width, height, format, "bloom blur" ) ) {
+		if ( !RB_GLES3_BloomTarget( ping, width, height, format, "bloom blur" ) ) {
 			return false;
 		}
 		RB_GLES3_PostBeginPass( ping );
 		R_GLES3_SetParm( RP_USER_0, 1.0f / width, 0.0f, levelRadius, 0.0f );
 		R_GLES3_UseProgram( blur );
 		RB_GLES3_PostDraw( main.color, 1.0f, 1.0f );
-		if ( !RB_GLES3_PostTarget( main, width, height, format, "bloom level" ) ) {
+		if ( !RB_GLES3_BloomTarget( main, width, height, format, "bloom level" ) ) {
 			return false;
 		}
 		RB_GLES3_PostBeginPass( main );
@@ -786,22 +802,22 @@ static bool RB_GLES3_DepthOfFieldWanted( const viewDef_t *view, int viewWidth, i
 	return true;
 }
 
-// one of the persistent 1x1 focus targets, bound
+// one of the two 1x1 focus targets, bound: held from the pool while depth of field runs (the focus eases from the
+// last frame's), back to it once the pass is off for r_gles3TargetAge frames (RB_GLES3_PostAgeHeldTargets)
 static bool RB_GLES3_DofFocusTarget( int index ) {
-	if ( gles3DofFocusTexture[index] == 0 ) {
-		glGenTextures( 1, &gles3DofFocusTexture[index] );
-		GL_SelectTexture( 0 );
-		R_BindTextureForDirectAccess( GL_TEXTURE_2D, gles3DofFocusTexture[index] );
-		glTexStorage2D( GL_TEXTURE_2D, 1, GL_RGBA16F, 1, 1 );
-		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST );
-		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST );
-		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
-		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
-		R_BindTextureForDirectAccess( GL_TEXTURE_2D, 0 );
+	if ( gles3DofFocusFbo[index] == 0 ) {
 		glGenFramebuffers( 1, &gles3DofFocusFbo[index] );
+	}
+	if ( gles3DofFocusTexture[index] == 0 ) {
+		const gles3TargetDesc_t desc = { false, 1, 1, GL_RGBA16F, 0, false, false };
+		gles3DofFocusTexture[index] = R_GLES3_AcquireTarget( desc, "depth of field focus" );
+		if ( gles3DofFocusTexture[index] == 0 ) {
+			return false;
+		}
 		R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3DofFocusFbo[index] );
 		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gles3DofFocusTexture[index], 0 );
 	}
+	gles3DofFocusLastFrame = backEnd.frameCount;
 	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3DofFocusFbo[index] );
 	glViewport( 0, 0, 1, 1 );
 	return glCheckFramebufferStatus( GL_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE;
@@ -2028,27 +2044,28 @@ static bool RB_GLES3_EnsureTemporalHistory( int width, int height, unsigned int 
 	if ( h.width != width || h.height != height || h.generation != generation || h.viewIdentity != viewIdentity ) {
 		RB_GLES3_ResetTemporalHistory();
 	}
-	if ( h.texture[0] == 0 || h.width != width || h.height != height ) {
+	h.lastFrame = backEnd.frameCount;
+	if ( h.texture[0] == 0 || h.texture[1] == 0 || h.width != width || h.height != height ) {
+		// held from the pool while temporal AA runs, back to it once it is off for r_gles3TargetAge frames
+		// (RB_GLES3_PostAgeHeldTargets); the history starts again in whatever the pool hands out
+		const gles3TargetDesc_t desc = { false, width, height, GL_RGBA16F, 0, false, true };
 		for ( int i = 0; i < 2; i++ ) {
-			if ( h.texture[i] != 0 ) {
-				glDeleteTextures( 1, &h.texture[i] );
-			}
-			glGenTextures( 1, &h.texture[i] );
-			GL_SelectTexture( 0 );
-			R_BindTextureForDirectAccess( GL_TEXTURE_2D, h.texture[i] );
-			glTexStorage2D( GL_TEXTURE_2D, 1, GL_RGBA16F, width, height );
-			glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
-			glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
-			glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE );
-			glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE );
-			R_BindTextureForDirectAccess( GL_TEXTURE_2D, 0 );
+			R_GLES3_ReleaseTarget( h.texture[i], false );
+			h.texture[i] = 0;
+		}
+		for ( int i = 0; i < 2; i++ ) {
+			h.texture[i] = R_GLES3_AcquireTarget( desc, "temporal AA history" );
 			if ( h.fbo[i] == 0 ) {
 				glGenFramebuffers( 1, &h.fbo[i] );
 			}
 			R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, h.fbo[i] );
 			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, h.texture[i], 0 );
-			if ( glCheckFramebufferStatus( GL_FRAMEBUFFER ) != GL_FRAMEBUFFER_COMPLETE ) {
+			if ( h.texture[i] == 0 || glCheckFramebufferStatus( GL_FRAMEBUFFER ) != GL_FRAMEBUFFER_COMPLETE ) {
 				common->Warning( "GLES3: the %dx%d temporal AA history could not be made", width, height );
+				for ( int k = 0; k < 2; k++ ) {
+					R_GLES3_ReleaseTarget( h.texture[k], false );
+					h.texture[k] = 0;
+				}
 				h.width = h.height = 0;
 				return false;
 			}
@@ -2059,6 +2076,40 @@ static bool RB_GLES3_EnsureTemporalHistory( int width, int height, unsigned int 
 		common->Printf( "GLES3: temporal AA history %dx%d RGBA16F\n", width, height );
 	}
 	return true;
+}
+
+extern idCVar r_gles3TargetAge;
+
+/*
+====================
+RB_GLES3_PostAgeHeldTargets
+
+Once a frame (RB_GLES3_BeginFrame): the targets the post process holds across frames, the temporal AA history and
+the depth of field focus, go back to the pool once their pass did not run for r_gles3TargetAge frames (the effect
+turned off, a menu without a 3D view); the pool frees them after as many more. They are taken again, empty, when
+the pass runs.
+====================
+*/
+void RB_GLES3_PostAgeHeldTargets( void ) {
+	RB_GLES3_PostCheckContext();
+	const int age = r_gles3TargetAge.GetInteger();
+	gles3TemporalHistory_t &h = gles3TemporalHistory;
+	if ( h.contextGeneration == tr.glContextGeneration && ( h.texture[0] != 0 || h.texture[1] != 0 )
+			&& backEnd.frameCount - h.lastFrame > age ) {
+		for ( int i = 0; i < 2; i++ ) {
+			R_GLES3_ReleaseTarget( h.texture[i], false );
+			h.texture[i] = 0;
+		}
+		h.width = h.height = 0;
+		RB_GLES3_ResetTemporalHistory();
+	}
+	if ( ( gles3DofFocusTexture[0] != 0 || gles3DofFocusTexture[1] != 0 ) && backEnd.frameCount - gles3DofFocusLastFrame > age ) {
+		for ( int i = 0; i < 2; i++ ) {
+			R_GLES3_ReleaseTarget( gles3DofFocusTexture[i], false );
+			gles3DofFocusTexture[i] = 0;
+		}
+		gles3DofFocusValid = false;
+	}
 }
 
 // the resolve pass (draw_common.cpp's RB_DrawTemporalResolvePass) into the bound target of the output's size
@@ -3118,7 +3169,8 @@ bool RB_GLES3_SMAAWeights( GLuint sceneColor, const float transform[4], int widt
 	glDisable( GL_STENCIL_TEST );
 	GL_Cull( CT_TWO_SIDED );
 	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
-	if ( !RB_GLES3_PostTarget( gles3SMAAEdges, width, height, GL_RGBA8, "smaa edges" ) ) {
+	// the edges are .rg alone (written as ( edges, 0, 0 ), read as .rg)
+	if ( !RB_GLES3_PostTarget( gles3SMAAEdges, width, height, GL_RG8, "smaa edges" ) ) {
 		return false;
 	}
 	RB_GLES3_PostBeginClearedPass( gles3SMAAEdges );

@@ -474,6 +474,10 @@ void			RB_GLES3_VolumetricCompositeFog( void );
 void			RB_GLES3_EndViewTargets( void );		// gles3_Post.cpp: the view's shared world depth back to the pool
 bool			RB_GLES3_SceneTemporalActive( void );		// gles3_Targets.cpp: the scene target ends through the temporal tail
 bool			R_GLES3_FloatFrameAvailable( void );
+bool			R_GLES3_PackedFloatTargetAvailable( void );
+void			R_GLES3_RefusePackedFloatTarget( void );
+void			RB_GLES3_PostAgeHeldTargets( void );	// gles3_Post.cpp, once a frame
+void			RB_GLES3_AgeShadowAtlases( void );		// gles3_Shadows.cpp, once a frame
 bool			R_GLES3_FloatFrameKnownAvailable( void );	// no GL: any thread
 // the HDR scene target (gles3_Targets.cpp): the main 3D view into it, its region into the frame at the view's end
 bool			RB_GLES3_BeginSceneTarget( void );

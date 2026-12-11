@@ -210,6 +210,10 @@ static void R_GLES3_ShadowCheckContext( void ) {
 	}
 }
 
+// backEnd.frameCount when each atlas and the moments were last drawn into (RB_GLES3_AgeShadowAtlases)
+static int gles3ShadowAtlasLastFrame[GLES3_NUM_ATLASES];
+static int gles3MomentLastFrame = 0;
+
 static void R_GLES3_ReleaseShadowAtlas( int atlas ) {
 	if ( gles3ShadowAtlas[atlas] != 0 ) {
 		R_GLES3_ReleaseTarget( gles3ShadowAtlas[atlas], false );
@@ -255,6 +259,7 @@ static bool R_GLES3_EnsureShadowAtlas( int atlas, int size ) {
 		}
 		gles3ShadowResourcesGoodRestart = tr.videoRestartCount;
 	}
+	gles3ShadowAtlasLastFrame[atlas] = backEnd.frameCount;
 	return true;
 }
 
@@ -1685,6 +1690,7 @@ static bool R_GLES3_EnsureMomentAtlas( int size ) {
 	if ( gles3MomentFbo == 0 ) {
 		glGenFramebuffers( 1, &gles3MomentFbo );
 	}
+	gles3MomentLastFrame = backEnd.frameCount;
 	if ( gles3MomentTexture[0] != 0 && gles3MomentSize == size ) {
 		return true;
 	}
@@ -1715,6 +1721,35 @@ static bool R_GLES3_EnsureMomentAtlas( int size ) {
 		return false;
 	}
 	return true;
+}
+
+// frames an atlas nobody drew into is kept: longer than the pool's own age, so a menu or a light out of view for a
+// moment does not cost the shadow cache's entries
+static const int GLES3_SHADOW_ATLAS_AGE = 300;
+
+/*
+====================
+RB_GLES3_AgeShadowAtlases
+
+Once a frame (RB_GLES3_BeginFrame): an atlas or the translucent moments nobody drew into for GLES3_SHADOW_ATLAS_AGE
+frames (shadow maps or the moments turned off, no shadowed light in view) go back to the pool, which frees them
+after r_gles3TargetAge frames more; the shadow cache loses its entries with its storage. They are taken again,
+empty, when a light draws into them.
+====================
+*/
+void RB_GLES3_AgeShadowAtlases( void ) {
+	R_GLES3_ShadowCheckContext();
+	for ( int atlas = 0; atlas < GLES3_NUM_ATLASES; atlas++ ) {
+		if ( gles3ShadowAtlas[atlas] != 0 && backEnd.frameCount - gles3ShadowAtlasLastFrame[atlas] > GLES3_SHADOW_ATLAS_AGE ) {
+			R_GLES3_ReleaseShadowAtlas( atlas );
+			if ( atlas == GLES3_ATLAS_CACHE ) {
+				R_GLES3_ShadowCacheReset( 0 );
+			}
+		}
+	}
+	if ( gles3MomentTexture[0] != 0 && backEnd.frameCount - gles3MomentLastFrame > GLES3_SHADOW_ATLAS_AGE ) {
+		R_GLES3_ReleaseMomentAtlas();
+	}
 }
 
 static bool RB_GLES3_MomentsWanted( void ) {

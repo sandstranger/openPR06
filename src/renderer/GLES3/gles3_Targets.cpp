@@ -521,6 +521,39 @@ bool R_GLES3_FloatFrameAvailable( void ) {
 	return gles3FloatAvailable;
 }
 
+/*
+====================
+R_GLES3_PackedFloatTargetAvailable
+
+Whether the context renders into R11F_G11F_B10F (OpenGL ES 3.2, or EXT_color_buffer_float; EXT_color_buffer_half_float
+alone does not): the colour-only float targets (the bloom) at half the bytes of RGBA16F. A driver that leaves such a
+target incomplete turns it off for the context (R_GLES3_RefusePackedFloatTarget).
+====================
+*/
+static int	gles3PackedFloatGeneration = -1;
+static bool	gles3PackedFloatAvailable = false;
+
+bool R_GLES3_PackedFloatTargetAvailable( void ) {
+	if ( gles3PackedFloatGeneration != tr.glContextGeneration ) {
+		gles3PackedFloatGeneration = tr.glContextGeneration;
+		GLint major = 0, minor = 0;
+		glGetIntegerv( GL_MAJOR_VERSION, &major );
+		glGetIntegerv( GL_MINOR_VERSION, &minor );
+		gles3PackedFloatAvailable = major > 3 || ( major == 3 && minor >= 2 )
+			|| R_GLES3_ContextListsExtension( "GL_EXT_color_buffer_float" );
+		common->Printf( "GLES3: R11F_G11F_B10F colour targets %s\n", gles3PackedFloatAvailable ? "available" : "unavailable" );
+	}
+	return gles3PackedFloatAvailable;
+}
+
+void R_GLES3_RefusePackedFloatTarget( void ) {
+	if ( gles3PackedFloatAvailable ) {
+		common->Warning( "GLES3: the driver does not complete an R11F_G11F_B10F target: RGBA16F in its place" );
+	}
+	gles3PackedFloatGeneration = tr.glContextGeneration;
+	gles3PackedFloatAvailable = false;
+}
+
 // what R_GLES3_FloatFrameAvailable found on the render thread, without GL: false until it ran for this context
 bool R_GLES3_FloatFrameKnownAvailable( void ) {
 	return gles3FloatGeneration == tr.glContextGeneration && gles3FloatAvailable;
@@ -650,6 +683,9 @@ static void R_GLES3_AgeSceneTarget( void ) {
 bool RB_GLES3_BeginFrame( GLenum drawBuffer ) {
 	R_GLES3_TargetPoolBeginFrame();
 	R_GLES3_AgeSceneTarget();
+	// the targets held across frames go back to the pool once their passes stop running
+	RB_GLES3_PostAgeHeldTargets();
+	RB_GLES3_AgeShadowAtlases();
 	gles3Frame.active = false;
 	gles3Frame.presented = false;
 	R_SetDefaultFramebufferStandIn( 0 );
@@ -1193,8 +1229,7 @@ void RB_GLES3_CopyRender( const copyRenderCommand_t *cmd ) {
 
 static const int RB_RESOLUTION_SCALE_MODE_SHARPEN = 2;
 static const int RB_RESOLUTION_SCALE_MODE_NEAREST = 3;
-static GLuint gles3ScaleTexture = 0;
-static gles3TargetDesc_t gles3ScaleDesc;
+static GLuint gles3ScaleTexture = 0;	// held for the pass alone: the pool hands it out again next frame
 
 void RB_GLES3_ResolveSceneResolutionScale( void ) {
 	if ( backEnd.viewDef == NULL || backEnd.viewDef->viewEntitys == NULL || backEnd.viewDef->isSubview
@@ -1222,16 +1257,12 @@ void RB_GLES3_ResolveSceneResolutionScale( void ) {
 	if ( sourceWidth <= 0 || sourceHeight <= 0 || ( sourceWidth == viewWidth && sourceHeight == viewHeight ) ) {
 		return;
 	}
-	gles3TargetDesc_t desc = { false, sourceWidth, sourceHeight, gles3Frame.colorFormat, 0, false,
+	const gles3TargetDesc_t desc = { false, sourceWidth, sourceHeight, gles3Frame.colorFormat, 0, false,
 		r_resolutionScaleMode.GetInteger() != RB_RESOLUTION_SCALE_MODE_NEAREST };
-	if ( gles3ScaleTexture == 0 || !R_GLES3_SameDesc( desc, gles3ScaleDesc ) ) {
-		R_GLES3_ReleaseTarget( gles3ScaleTexture, false );
-		gles3ScaleTexture = R_GLES3_AcquireTarget( desc, "r_screenFraction" );
-		gles3ScaleDesc = desc;
-		if ( gles3ScaleTexture == 0 ) {
-			tr.resolutionScaleSuppressed = true;
-			return;
-		}
+	gles3ScaleTexture = R_GLES3_AcquireTarget( desc, "r_screenFraction" );
+	if ( gles3ScaleTexture == 0 ) {
+		tr.resolutionScaleSuppressed = true;
+		return;
 	}
 	// the corner out of the frame
 	const GLuint readFbo = RB_GLES3_FrameReadFramebuffer( viewX, viewY, sourceWidth, sourceHeight );
@@ -1266,6 +1297,8 @@ void RB_GLES3_ResolveSceneResolutionScale( void ) {
 		RB_GLES3_DrawFullscreenTriangle();
 		GL_Cull( CT_FRONT_SIDED );
 	}
+	R_GLES3_ReleaseTarget( gles3ScaleTexture, false );
+	gles3ScaleTexture = 0;
 	glScissor( outX, outY, viewWidth, viewHeight );
 	glEnable( GL_SCISSOR_TEST );
 	backEnd.glState.forceGlState = true;
