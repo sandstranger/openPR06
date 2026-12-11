@@ -157,6 +157,7 @@ public:
 	bool					shadowMapStencilFallbackSticky;	// the backend hit a shadow-map render failure on this
 													// light; keep generating stencil volumes for its fallback
 	int						shadowMapStencilFallbackFrame;	// the frame something last asked for that fallback
+	int						shadowSelectedFrame;	// r_shadowedLightBudget: the frame the light last kept its shadows
 	int						shadowMapStencilFallbackCleanViews;	// views the light has been through since
 	mutable bool			shadowMapReceiverCleanValid;	// every interaction on this light is view-independently map-safe
 	mutable int				shadowMapReceiverCleanGeneration;

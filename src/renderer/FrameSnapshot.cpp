@@ -336,6 +336,7 @@ public:
 		copy->ambientSurface = Geometry( source->ambientSurface, stableSpace );
 		copy->topAmbientSurface = Geometry( source->topAmbientSurface, stableSpace );
 		copy->nextDeferredFree = NULL;
+		copy->snapshotSource = source->snapshotSource != NULL ? source->snapshotSource : source;
 		return copy;
 	}
 

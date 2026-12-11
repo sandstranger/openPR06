@@ -150,7 +150,13 @@ static const char *const gles3ProgramNames[GLES3_NUM_BUILTIN_PROGRAMS] = {
 	"glowBlur", "shadowCaster", "interactionMulti", "shadowCacheCopy"
 };
 
-static std::unordered_map<uint64, gles3Program_t *>	gles3Programs;
+// the programs by id and variant; on the heap, never deleted: nothing here may run a destructor at exit() (the engine
+// quits through it with the render thread still there)
+typedef std::unordered_map<uint64, gles3Program_t *> gles3ProgramMap_t;
+static gles3ProgramMap_t &R_GLES3_ProgramMap( void ) {
+	static gles3ProgramMap_t *programs = new gles3ProgramMap_t();
+	return *programs;
+}
 static gles3Program_t *								gles3CurrentProgram = NULL;
 static bool											gles3CacheStarted = false;
 static int											gles3Compiled = 0;
@@ -397,7 +403,7 @@ static bool R_GLES3_BuildProgram( gles3Program_t &prog ) {
 
 gles3Program_t *R_GLES3_Program( gles3ProgramId_t id, int variant ) {
 	const uint64 key = ( static_cast<uint64>( id ) << 32 ) | static_cast<uint32>( variant );
-	gles3Program_t *&slot = gles3Programs[key];
+	gles3Program_t *&slot = R_GLES3_ProgramMap()[key];
 	if ( slot == NULL ) {
 		slot = new gles3Program_t;
 		slot->id = id;
@@ -417,6 +423,7 @@ void R_GLES3_UseProgram( gles3Program_t *program ) {
 	if ( gles3CurrentProgram != program ) {
 		glUseProgram( program->program );
 		gles3CurrentProgram = program;
+		gles3FrameStats.programBinds++;
 	}
 	R_GLES3_CommitParms();
 }
@@ -452,23 +459,23 @@ void R_GLES3_Programs_Init( void ) {
 }
 
 void R_GLES3_Programs_Shutdown( void ) {
-	for ( auto &entry : gles3Programs ) {
+	for ( auto &entry : R_GLES3_ProgramMap() ) {
 		delete entry.second;
 	}
-	gles3Programs.clear();
+	R_GLES3_ProgramMap().clear();
 	gles3CurrentProgram = NULL;
 	opr06BlobCache::Shaders().Shutdown();
 	gles3CacheStarted = false;
 }
 
 void R_GLES3_Programs_PurgeGL( void ) {
-	for ( auto &entry : gles3Programs ) {
+	for ( auto &entry : R_GLES3_ProgramMap() ) {
 		if ( entry.second->program != 0 ) {
 			glDeleteProgram( entry.second->program );
 		}
 		delete entry.second;
 	}
-	gles3Programs.clear();
+	R_GLES3_ProgramMap().clear();
 	gles3CurrentProgram = NULL;
 	glUseProgram( 0 );
 }
@@ -476,7 +483,7 @@ void R_GLES3_Programs_PurgeGL( void ) {
 void R_GLES3_ListPrograms_f( const idCmdArgs &args ) {
 	( void )args;
 	int count = 0;
-	for ( const auto &entry : gles3Programs ) {
+	for ( const auto &entry : R_GLES3_ProgramMap() ) {
 		const gles3Program_t &prog = *entry.second;
 		common->Printf( "%-14s variant 0x%04x %s, %d uniforms\n", R_GLES3_ProgramName( prog.id ), prog.variant,
 			prog.failed ? "FAILED" : "ok", static_cast<int>( prog.uniforms.size() ) );

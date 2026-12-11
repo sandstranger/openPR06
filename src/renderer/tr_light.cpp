@@ -1298,6 +1298,7 @@ bool R_LinkLightSurf( const drawSurf_t **link, const srfTriangles_t *tri, const 
 	drawSurf->scissorRect = scissor;
 	drawSurf->area = NULL;
 	drawSurf->dsFlags = 0;
+	drawSurf->lightBackFaces = true;	// the interactions say what their light tris left out
 	drawSurf->dynamicTexCoords = NULL;
 	drawSurf->texGenTransformAndViewOrg = NULL;
 	drawSurf->decalColorCache = NULL;
@@ -4914,6 +4915,111 @@ void R_AddModelSurfaces( void ) {
 }
 
 /*
+=================
+R_SelectShadowedLights
+
+r_shadowedLightBudget (off by default, the BFG port's): only the most
+important shadow casting lights of the view keep their shadows; the others
+still light it, without them (their shadow chains go, as those of a light
+with nothing lit). The importance follows the share of the view the light's
+scissor covers, times its brightest stage, twice with the camera inside the
+light, a point light (up to six sides) a little below a projected one; a
+light shadowed in the last frames gets a bonus so two lights of about the
+same importance don't swap their shadows every frame. Parallel lights keep
+theirs and don't count. As the importance follows the screen, walking away
+from a light takes its shadows off the walls: that's why it is off.
+=================
+*/
+static idCVar r_shadowedLightBudget( "r_shadowedLightBudget", "0", CVAR_RENDERER | CVAR_INTEGER,
+	"0 = every light keeps its shadows. Otherwise the most lights of a view that render shadows, stencil or shadow "
+	"maps: the ones covering the most of the screen with the brightest light. The other lights still light the view, "
+	"without shadows: a light that gets smaller on screen as the camera moves away loses them, they pop on and off. "
+	"Parallel lights are always shadowed and don't count", 0, 256 );
+
+struct shadowedLightCandidate_t {
+	viewLight_t *	vLight;
+	float			priority;
+};
+
+static int R_CompareShadowedLights( const void *a, const void *b ) {
+	const float pa = static_cast<const shadowedLightCandidate_t *>( a )->priority;
+	const float pb = static_cast<const shadowedLightCandidate_t *>( b )->priority;
+	return pa > pb ? -1 : ( pa < pb ? 1 : 0 );
+}
+
+static void R_SelectShadowedLights( void ) {
+	const int budget = r_shadowedLightBudget.GetInteger();
+	if ( budget <= 0 || tr.viewDef == NULL ) {
+		return;
+	}
+	const idScreenRect &viewport = tr.viewDef->viewport;
+	const float viewArea = Max( 1.0f, static_cast<float>( viewport.x2 - viewport.x1 + 1 ) * static_cast<float>( viewport.y2 - viewport.y1 + 1 ) );
+	const bool updateHysteresis = !tr.viewDef->isSubview;
+	const float lightScale = r_lightScale.GetFloat();
+
+	shadowedLightCandidate_t candidates[256];
+	int numCandidates = 0;
+	int numOver = 0;	// candidates past the array: never kept
+	for ( viewLight_t *vLight = tr.viewDef->viewLights; vLight != NULL; vLight = vLight->next ) {
+		const idMaterial *lightShader = vLight->lightShader;
+		if ( vLight->parallel || vLight->lightDef == NULL || lightShader == NULL || !lightShader->LightCastsShadows()
+				|| vLight->lightDef->parms.noShadows || lightShader->IsFogLight() || lightShader->IsBlendLight()
+				|| lightShader->IsAmbientLight() ) {
+			continue;
+		}
+		if ( !vLight->localInteractions && !vLight->globalInteractions && !vLight->translucentInteractions ) {
+			continue;	// its shadow chains go anyway
+		}
+		// the brightest enabled stage
+		float brightness = 0.0f;
+		const float *regs = vLight->shaderRegisters;
+		for ( int i = 0; regs != NULL && i < lightShader->GetNumStages(); i++ ) {
+			const shaderStage_t *stage = lightShader->GetStage( i );
+			if ( regs[ stage->conditionRegister ] == 0.0f ) {
+				continue;
+			}
+			const int *color = stage->color.registers;
+			brightness = Max( brightness, Max( regs[ color[0] ], Max( regs[ color[1] ], regs[ color[2] ] ) ) * lightScale );
+		}
+		const idScreenRect &scissor = vLight->scissorRect;
+		const float scissorArea = scissor.IsEmpty() ? 0.0f
+			: static_cast<float>( scissor.x2 - scissor.x1 + 1 ) * static_cast<float>( scissor.y2 - scissor.y1 + 1 );
+		const float coverage = idMath::ClampFloat( 0.0f, 1.0f, scissorArea / viewArea );
+		bool viewInside = true;	// behind every plane of the light's frustum
+		for ( int i = 0; i < 6 && viewInside; i++ ) {
+			viewInside = vLight->lightDef->frustum[i].Distance( tr.viewDef->renderView.vieworg ) < 0.0f;
+		}
+		const float sidesCost = vLight->pointLight ? 0.8f : 1.0f;
+		float priority = ( coverage + 0.001f ) * ( brightness + 0.01f ) * ( viewInside ? 2.0f : 1.0f ) * sidesCost;
+		if ( tr.frameCount - vLight->lightDef->shadowSelectedFrame <= 2 ) {
+			priority *= 1.5f;	// hysteresis
+		}
+		if ( numCandidates < static_cast<int>( sizeof( candidates ) / sizeof( candidates[0] ) ) ) {
+			candidates[ numCandidates ].vLight = vLight;
+			candidates[ numCandidates ].priority = priority;
+			numCandidates++;
+		} else {
+			vLight->shadowBudgetRejected = true;
+			numOver++;
+		}
+	}
+	if ( numCandidates > budget ) {
+		// the budget goes to the highest priorities
+		qsort( candidates, numCandidates, sizeof( candidates[0] ), R_CompareShadowedLights );
+		for ( int i = budget; i < numCandidates; i++ ) {
+			candidates[i].vLight->shadowBudgetRejected = true;
+		}
+		numCandidates = budget;
+	}
+	if ( updateHysteresis ) {
+		for ( int i = 0; i < numCandidates; i++ ) {
+			candidates[i].vLight->lightDef->shadowSelectedFrame = tr.frameCount;
+		}
+	}
+	( void )numOver;
+}
+
+/*
 =====================
 R_RemoveUnecessaryViewLights
 =====================
@@ -4921,12 +5027,15 @@ R_RemoveUnecessaryViewLights
 void R_RemoveUnecessaryViewLights( void ) {
 	viewLight_t		*vLight;
 
+	R_SelectShadowedLights();
+
 	// go through each visible light
 	for ( vLight = tr.viewDef->viewLights ; vLight ; vLight = vLight->next ) {
 		// if the light didn't have any lit surfaces visible, skip building
 		// prelight shadows/casters and drop any shadow chains.  We still keep
-		// the vLight for debugging draws.
-		if ( vLight->localInteractions || vLight->globalInteractions || vLight->translucentInteractions ) {
+		// the vLight for debugging draws. r_shadowedLightBudget's lights over the budget light the view without them.
+		if ( ( vLight->localInteractions || vLight->globalInteractions || vLight->translucentInteractions )
+				&& !vLight->shadowBudgetRejected ) {
 			R_AddOptimizedPrelightShadows( vLight );
 			R_ShadowMapLinkPrelightCaster( vLight );
 		} else {

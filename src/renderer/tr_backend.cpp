@@ -717,6 +717,7 @@ void GL_SelectTexture( int unit ) {
 	RB_LogComment( "glActiveTextureARB( %i );\nglClientActiveTextureARB( %i );\n", unit, unit );
 
 	backEnd.glState.currenttmu = unit;
+	R_GLStateCache().SyncActiveTextureUnit( unit );	// its record of the active unit stays the context's
 }
 
 
@@ -1278,6 +1279,11 @@ static void RB_ForceOpaquePresentAlpha( void ) {
 const void	RB_SwapBuffers( const void *data ) {
 #if defined( OPR06_GL_RENDER_THREAD_MODULE )
 	R_GLShadow_EndFrame();
+#endif
+#if defined( OPR06_GLES3 )
+	// r_gles3ShowStats: the frame's line (GLES3/gles3_Backend.cpp)
+	extern void RB_GLES3_EndFrameStats( void );
+	RB_GLES3_EndFrameStats();
 #endif
 	// texture swapping test
 	if ( r_showImages.GetInteger() != 0 ) {

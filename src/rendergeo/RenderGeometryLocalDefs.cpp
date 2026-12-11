@@ -107,6 +107,7 @@ idRenderLightLocal::idRenderLightLocal() {
 	lastMovedFrameNum = 0;
 	shadowMapStencilFallbackSticky = false;
 	shadowMapStencilFallbackFrame = 0;
+	shadowSelectedFrame = -100;
 	shadowMapStencilFallbackCleanViews = 0;
 	shadowMapReceiverCleanValid = false;
 	shadowMapReceiverCleanGeneration = -1;

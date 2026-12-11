@@ -61,7 +61,15 @@ void idGLStateCache::ResetCachedState( void ) {
 void idGLStateCache::Init( const renderBackendCaps_t &caps ) {
 	Shutdown();
 	initialized = caps.contextCreated;
-	textureUnits = Max( 1, Min( GL_STATE_CACHE_MAX_TEXTURE_UNITS, caps.maxTextureImageUnits > 0 ? caps.maxTextureImageUnits : caps.maxTextureUnits ) );
+	int units = caps.maxTextureImageUnits > 0 ? caps.maxTextureImageUnits : caps.maxTextureUnits;
+	// core and ES contexts clamp the caps' count to the tracked units (MAX_MULTITEXTURE_UNITS); the cache keeps
+	// what every unit of the context holds, those past them too (R_BindUntrackedTextureUnit)
+	if ( initialized && ( caps.profile == RENDERER_CONTEXT_PROFILE_CORE || caps.profile == RENDERER_CONTEXT_PROFILE_ES ) ) {
+		GLint contextUnits = 0;
+		glGetIntegerv( GL_MAX_TEXTURE_IMAGE_UNITS, &contextUnits );
+		units = Max( units, static_cast<int>( contextUnits ) );
+	}
+	textureUnits = Max( 1, Min( GL_STATE_CACHE_MAX_TEXTURE_UNITS, units ) );
 	uniformBufferBindings = GL_STATE_CACHE_MAX_BUFFER_BINDINGS;
 	shaderStorageBufferBindings = GL_STATE_CACHE_MAX_BUFFER_BINDINGS;
 	BeginFrame();

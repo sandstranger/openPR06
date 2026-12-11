@@ -32,10 +32,11 @@ It is the app's only PREY renderer: the OpenGL module, gl4es for PREY and the AR
 | frame fences, buffer rings for the dynamic vertex, index and uniform data (persistent with `EXT_buffer_storage`, else a CPU copy given to fresh storage of the written size), static buffers grown with `glCopyBufferSubData` | `idGLFrameFenceRing`, `idGLBufferRing` (`OpenGL/BufferObject_GL.cpp`, f56cdb4e) |
 | uniforms uploaded only when a parameter a program reads changed (change serials) | `RenderProgs_GL.cpp` (7f6f25d1) |
 | render target pool: formats for tiles, targets made on first use and aged out, transient depth/stencil invalidated, MSAA rendered to texture and resolved on the tile | `RenderTargetPool`, `Framebuffer_GL.cpp` (39fa6721, bd55cdd7, 6e380ee8, f5bfe021) |
-| forward multi light interactions | `LightBatch*`, `DrawForwardLightBatches` (5514000c) |
-| shadow maps in one atlas pass per frame before the scene, a cache for lights that do not move, a budget | `ShadowAtlasPass`, `ShadowCache*` (39fa6721, 32e1d1a7) |
+| forward multi light interactions: grouped by model surface, a model's surface drawn whole, a world surface the union of its lights' triangles merged by material and light set, each slot lit only inside its light and (where its triangles left them out) not on triangles facing away from it | `LightBatch*`, `DrawForwardLightBatches`, `R_AppendForwardTris` (5514000c) |
+| shadow maps in one atlas pass per frame before the scene, sized to what the frame uses; a persistent cache (buddy allocator, LRU, static casters checked every frame, copied under dynamic casters); point light faces culled per caster; a budget of shadowed lights (`r_shadowedLightBudget`, off) | `ShadowAtlasPass`, `ShadowCache*`, `R_SelectShadowedLights` (39fa6721, bb8e4df7, 32e1d1a7) |
 | GPU instancing of depth, ambient and material stages, interactions, blend lights, fog, shadow casters and stencil volumes, batches found through same geometry chains | `R_BuildGPUInstanceBatch` & co. (5f050138 … ccdf1085) |
-| the visible world's draws merged every frame, fog lights merged, redundant texture binds skipped (never merging pre-transformed geometry: it flickered against its own shadows) | `R_WorldMerge*` (cda0c683, c015c0cf, 5e4ace5f) |
+| the visible world's draws merged every frame over one buffer of its vertexes, fog lights merged, redundant texture binds skipped (never merging pre-transformed geometry: it flickered against its own shadows) | `R_WorldMerge*` (cda0c683, c015c0cf, 5e4ace5f) |
+| what a frame cost, printed once a frame (`r_gles3ShowStats`) | `r_showRenderStats` |
 | immutable texture storage, no zero filled uploads | fbfa0c2a |
 | async PBO readback (HDR exposure) | 12999f24 |
 | alpha-tested variants only where a draw alpha tests (no `discard` elsewhere) | fd2227cf, df18ee1c |
@@ -91,17 +92,27 @@ Every step above is written; none was run on a device before it was committed (t
   (`EXT_multisampled_render_to_texture`, else multisampled renderbuffers), the pass' clear, the present with
   r_brightness / r_gamma into the invalidated window; captures blit out of a single-sampled read of it; a render
   target pool (`listGLES3Targets`). The window is single-sampled.
-- The view (`gles3_Backend.cpp`, `gles3_Passes.cpp`): the classic order of `RB_STD_DrawView`; the depth pre-pass
-  with instances and the world merged; per light the stencil volumes (retail) or the shadow maps; the material
-  stages (every texgen, texture matrices, vertex colour, alpha test, cube maps, decal colours, reflections as
-  environment.vfp / bumpyEnvironment.vfp); fog and blend lights; post process stages; PREY's glow, small on the
-  tile; 2D, cinematics, portal fades, r_screenFraction, the debug tools.
+- The view (`gles3_Backend.cpp`, `gles3_Passes.cpp`): the classic order of `RB_STD_DrawView`; the depth pre-pass;
+  per light the stencil volumes (retail) or the shadow maps; the material stages (every texgen, texture matrices,
+  vertex colour, alpha test, cube maps, decal colours, reflections as environment.vfp / bumpyEnvironment.vfp); fog
+  and blend lights; post process stages; PREY's glow, small on the tile; 2D, cinematics, portal fades,
+  r_screenFraction, the debug tools.
+- Groups (`gles3_Passes.cpp`, `gles3_Geometry.cpp`, `gles3_WorldMerge.cpp`): in the depth pass (perforated too), the
+  material stages, the interactions, fog and blend lights and the stencil volumes, the visible static world
+  surfaces of a material are one draw over the world's vertexes, and the same model with the same material, the
+  same registers and the same scissor rules is drawn as instances (the programs' INSTANCED variants work in world
+  space; `r_gles3ShowGroups`). The render thread draws snapshot copies: the back end knows triangles by
+  `srfTriangles_t::snapshotSource` from frame to frame (the world's vertexes, the shadow cache's contents).
 - PREY's ARB programs (`gles3_MaterialShaders.cpp`, `gles3_MaterialPrograms.cpp`): every one its packs have and its
   materials name, rewritten statement for statement and bound as the ARB2 path binds them; the haze family with
   the scene depth test.
 - Shadows (`gles3_Shadows.cpp`): the front end's casters, tiles and light state; every map of a view before the
-  view in two atlases (projected, point), the casters instanced and the world merged; `r_useShadowMap` 1 by default.
-- Lights (`gles3_LightBatch.cpp`): those without stencil shadows four light stages a draw.
+  view in two frame atlases (projected, point) sized to what they hold, and a persistent cache atlas for the static
+  casters (`r_gles3ShadowCache`, `r_gles3ShadowCacheSize`, `r_gles3ShadowCacheRebuildFrames`, `r_gles3ShowShadows`);
+  the casters instanced and the world merged; `r_useShadowMap` 1 and MSAA 4x on the tile by default, once.
+- Lights (`gles3_LightBatch.cpp`): those without stencil shadows four light stages a draw (`r_gles3ShowLightBatches`).
+- Texture units 8 and up (shadow atlases, the slots' falloffs) are bound through the state cache's record: a texture
+  a unit holds already costs no call.
 - Textures: ETC2 where the GPU takes it, bump maps as EAC_RG11 (Z rebuilt by the programs), immutable storage.
 - The GL thread guard (`android/glad_gles3/opr06_gl_guard.c`, generated from glad.h by `gen_gl_guard.py`): a GL call
   on a thread without the context takes it over (r_glRenderThread 2 by default).

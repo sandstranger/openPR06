@@ -312,11 +312,13 @@ void RB_GLES3_DrawStreamVerts( const gles3StreamVert_t *verts, int numVerts, GLe
 	// the next drawVert bind points every attribute again
 	gles3Bound.layout = GLES3_LAYOUT_NONE;
 	R_GLES3_CommitParms();
+	RB_GLES3_CountDraw( numVerts );
 	glDrawArrays( mode, 0, numVerts );
 }
 
 void RB_GLES3_DrawFullscreenTriangle( void ) {
 	R_GLES3_CommitParms();
+	RB_GLES3_CountDraw( 3 );
 	glDrawArrays( GL_TRIANGLES, 0, 3 );
 }
 
@@ -331,6 +333,7 @@ static void RB_GLES3_DrawIndexes( const srfTriangles_t *tri, int numIndexes ) {
 	if ( r_singleTriangle.GetBool() ) {
 		numIndexes = 3;
 	}
+	RB_GLES3_CountDraw( numIndexes );
 	if ( tri->indexCache != NULL && tri->indexCache->vbo != 0 ) {
 		const void *offset = vertexCache.Position( tri->indexCache );	// binds GL_ELEMENT_ARRAY_BUFFER
 		glDrawElements( GL_TRIANGLES, numIndexes, GL_INDEX_TYPE, offset );
@@ -348,11 +351,95 @@ static void RB_GLES3_DrawIndexes( const srfTriangles_t *tri, int numIndexes ) {
 	glDrawElements( GL_TRIANGLES, numIndexes, GL_INDEX_TYPE, reinterpret_cast<const void *>( static_cast<uintptr_t>( offset ) ) );
 }
 
+/*
+===============================================================================
+
+	Group draws
+
+===============================================================================
+*/
+static const srfTriangles_t *		gles3GroupTri = NULL;
+static const drawSurf_t *const *	gles3GroupSurfs = NULL;		// merged world surfaces
+static int							gles3GroupNumSurfs = 0;
+static const float *				gles3GroupRows = NULL;		// instances' model rows
+static int							gles3GroupInstances = 0;
+
+void RB_GLES3_BeginMergedGroup( const srfTriangles_t *tri, const drawSurf_t *const *surfs, int count ) {
+	gles3GroupTri = tri;
+	gles3GroupSurfs = surfs;
+	gles3GroupNumSurfs = count;
+	gles3GroupRows = NULL;
+	gles3GroupInstances = 0;
+}
+
+void RB_GLES3_BeginInstancedGroup( const srfTriangles_t *tri, const float *rows, int count ) {
+	gles3GroupTri = tri;
+	gles3GroupSurfs = NULL;
+	gles3GroupNumSurfs = 0;
+	gles3GroupRows = rows;
+	gles3GroupInstances = count;
+}
+
+void RB_GLES3_EndGroup( void ) {
+	gles3GroupTri = NULL;
+	gles3GroupSurfs = NULL;
+	gles3GroupNumSurfs = 0;
+	gles3GroupRows = NULL;
+	gles3GroupInstances = 0;
+}
+
+bool RB_GLES3_GroupInstanced( void ) {
+	return gles3GroupTri != NULL && gles3GroupRows != NULL;
+}
+
+// a draw of the group's triangles: the whole group; false when it is not the group's (drawn as it is)
+static bool RB_GLES3_DrawGroup( const srfTriangles_t *tri, int numIndexes ) {
+	if ( gles3GroupTri == NULL || tri != gles3GroupTri ) {
+		return false;
+	}
+	if ( gles3GroupRows != NULL ) {
+		if ( RB_GLES3_DrawElementsInstanced( tri, gles3GroupRows, gles3GroupInstances, numIndexes ) ) {
+			return true;
+		}
+		// the program is an INSTANCED one: nothing else can be drawn with it
+		return true;
+	}
+	if ( numIndexes != tri->numIndexes ) {
+		return false;
+	}
+	R_GLES3_CommitParms();
+	if ( !RB_GLES3_DrawMergedWorld( gles3GroupSurfs, gles3GroupNumSurfs ) ) {
+		// the first surface at least, over the world's vertexes the merged draw left bound
+		const glIndex_t *indexes = tri->indexes;
+		const int base = RB_GLES3_WorldBase( tri );
+		if ( indexes == NULL || base < 0 ) {
+			return true;
+		}
+		static glIndex_t *rebased = NULL;	// grown, never freed
+		static int rebasedCapacity = 0;
+		if ( rebasedCapacity < numIndexes ) {
+			if ( rebased != NULL ) {
+				Mem_Free( rebased );
+			}
+			rebasedCapacity = Max( numIndexes, 65536 );
+			rebased = static_cast<glIndex_t *>( Mem_Alloc( rebasedCapacity * sizeof( glIndex_t ), MA_RENDER ) );
+		}
+		for ( int i = 0; i < numIndexes; i++ ) {
+			rebased[i] = indexes[i] + static_cast<glIndex_t>( base );
+		}
+		RB_GLES3_DrawStreamIndexes( rebased, numIndexes );
+	}
+	return true;
+}
+
 void RB_GLES3_DrawElements( const srfTriangles_t *tri, int numIndexes ) {
 	if ( numIndexes < 0 ) {
 		numIndexes = tri->numIndexes;
 	}
 	if ( numIndexes <= 0 ) {
+		return;
+	}
+	if ( RB_GLES3_DrawGroup( tri, numIndexes ) ) {
 		return;
 	}
 	backEnd.pc.c_drawElements++;
@@ -380,8 +467,11 @@ The geometry must be in a vertex buffer of the cache: the rows go through the
 backend's stream, which a full one orphans. False: nothing drawn.
 ====================
 */
-bool RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *rows, int instances ) {
-	if ( instances <= 0 || tri->numIndexes <= 0 ) {
+bool RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *rows, int instances, int numIndexes ) {
+	if ( numIndexes < 0 ) {
+		numIndexes = tri->numIndexes;
+	}
+	if ( instances <= 0 || numIndexes <= 0 ) {
 		return false;
 	}
 	const int offset = R_GLES3_Stream( gles3Streams[0], rows, instances * 12 * static_cast<int>( sizeof( float ) ) );
@@ -396,10 +486,15 @@ bool RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *row
 		glVertexAttribDivisor( GLES3_ATTRIB_INSTANCE0 + i, 1 );
 	}
 	backEnd.pc.c_drawElements++;
-	backEnd.pc.c_drawIndexes += tri->numIndexes * instances;
+	backEnd.pc.c_drawIndexes += numIndexes * instances;
 	backEnd.pc.c_drawVertexes += tri->numVerts * instances;
 	R_GLES3_CommitParms();
-	int numIndexes = r_singleTriangle.GetBool() ? 3 : tri->numIndexes;
+	if ( r_singleTriangle.GetBool() ) {
+		numIndexes = 3;
+	}
+	RB_GLES3_CountDraw( numIndexes * instances );
+	gles3FrameStats.instancedDraws++;
+	gles3FrameStats.instances += instances;
 	bool drawn = false;
 	if ( tri->indexCache != NULL && tri->indexCache->vbo != 0 ) {
 		const void *indexOffset = vertexCache.Position( tri->indexCache );	// binds GL_ELEMENT_ARRAY_BUFFER
@@ -420,16 +515,14 @@ bool RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *row
 	return drawn;
 }
 
-// positions alone (three floats a vertex) from the buffer: the merged world (gles3_WorldMerge.cpp)
-void RB_GLES3_PointPositions( GLuint vbo ) {
-	for ( int i = GLES3_ATTRIB_TEXCOORD; i <= GLES3_ATTRIB_COLOR2; i++ ) {
-		glDisableVertexAttribArray( i );
+// the idDrawVerts of the buffer from its start: the merged world (gles3_WorldMerge.cpp)
+void RB_GLES3_PointDrawVertsBuffer( GLuint vbo ) {
+	if ( gles3Bound.layout == GLES3_LAYOUT_DRAWVERT && gles3Bound.vbo == vbo && gles3Bound.offset == 0
+			&& !gles3Bound.texCoordOverridden && !gles3Bound.colorOverridden ) {
+		return;
 	}
 	idVertexCache::BindArrayBuffer( vbo );
-	glEnableVertexAttribArray( GLES3_ATTRIB_POSITION );
-	glVertexAttribPointer( GLES3_ATTRIB_POSITION, 3, GL_FLOAT, GL_FALSE, 3 * sizeof( float ), NULL );
-	// the next drawVert bind points every attribute again
-	gles3Bound.layout = GLES3_LAYOUT_NONE;
+	RB_GLES3_PointDrawVerts( vbo, 0 );
 }
 
 // the indexes through the backend's stream; false: they did not fit
@@ -438,6 +531,7 @@ bool RB_GLES3_DrawStreamIndexes( const glIndex_t *indexes, int numIndexes ) {
 	if ( offset < 0 ) {
 		return false;
 	}
+	RB_GLES3_CountDraw( numIndexes );
 	glDrawElements( GL_TRIANGLES, numIndexes, GL_INDEX_TYPE, reinterpret_cast<const void *>( static_cast<uintptr_t>( offset ) ) );
 	return true;
 }
@@ -459,6 +553,13 @@ bool RB_GLES3_GeometryInstanceable( const srfTriangles_t *tri ) {
 void RB_GLES3_DrawShadowElements( const drawSurf_t *surf, int numIndexes ) {
 	const srfTriangles_t *tri = surf->geo;
 	if ( numIndexes <= 0 ) {
+		return;
+	}
+	if ( gles3GroupRows != NULL && tri == gles3GroupTri ) {
+		// the volumes of the instances: the same shadow vertexes and indexes, each instance's model rows
+		backEnd.pc.c_shadowElements++;
+		backEnd.pc.c_shadowIndexes += numIndexes * gles3GroupInstances;
+		RB_GLES3_DrawElementsInstanced( tri, gles3GroupRows, gles3GroupInstances, numIndexes );
 		return;
 	}
 	backEnd.pc.c_shadowElements++;

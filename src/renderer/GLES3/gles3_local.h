@@ -235,15 +235,39 @@ bool			RB_GLES3_BindShadowVerts( const srfTriangles_t *tri );
 void			RB_GLES3_DrawElements( const srfTriangles_t *tri, int numIndexes = -1 );
 void			RB_GLES3_DrawShadowElements( const drawSurf_t *surf, int numIndexes );
 // instances of the triangles, three model rows each (attributes 7..9, INSTANCED programs)
-bool			RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *rows, int instances );
+bool			RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *rows, int instances, int numIndexes = -1 );
 bool			RB_GLES3_GeometryInstanceable( const srfTriangles_t *tri );
-void			RB_GLES3_PointPositions( GLuint vbo );
+// a buffer of idDrawVerts from its start as the vertex attributes (the merged world)
+void			RB_GLES3_PointDrawVertsBuffer( GLuint vbo );
 bool			RB_GLES3_DrawStreamIndexes( const glIndex_t *indexes, int numIndexes );
 
-// the merged world (gles3_WorldMerge.cpp): positions-only passes draw the visible world surfaces in a few draws
+/*
+A group draw (gles3_Passes.cpp, gles3_LightBatch.cpp): while one is begun, a draw of the group's triangles (its first
+surface's: RB_GLES3_DrawElements, RB_GLES3_DrawShadowElements) draws the whole group instead -- the merged world
+surfaces' indexes over the world's vertexes, or the instances' model rows -- so every program of every stage a
+surface draws with draws the group. The programs take their INSTANCED variant while RB_GLES3_GroupInstanced().
+*/
+void			RB_GLES3_BeginMergedGroup( const srfTriangles_t *tri, const drawSurf_t *const *surfs, int count );
+void			RB_GLES3_BeginInstancedGroup( const srfTriangles_t *tri, const float *rows, int count );
+void			RB_GLES3_EndGroup( void );
+// r_gles3ShowGroups: the view's merged and instanced draws (gles3_Passes.cpp)
+void			RB_GLES3_ShowGroups( void );
+bool			RB_GLES3_GroupInstanced( void );
+// GLES3_VAR_INSTANCED while an instanced group is drawn
+ID_INLINE int	RB_GLES3_GroupVariant( void ) { return RB_GLES3_GroupInstanced() ? GLES3_VAR_INSTANCED : 0; }
+
+// what the back end knows triangles by from frame to frame: the render thread's snapshot copies them anew every frame
+ID_INLINE const srfTriangles_t *R_GLES3_SourceTri( const srfTriangles_t *tri ) {
+	return tri != NULL && tri->snapshotSource != NULL ? tri->snapshotSource : tri;
+}
+
+// the merged world (gles3_WorldMerge.cpp): the visible world surfaces of a pass in a few draws, over one buffer of
+// every static world surface's idDrawVerts
 bool			RB_GLES3_BeginWorldMerge( void );
 int				RB_GLES3_WorldBase( const srfTriangles_t *tri );
 bool			RB_GLES3_DrawMergedWorld( const drawSurf_t *const *surfs, int count );
+// indexes of the world's vertexes, rebased already (the multi light draws' world triangles)
+void			RB_GLES3_DrawWorldIndexes( const glIndex_t *indexes, int numIndexes );
 void			R_GLES3_WorldMerge_PurgeGL( void );
 void			R_GLES3_WorldMerge_Shutdown( void );
 // a model matrix's three rows as an instance's
@@ -266,6 +290,60 @@ void			RB_GLES3_DrawStreamVerts( const gles3StreamVert_t *verts, int numVerts, G
 // the triangle over the whole viewport of the screen programs (gl_VertexID, no attributes), the parms set since
 // R_GLES3_UseProgram committed first
 void			RB_GLES3_DrawFullscreenTriangle( void );
+
+/*
+===============================================================================
+
+	What a frame cost (gles3_Backend.cpp): r_gles3ShowStats prints it once a
+	frame, as the BFG port's r_showRenderStats -- the draw calls by what they
+	were drawn for, the binds, the multi light draws, the shadows
+
+===============================================================================
+*/
+enum gles3DrawCategory_t {
+	GLES3_DRAW_SCENE,		// depth, material stages, fog and blend lights
+	GLES3_DRAW_LIGHTING,	// interactions
+	GLES3_DRAW_SHADOW,		// shadow maps, stencil shadow volumes
+	GLES3_DRAW_POST,		// light scale, post process stages, glow, the 2D views
+	GLES3_DRAW_CATEGORIES
+};
+struct gles3FrameStats_t {
+	int		category;		// what the draws are for now
+	int		draws[GLES3_DRAW_CATEGORIES];
+	int		indexes[GLES3_DRAW_CATEGORIES];
+	int		instancedDraws;
+	int		instances;
+	int		mergedDraws;	// merged world draws (pass groups)
+	int		mergedSurfaces;
+	int		programBinds;
+	int		views;
+	int		lights;			// lights with surfaces to light
+	int		batchedLights;	// lights the multi light draws took
+	int		batchWorldDraws;
+	int		batchModelDraws;
+	int		batchPairs;		// light stage / surface pairs the multi light draws lit
+	int		shadowLights;
+	int		shadowMaps;
+	int		shadowCasterDraws;
+	int		shadowCacheDirect;
+	int		shadowCacheCopies;
+	int		shadowCacheRebuilds;
+	int		shadowFaceCulls;
+	int		stencilLights;
+};
+extern gles3FrameStats_t gles3FrameStats;
+// what the following draws are for; the category before
+ID_INLINE int	RB_GLES3_DrawCategory( int category ) {
+	const int previous = gles3FrameStats.category;
+	gles3FrameStats.category = category;
+	return previous;
+}
+ID_INLINE void	RB_GLES3_CountDraw( int numIndexes ) {
+	gles3FrameStats.draws[ gles3FrameStats.category ]++;
+	gles3FrameStats.indexes[ gles3FrameStats.category ] += numIndexes;
+}
+// tr_backend.cpp's RB_SwapBuffers: the frame's line, then the counters start again
+void			RB_GLES3_EndFrameStats( void );
 
 /*
 ===============================================================================
@@ -350,6 +428,8 @@ int				RB_GLES3_InteractionShadowVariant( const viewEntity_t *space );
 // a light slot's shadow for the multi light interactions: 0 none, 1 projected, 2 point; slot[0..11] are its vec4s 6..17
 int				RB_GLES3_ShadowSlot( const viewLight_t *vLight, bool localReceivers, const viewEntity_t *space, idVec4 *slot );
 bool			RB_GLES3_LightShadowSlotCompatible( const viewLight_t *vLight );		// mapped in one cascade, or point
+// the projected rows of the bound map unlocalized (an instanced interaction draw's)
+void			RB_GLES3_SetWorldShadowRows( void );
 // the frame's projected atlas, its point atlas, the shadow cache: 0, 1, 2
 GLuint			RB_GLES3_ShadowAtlasTexture( int atlas );
 float			RB_GLES3_ShadowAtlasTexel( int atlas );

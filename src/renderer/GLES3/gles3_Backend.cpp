@@ -32,6 +32,7 @@
 #include "../ShadowMapArb2Parity.h"
 #include "../ModernShadowMaps.h"
 #include "../GLStateCache.h"
+#include "../RendererMetrics.h"
 #include "../simplex.h"	// the debug text's line font
 
 #include "opr06_texture_cache.h"
@@ -53,6 +54,51 @@ static idCVar r_gles3ShadowMapsDefaulted( "r_gles3ShadowMapsDefaulted", "0", CVA
 // there: the tile renderer turns 4x on once where the driver has it, and the player's choice stands after that
 static idCVar r_gles3MsaaDefaulted( "r_gles3MsaaDefaulted", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"set once the OpenGL ES 3.0 renderer has turned 4x MSAA on the tile on, its default" );
+
+/*
+===============================================================================
+
+	What a frame cost (r_gles3ShowStats)
+
+===============================================================================
+*/
+
+static idCVar r_gles3ShowStats( "r_gles3ShowStats", "0", CVAR_RENDERER | CVAR_BOOL,
+	"print every frame what the OpenGL ES 3.0 renderer drew: the draw calls by what they were for (scene, lighting, "
+	"shadows, post and 2D), the instanced and merged draws, the framebuffer, program and texture binds, the multi "
+	"light draws, the shadow maps and their cache, the back end's CPU time" );
+
+gles3FrameStats_t gles3FrameStats = { GLES3_DRAW_POST };
+static unsigned long long gles3FrameStatsStart = 0;	// microseconds: the frame's first view
+
+void RB_GLES3_EndFrameStats( void ) {
+	if ( r_gles3ShowStats.GetBool() ) {
+		const gles3FrameStats_t &s = gles3FrameStats;
+		const glStateCacheStats_t &cache = R_GLStateCache().Stats();
+		int draws = 0;
+		for ( int i = 0; i < GLES3_DRAW_CATEGORIES; i++ ) {
+			draws += s.draws[i];
+		}
+		const unsigned long long now = R_RendererMetrics_CpuClock();
+		common->Printf( "GLES3 frame: %d draws in %d views: scene %d (%d tris), lighting %d (%d tris), shadows %d (%d tris), "
+			"post and 2D %d | %d instanced draws of %d instances, %d merged world draws of %d surfaces | binds: %d framebuffers, "
+			"%d programs, %d untracked textures | back end %d us\n",
+			draws, s.views, s.draws[GLES3_DRAW_SCENE], s.indexes[GLES3_DRAW_SCENE] / 3, s.draws[GLES3_DRAW_LIGHTING],
+			s.indexes[GLES3_DRAW_LIGHTING] / 3, s.draws[GLES3_DRAW_SHADOW], s.indexes[GLES3_DRAW_SHADOW] / 3, s.draws[GLES3_DRAW_POST],
+			s.instancedDraws, s.instances, s.mergedDraws, s.mergedSurfaces, cache.framebufferMisses, s.programBinds,
+			cache.textureMisses, gles3FrameStatsStart != 0 ? static_cast<int>( now - gles3FrameStatsStart ) : 0 );
+		common->Printf( "  lights %d (%d with stencil shadows), %d of them in multi light draws: %d of world surfaces, %d of "
+			"models, for %d light stage / surface pairs\n",
+			s.lights, s.stencilLights, s.batchedLights, s.batchWorldDraws, s.batchModelDraws, s.batchPairs );
+		common->Printf( "  shadow maps: %d lights, %d maps, %d caster draws, %d point faces culled | cache: %d read directly, "
+			"%d copied under dynamic casters, %d drawn again\n",
+			s.shadowLights, s.shadowMaps, s.shadowCasterDraws, s.shadowFaceCulls, s.shadowCacheDirect, s.shadowCacheCopies,
+			s.shadowCacheRebuilds );
+	}
+	memset( &gles3FrameStats, 0, sizeof( gles3FrameStats ) );
+	gles3FrameStats.category = GLES3_DRAW_POST;	// between the views: copies, the present
+	gles3FrameStatsStart = 0;
+}
 
 void R_ARB2_Init( void ) {
 	if ( !r_gles3ShadowMapsDefaulted.GetBool() ) {
@@ -264,8 +310,15 @@ static void RB_GLES3_DrawView( void ) {
 	}
 
 	RB_GLES3_InvalidateGeometryState();
+	const bool view2D = backEnd.viewDef->viewEntitys == NULL;
+	gles3FrameStats.views++;
+	if ( gles3FrameStatsStart == 0 && r_gles3ShowStats.GetBool() ) {
+		gles3FrameStatsStart = R_RendererMetrics_CpuClock();
+	}
 	// every shadow map of the view first, in passes of their own: the view's pass then stays on its tiles
+	RB_GLES3_DrawCategory( GLES3_DRAW_SHADOW );
 	RB_GLES3_ShadowAtlasPass();
+	RB_GLES3_DrawCategory( view2D ? GLES3_DRAW_POST : GLES3_DRAW_SCENE );
 	RB_GLES3_BeginDrawingView();
 	RB_DetermineLightScale();
 
@@ -273,7 +326,9 @@ static void RB_GLES3_DrawView( void ) {
 	RB_GLES3_FillDepthBuffer( drawSurfs, numDrawSurfs );
 	RB_GLES3_DrawInteractions();
 	glStencilFunc( GL_ALWAYS, 128, 255 );
+	RB_GLES3_DrawCategory( GLES3_DRAW_POST );
 	RB_GLES3_LightScale();
+	RB_GLES3_DrawCategory( view2D ? GLES3_DRAW_POST : GLES3_DRAW_SCENE );
 
 	if ( r_portalsDistanceCull.GetBool() && backEnd.viewDef->viewEntitys && backEnd.viewDef->renderWorld != NULL ) {
 		backEnd.viewDef->renderWorld->RenderPortalFades();
@@ -296,6 +351,7 @@ static void RB_GLES3_DrawView( void ) {
 	}
 
 	// the post process stages, on a copy of the frame
+	RB_GLES3_DrawCategory( GLES3_DRAW_POST );
 	if ( processed < numDrawSurfs ) {
 		RB_GLES3_DrawShaderPasses( drawSurfs + processed, numDrawSurfs - processed, NULL );
 	}
@@ -304,6 +360,7 @@ static void RB_GLES3_DrawView( void ) {
 	RB_GLES3_GlowOverlay();
 	RB_GLES3_RenderDebugTools();
 	RB_GLES3_ResolveSceneResolutionScale();
+	RB_GLES3_ShowGroups();
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
 	GL_Cull( CT_FRONT_SIDED );
 }

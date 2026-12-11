@@ -4,25 +4,25 @@
 /*
 ===============================================================================
 
-	The world merged (the app's Doom 3 BFG port's world merge, cda0c683):
-	the visible world surfaces of a pass drawn in a few draws instead of one
-	each, where the pass needs only their positions -- the depth pre-pass and
-	the shadow map casters.
+	The world merged (the app's Doom 3 BFG port's world merge, cda0c683 and
+	WorldMergePass): the visible world surfaces of a pass drawn in a few draws
+	instead of one each -- in the depth pre-pass all of them, in the material
+	stages those of a material, for every light those it lights of a
+	material, for a fog or blend light all it reaches, for every shadow map
+	tile its casters.
 
 	Every static world surface of the level (the area models of the render
-	world) has its positions once in one vertex buffer of its own, made when
+	world) has its idDrawVerts once in one vertex buffer of its own, made when
 	the level is first drawn and never written again (no write into a buffer
-	the GPU may be reading, Mali's rule). A merged draw is the surfaces'
-	indexes, shifted to their place in it, through the backend's stream.
+	the GPU may be reading, Mali's rule): a few MB for a level. A merged draw is
+	the surfaces' indexes, shifted to their place in it, through the backend's
+	stream; a light's triangles of a surface (lightTris) index its ambient
+	surface's vertexes.
 
-	The positions are the surfaces' own floats and every program transforms
-	them with the same expression (the world's model rows are the identity's,
+	The vertexes are the surfaces' own and every program transforms them with
+	the same expression (the world's model rows are the identity's,
 	TRANSFORM_POSITION), so the depth a merged draw leaves is the one the
 	GL_EQUAL passes after it find.
-
-	Material stages and interactions stay per surface: a merged draw of them
-	would need every surface's texture coordinates and tangent frame twice in
-	memory.
 
 ===============================================================================
 */
@@ -38,7 +38,7 @@
 #include "../RenderWorld_local.h"
 
 idCVar r_gles3WorldMerge( "r_gles3WorldMerge", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
-	"OpenGL ES 3.0 renderer: the depth pre-pass and the shadow map casters draw the visible world surfaces merged, a few draws instead of one each" );
+	"OpenGL ES 3.0 renderer: the depth pre-pass, the material stages, the lights, the fog and blend lights and the shadow map casters draw the visible world surfaces merged, a few draws instead of one each" );
 
 // the level's world positions: heap allocated, never destroyed (nothing here may run a destructor at exit())
 static std::unordered_map<const srfTriangles_t *, int> *	gles3WorldBases = NULL;
@@ -110,31 +110,32 @@ static bool RB_GLES3_EnsureWorldPositions( void ) {
 	if ( numVerts == 0 ) {
 		return false;
 	}
-	float *positions = static_cast<float *>( Mem_Alloc( numVerts * 3 * sizeof( float ), MA_RENDER ) );
+	idDrawVert *verts = static_cast<idDrawVert *>( Mem_Alloc( numVerts * sizeof( idDrawVert ), MA_RENDER ) );
 	for ( const auto &entry : *gles3WorldBases ) {
 		const srfTriangles_t *tri = entry.first;
-		float *out = positions + entry.second * 3;
-		for ( int v = 0; v < tri->numVerts; v++ ) {
-			out[ v * 3 + 0 ] = tri->verts[v].xyz.x;
-			out[ v * 3 + 1 ] = tri->verts[v].xyz.y;
-			out[ v * 3 + 2 ] = tri->verts[v].xyz.z;
-		}
+		memcpy( verts + entry.second, tri->verts, tri->numVerts * sizeof( idDrawVert ) );
 	}
 	glGenBuffers( 1, &gles3WorldVbo );
 	idVertexCache::BindArrayBuffer( gles3WorldVbo );
-	glBufferData( GL_ARRAY_BUFFER, numVerts * 3 * sizeof( float ), positions, GL_STATIC_DRAW );
-	Mem_Free( positions );
-	common->Printf( "GLES3: the world's positions for merged draws, %d vertexes (%.1f MB)\n", numVerts,
-		numVerts * 12.0f / ( 1024.0f * 1024.0f ) );
+	glBufferData( GL_ARRAY_BUFFER, numVerts * sizeof( idDrawVert ), verts, GL_STATIC_DRAW );
+	Mem_Free( verts );
+	common->Printf( "GLES3: the world's vertexes for merged draws, %d (%.1f MB)\n", numVerts,
+		numVerts * static_cast<float>( sizeof( idDrawVert ) ) / ( 1024.0f * 1024.0f ) );
 	return true;
 }
 
-// the surface's first vertex in the world's positions; -1 if it is not a static world surface
+// the surface's first vertex in the world's vertexes; -1 if it is not a static world surface. A light's triangles
+// of a surface (lightTris) index its ambient surface's vertexes. The render thread draws copies: they are known by
+// the triangles they copy.
 int RB_GLES3_WorldBase( const srfTriangles_t *tri ) {
 	if ( gles3WorldBases == NULL || tri == NULL ) {
 		return -1;
 	}
-	const auto found = gles3WorldBases->find( tri );
+	auto found = gles3WorldBases->find( R_GLES3_SourceTri( tri ) );
+	if ( found == gles3WorldBases->end() && tri->ambientSurface != NULL && tri->ambientSurface != tri
+			&& tri->numVerts == tri->ambientSurface->numVerts ) {
+		found = gles3WorldBases->find( R_GLES3_SourceTri( tri->ambientSurface ) );
+	}
 	return found != gles3WorldBases->end() ? found->second : -1;
 }
 
@@ -148,9 +149,8 @@ bool RB_GLES3_BeginWorldMerge( void ) {
 ====================
 RB_GLES3_DrawMergedWorld
 
-The surfaces' triangles in one draw from the world's positions: the bound
-program reads the position attribute alone. False: nothing drawn (the caller
-draws them one at a time).
+The surfaces' triangles in one draw over the world's vertexes (every
+attribute). False: nothing drawn (the caller draws them one at a time).
 ====================
 */
 bool RB_GLES3_DrawMergedWorld( const drawSurf_t *const *surfs, int count ) {
@@ -159,7 +159,7 @@ bool RB_GLES3_DrawMergedWorld( const drawSurf_t *const *surfs, int count ) {
 	}
 	// at most what the stream takes at once in a draw
 	static const int MAX_MERGED_INDEXES = ( 2 * 1024 * 1024 ) / sizeof( glIndex_t );
-	RB_GLES3_PointPositions( gles3WorldVbo );
+	RB_GLES3_PointDrawVertsBuffer( gles3WorldVbo );
 	R_GLES3_CommitParms();
 	bool drawn = true;
 	for ( int first = 0; first < count; ) {
@@ -197,6 +197,22 @@ bool RB_GLES3_DrawMergedWorld( const drawSurf_t *const *surfs, int count ) {
 		first = last;
 	}
 	return drawn;
+}
+
+// indexes of the world's vertexes (rebased already) in one draw, or in pieces the stream takes
+void RB_GLES3_DrawWorldIndexes( const glIndex_t *indexes, int numIndexes ) {
+	if ( gles3WorldVbo == 0 || indexes == NULL || numIndexes <= 0 ) {
+		return;
+	}
+	static const int MAX_DRAW_INDEXES = ( ( 2 * 1024 * 1024 ) / sizeof( glIndex_t ) / 3 ) * 3;
+	RB_GLES3_PointDrawVertsBuffer( gles3WorldVbo );
+	R_GLES3_CommitParms();
+	for ( int first = 0; first < numIndexes; first += MAX_DRAW_INDEXES ) {
+		const int count = Min( MAX_DRAW_INDEXES, numIndexes - first );
+		backEnd.pc.c_drawElements++;
+		backEnd.pc.c_drawIndexes += count;
+		RB_GLES3_DrawStreamIndexes( indexes + first, count );
+	}
 }
 
 void R_GLES3_WorldMerge_PurgeGL( void ) {

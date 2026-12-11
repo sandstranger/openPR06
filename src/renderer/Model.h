@@ -146,6 +146,9 @@ typedef struct srfTriangles_s {
 														// the interaction, which we will get the ambientCache from
 
 	struct srfTriangles_s *		nextDeferredFree;		// chain of tris to free next frame
+	// a render thread snapshot's copy (FrameSnapshot.cpp): the triangles it copies, what the back end knows a
+	// surface by from frame to frame (a copy is new every frame); NULL in the triangles themselves
+	const struct srfTriangles_s *	snapshotSource;
 
 	// data in vertex object space, not directly readable by the CPU
 	struct vertCache_s *		indexCache;				// int

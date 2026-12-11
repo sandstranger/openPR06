@@ -1723,6 +1723,7 @@ bool idGLStateCache::SetCullFaceEnabled( bool enabled ) { (void)enabled; return 
 bool idGLStateCache::SetViewport( GLint x, GLint y, GLsizei width, GLsizei height ) { (void)x; (void)y; (void)width; (void)height; return false; }
 bool idGLStateCache::SetScissor( GLint x, GLint y, GLsizei width, GLsizei height ) { (void)x; (void)y; (void)width; (void)height; return false; }
 bool idGLStateCache::SetColorMask( GLboolean red, GLboolean green, GLboolean blue, GLboolean alpha ) { (void)red; (void)green; (void)blue; (void)alpha; return false; }
+const glStateCacheStats_t &idGLStateCache::Stats( void ) const { return stats; }
 
 idGLStateCache &R_GLStateCache( void ) {
 	static idGLStateCache cache;

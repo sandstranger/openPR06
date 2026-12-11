@@ -559,6 +559,9 @@ static bool RB_GLES3_LightWantsShadowMap( const viewLight_t *vLight ) {
 	if ( vLight->localInteractions == NULL && vLight->globalInteractions == NULL ) {
 		return false;
 	}
+	if ( vLight->shadowBudgetRejected ) {
+		return false;	// r_shadowedLightBudget: the light lights the view without shadows
+	}
 	// the front end's word on whether the light is mapped at all (point light policy, noShadows, ...)
 	return R_ShadowMapsNeedPerSurfaceStencilVolumes( vLight->lightDef );
 }
@@ -747,10 +750,10 @@ static const shaderStage_t *RB_GLES3_CasterAlphaStage( const drawSurf_t *surf ) 
 }
 
 // what a static caster puts into a map: the cache keeps the sorted list of them (no entityDef: the front end may be
-// changing it, r_glRenderThread)
+// changing it, r_glRenderThread; the triangles a snapshot copied, not the copy, new every frame)
 static unsigned int RB_GLES3_CasterContent( const drawSurf_t *surf ) {
 	uint64 hash = 14695981039346656037ULL;
-	hash = R_GLES3_HashValue( hash, surf->geo );
+	hash = R_GLES3_HashValue( hash, R_GLES3_SourceTri( surf->geo ) );
 	hash = R_GLES3_HashValue( hash, surf->material );
 	hash = R_GLES3_HashValue( hash, surf->geo->numIndexes );
 	hash = R_GLES3_Hash64( hash, surf->space->modelMatrix, sizeof( surf->space->modelMatrix ) );
@@ -1696,6 +1699,13 @@ void RB_GLES3_ShadowAtlasPass( void ) {
 	}
 	RB_GLES3_SetReadPlacements( cacheFaceSize );
 
+	gles3FrameStats.shadowLights += gles3ShadowStats.lights;
+	gles3FrameStats.shadowMaps += gles3ShadowStats.maps;
+	gles3FrameStats.shadowCasterDraws += gles3ShadowStats.casterDraws;
+	gles3FrameStats.shadowCacheDirect += gles3ShadowStats.cacheDirect;
+	gles3FrameStats.shadowCacheCopies += gles3ShadowStats.cacheCopies;
+	gles3FrameStats.shadowCacheRebuilds += gles3ShadowStats.cacheRebuilds;
+	gles3FrameStats.shadowFaceCulls += gles3ShadowStats.culledFaces;
 	if ( r_gles3ShowShadows.GetBool() ) {
 		common->Printf( "GLES3 shadows: %d lights, %d maps; cache %d: %d read directly, %d tiles copied (%d maps lacking static "
 			"casters), %d maps drawn again; frame atlases %d / %d: %d maps, %d caster draws, %d faces culled, %d lights on stencil\n",
@@ -1811,6 +1821,21 @@ void RB_GLES3_SetSurfaceShadowRows( const viewEntity_t *space ) {
 			idPlane local;
 			R_GlobalPlaneToLocal( space->modelMatrix, state.clipPlanes[cascade][row], local );
 			R_GLES3_SetParm( static_cast<gles3RenderParm_t>( RP_SHADOW_PROJ_0 + cascade * 4 + row ), local.ToFloatPtr() );
+		}
+	}
+}
+
+// the projected rows unlocalized: an instanced draw's, its instances bring the receivers into world space
+void RB_GLES3_SetWorldShadowRows( void ) {
+	const gles3ShadowLight_t *light = gles3BoundShadowLight;
+	if ( light == NULL || light->point ) {
+		return;
+	}
+	const shadowMapProjectedLightState_t &state = gles3ShadowStates[ light - gles3ShadowLights ];
+	for ( int cascade = 0; cascade < state.cascadeCount && cascade < 4; cascade++ ) {
+		for ( int row = 0; row < 4; row++ ) {
+			R_GLES3_SetParm( static_cast<gles3RenderParm_t>( RP_SHADOW_PROJ_0 + cascade * 4 + row ),
+				state.clipPlanes[cascade][row].ToFloatPtr() );
 		}
 	}
 }

@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "RendererResourceSettings.h"
 #include "../imagetools/LegacyScopeMask.h"
 #include "OpenGL/FramebufferSamples.h"
+#include "GLStateCache.h"
 #if defined( OPR06_ANDROID_RENDERER )
 #include <unistd.h>
 #include <vector>
@@ -2153,7 +2154,11 @@ static bool R_BindTextureToUnit( int texUnit, GLenum target, GLuint texture ) {
 		return false;
 	}
 
-	glActiveTextureARB( GL_TEXTURE0_ARB + texUnit );
+	// GL_SelectTexture made the tracked unit active already (its filter holds that the context's active unit is
+	// currenttmu): a second glActiveTexture before every bind was a driver call for nothing
+	if ( texUnit != backEnd.glState.currenttmu ) {
+		glActiveTextureARB( GL_TEXTURE0_ARB + texUnit );
+	}
 	glBindTexture( target, texture );
 	return true;
 }
@@ -2250,21 +2255,41 @@ R_BindUntrackedTextureUnit
 Binds a texture to a unit past the tracked ones (idImage::BindUntracked), or
 with texture 0 unbinds the unit's 2D and cube targets. The active unit is
 restored to the tracked one, so GL_SelectTexture's filter stays true.
+
+What a unit holds is kept in the state cache's record (as the BFG port's
+bind cache): a texture the unit holds already costs no call. Every texture
+deletion forgets it there (NotifyTextureDeleted), as does InvalidateAll.
 ================
 */
 void R_BindUntrackedTextureUnit( int texUnit, unsigned int target, unsigned int texture ) {
+	idGLStateCache &cache = R_GLStateCache();
 	if ( texture != 0 && glConfig.backendCaps.hasDSA && glBindTextureUnit != NULL ) {
 		glBindTextureUnit( static_cast<GLuint>( texUnit ), texture );
+		cache.InvalidateTextureUnit( texUnit );
+		return;
+	}
+	const int restore = Max( 0, backEnd.glState.currenttmu );
+	if ( texture != 0 && texUnit < cache.Stats().textureUnits ) {
+		// the context's active unit is the tracked one (GL_SelectTexture's filter); a miss makes the unit active
+		cache.SyncActiveTextureUnit( restore );
+		if ( cache.BindTexture( texUnit, target, texture ) ) {
+			glActiveTextureARB( GL_TEXTURE0_ARB + restore );
+			cache.SyncActiveTextureUnit( restore );
+		}
+		return;
+	}
+	if ( texture != 0 ) {	// a unit the cache does not keep
+		glActiveTextureARB( GL_TEXTURE0_ARB + texUnit );
+		glBindTexture( target, texture );
+		glActiveTextureARB( GL_TEXTURE0_ARB + restore );
 		return;
 	}
 	glActiveTextureARB( GL_TEXTURE0_ARB + texUnit );
-	if ( texture != 0 ) {
-		glBindTexture( target, texture );
-	} else {
-		glBindTexture( GL_TEXTURE_2D, 0 );
-		glBindTexture( GL_TEXTURE_CUBE_MAP_EXT, 0 );
-	}
-	glActiveTextureARB( GL_TEXTURE0_ARB + Max( 0, backEnd.glState.currenttmu ) );
+	glBindTexture( GL_TEXTURE_2D, 0 );
+	glBindTexture( GL_TEXTURE_CUBE_MAP_EXT, 0 );
+	cache.InvalidateTextureUnit( texUnit );
+	glActiveTextureARB( GL_TEXTURE0_ARB + restore );
+	cache.SyncActiveTextureUnit( restore );
 }
 
 void idImage::BindUntracked( int texUnit ) {
