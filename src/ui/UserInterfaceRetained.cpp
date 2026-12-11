@@ -2094,10 +2094,10 @@ void idUserInterfaceRetained::Redraw(int time, bool useAspectCorrection) {
 	}
 }
 // The cursor shows whenever the menus hold the mouse, whatever was pressed
-// last, as the stock menus' does; only controller navigation hides it, as the
-// stock menus' controllerNavigation did, until the mouse moves again.
+// last, as the stock menus' does: always, with no mouse connected too (openPR06,
+// com.mobilerpgpack.phone); a finger or the controller no longer hides it.
 void idUserInterfaceRetained::DrawCursor() {
-	if ((impl->suspended && !impl->pointerPlaced) || idKeyInput::LastInputWasController() || idKeyInput::LastPointerWasTouch()) return;
+	if (impl->suspended && !impl->pointerPlaced) return;
 	Viewport viewport;
 	if (!RetainedUI_DefaultViewport(viewport)) return;
 	const CursorTransform transform(viewport);

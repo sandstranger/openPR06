@@ -1899,13 +1899,8 @@ void idUserInterfaceLocal::Redraw( int _time, bool useAspectCorrection ) {
 }
 
 void idUserInterfaceLocal::DrawCursor() {
-	if ( controllerNavigation ) {
-		return;
-	}
-	// A finger points for itself: touch draws no cursor (section 13.6).
-	if ( idKeyInput::LastPointerWasTouch() ) {
-		return;
-	}
+	// openPR06 (com.mobilerpgpack.phone): the pointer shows always, with no mouse connected too: a finger or the
+	// controller as the last input no longer hides it (it was missing on a phone from the first touch on)
 	// openPR06: retail Prey's pointer box (PREY.exe 1.4), half Doom 3's for the
 	// same 32-texel art: 16 units of the 640x480 canvas on a menu, 32 on a
 	// world GUI.
