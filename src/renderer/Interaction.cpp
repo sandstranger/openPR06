@@ -135,6 +135,13 @@ static bool R_TranslucentShadowMapMomentsSupportedForLight( const idRenderLightL
 		return false;
 #endif
 	}
+#if defined( OPR06_GLES3 )
+	// openPR06: the GLES3 module runs GLSL ES alone and does not claim GLSLProgramAvailable (that flag opens the desktop
+	// GL paths), so this test kept every translucent caster out of its moments. Its atlas is three RGBA16F targets
+	// (gles3_Shadows.cpp); point lights read faces of an atlas, no cube map.
+	extern bool R_GLES3_FloatFrameKnownAvailable( void );
+	return r_shadowMapTranslucentMoments.GetBool() && R_GLES3_FloatFrameKnownAvailable();
+#endif
 	return r_shadowMapTranslucentMoments.GetBool() &&
 		glConfig.GLSLProgramAvailable &&
 		glConfig.maxTextureUnits >= 9 &&
