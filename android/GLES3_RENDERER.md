@@ -135,5 +135,37 @@ Every step above is written; none was run on a device before it was committed (t
   effect no longer reads, loads or compiles its program in the frame that first shows it.
 - Level load: the images' decodes run on the image workers (`image_levelLoadWorkers`, `ImageManager.cpp`).
 
+## The GL module's graphics effects in the tile renderer (checklist)
+
+Every effect the GL module draws (`draw_common.cpp`, `glprogs/*.fs`, the settings' Post FX and Advanced FX pages) has
+to be drawn here too, made for the tile: small targets of the pool overwritten whole, the frame's tiles loaded once
+for the pass that composites over the view. An item is done when it is drawn on the phone and checked there.
+
+| Effect | Settings | State |
+|---|---|---|
+| PREY's glow | `r_glowStrength`, `r_glowSteps`, `r_glowAlpha*` | drawn (`gles3_Glow.cpp`) |
+| Resolution scale | `r_screenFraction`, `r_resolutionScaleMode` | drawn (`gles3_Targets.cpp`); `r_resolutionScaleSharpness` not yet |
+| Bloom | `r_bloom`, `r_bloomThreshold`, `r_bloomSoftKnee`, `r_bloomIntensity`, `r_bloomRadius`, `r_bloomMipCount` | written (`gles3_Post.cpp`), unchecked on the phone |
+| Tone mapping and colour | `r_hdrToneMap`, `r_hdrExposure`, `r_hdrWhitePoint`, `r_hdrLift`, `r_hdrPostGamma`, `r_hdrGain`, `r_hdrVibrance`, `r_hdrSaturation`, `r_hdrContrast`, `r_hdrHighlightDesaturation`, `r_hdrGamutCompression`, `r_hdrDebugView` | written (`gles3_Post.cpp`), unchecked |
+| HDR scene target | `r_hdrSceneTarget` | to do: the scene in a float target (R11F_G11F_B10F / RGBA16F) |
+| Auto exposure | `r_hdrAutoExposure`, `r_hdrKeyValue`, `r_hdrMinExposure`, `r_hdrMaxExposure`, `r_hdrAdaptUpSpeed`, `r_hdrAdaptDownSpeed` | to do |
+| sRGB output, sRGB textures | `r_hdrSRGB`, `r_hdrSRGBTextures` | to do |
+| SSAO | `r_ssao`, `r_ssaoMethod`, `r_ssaoRadius`, `r_ssaoBias`, `r_ssaoIntensity`, `r_ssaoPower`, `r_ssaoMaxDistance`, `r_ssaoSamples`, `r_ssaoResolution`, `r_ssaoDebug` | to do |
+| Depth of field | `r_depthOfField`, `r_depthOfFieldRadius`, `r_dof*` | to do |
+| Motion blur | `r_motionBlur`, `r_motionBlurStrength`, `r_motionBlurMaxPixels`, `r_motionBlurSamples`, `r_motionBlurObjectVectors`, `r_motionBlurShutterMsec`, `r_motionBlurDebug` | to do |
+| SMAA | `r_postAA` 1-4 | to do |
+| Temporal AA | `r_temporalAA`, `r_temporalAA*` | to do |
+| MSAA alpha to coverage | `r_msaaAlphaToCoverage` | to do |
+| CRT | `r_crt`, `r_crtAmount`, `r_crtScanlineStrength`, `r_crtMaskStrength`, `r_crtCurvature`, `r_crtChromatic` | to do |
+| Underwater view | `r_underwater`, `r_underwater*` | to do |
+| Cel shading, model outlines | `r_celShading`, `r_celShadingBands`, `r_celShadingSteps`, `r_celShadingSoftness`, `r_celShadingSpecular`, `r_celViewWeapon`, `r_celOutline*`, `r_celViewWeaponOutline*` | to do |
+| Cel shading of the world, edge outlines | `r_celShadingWorld*` | to do |
+| Soft particles | `r_softParticles`, `r_softParticleFadeDistance` | to do |
+| Volumetric fog and light | `r_volumetric*` | to do |
+| Light grid indirect light | `r_lightGrid*` | to do |
+| Lens flares | `r_flareSize` | to do |
+| Multiplayer player visibility (brightskin, rim light, outline) | `r_skipPlayerVisibilityEffects` | to do |
+| PBR materials, parallax occlusion, soft sun shadows | `r_pbrMaterials`, `r_parallaxOcclusion`, `r_shadowMapSunAngle` | to do |
+
 Not drawn, as on the GL path with PREY's packs: `colorMatrix.vfp`, `colorMatrix2.vfp`, `screenBlur.vfp` (named by
 materials, in no pack) and the glasswarp texgen (its program is Quake 4's).

@@ -347,6 +347,12 @@ static void RB_GLES3_DrawView( void ) {
 		RB_GLES3_DrawShaderPasses( drawSurfs, processed, RB_GLES3_DrawSurfIsPostFog );
 	}
 
+	// the scene's own post process (bloom, tone mapping: gles3_Post.cpp), where the GL module draws it
+	if ( !ordered2DView ) {
+		RB_GLES3_DrawCategory( GLES3_DRAW_POST );
+		RB_GLES3_ScenePostProcess();
+	}
+
 	// the post process stages, on a copy of the frame
 	RB_GLES3_DrawCategory( GLES3_DRAW_POST );
 	if ( processed < numDrawSurfs ) {

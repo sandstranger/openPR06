@@ -168,6 +168,11 @@ enum gles3ProgramId_t {
 	GLES3_PROG_SHADOW_CASTER,		// a shadow map's caster; PROGRAM_B a point light's (gles3_Shadows.cpp)
 	GLES3_PROG_INTERACTION_MULTI,	// up to four light stages of lights without stencil (gles3_LightBatch.cpp)
 	GLES3_PROG_SHADOW_CACHE_COPY,	// the shadow cache's depth into a frame atlas tile (gles3_Shadows.cpp)
+	// the scene's post process (gles3_Post.cpp)
+	GLES3_PROG_POST_BLOOM_EXTRACT,	// the scene into the first bloom level
+	GLES3_PROG_POST_DOWNSAMPLE,		// a bloom level into the next
+	GLES3_PROG_POST_BLUR,			// a bloom level blurred along one axis
+	GLES3_PROG_POST_COMPOSITE,		// the scene, its bloom, its tone mapping over the view
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
@@ -373,6 +378,8 @@ void			RB_GLES3_LightScale( void );
 void			RB_GLES3_FogAllLights( void );
 void			RB_GLES3_RenderShaderPassesForSurf( const drawSurf_t *surf );
 void			RB_GLES3_CaptureCurrentRender( void );
+// the main scene's post process after the fog, before the post process stages (gles3_Post.cpp)
+void			RB_GLES3_ScenePostProcess( void );
 void			RB_GLES3_CaptureCurrentDepth( void );
 // a colour over the viewport, the current GL_State's blend
 void			RB_GLES3_FillViewport( const float color[4] );

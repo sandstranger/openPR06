@@ -930,6 +930,232 @@ void main() {
 }
 )glsl";
 
+/*
+===============================================================================
+
+	The scene's post process (gles3_Post.cpp): the GL module's bloom and tone
+	mapping (glprogs/bloom_extract.fs, bloom_downsample.fs, bloom_blur.fs,
+	bloom.fs) for a tile GPU. Every pass but the last is a small render target
+	of the pool, overwritten whole; the last draws over the view once.
+
+	postBloomExtract: the scene into the first bloom level, at half the view's
+	size: the 4 x 4 kernel of bloom_downsample.fs's even path (four linear taps
+	at +-0.75 texels), then bloom_extract.fs's soft knee threshold.
+	rp_user0: xy one texel of the scene image, z r_bloomThreshold, w r_bloomSoftKnee
+
+===============================================================================
+*/
+static const char *const gles3PostBloomExtractFS = R"glsl(
+uniform sampler2D u_tex0;
+uniform vec4 rp_user0;
+in vec2 v_texCoord;
+layout(location = 0) out vec4 fragColor;
+float BloomBrightness( vec3 color ) {
+	float luminance = dot( color, vec3( 0.2126, 0.7152, 0.0722 ) );
+	float peak = max( max( color.r, color.g ), color.b );
+	return mix( luminance, peak, 0.25 );
+}
+float BrightContribution( vec3 color ) {
+	float threshold = rp_user0.z;
+	float brightness = BloomBrightness( color );
+	float knee = max( threshold * rp_user0.w, 0.0 );
+	if ( brightness <= 0.0001 ) {
+		return 0.0;
+	}
+	if ( threshold <= 0.0001 ) {
+		return 1.0;
+	}
+	float soft = 0.0;
+	if ( knee > 0.0001 ) {
+		soft = clamp( brightness - threshold + knee, 0.0, 2.0 * knee );
+		soft = ( soft * soft ) / max( 4.0 * knee, 0.0001 );
+	}
+	float hard = max( brightness - threshold, 0.0 );
+	return max( hard, soft ) / brightness;
+}
+void main() {
+	vec2 o = rp_user0.xy * 0.75;
+	vec3 color = texture( u_tex0, v_texCoord + vec2( -o.x, -o.y ) ).rgb;
+	color += texture( u_tex0, v_texCoord + vec2(  o.x, -o.y ) ).rgb;
+	color += texture( u_tex0, v_texCoord + vec2( -o.x,  o.y ) ).rgb;
+	color += texture( u_tex0, v_texCoord + vec2(  o.x,  o.y ) ).rgb;
+	color = max( color * 0.25, vec3( 0.0 ) );
+	fragColor = vec4( color * BrightContribution( color ), 1.0 );
+}
+)glsl";
+
+/*
+	postDownsample: bloom_downsample.fs, one level into the next (half its size)
+	rp_user0: xy one texel of the source, z 1 for even source dimensions
+*/
+static const char *const gles3PostDownsampleFS = R"glsl(
+uniform sampler2D u_tex0;
+uniform vec4 rp_user0;
+in vec2 v_texCoord;
+layout(location = 0) out vec4 fragColor;
+void main() {
+	vec2 texel = rp_user0.xy;
+	vec3 color;
+	if ( rp_user0.z > 0.5 ) {
+		vec2 o = texel * 0.75;
+		color = texture( u_tex0, v_texCoord + vec2( -o.x, -o.y ) ).rgb;
+		color += texture( u_tex0, v_texCoord + vec2(  o.x, -o.y ) ).rgb;
+		color += texture( u_tex0, v_texCoord + vec2( -o.x,  o.y ) ).rgb;
+		color += texture( u_tex0, v_texCoord + vec2(  o.x,  o.y ) ).rgb;
+		color *= 0.25;
+	} else {
+		color = texture( u_tex0, v_texCoord ).rgb * 0.25;
+		color += texture( u_tex0, v_texCoord + vec2( texel.x, 0.0 ) ).rgb * 0.125;
+		color += texture( u_tex0, v_texCoord - vec2( texel.x, 0.0 ) ).rgb * 0.125;
+		color += texture( u_tex0, v_texCoord + vec2( 0.0, texel.y ) ).rgb * 0.125;
+		color += texture( u_tex0, v_texCoord - vec2( 0.0, texel.y ) ).rgb * 0.125;
+		color += texture( u_tex0, v_texCoord + vec2( texel.x, texel.y ) ).rgb * 0.0625;
+		color += texture( u_tex0, v_texCoord + vec2( -texel.x, texel.y ) ).rgb * 0.0625;
+		color += texture( u_tex0, v_texCoord + vec2( texel.x, -texel.y ) ).rgb * 0.0625;
+		color += texture( u_tex0, v_texCoord - vec2( texel.x, texel.y ) ).rgb * 0.0625;
+	}
+	fragColor = vec4( max( color, vec3( 0.0 ) ), 1.0 );
+}
+)glsl";
+
+/*
+	postBlur: bloom_blur.fs, a 7 tap Gaussian along one axis
+	rp_user0: xy one texel along the axis, z the radius (r_bloomRadius per level)
+*/
+static const char *const gles3PostBlurFS = R"glsl(
+uniform sampler2D u_tex0;
+uniform vec4 rp_user0;
+in vec2 v_texCoord;
+layout(location = 0) out vec4 fragColor;
+void main() {
+	vec2 stepSize = rp_user0.xy * max( rp_user0.z, 0.1 );
+	vec3 color = texture( u_tex0, v_texCoord ).rgb * 0.19648255;
+	color += texture( u_tex0, v_texCoord + stepSize * 1.4117647 ).rgb * 0.29690696;
+	color += texture( u_tex0, v_texCoord - stepSize * 1.4117647 ).rgb * 0.29690696;
+	color += texture( u_tex0, v_texCoord + stepSize * 3.2941176 ).rgb * 0.0944704;
+	color += texture( u_tex0, v_texCoord - stepSize * 3.2941176 ).rgb * 0.0944704;
+	color += texture( u_tex0, v_texCoord + stepSize * 5.1764706 ).rgb * 0.01038136;
+	color += texture( u_tex0, v_texCoord - stepSize * 5.1764706 ).rgb * 0.01038136;
+	fragColor = vec4( max( color, vec3( 0.0 ) ), 1.0 );
+}
+)glsl";
+
+/*
+	postComposite: bloom.fs over the view: the scene plus the weighted bloom
+	levels, then r_hdrToneMap's shoulder and the colour adjustments (the
+	perceptual scene path: no PBR linear scene here), or r_hdrDebugView.
+	u_tex0 the scene (_currentRender), u_tex1..5 the bloom levels
+	rp_user0: the weights of levels 0..3
+	rp_user1: x level 4's weight, y the bloom's intensity (0: none), z tone mapping, w the exposure
+	rp_user2: x white point, y lift, z post gamma, w gain
+	rp_user3: x vibrance, y saturation, z contrast, w highlight desaturation
+	rp_user4: x gamut compression, y the debug view, zw the scene texture coordinates' scale (the bloom's are 0..1)
+*/
+static const char *const gles3PostCompositeFS = R"glsl(
+uniform sampler2D u_tex0;
+uniform sampler2D u_tex1;
+uniform sampler2D u_tex2;
+uniform sampler2D u_tex3;
+uniform sampler2D u_tex4;
+uniform sampler2D u_tex5;
+uniform vec4 rp_user0;
+uniform vec4 rp_user1;
+uniform vec4 rp_user2;
+uniform vec4 rp_user3;
+uniform vec4 rp_user4;
+in vec2 v_texCoord;
+layout(location = 0) out vec4 fragColor;
+vec3 SampleBloom( vec2 uv ) {
+	vec3 bloom = max( texture( u_tex1, uv ).rgb, vec3( 0.0 ) ) * rp_user0.x;
+	bloom += max( texture( u_tex2, uv ).rgb, vec3( 0.0 ) ) * rp_user0.y;
+	bloom += max( texture( u_tex3, uv ).rgb, vec3( 0.0 ) ) * rp_user0.z;
+	bloom += max( texture( u_tex4, uv ).rgb, vec3( 0.0 ) ) * rp_user0.w;
+	bloom += max( texture( u_tex5, uv ).rgb, vec3( 0.0 ) ) * rp_user1.x;
+	return max( bloom, vec3( 0.0 ) );
+}
+vec3 HighlightCompress( vec3 color ) {
+	float luma = dot( color, vec3( 0.2126, 0.7152, 0.0722 ) );
+	float peak = max( max( color.r, color.g ), color.b );
+	float highlight = smoothstep( 0.98, 1.0, peak );
+	color = mix( color, vec3( luma ), clamp( highlight * rp_user3.w, 0.0, 1.0 ) );
+	peak = max( max( color.r, color.g ), color.b );
+	if ( peak > 1.0 && rp_user4.x > 0.0 ) {
+		float compressedPeak = 1.0 + ( peak - 1.0 ) / ( 1.0 + rp_user4.x * ( peak - 1.0 ) );
+		color *= compressedPeak / peak;
+	}
+	return color;
+}
+vec3 ToneMapHDR( vec3 color ) {
+	color = max( color, vec3( 0.0 ) );
+	float safeExposure = max( rp_user1.w, 0.001 );
+	vec3 exposedColor = color * safeExposure;
+	float safeWhitePoint = max( rp_user2.x, 1.0 );
+	float shoulderStart = 0.5;
+	float exposedWhitePoint = max( safeWhitePoint * safeExposure, 1.0 );
+	float shoulderRange = exposedWhitePoint - shoulderStart;
+	float curvature = 1.0 / ( 1.0 - shoulderStart ) - 1.0 / shoulderRange;
+	vec3 shoulderT = max( exposedColor - vec3( shoulderStart ), vec3( 0.0 ) );
+	vec3 shoulderColor = vec3( shoulderStart ) + shoulderT / ( vec3( 1.0 ) + curvature * shoulderT );
+	vec3 mappedColor = mix( exposedColor, shoulderColor, step( vec3( shoulderStart ), exposedColor ) );
+	return clamp( HighlightCompress( mappedColor ), 0.0, 1.0 );
+}
+vec3 ApplyColorAdjustments( vec3 color ) {
+	color = max( color + vec3( rp_user2.y ), vec3( 0.0 ) );
+	if ( abs( rp_user2.z - 1.0 ) > 1.0e-4 ) {
+		color = pow( color, vec3( 1.0 / max( rp_user2.z, 0.001 ) ) );
+	}
+	color *= rp_user2.w;
+	float luma = dot( color, vec3( 0.2126, 0.7152, 0.0722 ) );
+	float maxChannel = max( max( color.r, color.g ), color.b );
+	float minChannel = min( min( color.r, color.g ), color.b );
+	float vibranceMix = clamp( 1.0 + rp_user3.x * ( 1.0 - ( maxChannel - minChannel ) ), 0.0, 2.0 );
+	color = mix( vec3( luma ), color, vibranceMix );
+	luma = dot( color, vec3( 0.2126, 0.7152, 0.0722 ) );
+	color = mix( vec3( luma ), color, rp_user3.y );
+	color = ( color - 0.5 ) * rp_user3.z + 0.5;
+	return clamp( color, 0.0, 1.0 );
+}
+vec3 DebugHeatmap( float scenePeak ) {
+	float mapped = clamp( ( log2( max( scenePeak, 0.0001 ) ) + 8.0 ) / 8.0, 0.0, 1.0 );
+	vec3 c0 = vec3( 0.02, 0.05, 0.16 );
+	vec3 c1 = vec3( 0.00, 0.55, 0.95 );
+	vec3 c2 = vec3( 0.18, 0.84, 0.18 );
+	vec3 c3 = vec3( 0.98, 0.78, 0.08 );
+	vec3 c4 = vec3( 0.95, 0.14, 0.05 );
+	if ( mapped < 0.25 ) {
+		return mix( c0, c1, mapped / 0.25 );
+	}
+	if ( mapped < 0.5 ) {
+		return mix( c1, c2, ( mapped - 0.25 ) / 0.25 );
+	}
+	if ( mapped < 0.75 ) {
+		return mix( c2, c3, ( mapped - 0.5 ) / 0.25 );
+	}
+	return mix( c3, c4, ( mapped - 0.75 ) / 0.25 );
+}
+void main() {
+	vec4 sceneSample = texture( u_tex0, v_texCoord );
+	vec3 sceneColor = max( sceneSample.rgb, vec3( 0.0 ) );
+	vec3 color = sceneColor;
+	if ( rp_user1.y > 0.0001 ) {
+		color += SampleBloom( v_texCoord / rp_user4.zw ) * rp_user1.y;
+	}
+	if ( rp_user4.y > 0.5 ) {
+		float scenePeak = max( max( sceneColor.r, sceneColor.g ), sceneColor.b );
+		if ( rp_user4.y > 1.5 ) {
+			fragColor = vec4( vec3( clamp( ( log2( max( scenePeak, 0.0001 ) ) + 10.0 ) / 10.0, 0.0, 1.0 ) ), sceneSample.a );
+		} else {
+			fragColor = vec4( DebugHeatmap( scenePeak ), sceneSample.a );
+		}
+		return;
+	}
+	if ( rp_user1.z > 0.5 ) {
+		color = ApplyColorAdjustments( ToneMapHDR( color ) );
+	}
+	fragColor = vec4( color, sceneSample.a );
+}
+)glsl";
+
 const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 	switch ( id ) {
 		case GLES3_PROG_COLOR:			return fragment ? gles3ColorFS : gles3ColorVS;
@@ -946,6 +1172,10 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_SHADOW_CASTER:	return fragment ? gles3ShadowCasterFS : gles3ShadowCasterVS;
 		case GLES3_PROG_INTERACTION_MULTI:	return fragment ? gles3InteractionMultiFS : gles3InteractionMultiVS;
 		case GLES3_PROG_SHADOW_CACHE_COPY:	return fragment ? gles3ShadowCacheCopyFS : gles3BlitVS;
+		case GLES3_PROG_POST_BLOOM_EXTRACT:	return fragment ? gles3PostBloomExtractFS : gles3BlitVS;
+		case GLES3_PROG_POST_DOWNSAMPLE:	return fragment ? gles3PostDownsampleFS : gles3BlitVS;
+		case GLES3_PROG_POST_BLUR:			return fragment ? gles3PostBlurFS : gles3BlitVS;
+		case GLES3_PROG_POST_COMPOSITE:		return fragment ? gles3PostCompositeFS : gles3BlitVS;
 		default:						return R_GLES3_MaterialProgramSource( id, fragment );
 	}
 }
