@@ -42,6 +42,323 @@ idCVar idRenderModelStatic::r_slopVertex( "r_slopVertex", "0.01", CVAR_RENDERER,
 idCVar idRenderModelStatic::r_slopTexCoord( "r_slopTexCoord", "0.001", CVAR_RENDERER, "merge texture coordinates this far apart" );
 idCVar idRenderModelStatic::r_slopNormal( "r_slopNormal", "0.02", CVAR_RENDERER, "merge normals that dot less than this" );
 
+/*
+===============================================================================
+
+	Static batching (the app's Doom 3 BFG port: 1d53df96, 436429ac): the
+	opaque surfaces of one material whose centres lie in one 2048 unit cell
+	drawn as one surface, at most 64 of them and 60000 vertexes.
+
+	- r_staticBatching: in FinishSurfaces, the surfaces of a static model that
+	  is not the world's. The loaders and dmap give a model one surface per
+	  material already, so this finds little to merge.
+	- r_staticBatchingWorld: at map load, the world's surfaces of a material
+	  across BSP areas (dmap gives every area its own surface of it), as world
+	  models of their own (_staticbatch_N) taken out of their areas' models.
+	  idRenderWorldLocal::AddWorldModelEntities draws each by an entity of the
+	  world, as an area's model, referenced in the areas its triangles face
+	  into. They are static world models: a light with a prelight volume takes
+	  their shadows from it as it does the areas' (stencil volumes, the shadow
+	  map's prelight caster) - the BFG port had made them entities of the
+	  game's kind, which cast shadows of their own on top of the prelight ones
+	  and was turned off for it (cda0c683).
+
+	The generated caches keep the result (the static model cache, the render
+	world cache: R_StaticBatchingCacheTag is in their keys), so the BFG port's
+	own batch cache files are not needed.
+
+===============================================================================
+*/
+#if defined( __ANDROID__ )
+#define R_STATIC_BATCHING_DEFAULT "1"
+#else
+#define R_STATIC_BATCHING_DEFAULT "0"
+#endif
+idCVar r_staticBatching( "r_staticBatching", R_STATIC_BATCHING_DEFAULT, CVAR_RENDERER | CVAR_BOOL,
+	"merge the opaque surfaces of a static model that share a material and a 2048 unit cell (models loaded after a change)" );
+idCVar r_staticBatchingWorld( "r_staticBatchingWorld", R_STATIC_BATCHING_DEFAULT, CVAR_RENDERER | CVAR_BOOL,
+	"at map load, merge the opaque world surfaces of a material and a 2048 unit cell across BSP areas into world models "
+	"of their own; needs r_staticBatching (maps loaded after a change)" );
+static idCVar r_staticBatchingDebug( "r_staticBatchingDebug", "0", CVAR_RENDERER | CVAR_BOOL,
+	"print every static batch made" );
+
+static const int STATIC_BATCH_VERSION = 1;			// in the generated caches' keys: bump when the batches change
+static const float STATIC_BATCH_CELL_SIZE = 2048.0f;
+static const int STATIC_BATCH_MAX_VERTS = 60000;
+static const int STATIC_BATCH_MAX_INDEXES = 1200000;
+static const int STATIC_BATCH_MAX_SOURCE_SURFACES = 64;
+
+int R_StaticBatchingCacheTag( bool world ) {
+	if ( !r_staticBatching.GetBool() || ( world && !r_staticBatchingWorld.GetBool() ) ) {
+		return 0;
+	}
+	return STATIC_BATCH_VERSION;
+}
+
+// a batch: the surfaces of one material, normal generation and cell
+struct staticBatchGroup_t {
+	const idMaterial *	shader;
+	int					cell[3];
+	bool				generateNormals;
+	int					count;
+	int					numVerts;
+	int					numIndexes;
+	bool				done;
+};
+
+/*
+====================
+R_StaticBatchSurfaceCell
+
+Whether the surface may join a batch, and the cell its centre lies in. Never
+the surfaces a material gives something of their own: guis, subviews, deforms,
+sprites (IsDiscrete), the sky, translucent and perforated ones; for the world
+also not the back sides FinishSurfaces made of a two sided material.
+====================
+*/
+static bool R_StaticBatchSurfaceCell( const modelSurface_t &surface, bool world, int cell[3] ) {
+	const srfTriangles_t *tri = surface.geometry;
+	const idMaterial *shader = surface.shader;
+	if ( shader == NULL || tri == NULL || tri->verts == NULL || tri->indexes == NULL || tri->numVerts <= 0
+			|| tri->numIndexes <= 0 || tri->numVerts > STATIC_BATCH_MAX_VERTS || tri->numIndexes > STATIC_BATCH_MAX_INDEXES
+			|| R_TriHasPrimBatchMesh( tri ) ) {
+		return false;
+	}
+	if ( !shader->IsDrawn() || shader->Coverage() != MC_OPAQUE || shader->Deform() != DFRM_NONE || shader->IsDiscrete()
+			|| shader->HasSubview() || shader->IsPortalSky() || shader->HasTexgen( TG_SKYBOX_CUBE )
+			|| shader->HasTexgen( TG_WOBBLESKY_CUBE ) || ( world && shader->ShouldCreateBackSides() ) ) {
+		return false;
+	}
+	idBounds bounds;
+	bounds.Clear();
+	for ( int i = 0; i < tri->numVerts; i++ ) {
+		bounds.AddPoint( tri->verts[i].xyz );
+	}
+	const idVec3 center = bounds.GetCenter();
+	for ( int axis = 0; axis < 3; axis++ ) {
+		cell[axis] = static_cast<int>( floorf( center[axis] / STATIC_BATCH_CELL_SIZE ) );
+	}
+	return true;
+}
+
+// the batch the surface joins, made if no batch of its key has room for it (the first that has, as the BFG port)
+static int R_StaticBatchFindGroup( idList<staticBatchGroup_t> &groups, const modelSurface_t &surface, const int cell[3] ) {
+	const srfTriangles_t *tri = surface.geometry;
+	for ( int i = 0; i < groups.Num(); i++ ) {
+		const staticBatchGroup_t &group = groups[i];
+		if ( group.shader == surface.shader && group.cell[0] == cell[0] && group.cell[1] == cell[1] && group.cell[2] == cell[2]
+				&& group.generateNormals == tri->generateNormals && group.count < STATIC_BATCH_MAX_SOURCE_SURFACES
+				&& group.numVerts + tri->numVerts <= STATIC_BATCH_MAX_VERTS
+				&& group.numIndexes + tri->numIndexes <= STATIC_BATCH_MAX_INDEXES ) {
+			return i;
+		}
+	}
+	staticBatchGroup_t group;
+	memset( &group, 0, sizeof( group ) );
+	group.shader = surface.shader;
+	group.cell[0] = cell[0];
+	group.cell[1] = cell[1];
+	group.cell[2] = cell[2];
+	group.generateNormals = tri->generateNormals;
+	return groups.Append( group );
+}
+
+static void R_StaticBatchJoin( staticBatchGroup_t &group, const srfTriangles_t *tri ) {
+	group.count++;
+	group.numVerts += tri->numVerts;
+	group.numIndexes += tri->numIndexes;
+}
+
+/*
+====================
+R_StaticBatchModelSurfaces
+
+r_staticBatching on a model's surfaces before FinishSurfaces cleans them: a
+batch takes the place of its first surface. The ids are the indexes again
+(GetSurfaceMask sets suppressSurfaceMask bits by index, the passes test the
+id). How many surfaces went into others.
+====================
+*/
+static int R_StaticBatchModelSurfaces( idList<modelSurface_t> &surfaces ) {
+	const int numSurfaces = surfaces.Num();
+	if ( numSurfaces < 2 ) {
+		return 0;
+	}
+	idList<staticBatchGroup_t> groups;
+	idList<int> groupOf;
+	groupOf.SetNum( numSurfaces );
+	for ( int i = 0; i < numSurfaces; i++ ) {
+		int cell[3];
+		groupOf[i] = -1;
+		if ( R_StaticBatchSurfaceCell( surfaces[i], false, cell ) ) {
+			groupOf[i] = R_StaticBatchFindGroup( groups, surfaces[i], cell );
+			R_StaticBatchJoin( groups[ groupOf[i] ], surfaces[i].geometry );
+		}
+	}
+	int merged = 0;
+	idList<modelSurface_t> batched;
+	idList<const srfTriangles_t *> tris;
+	for ( int i = 0; i < numSurfaces; i++ ) {
+		const int g = groupOf[i];
+		if ( g < 0 || groups[g].count < 2 ) {
+			batched.Append( surfaces[i] );
+			continue;
+		}
+		if ( groups[g].done ) {
+			continue;	// in the batch already
+		}
+		tris.SetNum( 0, false );
+		for ( int j = i; j < numSurfaces; j++ ) {
+			if ( groupOf[j] == g ) {
+				tris.Append( surfaces[j].geometry );
+			}
+		}
+		srfTriangles_t *tri = R_MergeSurfaceList( tris.Ptr(), tris.Num() );
+		tri->generateNormals = groups[g].generateNormals;
+		for ( int j = 0; j < tris.Num(); j++ ) {
+			R_FreeStaticTriSurf( const_cast<srfTriangles_t *>( tris[j] ) );
+		}
+		modelSurface_t surface = surfaces[i];
+		surface.geometry = tri;
+		batched.Append( surface );
+		groups[g].done = true;
+		merged += tris.Num() - 1;
+		if ( r_staticBatchingDebug.GetBool() ) {
+			common->Printf( "static batch: %d surfaces of %s, %d vertexes\n", tris.Num(), surface.shader->GetName(), tri->numVerts );
+		}
+	}
+	if ( merged > 0 ) {
+		surfaces = batched;
+		for ( int i = 0; i < surfaces.Num(); i++ ) {
+			surfaces[i].id = i;
+		}
+	}
+	return merged;
+}
+
+/*
+====================
+R_BuildWorldStaticBatches
+
+r_staticBatchingWorld: the batches of the areas' surfaces as world models
+appended to the world's models, the surfaces taken out of the areas' models
+(whose bounds stay the areas'). Nothing when the world has its batches
+already (a world kept for its map, or read from the render world cache) or
+static batching is off. How many batch models the world has.
+====================
+*/
+int R_BuildWorldStaticBatches( idList<idRenderModel *> &localModels ) {
+	int existing = 0;
+	for ( int i = 0; i < localModels.Num(); i++ ) {
+		existing += R_IsWorldStaticBatchModel( localModels[i] ) ? 1 : 0;
+	}
+	if ( existing > 0 || R_StaticBatchingCacheTag( true ) == 0 ) {
+		return existing;
+	}
+
+	struct worldBatchSource_t {
+		idRenderModelStatic *	model;
+		int						surface;
+		int						group;
+	};
+	idList<staticBatchGroup_t> groups;
+	idList<worldBatchSource_t> sources;
+	int areas = 0;
+	for ( int i = 0; i < localModels.Num(); i++ ) {
+		idRenderModel *model = localModels[i];
+		if ( model == NULL || !model->IsStaticWorldModel() || idStr::Cmpn( model->Name(), "_area", 5 ) != 0
+				|| dynamic_cast<rvRenderModelMD5R *>( model ) != NULL ) {
+			continue;
+		}
+		idRenderModelStatic *area = dynamic_cast<idRenderModelStatic *>( model );
+		if ( area == NULL ) {
+			continue;
+		}
+		areas++;
+		for ( int s = 0; s < area->surfaces.Num(); s++ ) {
+			int cell[3];
+			if ( !R_StaticBatchSurfaceCell( area->surfaces[s], true, cell ) ) {
+				continue;
+			}
+			worldBatchSource_t source;
+			source.model = area;
+			source.surface = s;
+			source.group = R_StaticBatchFindGroup( groups, area->surfaces[s], cell );
+			R_StaticBatchJoin( groups[ source.group ], area->surfaces[s].geometry );
+			sources.Append( source );
+		}
+	}
+
+	int made = 0;
+	int merged = 0;
+	idList<const srfTriangles_t *> tris;
+	for ( int g = 0; g < groups.Num(); g++ ) {
+		if ( groups[g].count < 2 ) {
+			continue;
+		}
+		tris.SetNum( 0, false );
+		for ( int i = 0; i < sources.Num(); i++ ) {
+			if ( sources[i].group == g ) {
+				tris.Append( sources[i].model->surfaces[ sources[i].surface ].geometry );
+			}
+		}
+		srfTriangles_t *tri = R_MergeSurfaceList( tris.Ptr(), tris.Num() );
+		tri->generateNormals = groups[g].generateNormals;
+
+		idRenderModel *batch = renderModelManager->AllocModel();
+		batch->InitEmpty( va( "%s%d", R_WORLD_STATIC_BATCH_PREFIX, made ) );	// a static world model by its name
+		modelSurface_t surface = {};
+		surface.id = 0;
+		surface.shader = groups[g].shader;
+		surface.geometry = tri;
+		batch->AddSurface( surface );
+		batch->FinishSurfaces();
+		renderModelManager->AddModel( batch );
+		localModels.Append( batch );
+		groups[g].done = true;
+		made++;
+		merged += tris.Num();
+		if ( r_staticBatchingDebug.GetBool() ) {
+			common->Printf( "static batch %s: %d world surfaces of %s, %d vertexes\n", batch->Name(), tris.Num(),
+				groups[g].shader->GetName(), tri->numVerts );
+		}
+	}
+
+	// the batched surfaces out of their areas' models; the sources come area by area, surface by surface
+	for ( int i = 0; i < sources.Num(); ) {
+		idRenderModelStatic *area = sources[i].model;
+		idList<bool> taken;
+		taken.SetNum( area->surfaces.Num() );
+		for ( int s = 0; s < taken.Num(); s++ ) {
+			taken[s] = false;
+		}
+		bool any = false;
+		for ( ; i < sources.Num() && sources[i].model == area; i++ ) {
+			if ( groups[ sources[i].group ].done ) {
+				taken[ sources[i].surface ] = true;
+				any = true;
+			}
+		}
+		if ( !any ) {
+			continue;
+		}
+		idList<modelSurface_t> kept;
+		for ( int s = 0; s < area->surfaces.Num(); s++ ) {
+			if ( taken[s] ) {
+				R_FreeStaticTriSurf( area->surfaces[s].geometry );
+			} else {
+				kept.Append( area->surfaces[s] );
+				kept[ kept.Num() - 1 ].id = kept.Num() - 1;
+			}
+		}
+		area->surfaces = kept;
+	}
+	if ( made > 0 ) {
+		common->Printf( "Static batching: %d world surfaces of %d areas in %d batches\n", merged, areas, made );
+	}
+	return made;
+}
+
 namespace {
 	static const uint64_t RENDER_MODEL_CACHE_MAX_TRANSFER_BYTES = 512ULL * 1024ULL * 1024ULL;
 	static const uint64_t RENDER_MODEL_CACHE_MAX_ALLOCATION_BYTES = 512ULL * 1024ULL * 1024ULL;
@@ -1650,11 +1967,11 @@ void idRenderModelStatic::InitFromFile( const char *fileName ) {
 	InitEmpty( fileName );
 	char cacheSettingsBuffer[1024];
 	idStr::snPrintf( cacheSettingsBuffer, sizeof( cacheSettingsBuffer ),
-		"static-payload=2;merge=%s;slopv=%s;slopt=%s;slopn=%s;silremap=%s;binary=%s;force-md5r=%s;convert-static=%s;fast=%d",
+		"static-payload=2;merge=%s;slopv=%s;slopt=%s;slopn=%s;silremap=%s;binary=%s;force-md5r=%s;convert-static=%s;fast=%d;staticbatch=%d",
 		r_mergeModelSurfaces.GetString(), r_slopVertex.GetString(), r_slopTexCoord.GetString(),
 		r_slopNormal.GetString(), cvarSystem->GetCVarString( "r_useSilRemap" ),
 		cvarSystem->GetCVarString( "com_binaryRead" ), cvarSystem->GetCVarString( "r_forceConvertMD5R" ),
-		cvarSystem->GetCVarString( "r_convertStaticToMD5R" ), requestedFastLoad ? 1 : 0 );
+		cvarSystem->GetCVarString( "r_convertStaticToMD5R" ), requestedFastLoad ? 1 : 0, R_StaticBatchingCacheTag( false ) );
 	const idStr cacheSettings = cacheSettingsBuffer;
 	if ( R_TryReadGeneratedRenderModelCache( *this, fileName,
 			STATIC_MODEL_GENERATED_CACHE_PARSER_VERSION, cacheSettings.c_str() ) ) {
@@ -1722,8 +2039,9 @@ void idRenderModelStatic::InitEmpty( const char *fileName ) {
 	// model names of the form _area* are static parts of the
 	// world, and have already been considered for optimized shadows
 	// other model names are inline entity models, and need to be
-	// shadowed normally
-	if ( !idStr::Cmpn( fileName, "_area", 5 ) ) {
+	// shadowed normally. The world's static batches (_staticbatch_N) are
+	// made of areas' surfaces: static parts of the world too
+	if ( !idStr::Cmpn( fileName, "_area", 5 ) || R_IsWorldStaticBatchName( fileName ) ) {
 		isStaticWorldModel = true;
 	} else {
 		isStaticWorldModel = false;
@@ -2136,6 +2454,12 @@ void idRenderModelStatic::FinishSurfaces( bool createBackSides ) {
 			MakeDefaultModel();
 			common->Error( "Model %s, surface %i had NULL shader", name.c_str(), i );
 		}
+	}
+
+	// the surfaces of a material in a cell as one (static batching); not the world's areas, nor surfaces that
+	// carry their back sides already (MD5R surfaces rebuilt 1:1)
+	if ( createBackSides && !isStaticWorldModel && r_staticBatching.GetBool() && R_StaticBatchModelSurfaces( surfaces ) > 0 ) {
+		numOriginalSurfaces = surfaces.Num();
 	}
 
 	// duplicate and reverse triangles for two sided bump mapped surfaces

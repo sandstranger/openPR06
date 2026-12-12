@@ -496,15 +496,17 @@ namespace {
 
 	static idStr R_RenderWorldCacheBuildSettingsKey() {
 		// FinishSurfaces consumes these merge/slop settings, so they are part of
-		// the cached CPU representation rather than merely runtime preferences.
+		// the cached CPU representation rather than merely runtime preferences;
+		// so is static batching (the inline models', the world's batches)
 		return va(
-			"%s-m%d-s%d-v%08x-t%08x-n%08x",
+			"%s-m%d-s%d-v%08x-t%08x-n%08x-b%d-w%d",
 			RENDER_WORLD_CACHE_CLASSIC_SETTINGS,
 			cvarSystem->GetCVarBool( "r_mergeModelSurfaces" ) ? 1 : 0,
 			cvarSystem->GetCVarBool( "r_useSilRemap" ) ? 1 : 0,
 			R_RenderWorldCacheFloatBits( cvarSystem->GetCVarFloat( "r_slopVertex" ) ),
 			R_RenderWorldCacheFloatBits( cvarSystem->GetCVarFloat( "r_slopTexCoord" ) ),
-			R_RenderWorldCacheFloatBits( cvarSystem->GetCVarFloat( "r_slopNormal" ) ) );
+			R_RenderWorldCacheFloatBits( cvarSystem->GetCVarFloat( "r_slopNormal" ) ),
+			R_StaticBatchingCacheTag( false ), R_StaticBatchingCacheTag( true ) );
 	}
 
 	struct renderWorldCachePortalStage_t {
@@ -2905,6 +2907,10 @@ idRenderWorldLocal::AddWorldModelEntities
 void idRenderWorldLocal::AddWorldModelEntities() {
 	int		i;
 
+	// the world's static batches (Model.cpp), made of the areas' surfaces the first time; the world keeps them with
+	// its models after that (a world retained for its map, the render world cache)
+	R_BuildWorldStaticBatches( localModels );
+
 	// add the world model for each portal area
 	// we can't just call AddEntityDef, because that would place the references
 	// based on the bounding box, rather than explicitly into the correct area
@@ -2963,6 +2969,73 @@ void idRenderWorldLocal::AddWorldModelEntities() {
 		def->parms.shaderParms[3] = 1;
 
 		AddEntityRefToArea( def, &portalAreas[i] );
+	}
+
+	// every static batch drawn as an area's model is, referenced in the areas its triangles face into: a world
+	// surface lies on its area's boundary, so its centre a unit along its normal, one way or the other, is in it.
+	// Nothing found (a batch in solid): the areas its bounds touch.
+	idList<bool> batchAreas;
+	batchAreas.SetNum( numPortalAreas );
+	for ( int m = 0; m < localModels.Num(); m++ ) {
+		idRenderModel *batch = localModels[m];
+		if ( !R_IsWorldStaticBatchModel( batch ) || numPortalAreas <= 0 ) {
+			continue;
+		}
+		for ( int a = 0; a < numPortalAreas; a++ ) {
+			batchAreas[a] = false;
+		}
+		bool found = false;
+		for ( int s = 0; s < batch->NumSurfaces(); s++ ) {
+			const srfTriangles_t *tri = batch->Surface( s )->geometry;
+			if ( tri == NULL || tri->verts == NULL || tri->indexes == NULL ) {
+				continue;
+			}
+			for ( int k = 0; k + 2 < tri->numIndexes; k += 3 ) {
+				const idVec3 &a = tri->verts[ tri->indexes[k] ].xyz;
+				const idVec3 &b = tri->verts[ tri->indexes[k + 1] ].xyz;
+				const idVec3 &c = tri->verts[ tri->indexes[k + 2] ].xyz;
+				const idVec3 center = ( a + b + c ) * ( 1.0f / 3.0f );
+				idVec3 normal = ( b - a ).Cross( c - a );
+				normal.Normalize();
+				for ( int side = 0; side < 2; side++ ) {
+					const int area = PointInArea( side == 0 ? center + normal : center - normal );
+					if ( area >= 0 && area < numPortalAreas ) {
+						batchAreas[area] = true;
+						found = true;
+					}
+				}
+			}
+		}
+		if ( !found ) {
+			for ( int a = 0; a < numPortalAreas; a++ ) {
+				batchAreas[a] = portalAreas[a].globalBounds.IntersectsBounds( batch->Bounds() );
+			}
+		}
+
+		idRenderEntityLocal *def = new idRenderEntityLocal;
+		int index = entityDefs.FindNull();
+		if ( index == -1 ) {
+			index = entityDefs.Append( def );
+		} else {
+			entityDefs[index] = def;
+		}
+		def->index = index;
+		def->world = this;
+		def->parms.hModel = batch;
+		def->referenceBounds = batch->Bounds();
+		def->parms.axis[0][0] = 1;
+		def->parms.axis[1][1] = 1;
+		def->parms.axis[2][2] = 1;
+		R_AxisToModelMatrix( def->parms.axis, def->parms.origin, def->modelMatrix );
+		def->parms.shaderParms[0] =
+		def->parms.shaderParms[1] =
+		def->parms.shaderParms[2] =
+		def->parms.shaderParms[3] = 1;
+		for ( int a = 0; a < numPortalAreas; a++ ) {
+			if ( batchAreas[a] ) {
+				AddEntityRefToArea( def, &portalAreas[a] );
+			}
+		}
 	}
 }
 

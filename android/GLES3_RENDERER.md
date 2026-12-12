@@ -93,6 +93,9 @@ reads them (the rings).
 6. GPU instancing for every pass, skinned models included (joints per instance), and the world merge (off by default
    since 2026-12-12: with it, the multi light draws of shadow mapped lights lost their light in flickering triangles
    on the Adreno 830; `r_gles3WorldMerge 1` turns it back on).
+   In its place the static batching of the app's Doom 3 BFG port, at load (src/renderer/Model.cpp):
+   `r_staticBatchingWorld` merges the world's opaque surfaces of a material and a 2048 unit cell across BSP areas into
+   static world models (`_staticbatch_N`, kept by the render world cache), `r_staticBatching` a static model's.
 7. MSAA and the render target formats on device; the switch: the launcher stops loading gl4es for PREY, the GL module,
    gl4es' PREY cache and `android/arbglsl` leave the Android build.
 

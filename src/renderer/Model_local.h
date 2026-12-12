@@ -225,6 +225,19 @@ protected:
 	static idCVar				r_slopNormal;			// merge normals that dot less than this
 };
 
+// static batching (Model.cpp): the world's batches are static world models named _staticbatch_N
+#define R_WORLD_STATIC_BATCH_PREFIX		"_staticbatch_"
+ID_INLINE bool R_IsWorldStaticBatchName( const char *name ) {
+	return name != NULL && idStr::Cmpn( name, R_WORLD_STATIC_BATCH_PREFIX, 13 ) == 0;
+}
+ID_INLINE bool R_IsWorldStaticBatchModel( const idRenderModel *model ) {
+	return model != NULL && R_IsWorldStaticBatchName( model->Name() );
+}
+// what a generated cache's key carries of static batching (world: of the world's batches too): 0 off, else its version
+int		R_StaticBatchingCacheTag( bool world );
+// the world's batches made from its areas' models, once; how many batch models the world has
+int		R_BuildWorldStaticBatches( idList<idRenderModel *> &localModels );
+
 /*
 ===============================================================================
 
