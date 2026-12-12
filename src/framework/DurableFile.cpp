@@ -668,6 +668,14 @@ bool DurableFileLease::TryAcquire(const std::string& path, std::string& error) {
 #ifndef _WIN32
         int result;
         do { result = flock(candidate->file.value,LOCK_EX | LOCK_NB); } while (result != 0 && errno == EINTR);
+#ifdef __ANDROID__
+        // Android's shared storage (/storage/emulated, FUSE) has no flock: ENOSYS, and the settings startup failed
+        // fatally on every launch with the user folder there. The lease keeps other game processes out, and on Android
+        // the game only ever runs in the app's one process: where the filesystem has no locks, the open handle is the
+        // lease. A held lock (EWOULDBLOCK) still refuses.
+        if (result != 0 && (errno == ENOSYS || errno == EOPNOTSUPP || errno == ENOTSUP || errno == ENOLCK || errno == EINVAL))
+            result = 0;
+#endif
         if (result != 0) return Error(error,"Durable file lease is busy or unsupported",errno);
 #endif
         impl = std::move(candidate);
