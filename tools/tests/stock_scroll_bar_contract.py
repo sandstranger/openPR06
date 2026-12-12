@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Keep the stock GUIs' list and edit scroll bars on PREY.exe's art and draw rule."""
 
+import os
 import struct
+import zipfile
 from pathlib import Path
 
 from async_drop_client_contract import function_body
 
 ROOT = Path(__file__).resolve().parents[2]
-ART = ROOT / "content" / "basepr" / "pak1" / "guis" / "assets"
+# PREY's own rail and thumb. The repository does not carry retail art; the
+# user's pak_data.pk4 (or pak000-pak004) supplies them.
+RETAIL_ART = ("guis/assets/scrollbarv.tga", "guis/assets/scrollbar_thumb.tga")
 
 
 def read(relative: str) -> str:
@@ -19,9 +23,27 @@ def require(condition: bool, message: str) -> None:
         raise AssertionError(message)
 
 
-def tga_size(path: Path) -> tuple[int, int]:
-    width, height = struct.unpack("<HH", path.read_bytes()[12:16])
-    return width, height
+def retail_tga_sizes() -> dict[str, tuple[int, int]] | None:
+    """The retail art's sizes, from the pk4s in OPENPR06_RETAIL_BASE (a retail
+    base directory), or None when it is not set."""
+    base = os.environ.get("OPENPR06_RETAIL_BASE")
+    if not base:
+        return None
+    sizes: dict[str, tuple[int, int]] = {}
+    for pk4 in sorted(Path(base).glob("*.pk4")):
+        with zipfile.ZipFile(pk4) as archive:
+            for info in archive.infolist():
+                name = info.filename.replace("\\", "/").lower()
+                if name not in RETAIL_ART:
+                    continue
+                try:
+                    header = archive.open(info).read(16)
+                except zipfile.BadZipFile:
+                    # Retail local headers spell the path with backslashes.
+                    info.orig_filename = info.orig_filename.replace("/", "\\")
+                    header = archive.open(info).read(16)
+                sizes[name] = struct.unpack("<HH", header[12:16])
+    return sizes
 
 
 def main() -> None:
@@ -36,9 +58,15 @@ def main() -> None:
 
     # The scroller is as wide as its rail image (sizeBias); the stock GUIs put
     # 16 u caps at its ends, so wider art would need fitting in InitScroller.
-    for name in ("scrollbarv", "scrollbar_thumb"):
-        width, _ = tga_size(ART / f"{name}.tga")
-        require(width == 16, f"guis/assets/{name}.tga is {width} texels wide; the scroller expects 16")
+    # Checked against the retail art when OPENPR06_RETAIL_BASE names it.
+    sizes = retail_tga_sizes()
+    if sizes is None:
+        print("stock scroll bar contract: retail art not checked (set OPENPR06_RETAIL_BASE)")
+    else:
+        for name in RETAIL_ART:
+            require(name in sizes, f"{name} is not in the retail pk4s under OPENPR06_RETAIL_BASE")
+            width, _ = sizes[name]
+            require(width == 16, f"{name} is {width} texels wide; the scroller expects 16")
 
     # PREY.exe (idSliderWindow::Draw and DrawBackground) still draws a slider
     # with an empty range when it is at least 50 u tall: a list that fits shows

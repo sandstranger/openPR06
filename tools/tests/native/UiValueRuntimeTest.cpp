@@ -232,7 +232,7 @@ static void WidgetsAtRest(TestHost& host) {
 	view.runtime.FocusControl("choice",view.time);view.Key(MenuInput::Accept);
 	for (int frame=0;frame<3;++frame) {
 		view.Frame();
-		Check(view.Widget("choice").popupOpen && view.runtime.Statistics().layoutUpdates>0,"an open list keeps the full pass every frame");
+		Check(view.Widget("choice").popupOpen && view.runtime.Statistics().frameReplays==0,"an open list never replays a recorded frame");
 	}
 	view.Key(MenuInput::Back);view.Frame();
 	Check(!view.Widget("choice").popupOpen && view.runtime.Statistics().frameReplays==0,"the frame a list closes in draws afresh");

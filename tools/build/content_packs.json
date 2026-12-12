@@ -27,8 +27,8 @@
       "client_only": true,
       "bulk": false,
       "required_files": [
-        "guis/assets/guicursor_arrow.tga",
-        "guis/assets/guicursor_menu.tga"
+        "guis/assets/hud/obits/generic.tga",
+        "guis/assets/menu/preymenu/earth_left.tga"
       ]
     },
     {
