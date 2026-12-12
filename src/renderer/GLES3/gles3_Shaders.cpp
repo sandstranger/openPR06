@@ -1,12 +1,12 @@
 // Copyright (C) 2026 DarkMatter Productions
-// PREY's own OpenGL ES 3.0 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
+// PREY's own OpenGL ES 3.2 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
 //
 /*
 ===============================================================================
 
-	GLSL ES 3.00 of the GLES3 backend's built-in programs.
+	GLSL ES 3.20 of the GLES3 backend's built-in programs.
 
-	Every program gets a prelude first (gles3_Programs.cpp): #version 300 es,
+	Every program gets a prelude first (gles3_Programs.cpp): #version 320 es,
 	its variant's #defines (TEXGEN, TEXMATRIX, VERTEX_COLOR, ALPHA_TEST, ...),
 	the texgen_t values as TG_*, precisions, and the ATTR_* attribute
 	locations of gles3_local.h.

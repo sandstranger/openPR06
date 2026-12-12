@@ -1,12 +1,12 @@
 // Copyright (C) 2026 DarkMatter Productions
-// PREY's own OpenGL ES 3.0 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
+// PREY's own OpenGL ES 3.2 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
 //
 /*
 ===============================================================================
 
 	The GLES3 backend's own declarations.
 
-	Programs: GLSL ES 3.00 written for this backend (gles3_Shaders.cpp), each
+	Programs: GLSL ES 3.20 written for this backend (gles3_Shaders.cpp), each
 	compiled per variant (a bit mask of #defines) on first use, its driver
 	binary kept in the shader cache (opr06BlobCache::Shaders, keyed on the
 	sources and the driver). Their uniforms are "render parms": vec4 values

@@ -1,12 +1,12 @@
 // Copyright (C) 2026 DarkMatter Productions
-// PREY's own OpenGL ES 3.0 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
+// PREY's own OpenGL ES 3.2 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
 //
 /*
 ===============================================================================
 
 	Material programs: the ARB vertex / fragment programs materials name
 	("program heatHaze.vfp", PREY's interaction stages), drawn through their
-	GLSL ES 3.00 rewrites (gles3_MaterialShaders.cpp), bound as the ARB2 path
+	GLSL ES 3.20 rewrites (gles3_MaterialShaders.cpp), bound as the ARB2 path
 	binds the originals (draw_common.cpp's RB_STD_T_RenderShaderPasses for
 	material stages, draw_arb2.cpp's RB_ARB2_DrawShaderInteraction for
 	interaction stages).
@@ -497,7 +497,7 @@ void R_PrecacheLevelMaterialPrograms( void ) {
 
 void R_ReloadARBPrograms_f( const idCmdArgs &args ) {
 	( void )args;
-	common->Printf( "reloadARBprograms: the OpenGL ES 3.0 renderer draws the ARB programs through GLSL rewrites\n" );
+	common->Printf( "reloadARBprograms: the OpenGL ES 3.2 renderer draws the ARB programs through GLSL rewrites\n" );
 }
 
 void R_ReportShaderPrograms_f( const idCmdArgs &args ) {

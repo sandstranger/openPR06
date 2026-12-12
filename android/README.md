@@ -6,10 +6,10 @@ app only. openPR06's own build stays Meson.
 
 What differs from upstream's Android build:
 
-- **Renderer**: PREY's own OpenGL ES 3.0 tile renderer (`librenderer-gles_<arch>.so`, `src/renderer/GLES3`,
+- **Renderer**: PREY's own OpenGL ES 3.2 tile renderer (`librenderer-gles_<arch>.so`, `src/renderer/GLES3`,
   `android/GLES3_RENDERER.md`) in place of upstream's GLES module and of the OpenGL module: the GL module's front
-  end and images with a backend of its own, GLSL ES 3.00 only, PREY's ARB programs rewritten by hand, glad for
-  OpenGL ES 3.0 (`android/glad_gles3`) on the driver's EGL or ANGLE's, ANGLE's program cache and Swappy frame
+  end and images with a backend of its own, GLSL ES 3.20 only, PREY's ARB programs rewritten by hand, glad for
+  OpenGL ES 3.2 (`android/glad_gles3`, an ES 3.2 context required) on the driver's EGL or ANGLE's, ANGLE's program cache and Swappy frame
   pacing from the app's AndroidGraphicsLayer (`src/renderer/OpenGL/gl_ContextSDL3.cpp`). No gl4es.
 - **Tile GPUs** (Mali, Adreno, PowerVR):
   - the frame draws into a target of its own (MSAA on the tile with `EXT_multisampled_render_to_texture`), starts

@@ -1,5 +1,5 @@
 // Copyright (C) 2026 DarkMatter Productions
-// PREY's own OpenGL ES 3.0 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
+// PREY's own OpenGL ES 3.2 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
 //
 /*
 ===============================================================================
@@ -9,10 +9,10 @@
 
 	1. glewInit (the GL module's dispatch point, called by the context code
 	   and RenderSystem_init.cpp alike) loads glad from the GLES library SDL
-	   opened -- the driver's or ANGLE's -- and resolves the optional entry
-	   points from the context's version: everything above ES 3.0 stays NULL
-	   unless the context has it, which keeps the front end's `!= NULL`
-	   fallbacks on ES-capable paths.
+	   opened -- the driver's or ANGLE's -- and refuses a context below ES 3.2,
+	   which is all ES this renderer draws with (ES 3.1 and 3.2 core are
+	   glad's); the desktop entry points the front end tests against NULL stay
+	   NULL unless an extension supplies them.
 	2. ES shims for desktop calls with an ES equivalent of another name or
 	   signature (glClearDepth, glDepthRange, glDrawBuffer).
 	3. No-op fixed-function entry points, so the mixed front-end translation
@@ -38,13 +38,6 @@
 ===============================================================================
 */
 
-PFN_glBindVertexBuffer				glBindVertexBuffer = NULL;
-PFN_glVertexAttribFormat			glVertexAttribFormat = NULL;
-PFN_glVertexAttribBinding			glVertexAttribBinding = NULL;
-PFN_glVertexBindingDivisor			glVertexBindingDivisor = NULL;
-PFN_glDispatchCompute				glDispatchCompute = NULL;
-PFN_glMemoryBarrier					glMemoryBarrier = NULL;
-PFN_glGetProgramResourceIndex		glGetProgramResourceIndex = NULL;
 PFN_glMultiDrawElementsIndirect		glMultiDrawElementsIndirect = NULL;
 PFN_glBindBuffersBase				glBindBuffersBase = NULL;
 PFN_glBindSamplers					glBindSamplers = NULL;
@@ -62,7 +55,6 @@ PFN_glNamedFramebufferDrawBuffer	glNamedFramebufferDrawBuffer = NULL;
 PFN_glNamedFramebufferDrawBuffers	glNamedFramebufferDrawBuffers = NULL;
 PFN_glNamedFramebufferReadBuffer	glNamedFramebufferReadBuffer = NULL;
 PFN_glNamedFramebufferTexture		glNamedFramebufferTexture = NULL;
-PFN_glFramebufferTexture			glFramebufferTexture = NULL;
 PFN_glCheckNamedFramebufferStatus	glCheckNamedFramebufferStatus = NULL;
 PFN_glTextureParameteri				glTextureParameteri = NULL;
 PFN_glTextureStorage2D				glTextureStorage2D = NULL;
@@ -72,9 +64,6 @@ PFN_glGetBufferSubData				glGetBufferSubData = NULL;
 PFN_glGetQueryObjectiv				glGetQueryObjectiv = NULL;
 PFN_glGetQueryObjectui64v			glGetQueryObjectui64v = NULL;
 PFN_glQueryCounter					glQueryCounter = NULL;
-
-typedef void ( GL_APIENTRY *PFN_GLES3_GetTexLevelParameteriv )( GLenum target, GLint level, GLenum pname, GLint *params );
-static PFN_GLES3_GetTexLevelParameteriv gles3_getTexLevelParameteriv = NULL;
 
 static void *GLES3_LookupEntryPoint( const char *name ) {
 	return reinterpret_cast<void *>( SDL_GL_GetProcAddress( name ) );
@@ -89,23 +78,9 @@ context, from that context's version and extension list (glad's GLAD_GL_*).
 ====================
 */
 static void GLES3_ResolveOptionalEntryPoints( void ) {
-	GLint major = 0;
-	GLint minor = 0;
-	glGetIntegerv( GL_MAJOR_VERSION, &major );
-	glGetIntegerv( GL_MINOR_VERSION, &minor );
-	const bool es31 = major > 3 || ( major == 3 && minor >= 1 );
-
 #define GLES3_RESOLVE( supported, type, fn, symbol ) \
 	fn = ( supported ) ? ( type )GLES3_LookupEntryPoint( symbol ) : NULL;
 
-	GLES3_RESOLVE( es31, PFN_glBindVertexBuffer, glBindVertexBuffer, "glBindVertexBuffer" )
-	GLES3_RESOLVE( es31, PFN_glVertexAttribFormat, glVertexAttribFormat, "glVertexAttribFormat" )
-	GLES3_RESOLVE( es31, PFN_glVertexAttribBinding, glVertexAttribBinding, "glVertexAttribBinding" )
-	GLES3_RESOLVE( es31, PFN_glVertexBindingDivisor, glVertexBindingDivisor, "glVertexBindingDivisor" )
-	GLES3_RESOLVE( es31, PFN_glDispatchCompute, glDispatchCompute, "glDispatchCompute" )
-	GLES3_RESOLVE( es31, PFN_glMemoryBarrier, glMemoryBarrier, "glMemoryBarrier" )
-	GLES3_RESOLVE( es31, PFN_glGetProgramResourceIndex, glGetProgramResourceIndex, "glGetProgramResourceIndex" )
-	GLES3_RESOLVE( es31, PFN_GLES3_GetTexLevelParameteriv, gles3_getTexLevelParameteriv, "glGetTexLevelParameteriv" )
 	GLES3_RESOLVE( GLAD_GL_EXT_buffer_storage, PFN_glBufferStorage, glBufferStorage, "glBufferStorageEXT" )
 	GLES3_RESOLVE( GLAD_GL_EXT_multi_draw_indirect, PFN_glMultiDrawElementsIndirect, glMultiDrawElementsIndirect,
 		"glMultiDrawElementsIndirectEXT" )
@@ -136,8 +111,8 @@ GLenum glewInit( void ) {
 	if ( !gladLoadGLES2Loader( reinterpret_cast<GLADloadproc>( SDL_GL_GetProcAddress ) ) ) {
 		return 1;
 	}
-	if ( !GLAD_GL_ES_VERSION_3_0 ) {
-		// GLES 2.0 is not a target of this renderer
+	if ( !GLAD_GL_ES_VERSION_3_2 ) {
+		// ES 3.2 is what this renderer draws with: vertex attrib binding, base vertex draws, GLSL ES 3.20
 		return 1;
 	}
 	GLES3_ResolveOptionalEntryPoints();
@@ -146,7 +121,7 @@ GLenum glewInit( void ) {
 
 const GLubyte *glewGetErrorString( GLenum error ) {
 	return reinterpret_cast<const GLubyte *>( error == GLEW_OK ? "no error"
-		: "glad could not load OpenGL ES 3.0 from the GLES library SDL opened" );
+		: "glad could not load OpenGL ES 3.2 from the GLES library SDL opened (the context is below ES 3.2)" );
 }
 
 /*
@@ -165,14 +140,6 @@ void GLES_DepthRange( GLclampd zNear, GLclampd zFar ) {
 	glDepthRangef( static_cast<GLfloat>( zNear ), static_cast<GLfloat>( zFar ) );
 }
 
-void GLES_GetTexLevelParameteriv( GLenum target, GLint level, GLenum pname, GLint *params ) {
-	if ( gles3_getTexLevelParameteriv != NULL ) {
-		gles3_getTexLevelParameteriv( target, level, pname, params );
-	} else if ( params != NULL ) {
-		// ES 3.0 has no texture level queries: the caller's own record of the image answers
-		*params = 0;
-	}
-}
 
 void GLES_DrawBuffer( GLenum buffer ) {
 	// glDrawBuffers takes GL_NONE / GL_BACK for the window and GL_COLOR_ATTACHMENTi for a framebuffer

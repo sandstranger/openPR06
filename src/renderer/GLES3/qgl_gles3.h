@@ -2,15 +2,16 @@
 //
 /*
 ===============================================================================
-	OpenGL ES 3.0 dispatch of PREY's own tile renderer (com.mobilerpgpack.phone,
+	OpenGL ES 3.2 dispatch of PREY's own tile renderer (com.mobilerpgpack.phone,
 	android/GLES3_RENDERER.md), on glad instead of link-time libGLESv2.
 
 	The same contract as upstream's GLES/qgl_gles.h, which this follows name
-	for name: ES 3.0 core and the extensions are glad's pointers, loaded through
-	SDL_GL_GetProcAddress from whichever GLES library SDL opened -- the system
-	driver or ANGLE (a link against libGLESv2 would bypass ANGLE); everything
-	above ES 3.0 the shared front end tests against NULL stays a NULL pointer
-	until gles3_GLStubs.cpp resolves it from the context's version; ARB
+	for name: ES 3.2 core (the context is an ES 3.2 one, gl_ContextSDL3.cpp) and
+	the extensions are glad's pointers, loaded through SDL_GL_GetProcAddress
+	from whichever GLES library SDL opened -- the system driver or ANGLE (a link
+	against libGLESv2 would bypass ANGLE); the desktop entry points above that
+	the shared front end tests against NULL stay NULL pointers unless
+	gles3_GLStubs.cpp resolves them from an extension; ARB
 	assembly and ATI entry points are NULL for good, so the front end's probes
 	answer "absent"; the fixed function calls a few mixed front-end translation
 	units still make are no-ops. Names glad already defines (KHR_debug's,
@@ -157,7 +158,7 @@ typedef double				GLclampd;
 #define GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT	0x00000001
 #define GL_MAX_COLOR_TEXTURE_SAMPLES		0x910E
 #define GL_MAX_DEPTH_TEXTURE_SAMPLES		0x910F
-// glGetTexLevelParameteriv queries (ES 3.1); see GLES_GetTexLevelParameteriv
+// glGetTexLevelParameteriv queries (ES 3.1 core)
 #define GL_TEXTURE_WIDTH					0x1000
 #define GL_TEXTURE_HEIGHT					0x1001
 #define GL_TEXTURE_INTERNAL_FORMAT			0x1003
@@ -377,13 +378,7 @@ void GLES_ClearDepth( GLclampd depth );					// -> glClearDepthf
 void GLES_DepthRange( GLclampd zNear, GLclampd zFar );	// -> glDepthRangef
 void GLES_DrawBuffer( GLenum buffer );					// -> glDrawBuffers( 1, &buffer )
 
-// ES 3.1 core, absent from ES 3.0. Forwards to the runtime-resolved entry
-// point when the context has it; otherwise reports 0, which every caller's
-// size/format validation already treats as "no such storage".
-void GLES_GetTexLevelParameteriv( GLenum target, GLint level, GLenum pname, GLint *params );
-
 #define glClearDepth					GLES_ClearDepth
-#define glGetTexLevelParameteriv		GLES_GetTexLevelParameteriv
 #define glDepthRange					GLES_DepthRange
 #define glDrawBuffer					GLES_DrawBuffer
 
@@ -465,16 +460,8 @@ void		GL_APIENTRY glOrtho( GLdouble l, GLdouble r, GLdouble b, GLdouble t, GLdou
 ===============================================================================
 */
 
-// GL 4.3 separate attribute format / ES 3.1 vertex attrib binding
-typedef void ( GL_APIENTRY *PFN_glBindVertexBuffer )( GLuint bindingindex, GLuint buffer, GLintptr offset, GLsizei stride );
-typedef void ( GL_APIENTRY *PFN_glVertexAttribFormat )( GLuint attribindex, GLint size, GLenum type, GLboolean normalized, GLuint relativeoffset );
-typedef void ( GL_APIENTRY *PFN_glVertexAttribBinding )( GLuint attribindex, GLuint bindingindex );
-typedef void ( GL_APIENTRY *PFN_glVertexBindingDivisor )( GLuint bindingindex, GLuint divisor );
-
-// GL 4.3 / ES 3.1 compute
-typedef void ( GL_APIENTRY *PFN_glDispatchCompute )( GLuint x, GLuint y, GLuint z );
-typedef void ( GL_APIENTRY *PFN_glMemoryBarrier )( GLbitfield barriers );
-typedef GLuint ( GL_APIENTRY *PFN_glGetProgramResourceIndex )( GLuint program, GLenum programInterface, const GLchar *name );
+// (ES 3.1 / 3.2 core -- vertex attrib binding, compute, program resources, layered attachments, base vertex draws,
+// texture level queries -- is glad's)
 
 // GL 4.3 indirect
 typedef void ( GL_APIENTRY *PFN_glMultiDrawElementsIndirect )( GLenum mode, GLenum type, const void *indirect, GLsizei drawcount, GLsizei stride );
@@ -500,8 +487,6 @@ typedef void ( GL_APIENTRY *PFN_glNamedFramebufferDrawBuffer )( GLuint framebuff
 typedef void ( GL_APIENTRY *PFN_glNamedFramebufferDrawBuffers )( GLuint framebuffer, GLsizei n, const GLenum *bufs );
 typedef void ( GL_APIENTRY *PFN_glNamedFramebufferReadBuffer )( GLuint framebuffer, GLenum src );
 typedef void ( GL_APIENTRY *PFN_glNamedFramebufferTexture )( GLuint framebuffer, GLenum attachment, GLuint texture, GLint level );
-// Layered attachment: ES 3.2 core, not ES 3.0
-typedef void ( GL_APIENTRY *PFN_glFramebufferTexture )( GLenum target, GLenum attachment, GLuint texture, GLint level );
 typedef GLenum ( GL_APIENTRY *PFN_glCheckNamedFramebufferStatus )( GLuint framebuffer, GLenum target );
 typedef void ( GL_APIENTRY *PFN_glTextureParameteri )( GLuint texture, GLenum pname, GLint param );
 typedef void ( GL_APIENTRY *PFN_glTextureStorage2D )( GLuint texture, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height );
@@ -521,13 +506,6 @@ typedef void ( GL_APIENTRY *PFN_glQueryCounter )( GLuint id, GLenum target );
 // KHR_debug
 
 
-extern PFN_glBindVertexBuffer				glBindVertexBuffer;
-extern PFN_glVertexAttribFormat				glVertexAttribFormat;
-extern PFN_glVertexAttribBinding			glVertexAttribBinding;
-extern PFN_glVertexBindingDivisor			glVertexBindingDivisor;
-extern PFN_glDispatchCompute				glDispatchCompute;
-extern PFN_glMemoryBarrier					glMemoryBarrier;
-extern PFN_glGetProgramResourceIndex		glGetProgramResourceIndex;
 extern PFN_glMultiDrawElementsIndirect		glMultiDrawElementsIndirect;
 extern PFN_glBindBuffersBase				glBindBuffersBase;
 extern PFN_glBindSamplers					glBindSamplers;
@@ -545,7 +523,6 @@ extern PFN_glNamedFramebufferDrawBuffer		glNamedFramebufferDrawBuffer;
 extern PFN_glNamedFramebufferDrawBuffers	glNamedFramebufferDrawBuffers;
 extern PFN_glNamedFramebufferReadBuffer		glNamedFramebufferReadBuffer;
 extern PFN_glNamedFramebufferTexture		glNamedFramebufferTexture;
-extern PFN_glFramebufferTexture				glFramebufferTexture;
 extern PFN_glCheckNamedFramebufferStatus	glCheckNamedFramebufferStatus;
 extern PFN_glTextureParameteri				glTextureParameteri;
 extern PFN_glTextureStorage2D				glTextureStorage2D;

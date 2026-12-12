@@ -1,5 +1,5 @@
 // Copyright (C) 2026 DarkMatter Productions
-// PREY's own OpenGL ES 3.0 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
+// PREY's own OpenGL ES 3.2 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
 //
 /*
 ===============================================================================
@@ -51,7 +51,7 @@
 #include "gles3_local.h"
 
 idCVar r_gles3LightBatching( "r_gles3LightBatching", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
-	"OpenGL ES 3.0 renderer: lights without stencil shadows light a surface up to four light stages at a time, one draw per interaction instead of one per light" );
+	"OpenGL ES 3.2 renderer: lights without stencil shadows light a surface up to four light stages at a time, one draw per interaction instead of one per light" );
 idCVar r_gles3ShowLightBatches( "r_gles3ShowLightBatches", "0", CVAR_RENDERER | CVAR_BOOL,
 	"print for every view what the multi light interactions drew" );
 

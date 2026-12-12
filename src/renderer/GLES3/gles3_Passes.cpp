@@ -1,11 +1,11 @@
 // Copyright (C) 2026 DarkMatter Productions
-// PREY's own OpenGL ES 3.0 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
+// PREY's own OpenGL ES 3.2 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
 //
 /*
 ===============================================================================
 
 	The passes of a view: the classic Doom 3 order the ARB2 backend draws in
-	(draw_common.cpp, draw_arb2.cpp, tr_render.cpp), on GLSL ES 3.00.
+	(draw_common.cpp, draw_arb2.cpp, tr_render.cpp), on GLSL ES 3.20.
 
 	depth pre-pass -> per light: stencil shadows, interactions -> light scale
 	-> material stages -> fog and blend lights -> material stages after fog
@@ -300,7 +300,7 @@ extern idCVar r_softParticleFadeDistance;
 extern idCVar r_msaaAlphaToCoverage;
 extern idCVar r_gles3InstancingMin;
 idCVar r_gles3ShowGroups( "r_gles3ShowGroups", "0", CVAR_RENDERER | CVAR_BOOL,
-	"print for every view the merged and instanced draws of the OpenGL ES 3.0 renderer's passes" );
+	"print for every view the merged and instanced draws of the OpenGL ES 3.2 renderer's passes" );
 
 enum gles3PassKind_t {
 	GLES3_PASS_DEPTH_PERFORATED,	// the depth pre-pass's alpha tested surfaces
@@ -886,7 +886,7 @@ geometry.
 ====================
 */
 idCVar r_gles3Instancing( "r_gles3Instancing", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
-	"OpenGL ES 3.0 renderer: the depth pre-pass and the shadow map casters draw the entities of one model as instances of one draw" );
+	"OpenGL ES 3.2 renderer: the depth pre-pass and the shadow map casters draw the entities of one model as instances of one draw" );
 idCVar r_gles3InstancingMin( "r_gles3InstancingMin", "2", CVAR_RENDERER | CVAR_INTEGER,
 	"the fewest surfaces of one geometry drawn as instances", 2, 64 );
 

@@ -1,5 +1,5 @@
 // Copyright (C) 2026 DarkMatter Productions
-// PREY's own OpenGL ES 3.0 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
+// PREY's own OpenGL ES 3.2 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
 //
 /*
 ===============================================================================
@@ -38,7 +38,7 @@
 #include "../RenderWorld_local.h"
 
 idCVar r_gles3WorldMerge( "r_gles3WorldMerge", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
-	"OpenGL ES 3.0 renderer: the depth pre-pass, the material stages, the lights, the fog and blend lights and the shadow map casters draw the visible world surfaces merged, a few draws instead of one each" );
+	"OpenGL ES 3.2 renderer: the depth pre-pass, the material stages, the lights, the fog and blend lights and the shadow map casters draw the visible world surfaces merged, a few draws instead of one each" );
 
 // a world surface in the buffer: its first vertex, and whether its normals and tangents were in its vertexes when
 // they were copied (the front end derives them when the surface is first lit, R_CreateAmbientCache)

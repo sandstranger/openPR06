@@ -1,5 +1,5 @@
 // Copyright (C) 2026 DarkMatter Productions
-// PREY's own OpenGL ES 3.0 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
+// PREY's own OpenGL ES 3.2 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
 //
 /*
 ===============================================================================
@@ -70,7 +70,7 @@
 idCVar r_gles3PointShadowAtlasSize( "r_gles3PointShadowAtlasSize", "4096", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
 	"largest edge of the point lights' frame shadow atlas: the view's faces shrink from r_shadowMapPointSize until they all fit", 1024, 8192 );
 idCVar r_gles3ShadowCache( "r_gles3ShadowCache", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
-	"OpenGL ES 3.0 renderer: the static casters of the lights that do not move are drawn once into a persistent depth atlas; "
+	"OpenGL ES 3.2 renderer: the static casters of the lights that do not move are drawn once into a persistent depth atlas; "
 	"a light without moving casters draws no shadow map at all, one with moving casters copies its cached depth and draws only those" );
 #if defined( __LP64__ ) || defined( _WIN64 )
 #define GLES3_SHADOW_CACHE_DEFAULT "4096"
@@ -78,11 +78,11 @@ idCVar r_gles3ShadowCache( "r_gles3ShadowCache", "1", CVAR_RENDERER | CVAR_ARCHI
 #define GLES3_SHADOW_CACHE_DEFAULT "2048"
 #endif
 idCVar r_gles3ShadowCacheSize( "r_gles3ShadowCacheSize", GLES3_SHADOW_CACHE_DEFAULT, CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
-	"edge of the OpenGL ES 3.0 renderer's shadow cache atlas (DEPTH_COMPONENT16); 0 draws every caster every frame", 0, 8192 );
+	"edge of the OpenGL ES 3.2 renderer's shadow cache atlas (DEPTH_COMPONENT16); 0 draws every caster every frame", 0, 8192 );
 idCVar r_gles3ShadowCacheRebuildFrames( "r_gles3ShadowCacheRebuildFrames", "30", CVAR_RENDERER | CVAR_INTEGER,
 	"views in a row a light draws static casters its shadow cache entry lacks over a copy of it, before the entry is drawn again with them", 0, 10000 );
 idCVar r_gles3ShowShadows( "r_gles3ShowShadows", "0", CVAR_RENDERER | CVAR_BOOL,
-	"print for every view what the shadow cache and the frame atlases of the OpenGL ES 3.0 renderer did" );
+	"print for every view what the shadow cache and the frame atlases of the OpenGL ES 3.2 renderer did" );
 
 extern idCVar r_shadowMapPolygonOffset;
 extern idCVar r_gles3Instancing;
@@ -1672,7 +1672,7 @@ static void RB_GLES3_SetReadPlacements( int cacheFaceSize ) {
 */
 
 idCVar r_gles3TranslucentShadowAtlasSize( "r_gles3TranslucentShadowAtlasSize", "1024", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
-	"OpenGL ES 3.0 renderer: the edge of r_shadowMapTranslucentMoments' atlas (three RGBA16F targets); a map takes a quarter "
+	"OpenGL ES 3.2 renderer: the edge of r_shadowMapTranslucentMoments' atlas (three RGBA16F targets); a map takes a quarter "
 	"of its depth map's edge, the maps that do not fit cast no translucent shadow", 256, 4096 );
 
 

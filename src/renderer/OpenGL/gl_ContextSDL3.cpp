@@ -389,7 +389,8 @@ static void SDL3_MoveCoreCandidatesToFront(rendererContextCandidate_t *candidate
 	}
 }
 
-// Puts a single GLES 3.0 candidate at the front of the ladder. The desktop-GL
+// Puts a single GLES candidate at the front of the ladder (ES 3.2 for PREY's tile renderer, OPR06_GLES3, which draws
+// with nothing below it: vertex attrib binding, base vertex draws, GLSL ES 3.20; ES 3.0 otherwise). The desktop-GL
 // candidates are deliberately left in place behind it: if no EGL/GLES driver is
 // present the ES request simply fails and the normal ladder proceeds, so
 // enabling this cannot leave the engine without a context.
@@ -408,11 +409,16 @@ static int SDL3_PrependGLESCandidate(rendererContextCandidate_t *candidates, int
 	rendererContextCandidate_t &es = candidates[0];
 	memset(&es, 0, sizeof(es));
 	es.major = 3;
+#if defined(OPR06_GLES3)
+	es.minor = 2;
+	idStr::Copynz(es.label, "gles 3.2", sizeof(es.label));
+#else
 	es.minor = 0;
+	idStr::Copynz(es.label, "gles 3.0", sizeof(es.label));
+#endif
 	es.profile = RENDERER_CONTEXT_PROFILE_ES;
 	es.explicitVersion = true;
 	es.debugContext = r_glDebugContext.GetBool();
-	idStr::Copynz(es.label, "gles 3.0", sizeof(es.label));
 
 	return candidateCount + 1;
 }

@@ -1,5 +1,5 @@
 // Copyright (C) 2026 DarkMatter Productions
-// PREY's own OpenGL ES 3.0 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
+// PREY's own OpenGL ES 3.2 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
 //
 /*
 ===============================================================================
@@ -31,7 +31,7 @@
 #include <pthread.h>
 
 static idCVar r_gles3ProgramBinaries( "r_gles3ProgramBinaries", "1", CVAR_RENDERER | CVAR_BOOL,
-	"OpenGL ES 3.0 renderer: keep the driver's binaries of the compiled programs in the app's cache folder" );
+	"OpenGL ES 3.2 renderer: keep the driver's binaries of the compiled programs in the app's cache folder" );
 
 /*
 ===============================================================================
@@ -219,7 +219,7 @@ static int R_GLES3_ProgramIdByName( const char *name ) {
 
 // What every program starts with: the version, its variant's defines, precisions, the attribute locations.
 static idStr R_GLES3_ProgramPrelude( int variant, bool fragment ) {
-	idStr prelude = "#version 300 es\n";
+	idStr prelude = "#version 320 es\n";
 	const int texgen = ( variant >> GLES3_VAR_TEXGEN_SHIFT ) & GLES3_VAR_TEXGEN_MASK;
 	if ( texgen != 0 ) {
 		prelude += va( "#define TEXGEN %d\n", texgen - 1 );

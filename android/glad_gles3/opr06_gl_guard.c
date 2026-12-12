@@ -514,6 +514,230 @@ static PFNGLTEXSTORAGE3DPROC opr06_real_glTexStorage3D;
 static void APIENTRY opr06_guard_glTexStorage3D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth) { opr06_guard("glTexStorage3D"); opr06_real_glTexStorage3D(target, levels, internalformat, width, height, depth); }
 static PFNGLGETINTERNALFORMATIVPROC opr06_real_glGetInternalformativ;
 static void APIENTRY opr06_guard_glGetInternalformativ(GLenum target, GLenum internalformat, GLenum pname, GLsizei count, GLint *params) { opr06_guard("glGetInternalformativ"); opr06_real_glGetInternalformativ(target, internalformat, pname, count, params); }
+static PFNGLDISPATCHCOMPUTEPROC opr06_real_glDispatchCompute;
+static void APIENTRY opr06_guard_glDispatchCompute(GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z) { opr06_guard("glDispatchCompute"); opr06_real_glDispatchCompute(num_groups_x, num_groups_y, num_groups_z); }
+static PFNGLDISPATCHCOMPUTEINDIRECTPROC opr06_real_glDispatchComputeIndirect;
+static void APIENTRY opr06_guard_glDispatchComputeIndirect(GLintptr indirect) { opr06_guard("glDispatchComputeIndirect"); opr06_real_glDispatchComputeIndirect(indirect); }
+static PFNGLDRAWARRAYSINDIRECTPROC opr06_real_glDrawArraysIndirect;
+static void APIENTRY opr06_guard_glDrawArraysIndirect(GLenum mode, const void *indirect) { opr06_guard("glDrawArraysIndirect"); opr06_real_glDrawArraysIndirect(mode, indirect); }
+static PFNGLDRAWELEMENTSINDIRECTPROC opr06_real_glDrawElementsIndirect;
+static void APIENTRY opr06_guard_glDrawElementsIndirect(GLenum mode, GLenum type, const void *indirect) { opr06_guard("glDrawElementsIndirect"); opr06_real_glDrawElementsIndirect(mode, type, indirect); }
+static PFNGLFRAMEBUFFERPARAMETERIPROC opr06_real_glFramebufferParameteri;
+static void APIENTRY opr06_guard_glFramebufferParameteri(GLenum target, GLenum pname, GLint param) { opr06_guard("glFramebufferParameteri"); opr06_real_glFramebufferParameteri(target, pname, param); }
+static PFNGLGETFRAMEBUFFERPARAMETERIVPROC opr06_real_glGetFramebufferParameteriv;
+static void APIENTRY opr06_guard_glGetFramebufferParameteriv(GLenum target, GLenum pname, GLint *params) { opr06_guard("glGetFramebufferParameteriv"); opr06_real_glGetFramebufferParameteriv(target, pname, params); }
+static PFNGLGETPROGRAMINTERFACEIVPROC opr06_real_glGetProgramInterfaceiv;
+static void APIENTRY opr06_guard_glGetProgramInterfaceiv(GLuint program, GLenum programInterface, GLenum pname, GLint *params) { opr06_guard("glGetProgramInterfaceiv"); opr06_real_glGetProgramInterfaceiv(program, programInterface, pname, params); }
+static PFNGLGETPROGRAMRESOURCEINDEXPROC opr06_real_glGetProgramResourceIndex;
+static GLuint APIENTRY opr06_guard_glGetProgramResourceIndex(GLuint program, GLenum programInterface, const GLchar *name) { opr06_guard("glGetProgramResourceIndex"); return opr06_real_glGetProgramResourceIndex(program, programInterface, name); }
+static PFNGLGETPROGRAMRESOURCENAMEPROC opr06_real_glGetProgramResourceName;
+static void APIENTRY opr06_guard_glGetProgramResourceName(GLuint program, GLenum programInterface, GLuint index, GLsizei bufSize, GLsizei *length, GLchar *name) { opr06_guard("glGetProgramResourceName"); opr06_real_glGetProgramResourceName(program, programInterface, index, bufSize, length, name); }
+static PFNGLGETPROGRAMRESOURCEIVPROC opr06_real_glGetProgramResourceiv;
+static void APIENTRY opr06_guard_glGetProgramResourceiv(GLuint program, GLenum programInterface, GLuint index, GLsizei propCount, const GLenum *props, GLsizei count, GLsizei *length, GLint *params) { opr06_guard("glGetProgramResourceiv"); opr06_real_glGetProgramResourceiv(program, programInterface, index, propCount, props, count, length, params); }
+static PFNGLGETPROGRAMRESOURCELOCATIONPROC opr06_real_glGetProgramResourceLocation;
+static GLint APIENTRY opr06_guard_glGetProgramResourceLocation(GLuint program, GLenum programInterface, const GLchar *name) { opr06_guard("glGetProgramResourceLocation"); return opr06_real_glGetProgramResourceLocation(program, programInterface, name); }
+static PFNGLUSEPROGRAMSTAGESPROC opr06_real_glUseProgramStages;
+static void APIENTRY opr06_guard_glUseProgramStages(GLuint pipeline, GLbitfield stages, GLuint program) { opr06_guard("glUseProgramStages"); opr06_real_glUseProgramStages(pipeline, stages, program); }
+static PFNGLACTIVESHADERPROGRAMPROC opr06_real_glActiveShaderProgram;
+static void APIENTRY opr06_guard_glActiveShaderProgram(GLuint pipeline, GLuint program) { opr06_guard("glActiveShaderProgram"); opr06_real_glActiveShaderProgram(pipeline, program); }
+static PFNGLCREATESHADERPROGRAMVPROC opr06_real_glCreateShaderProgramv;
+static GLuint APIENTRY opr06_guard_glCreateShaderProgramv(GLenum type, GLsizei count, const GLchar *const*strings) { opr06_guard("glCreateShaderProgramv"); return opr06_real_glCreateShaderProgramv(type, count, strings); }
+static PFNGLBINDPROGRAMPIPELINEPROC opr06_real_glBindProgramPipeline;
+static void APIENTRY opr06_guard_glBindProgramPipeline(GLuint pipeline) { opr06_guard("glBindProgramPipeline"); opr06_real_glBindProgramPipeline(pipeline); }
+static PFNGLDELETEPROGRAMPIPELINESPROC opr06_real_glDeleteProgramPipelines;
+static void APIENTRY opr06_guard_glDeleteProgramPipelines(GLsizei n, const GLuint *pipelines) { opr06_guard("glDeleteProgramPipelines"); opr06_real_glDeleteProgramPipelines(n, pipelines); }
+static PFNGLGENPROGRAMPIPELINESPROC opr06_real_glGenProgramPipelines;
+static void APIENTRY opr06_guard_glGenProgramPipelines(GLsizei n, GLuint *pipelines) { opr06_guard("glGenProgramPipelines"); opr06_real_glGenProgramPipelines(n, pipelines); }
+static PFNGLISPROGRAMPIPELINEPROC opr06_real_glIsProgramPipeline;
+static GLboolean APIENTRY opr06_guard_glIsProgramPipeline(GLuint pipeline) { opr06_guard("glIsProgramPipeline"); return opr06_real_glIsProgramPipeline(pipeline); }
+static PFNGLGETPROGRAMPIPELINEIVPROC opr06_real_glGetProgramPipelineiv;
+static void APIENTRY opr06_guard_glGetProgramPipelineiv(GLuint pipeline, GLenum pname, GLint *params) { opr06_guard("glGetProgramPipelineiv"); opr06_real_glGetProgramPipelineiv(pipeline, pname, params); }
+static PFNGLPROGRAMUNIFORM1IPROC opr06_real_glProgramUniform1i;
+static void APIENTRY opr06_guard_glProgramUniform1i(GLuint program, GLint location, GLint v0) { opr06_guard("glProgramUniform1i"); opr06_real_glProgramUniform1i(program, location, v0); }
+static PFNGLPROGRAMUNIFORM2IPROC opr06_real_glProgramUniform2i;
+static void APIENTRY opr06_guard_glProgramUniform2i(GLuint program, GLint location, GLint v0, GLint v1) { opr06_guard("glProgramUniform2i"); opr06_real_glProgramUniform2i(program, location, v0, v1); }
+static PFNGLPROGRAMUNIFORM3IPROC opr06_real_glProgramUniform3i;
+static void APIENTRY opr06_guard_glProgramUniform3i(GLuint program, GLint location, GLint v0, GLint v1, GLint v2) { opr06_guard("glProgramUniform3i"); opr06_real_glProgramUniform3i(program, location, v0, v1, v2); }
+static PFNGLPROGRAMUNIFORM4IPROC opr06_real_glProgramUniform4i;
+static void APIENTRY opr06_guard_glProgramUniform4i(GLuint program, GLint location, GLint v0, GLint v1, GLint v2, GLint v3) { opr06_guard("glProgramUniform4i"); opr06_real_glProgramUniform4i(program, location, v0, v1, v2, v3); }
+static PFNGLPROGRAMUNIFORM1UIPROC opr06_real_glProgramUniform1ui;
+static void APIENTRY opr06_guard_glProgramUniform1ui(GLuint program, GLint location, GLuint v0) { opr06_guard("glProgramUniform1ui"); opr06_real_glProgramUniform1ui(program, location, v0); }
+static PFNGLPROGRAMUNIFORM2UIPROC opr06_real_glProgramUniform2ui;
+static void APIENTRY opr06_guard_glProgramUniform2ui(GLuint program, GLint location, GLuint v0, GLuint v1) { opr06_guard("glProgramUniform2ui"); opr06_real_glProgramUniform2ui(program, location, v0, v1); }
+static PFNGLPROGRAMUNIFORM3UIPROC opr06_real_glProgramUniform3ui;
+static void APIENTRY opr06_guard_glProgramUniform3ui(GLuint program, GLint location, GLuint v0, GLuint v1, GLuint v2) { opr06_guard("glProgramUniform3ui"); opr06_real_glProgramUniform3ui(program, location, v0, v1, v2); }
+static PFNGLPROGRAMUNIFORM4UIPROC opr06_real_glProgramUniform4ui;
+static void APIENTRY opr06_guard_glProgramUniform4ui(GLuint program, GLint location, GLuint v0, GLuint v1, GLuint v2, GLuint v3) { opr06_guard("glProgramUniform4ui"); opr06_real_glProgramUniform4ui(program, location, v0, v1, v2, v3); }
+static PFNGLPROGRAMUNIFORM1FPROC opr06_real_glProgramUniform1f;
+static void APIENTRY opr06_guard_glProgramUniform1f(GLuint program, GLint location, GLfloat v0) { opr06_guard("glProgramUniform1f"); opr06_real_glProgramUniform1f(program, location, v0); }
+static PFNGLPROGRAMUNIFORM2FPROC opr06_real_glProgramUniform2f;
+static void APIENTRY opr06_guard_glProgramUniform2f(GLuint program, GLint location, GLfloat v0, GLfloat v1) { opr06_guard("glProgramUniform2f"); opr06_real_glProgramUniform2f(program, location, v0, v1); }
+static PFNGLPROGRAMUNIFORM3FPROC opr06_real_glProgramUniform3f;
+static void APIENTRY opr06_guard_glProgramUniform3f(GLuint program, GLint location, GLfloat v0, GLfloat v1, GLfloat v2) { opr06_guard("glProgramUniform3f"); opr06_real_glProgramUniform3f(program, location, v0, v1, v2); }
+static PFNGLPROGRAMUNIFORM4FPROC opr06_real_glProgramUniform4f;
+static void APIENTRY opr06_guard_glProgramUniform4f(GLuint program, GLint location, GLfloat v0, GLfloat v1, GLfloat v2, GLfloat v3) { opr06_guard("glProgramUniform4f"); opr06_real_glProgramUniform4f(program, location, v0, v1, v2, v3); }
+static PFNGLPROGRAMUNIFORM1IVPROC opr06_real_glProgramUniform1iv;
+static void APIENTRY opr06_guard_glProgramUniform1iv(GLuint program, GLint location, GLsizei count, const GLint *value) { opr06_guard("glProgramUniform1iv"); opr06_real_glProgramUniform1iv(program, location, count, value); }
+static PFNGLPROGRAMUNIFORM2IVPROC opr06_real_glProgramUniform2iv;
+static void APIENTRY opr06_guard_glProgramUniform2iv(GLuint program, GLint location, GLsizei count, const GLint *value) { opr06_guard("glProgramUniform2iv"); opr06_real_glProgramUniform2iv(program, location, count, value); }
+static PFNGLPROGRAMUNIFORM3IVPROC opr06_real_glProgramUniform3iv;
+static void APIENTRY opr06_guard_glProgramUniform3iv(GLuint program, GLint location, GLsizei count, const GLint *value) { opr06_guard("glProgramUniform3iv"); opr06_real_glProgramUniform3iv(program, location, count, value); }
+static PFNGLPROGRAMUNIFORM4IVPROC opr06_real_glProgramUniform4iv;
+static void APIENTRY opr06_guard_glProgramUniform4iv(GLuint program, GLint location, GLsizei count, const GLint *value) { opr06_guard("glProgramUniform4iv"); opr06_real_glProgramUniform4iv(program, location, count, value); }
+static PFNGLPROGRAMUNIFORM1UIVPROC opr06_real_glProgramUniform1uiv;
+static void APIENTRY opr06_guard_glProgramUniform1uiv(GLuint program, GLint location, GLsizei count, const GLuint *value) { opr06_guard("glProgramUniform1uiv"); opr06_real_glProgramUniform1uiv(program, location, count, value); }
+static PFNGLPROGRAMUNIFORM2UIVPROC opr06_real_glProgramUniform2uiv;
+static void APIENTRY opr06_guard_glProgramUniform2uiv(GLuint program, GLint location, GLsizei count, const GLuint *value) { opr06_guard("glProgramUniform2uiv"); opr06_real_glProgramUniform2uiv(program, location, count, value); }
+static PFNGLPROGRAMUNIFORM3UIVPROC opr06_real_glProgramUniform3uiv;
+static void APIENTRY opr06_guard_glProgramUniform3uiv(GLuint program, GLint location, GLsizei count, const GLuint *value) { opr06_guard("glProgramUniform3uiv"); opr06_real_glProgramUniform3uiv(program, location, count, value); }
+static PFNGLPROGRAMUNIFORM4UIVPROC opr06_real_glProgramUniform4uiv;
+static void APIENTRY opr06_guard_glProgramUniform4uiv(GLuint program, GLint location, GLsizei count, const GLuint *value) { opr06_guard("glProgramUniform4uiv"); opr06_real_glProgramUniform4uiv(program, location, count, value); }
+static PFNGLPROGRAMUNIFORM1FVPROC opr06_real_glProgramUniform1fv;
+static void APIENTRY opr06_guard_glProgramUniform1fv(GLuint program, GLint location, GLsizei count, const GLfloat *value) { opr06_guard("glProgramUniform1fv"); opr06_real_glProgramUniform1fv(program, location, count, value); }
+static PFNGLPROGRAMUNIFORM2FVPROC opr06_real_glProgramUniform2fv;
+static void APIENTRY opr06_guard_glProgramUniform2fv(GLuint program, GLint location, GLsizei count, const GLfloat *value) { opr06_guard("glProgramUniform2fv"); opr06_real_glProgramUniform2fv(program, location, count, value); }
+static PFNGLPROGRAMUNIFORM3FVPROC opr06_real_glProgramUniform3fv;
+static void APIENTRY opr06_guard_glProgramUniform3fv(GLuint program, GLint location, GLsizei count, const GLfloat *value) { opr06_guard("glProgramUniform3fv"); opr06_real_glProgramUniform3fv(program, location, count, value); }
+static PFNGLPROGRAMUNIFORM4FVPROC opr06_real_glProgramUniform4fv;
+static void APIENTRY opr06_guard_glProgramUniform4fv(GLuint program, GLint location, GLsizei count, const GLfloat *value) { opr06_guard("glProgramUniform4fv"); opr06_real_glProgramUniform4fv(program, location, count, value); }
+static PFNGLPROGRAMUNIFORMMATRIX2FVPROC opr06_real_glProgramUniformMatrix2fv;
+static void APIENTRY opr06_guard_glProgramUniformMatrix2fv(GLuint program, GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { opr06_guard("glProgramUniformMatrix2fv"); opr06_real_glProgramUniformMatrix2fv(program, location, count, transpose, value); }
+static PFNGLPROGRAMUNIFORMMATRIX3FVPROC opr06_real_glProgramUniformMatrix3fv;
+static void APIENTRY opr06_guard_glProgramUniformMatrix3fv(GLuint program, GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { opr06_guard("glProgramUniformMatrix3fv"); opr06_real_glProgramUniformMatrix3fv(program, location, count, transpose, value); }
+static PFNGLPROGRAMUNIFORMMATRIX4FVPROC opr06_real_glProgramUniformMatrix4fv;
+static void APIENTRY opr06_guard_glProgramUniformMatrix4fv(GLuint program, GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { opr06_guard("glProgramUniformMatrix4fv"); opr06_real_glProgramUniformMatrix4fv(program, location, count, transpose, value); }
+static PFNGLPROGRAMUNIFORMMATRIX2X3FVPROC opr06_real_glProgramUniformMatrix2x3fv;
+static void APIENTRY opr06_guard_glProgramUniformMatrix2x3fv(GLuint program, GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { opr06_guard("glProgramUniformMatrix2x3fv"); opr06_real_glProgramUniformMatrix2x3fv(program, location, count, transpose, value); }
+static PFNGLPROGRAMUNIFORMMATRIX3X2FVPROC opr06_real_glProgramUniformMatrix3x2fv;
+static void APIENTRY opr06_guard_glProgramUniformMatrix3x2fv(GLuint program, GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { opr06_guard("glProgramUniformMatrix3x2fv"); opr06_real_glProgramUniformMatrix3x2fv(program, location, count, transpose, value); }
+static PFNGLPROGRAMUNIFORMMATRIX2X4FVPROC opr06_real_glProgramUniformMatrix2x4fv;
+static void APIENTRY opr06_guard_glProgramUniformMatrix2x4fv(GLuint program, GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { opr06_guard("glProgramUniformMatrix2x4fv"); opr06_real_glProgramUniformMatrix2x4fv(program, location, count, transpose, value); }
+static PFNGLPROGRAMUNIFORMMATRIX4X2FVPROC opr06_real_glProgramUniformMatrix4x2fv;
+static void APIENTRY opr06_guard_glProgramUniformMatrix4x2fv(GLuint program, GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { opr06_guard("glProgramUniformMatrix4x2fv"); opr06_real_glProgramUniformMatrix4x2fv(program, location, count, transpose, value); }
+static PFNGLPROGRAMUNIFORMMATRIX3X4FVPROC opr06_real_glProgramUniformMatrix3x4fv;
+static void APIENTRY opr06_guard_glProgramUniformMatrix3x4fv(GLuint program, GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { opr06_guard("glProgramUniformMatrix3x4fv"); opr06_real_glProgramUniformMatrix3x4fv(program, location, count, transpose, value); }
+static PFNGLPROGRAMUNIFORMMATRIX4X3FVPROC opr06_real_glProgramUniformMatrix4x3fv;
+static void APIENTRY opr06_guard_glProgramUniformMatrix4x3fv(GLuint program, GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { opr06_guard("glProgramUniformMatrix4x3fv"); opr06_real_glProgramUniformMatrix4x3fv(program, location, count, transpose, value); }
+static PFNGLVALIDATEPROGRAMPIPELINEPROC opr06_real_glValidateProgramPipeline;
+static void APIENTRY opr06_guard_glValidateProgramPipeline(GLuint pipeline) { opr06_guard("glValidateProgramPipeline"); opr06_real_glValidateProgramPipeline(pipeline); }
+static PFNGLGETPROGRAMPIPELINEINFOLOGPROC opr06_real_glGetProgramPipelineInfoLog;
+static void APIENTRY opr06_guard_glGetProgramPipelineInfoLog(GLuint pipeline, GLsizei bufSize, GLsizei *length, GLchar *infoLog) { opr06_guard("glGetProgramPipelineInfoLog"); opr06_real_glGetProgramPipelineInfoLog(pipeline, bufSize, length, infoLog); }
+static PFNGLBINDIMAGETEXTUREPROC opr06_real_glBindImageTexture;
+static void APIENTRY opr06_guard_glBindImageTexture(GLuint unit, GLuint texture, GLint level, GLboolean layered, GLint layer, GLenum access, GLenum format) { opr06_guard("glBindImageTexture"); opr06_real_glBindImageTexture(unit, texture, level, layered, layer, access, format); }
+static PFNGLGETBOOLEANI_VPROC opr06_real_glGetBooleani_v;
+static void APIENTRY opr06_guard_glGetBooleani_v(GLenum target, GLuint index, GLboolean *data) { opr06_guard("glGetBooleani_v"); opr06_real_glGetBooleani_v(target, index, data); }
+static PFNGLMEMORYBARRIERPROC opr06_real_glMemoryBarrier;
+static void APIENTRY opr06_guard_glMemoryBarrier(GLbitfield barriers) { opr06_guard("glMemoryBarrier"); opr06_real_glMemoryBarrier(barriers); }
+static PFNGLMEMORYBARRIERBYREGIONPROC opr06_real_glMemoryBarrierByRegion;
+static void APIENTRY opr06_guard_glMemoryBarrierByRegion(GLbitfield barriers) { opr06_guard("glMemoryBarrierByRegion"); opr06_real_glMemoryBarrierByRegion(barriers); }
+static PFNGLTEXSTORAGE2DMULTISAMPLEPROC opr06_real_glTexStorage2DMultisample;
+static void APIENTRY opr06_guard_glTexStorage2DMultisample(GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height, GLboolean fixedsamplelocations) { opr06_guard("glTexStorage2DMultisample"); opr06_real_glTexStorage2DMultisample(target, samples, internalformat, width, height, fixedsamplelocations); }
+static PFNGLGETMULTISAMPLEFVPROC opr06_real_glGetMultisamplefv;
+static void APIENTRY opr06_guard_glGetMultisamplefv(GLenum pname, GLuint index, GLfloat *val) { opr06_guard("glGetMultisamplefv"); opr06_real_glGetMultisamplefv(pname, index, val); }
+static PFNGLSAMPLEMASKIPROC opr06_real_glSampleMaski;
+static void APIENTRY opr06_guard_glSampleMaski(GLuint maskNumber, GLbitfield mask) { opr06_guard("glSampleMaski"); opr06_real_glSampleMaski(maskNumber, mask); }
+static PFNGLGETTEXLEVELPARAMETERIVPROC opr06_real_glGetTexLevelParameteriv;
+static void APIENTRY opr06_guard_glGetTexLevelParameteriv(GLenum target, GLint level, GLenum pname, GLint *params) { opr06_guard("glGetTexLevelParameteriv"); opr06_real_glGetTexLevelParameteriv(target, level, pname, params); }
+static PFNGLGETTEXLEVELPARAMETERFVPROC opr06_real_glGetTexLevelParameterfv;
+static void APIENTRY opr06_guard_glGetTexLevelParameterfv(GLenum target, GLint level, GLenum pname, GLfloat *params) { opr06_guard("glGetTexLevelParameterfv"); opr06_real_glGetTexLevelParameterfv(target, level, pname, params); }
+static PFNGLBINDVERTEXBUFFERPROC opr06_real_glBindVertexBuffer;
+static void APIENTRY opr06_guard_glBindVertexBuffer(GLuint bindingindex, GLuint buffer, GLintptr offset, GLsizei stride) { opr06_guard("glBindVertexBuffer"); opr06_real_glBindVertexBuffer(bindingindex, buffer, offset, stride); }
+static PFNGLVERTEXATTRIBFORMATPROC opr06_real_glVertexAttribFormat;
+static void APIENTRY opr06_guard_glVertexAttribFormat(GLuint attribindex, GLint size, GLenum type, GLboolean normalized, GLuint relativeoffset) { opr06_guard("glVertexAttribFormat"); opr06_real_glVertexAttribFormat(attribindex, size, type, normalized, relativeoffset); }
+static PFNGLVERTEXATTRIBIFORMATPROC opr06_real_glVertexAttribIFormat;
+static void APIENTRY opr06_guard_glVertexAttribIFormat(GLuint attribindex, GLint size, GLenum type, GLuint relativeoffset) { opr06_guard("glVertexAttribIFormat"); opr06_real_glVertexAttribIFormat(attribindex, size, type, relativeoffset); }
+static PFNGLVERTEXATTRIBBINDINGPROC opr06_real_glVertexAttribBinding;
+static void APIENTRY opr06_guard_glVertexAttribBinding(GLuint attribindex, GLuint bindingindex) { opr06_guard("glVertexAttribBinding"); opr06_real_glVertexAttribBinding(attribindex, bindingindex); }
+static PFNGLVERTEXBINDINGDIVISORPROC opr06_real_glVertexBindingDivisor;
+static void APIENTRY opr06_guard_glVertexBindingDivisor(GLuint bindingindex, GLuint divisor) { opr06_guard("glVertexBindingDivisor"); opr06_real_glVertexBindingDivisor(bindingindex, divisor); }
+static PFNGLBLENDBARRIERPROC opr06_real_glBlendBarrier;
+static void APIENTRY opr06_guard_glBlendBarrier(void) { opr06_guard("glBlendBarrier"); opr06_real_glBlendBarrier(); }
+static PFNGLCOPYIMAGESUBDATAPROC opr06_real_glCopyImageSubData;
+static void APIENTRY opr06_guard_glCopyImageSubData(GLuint srcName, GLenum srcTarget, GLint srcLevel, GLint srcX, GLint srcY, GLint srcZ, GLuint dstName, GLenum dstTarget, GLint dstLevel, GLint dstX, GLint dstY, GLint dstZ, GLsizei srcWidth, GLsizei srcHeight, GLsizei srcDepth) { opr06_guard("glCopyImageSubData"); opr06_real_glCopyImageSubData(srcName, srcTarget, srcLevel, srcX, srcY, srcZ, dstName, dstTarget, dstLevel, dstX, dstY, dstZ, srcWidth, srcHeight, srcDepth); }
+static PFNGLDEBUGMESSAGECONTROLPROC opr06_real_glDebugMessageControl;
+static void APIENTRY opr06_guard_glDebugMessageControl(GLenum source, GLenum type, GLenum severity, GLsizei count, const GLuint *ids, GLboolean enabled) { opr06_guard("glDebugMessageControl"); opr06_real_glDebugMessageControl(source, type, severity, count, ids, enabled); }
+static PFNGLDEBUGMESSAGEINSERTPROC opr06_real_glDebugMessageInsert;
+static void APIENTRY opr06_guard_glDebugMessageInsert(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar *buf) { opr06_guard("glDebugMessageInsert"); opr06_real_glDebugMessageInsert(source, type, id, severity, length, buf); }
+static PFNGLDEBUGMESSAGECALLBACKPROC opr06_real_glDebugMessageCallback;
+static void APIENTRY opr06_guard_glDebugMessageCallback(GLDEBUGPROC callback, const void *userParam) { opr06_guard("glDebugMessageCallback"); opr06_real_glDebugMessageCallback(callback, userParam); }
+static PFNGLGETDEBUGMESSAGELOGPROC opr06_real_glGetDebugMessageLog;
+static GLuint APIENTRY opr06_guard_glGetDebugMessageLog(GLuint count, GLsizei bufSize, GLenum *sources, GLenum *types, GLuint *ids, GLenum *severities, GLsizei *lengths, GLchar *messageLog) { opr06_guard("glGetDebugMessageLog"); return opr06_real_glGetDebugMessageLog(count, bufSize, sources, types, ids, severities, lengths, messageLog); }
+static PFNGLPUSHDEBUGGROUPPROC opr06_real_glPushDebugGroup;
+static void APIENTRY opr06_guard_glPushDebugGroup(GLenum source, GLuint id, GLsizei length, const GLchar *message) { opr06_guard("glPushDebugGroup"); opr06_real_glPushDebugGroup(source, id, length, message); }
+static PFNGLPOPDEBUGGROUPPROC opr06_real_glPopDebugGroup;
+static void APIENTRY opr06_guard_glPopDebugGroup(void) { opr06_guard("glPopDebugGroup"); opr06_real_glPopDebugGroup(); }
+static PFNGLOBJECTLABELPROC opr06_real_glObjectLabel;
+static void APIENTRY opr06_guard_glObjectLabel(GLenum identifier, GLuint name, GLsizei length, const GLchar *label) { opr06_guard("glObjectLabel"); opr06_real_glObjectLabel(identifier, name, length, label); }
+static PFNGLGETOBJECTLABELPROC opr06_real_glGetObjectLabel;
+static void APIENTRY opr06_guard_glGetObjectLabel(GLenum identifier, GLuint name, GLsizei bufSize, GLsizei *length, GLchar *label) { opr06_guard("glGetObjectLabel"); opr06_real_glGetObjectLabel(identifier, name, bufSize, length, label); }
+static PFNGLOBJECTPTRLABELPROC opr06_real_glObjectPtrLabel;
+static void APIENTRY opr06_guard_glObjectPtrLabel(const void *ptr, GLsizei length, const GLchar *label) { opr06_guard("glObjectPtrLabel"); opr06_real_glObjectPtrLabel(ptr, length, label); }
+static PFNGLGETOBJECTPTRLABELPROC opr06_real_glGetObjectPtrLabel;
+static void APIENTRY opr06_guard_glGetObjectPtrLabel(const void *ptr, GLsizei bufSize, GLsizei *length, GLchar *label) { opr06_guard("glGetObjectPtrLabel"); opr06_real_glGetObjectPtrLabel(ptr, bufSize, length, label); }
+static PFNGLGETPOINTERVPROC opr06_real_glGetPointerv;
+static void APIENTRY opr06_guard_glGetPointerv(GLenum pname, void **params) { opr06_guard("glGetPointerv"); opr06_real_glGetPointerv(pname, params); }
+static PFNGLENABLEIPROC opr06_real_glEnablei;
+static void APIENTRY opr06_guard_glEnablei(GLenum target, GLuint index) { opr06_guard("glEnablei"); opr06_real_glEnablei(target, index); }
+static PFNGLDISABLEIPROC opr06_real_glDisablei;
+static void APIENTRY opr06_guard_glDisablei(GLenum target, GLuint index) { opr06_guard("glDisablei"); opr06_real_glDisablei(target, index); }
+static PFNGLBLENDEQUATIONIPROC opr06_real_glBlendEquationi;
+static void APIENTRY opr06_guard_glBlendEquationi(GLuint buf, GLenum mode) { opr06_guard("glBlendEquationi"); opr06_real_glBlendEquationi(buf, mode); }
+static PFNGLBLENDEQUATIONSEPARATEIPROC opr06_real_glBlendEquationSeparatei;
+static void APIENTRY opr06_guard_glBlendEquationSeparatei(GLuint buf, GLenum modeRGB, GLenum modeAlpha) { opr06_guard("glBlendEquationSeparatei"); opr06_real_glBlendEquationSeparatei(buf, modeRGB, modeAlpha); }
+static PFNGLBLENDFUNCIPROC opr06_real_glBlendFunci;
+static void APIENTRY opr06_guard_glBlendFunci(GLuint buf, GLenum src, GLenum dst) { opr06_guard("glBlendFunci"); opr06_real_glBlendFunci(buf, src, dst); }
+static PFNGLBLENDFUNCSEPARATEIPROC opr06_real_glBlendFuncSeparatei;
+static void APIENTRY opr06_guard_glBlendFuncSeparatei(GLuint buf, GLenum srcRGB, GLenum dstRGB, GLenum srcAlpha, GLenum dstAlpha) { opr06_guard("glBlendFuncSeparatei"); opr06_real_glBlendFuncSeparatei(buf, srcRGB, dstRGB, srcAlpha, dstAlpha); }
+static PFNGLCOLORMASKIPROC opr06_real_glColorMaski;
+static void APIENTRY opr06_guard_glColorMaski(GLuint index, GLboolean r, GLboolean g, GLboolean b, GLboolean a) { opr06_guard("glColorMaski"); opr06_real_glColorMaski(index, r, g, b, a); }
+static PFNGLISENABLEDIPROC opr06_real_glIsEnabledi;
+static GLboolean APIENTRY opr06_guard_glIsEnabledi(GLenum target, GLuint index) { opr06_guard("glIsEnabledi"); return opr06_real_glIsEnabledi(target, index); }
+static PFNGLDRAWELEMENTSBASEVERTEXPROC opr06_real_glDrawElementsBaseVertex;
+static void APIENTRY opr06_guard_glDrawElementsBaseVertex(GLenum mode, GLsizei count, GLenum type, const void *indices, GLint basevertex) { opr06_guard("glDrawElementsBaseVertex"); opr06_real_glDrawElementsBaseVertex(mode, count, type, indices, basevertex); }
+static PFNGLDRAWRANGEELEMENTSBASEVERTEXPROC opr06_real_glDrawRangeElementsBaseVertex;
+static void APIENTRY opr06_guard_glDrawRangeElementsBaseVertex(GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, const void *indices, GLint basevertex) { opr06_guard("glDrawRangeElementsBaseVertex"); opr06_real_glDrawRangeElementsBaseVertex(mode, start, end, count, type, indices, basevertex); }
+static PFNGLDRAWELEMENTSINSTANCEDBASEVERTEXPROC opr06_real_glDrawElementsInstancedBaseVertex;
+static void APIENTRY opr06_guard_glDrawElementsInstancedBaseVertex(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount, GLint basevertex) { opr06_guard("glDrawElementsInstancedBaseVertex"); opr06_real_glDrawElementsInstancedBaseVertex(mode, count, type, indices, instancecount, basevertex); }
+static PFNGLFRAMEBUFFERTEXTUREPROC opr06_real_glFramebufferTexture;
+static void APIENTRY opr06_guard_glFramebufferTexture(GLenum target, GLenum attachment, GLuint texture, GLint level) { opr06_guard("glFramebufferTexture"); opr06_real_glFramebufferTexture(target, attachment, texture, level); }
+static PFNGLPRIMITIVEBOUNDINGBOXPROC opr06_real_glPrimitiveBoundingBox;
+static void APIENTRY opr06_guard_glPrimitiveBoundingBox(GLfloat minX, GLfloat minY, GLfloat minZ, GLfloat minW, GLfloat maxX, GLfloat maxY, GLfloat maxZ, GLfloat maxW) { opr06_guard("glPrimitiveBoundingBox"); opr06_real_glPrimitiveBoundingBox(minX, minY, minZ, minW, maxX, maxY, maxZ, maxW); }
+static PFNGLGETGRAPHICSRESETSTATUSPROC opr06_real_glGetGraphicsResetStatus;
+static GLenum APIENTRY opr06_guard_glGetGraphicsResetStatus(void) { opr06_guard("glGetGraphicsResetStatus"); return opr06_real_glGetGraphicsResetStatus(); }
+static PFNGLREADNPIXELSPROC opr06_real_glReadnPixels;
+static void APIENTRY opr06_guard_glReadnPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, GLsizei bufSize, void *data) { opr06_guard("glReadnPixels"); opr06_real_glReadnPixels(x, y, width, height, format, type, bufSize, data); }
+static PFNGLGETNUNIFORMFVPROC opr06_real_glGetnUniformfv;
+static void APIENTRY opr06_guard_glGetnUniformfv(GLuint program, GLint location, GLsizei bufSize, GLfloat *params) { opr06_guard("glGetnUniformfv"); opr06_real_glGetnUniformfv(program, location, bufSize, params); }
+static PFNGLGETNUNIFORMIVPROC opr06_real_glGetnUniformiv;
+static void APIENTRY opr06_guard_glGetnUniformiv(GLuint program, GLint location, GLsizei bufSize, GLint *params) { opr06_guard("glGetnUniformiv"); opr06_real_glGetnUniformiv(program, location, bufSize, params); }
+static PFNGLGETNUNIFORMUIVPROC opr06_real_glGetnUniformuiv;
+static void APIENTRY opr06_guard_glGetnUniformuiv(GLuint program, GLint location, GLsizei bufSize, GLuint *params) { opr06_guard("glGetnUniformuiv"); opr06_real_glGetnUniformuiv(program, location, bufSize, params); }
+static PFNGLMINSAMPLESHADINGPROC opr06_real_glMinSampleShading;
+static void APIENTRY opr06_guard_glMinSampleShading(GLfloat value) { opr06_guard("glMinSampleShading"); opr06_real_glMinSampleShading(value); }
+static PFNGLPATCHPARAMETERIPROC opr06_real_glPatchParameteri;
+static void APIENTRY opr06_guard_glPatchParameteri(GLenum pname, GLint value) { opr06_guard("glPatchParameteri"); opr06_real_glPatchParameteri(pname, value); }
+static PFNGLTEXPARAMETERIIVPROC opr06_real_glTexParameterIiv;
+static void APIENTRY opr06_guard_glTexParameterIiv(GLenum target, GLenum pname, const GLint *params) { opr06_guard("glTexParameterIiv"); opr06_real_glTexParameterIiv(target, pname, params); }
+static PFNGLTEXPARAMETERIUIVPROC opr06_real_glTexParameterIuiv;
+static void APIENTRY opr06_guard_glTexParameterIuiv(GLenum target, GLenum pname, const GLuint *params) { opr06_guard("glTexParameterIuiv"); opr06_real_glTexParameterIuiv(target, pname, params); }
+static PFNGLGETTEXPARAMETERIIVPROC opr06_real_glGetTexParameterIiv;
+static void APIENTRY opr06_guard_glGetTexParameterIiv(GLenum target, GLenum pname, GLint *params) { opr06_guard("glGetTexParameterIiv"); opr06_real_glGetTexParameterIiv(target, pname, params); }
+static PFNGLGETTEXPARAMETERIUIVPROC opr06_real_glGetTexParameterIuiv;
+static void APIENTRY opr06_guard_glGetTexParameterIuiv(GLenum target, GLenum pname, GLuint *params) { opr06_guard("glGetTexParameterIuiv"); opr06_real_glGetTexParameterIuiv(target, pname, params); }
+static PFNGLSAMPLERPARAMETERIIVPROC opr06_real_glSamplerParameterIiv;
+static void APIENTRY opr06_guard_glSamplerParameterIiv(GLuint sampler, GLenum pname, const GLint *param) { opr06_guard("glSamplerParameterIiv"); opr06_real_glSamplerParameterIiv(sampler, pname, param); }
+static PFNGLSAMPLERPARAMETERIUIVPROC opr06_real_glSamplerParameterIuiv;
+static void APIENTRY opr06_guard_glSamplerParameterIuiv(GLuint sampler, GLenum pname, const GLuint *param) { opr06_guard("glSamplerParameterIuiv"); opr06_real_glSamplerParameterIuiv(sampler, pname, param); }
+static PFNGLGETSAMPLERPARAMETERIIVPROC opr06_real_glGetSamplerParameterIiv;
+static void APIENTRY opr06_guard_glGetSamplerParameterIiv(GLuint sampler, GLenum pname, GLint *params) { opr06_guard("glGetSamplerParameterIiv"); opr06_real_glGetSamplerParameterIiv(sampler, pname, params); }
+static PFNGLGETSAMPLERPARAMETERIUIVPROC opr06_real_glGetSamplerParameterIuiv;
+static void APIENTRY opr06_guard_glGetSamplerParameterIuiv(GLuint sampler, GLenum pname, GLuint *params) { opr06_guard("glGetSamplerParameterIuiv"); opr06_real_glGetSamplerParameterIuiv(sampler, pname, params); }
+static PFNGLTEXBUFFERPROC opr06_real_glTexBuffer;
+static void APIENTRY opr06_guard_glTexBuffer(GLenum target, GLenum internalformat, GLuint buffer) { opr06_guard("glTexBuffer"); opr06_real_glTexBuffer(target, internalformat, buffer); }
+static PFNGLTEXBUFFERRANGEPROC opr06_real_glTexBufferRange;
+static void APIENTRY opr06_guard_glTexBufferRange(GLenum target, GLenum internalformat, GLuint buffer, GLintptr offset, GLsizeiptr size) { opr06_guard("glTexBufferRange"); opr06_real_glTexBufferRange(target, internalformat, buffer, offset, size); }
+static PFNGLTEXSTORAGE3DMULTISAMPLEPROC opr06_real_glTexStorage3DMultisample;
+static void APIENTRY opr06_guard_glTexStorage3DMultisample(GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth, GLboolean fixedsamplelocations) { opr06_guard("glTexStorage3DMultisample"); opr06_real_glTexStorage3DMultisample(target, samples, internalformat, width, height, depth, fixedsamplelocations); }
 static PFNGLRENDERBUFFERSTORAGEMULTISAMPLEADVANCEDAMDPROC opr06_real_glRenderbufferStorageMultisampleAdvancedAMD;
 static void APIENTRY opr06_guard_glRenderbufferStorageMultisampleAdvancedAMD(GLenum target, GLsizei samples, GLsizei storageSamples, GLenum internalformat, GLsizei width, GLsizei height) { opr06_guard("glRenderbufferStorageMultisampleAdvancedAMD"); opr06_real_glRenderbufferStorageMultisampleAdvancedAMD(target, samples, storageSamples, internalformat, width, height); }
 static PFNGLNAMEDRENDERBUFFERSTORAGEMULTISAMPLEADVANCEDAMDPROC opr06_real_glNamedRenderbufferStorageMultisampleAdvancedAMD;
@@ -996,28 +1220,6 @@ static PFNGLGETPERFQUERYINFOINTELPROC opr06_real_glGetPerfQueryInfoINTEL;
 static void APIENTRY opr06_guard_glGetPerfQueryInfoINTEL(GLuint queryId, GLuint queryNameLength, GLchar *queryName, GLuint *dataSize, GLuint *noCounters, GLuint *noInstances, GLuint *capsMask) { opr06_guard("glGetPerfQueryInfoINTEL"); opr06_real_glGetPerfQueryInfoINTEL(queryId, queryNameLength, queryName, dataSize, noCounters, noInstances, capsMask); }
 static PFNGLBLENDBARRIERKHRPROC opr06_real_glBlendBarrierKHR;
 static void APIENTRY opr06_guard_glBlendBarrierKHR(void) { opr06_guard("glBlendBarrierKHR"); opr06_real_glBlendBarrierKHR(); }
-static PFNGLDEBUGMESSAGECONTROLPROC opr06_real_glDebugMessageControl;
-static void APIENTRY opr06_guard_glDebugMessageControl(GLenum source, GLenum type, GLenum severity, GLsizei count, const GLuint *ids, GLboolean enabled) { opr06_guard("glDebugMessageControl"); opr06_real_glDebugMessageControl(source, type, severity, count, ids, enabled); }
-static PFNGLDEBUGMESSAGEINSERTPROC opr06_real_glDebugMessageInsert;
-static void APIENTRY opr06_guard_glDebugMessageInsert(GLenum source, GLenum type, GLuint id, GLenum severity, GLsizei length, const GLchar *buf) { opr06_guard("glDebugMessageInsert"); opr06_real_glDebugMessageInsert(source, type, id, severity, length, buf); }
-static PFNGLDEBUGMESSAGECALLBACKPROC opr06_real_glDebugMessageCallback;
-static void APIENTRY opr06_guard_glDebugMessageCallback(GLDEBUGPROC callback, const void *userParam) { opr06_guard("glDebugMessageCallback"); opr06_real_glDebugMessageCallback(callback, userParam); }
-static PFNGLGETDEBUGMESSAGELOGPROC opr06_real_glGetDebugMessageLog;
-static GLuint APIENTRY opr06_guard_glGetDebugMessageLog(GLuint count, GLsizei bufSize, GLenum *sources, GLenum *types, GLuint *ids, GLenum *severities, GLsizei *lengths, GLchar *messageLog) { opr06_guard("glGetDebugMessageLog"); return opr06_real_glGetDebugMessageLog(count, bufSize, sources, types, ids, severities, lengths, messageLog); }
-static PFNGLPUSHDEBUGGROUPPROC opr06_real_glPushDebugGroup;
-static void APIENTRY opr06_guard_glPushDebugGroup(GLenum source, GLuint id, GLsizei length, const GLchar *message) { opr06_guard("glPushDebugGroup"); opr06_real_glPushDebugGroup(source, id, length, message); }
-static PFNGLPOPDEBUGGROUPPROC opr06_real_glPopDebugGroup;
-static void APIENTRY opr06_guard_glPopDebugGroup(void) { opr06_guard("glPopDebugGroup"); opr06_real_glPopDebugGroup(); }
-static PFNGLOBJECTLABELPROC opr06_real_glObjectLabel;
-static void APIENTRY opr06_guard_glObjectLabel(GLenum identifier, GLuint name, GLsizei length, const GLchar *label) { opr06_guard("glObjectLabel"); opr06_real_glObjectLabel(identifier, name, length, label); }
-static PFNGLGETOBJECTLABELPROC opr06_real_glGetObjectLabel;
-static void APIENTRY opr06_guard_glGetObjectLabel(GLenum identifier, GLuint name, GLsizei bufSize, GLsizei *length, GLchar *label) { opr06_guard("glGetObjectLabel"); opr06_real_glGetObjectLabel(identifier, name, bufSize, length, label); }
-static PFNGLOBJECTPTRLABELPROC opr06_real_glObjectPtrLabel;
-static void APIENTRY opr06_guard_glObjectPtrLabel(const void *ptr, GLsizei length, const GLchar *label) { opr06_guard("glObjectPtrLabel"); opr06_real_glObjectPtrLabel(ptr, length, label); }
-static PFNGLGETOBJECTPTRLABELPROC opr06_real_glGetObjectPtrLabel;
-static void APIENTRY opr06_guard_glGetObjectPtrLabel(const void *ptr, GLsizei bufSize, GLsizei *length, GLchar *label) { opr06_guard("glGetObjectPtrLabel"); opr06_real_glGetObjectPtrLabel(ptr, bufSize, length, label); }
-static PFNGLGETPOINTERVPROC opr06_real_glGetPointerv;
-static void APIENTRY opr06_guard_glGetPointerv(GLenum pname, void **params) { opr06_guard("glGetPointerv"); opr06_real_glGetPointerv(pname, params); }
 static PFNGLDEBUGMESSAGECONTROLKHRPROC opr06_real_glDebugMessageControlKHR;
 static void APIENTRY opr06_guard_glDebugMessageControlKHR(GLenum source, GLenum type, GLenum severity, GLsizei count, const GLuint *ids, GLboolean enabled) { opr06_guard("glDebugMessageControlKHR"); opr06_real_glDebugMessageControlKHR(source, type, severity, count, ids, enabled); }
 static PFNGLDEBUGMESSAGEINSERTKHRPROC opr06_real_glDebugMessageInsertKHR;
@@ -1042,16 +1244,6 @@ static PFNGLGETPOINTERVKHRPROC opr06_real_glGetPointervKHR;
 static void APIENTRY opr06_guard_glGetPointervKHR(GLenum pname, void **params) { opr06_guard("glGetPointervKHR"); opr06_real_glGetPointervKHR(pname, params); }
 static PFNGLMAXSHADERCOMPILERTHREADSKHRPROC opr06_real_glMaxShaderCompilerThreadsKHR;
 static void APIENTRY opr06_guard_glMaxShaderCompilerThreadsKHR(GLuint count) { opr06_guard("glMaxShaderCompilerThreadsKHR"); opr06_real_glMaxShaderCompilerThreadsKHR(count); }
-static PFNGLGETGRAPHICSRESETSTATUSPROC opr06_real_glGetGraphicsResetStatus;
-static GLenum APIENTRY opr06_guard_glGetGraphicsResetStatus(void) { opr06_guard("glGetGraphicsResetStatus"); return opr06_real_glGetGraphicsResetStatus(); }
-static PFNGLREADNPIXELSPROC opr06_real_glReadnPixels;
-static void APIENTRY opr06_guard_glReadnPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, GLsizei bufSize, void *data) { opr06_guard("glReadnPixels"); opr06_real_glReadnPixels(x, y, width, height, format, type, bufSize, data); }
-static PFNGLGETNUNIFORMFVPROC opr06_real_glGetnUniformfv;
-static void APIENTRY opr06_guard_glGetnUniformfv(GLuint program, GLint location, GLsizei bufSize, GLfloat *params) { opr06_guard("glGetnUniformfv"); opr06_real_glGetnUniformfv(program, location, bufSize, params); }
-static PFNGLGETNUNIFORMIVPROC opr06_real_glGetnUniformiv;
-static void APIENTRY opr06_guard_glGetnUniformiv(GLuint program, GLint location, GLsizei bufSize, GLint *params) { opr06_guard("glGetnUniformiv"); opr06_real_glGetnUniformiv(program, location, bufSize, params); }
-static PFNGLGETNUNIFORMUIVPROC opr06_real_glGetnUniformuiv;
-static void APIENTRY opr06_guard_glGetnUniformuiv(GLuint program, GLint location, GLsizei bufSize, GLuint *params) { opr06_guard("glGetnUniformuiv"); opr06_real_glGetnUniformuiv(program, location, bufSize, params); }
 static PFNGLGETGRAPHICSRESETSTATUSKHRPROC opr06_real_glGetGraphicsResetStatusKHR;
 static GLenum APIENTRY opr06_guard_glGetGraphicsResetStatusKHR(void) { opr06_guard("glGetGraphicsResetStatusKHR"); return opr06_real_glGetGraphicsResetStatusKHR(); }
 static PFNGLREADNPIXELSKHRPROC opr06_real_glReadnPixelsKHR;
@@ -1912,6 +2104,118 @@ void OPR06_GLGuard_Install(void) {
     if (glad_glTexStorage2D && glad_glTexStorage2D != opr06_guard_glTexStorage2D) { opr06_real_glTexStorage2D = glad_glTexStorage2D; glad_glTexStorage2D = opr06_guard_glTexStorage2D; }
     if (glad_glTexStorage3D && glad_glTexStorage3D != opr06_guard_glTexStorage3D) { opr06_real_glTexStorage3D = glad_glTexStorage3D; glad_glTexStorage3D = opr06_guard_glTexStorage3D; }
     if (glad_glGetInternalformativ && glad_glGetInternalformativ != opr06_guard_glGetInternalformativ) { opr06_real_glGetInternalformativ = glad_glGetInternalformativ; glad_glGetInternalformativ = opr06_guard_glGetInternalformativ; }
+    if (glad_glDispatchCompute && glad_glDispatchCompute != opr06_guard_glDispatchCompute) { opr06_real_glDispatchCompute = glad_glDispatchCompute; glad_glDispatchCompute = opr06_guard_glDispatchCompute; }
+    if (glad_glDispatchComputeIndirect && glad_glDispatchComputeIndirect != opr06_guard_glDispatchComputeIndirect) { opr06_real_glDispatchComputeIndirect = glad_glDispatchComputeIndirect; glad_glDispatchComputeIndirect = opr06_guard_glDispatchComputeIndirect; }
+    if (glad_glDrawArraysIndirect && glad_glDrawArraysIndirect != opr06_guard_glDrawArraysIndirect) { opr06_real_glDrawArraysIndirect = glad_glDrawArraysIndirect; glad_glDrawArraysIndirect = opr06_guard_glDrawArraysIndirect; }
+    if (glad_glDrawElementsIndirect && glad_glDrawElementsIndirect != opr06_guard_glDrawElementsIndirect) { opr06_real_glDrawElementsIndirect = glad_glDrawElementsIndirect; glad_glDrawElementsIndirect = opr06_guard_glDrawElementsIndirect; }
+    if (glad_glFramebufferParameteri && glad_glFramebufferParameteri != opr06_guard_glFramebufferParameteri) { opr06_real_glFramebufferParameteri = glad_glFramebufferParameteri; glad_glFramebufferParameteri = opr06_guard_glFramebufferParameteri; }
+    if (glad_glGetFramebufferParameteriv && glad_glGetFramebufferParameteriv != opr06_guard_glGetFramebufferParameteriv) { opr06_real_glGetFramebufferParameteriv = glad_glGetFramebufferParameteriv; glad_glGetFramebufferParameteriv = opr06_guard_glGetFramebufferParameteriv; }
+    if (glad_glGetProgramInterfaceiv && glad_glGetProgramInterfaceiv != opr06_guard_glGetProgramInterfaceiv) { opr06_real_glGetProgramInterfaceiv = glad_glGetProgramInterfaceiv; glad_glGetProgramInterfaceiv = opr06_guard_glGetProgramInterfaceiv; }
+    if (glad_glGetProgramResourceIndex && glad_glGetProgramResourceIndex != opr06_guard_glGetProgramResourceIndex) { opr06_real_glGetProgramResourceIndex = glad_glGetProgramResourceIndex; glad_glGetProgramResourceIndex = opr06_guard_glGetProgramResourceIndex; }
+    if (glad_glGetProgramResourceName && glad_glGetProgramResourceName != opr06_guard_glGetProgramResourceName) { opr06_real_glGetProgramResourceName = glad_glGetProgramResourceName; glad_glGetProgramResourceName = opr06_guard_glGetProgramResourceName; }
+    if (glad_glGetProgramResourceiv && glad_glGetProgramResourceiv != opr06_guard_glGetProgramResourceiv) { opr06_real_glGetProgramResourceiv = glad_glGetProgramResourceiv; glad_glGetProgramResourceiv = opr06_guard_glGetProgramResourceiv; }
+    if (glad_glGetProgramResourceLocation && glad_glGetProgramResourceLocation != opr06_guard_glGetProgramResourceLocation) { opr06_real_glGetProgramResourceLocation = glad_glGetProgramResourceLocation; glad_glGetProgramResourceLocation = opr06_guard_glGetProgramResourceLocation; }
+    if (glad_glUseProgramStages && glad_glUseProgramStages != opr06_guard_glUseProgramStages) { opr06_real_glUseProgramStages = glad_glUseProgramStages; glad_glUseProgramStages = opr06_guard_glUseProgramStages; }
+    if (glad_glActiveShaderProgram && glad_glActiveShaderProgram != opr06_guard_glActiveShaderProgram) { opr06_real_glActiveShaderProgram = glad_glActiveShaderProgram; glad_glActiveShaderProgram = opr06_guard_glActiveShaderProgram; }
+    if (glad_glCreateShaderProgramv && glad_glCreateShaderProgramv != opr06_guard_glCreateShaderProgramv) { opr06_real_glCreateShaderProgramv = glad_glCreateShaderProgramv; glad_glCreateShaderProgramv = opr06_guard_glCreateShaderProgramv; }
+    if (glad_glBindProgramPipeline && glad_glBindProgramPipeline != opr06_guard_glBindProgramPipeline) { opr06_real_glBindProgramPipeline = glad_glBindProgramPipeline; glad_glBindProgramPipeline = opr06_guard_glBindProgramPipeline; }
+    if (glad_glDeleteProgramPipelines && glad_glDeleteProgramPipelines != opr06_guard_glDeleteProgramPipelines) { opr06_real_glDeleteProgramPipelines = glad_glDeleteProgramPipelines; glad_glDeleteProgramPipelines = opr06_guard_glDeleteProgramPipelines; }
+    if (glad_glGenProgramPipelines && glad_glGenProgramPipelines != opr06_guard_glGenProgramPipelines) { opr06_real_glGenProgramPipelines = glad_glGenProgramPipelines; glad_glGenProgramPipelines = opr06_guard_glGenProgramPipelines; }
+    if (glad_glIsProgramPipeline && glad_glIsProgramPipeline != opr06_guard_glIsProgramPipeline) { opr06_real_glIsProgramPipeline = glad_glIsProgramPipeline; glad_glIsProgramPipeline = opr06_guard_glIsProgramPipeline; }
+    if (glad_glGetProgramPipelineiv && glad_glGetProgramPipelineiv != opr06_guard_glGetProgramPipelineiv) { opr06_real_glGetProgramPipelineiv = glad_glGetProgramPipelineiv; glad_glGetProgramPipelineiv = opr06_guard_glGetProgramPipelineiv; }
+    if (glad_glProgramUniform1i && glad_glProgramUniform1i != opr06_guard_glProgramUniform1i) { opr06_real_glProgramUniform1i = glad_glProgramUniform1i; glad_glProgramUniform1i = opr06_guard_glProgramUniform1i; }
+    if (glad_glProgramUniform2i && glad_glProgramUniform2i != opr06_guard_glProgramUniform2i) { opr06_real_glProgramUniform2i = glad_glProgramUniform2i; glad_glProgramUniform2i = opr06_guard_glProgramUniform2i; }
+    if (glad_glProgramUniform3i && glad_glProgramUniform3i != opr06_guard_glProgramUniform3i) { opr06_real_glProgramUniform3i = glad_glProgramUniform3i; glad_glProgramUniform3i = opr06_guard_glProgramUniform3i; }
+    if (glad_glProgramUniform4i && glad_glProgramUniform4i != opr06_guard_glProgramUniform4i) { opr06_real_glProgramUniform4i = glad_glProgramUniform4i; glad_glProgramUniform4i = opr06_guard_glProgramUniform4i; }
+    if (glad_glProgramUniform1ui && glad_glProgramUniform1ui != opr06_guard_glProgramUniform1ui) { opr06_real_glProgramUniform1ui = glad_glProgramUniform1ui; glad_glProgramUniform1ui = opr06_guard_glProgramUniform1ui; }
+    if (glad_glProgramUniform2ui && glad_glProgramUniform2ui != opr06_guard_glProgramUniform2ui) { opr06_real_glProgramUniform2ui = glad_glProgramUniform2ui; glad_glProgramUniform2ui = opr06_guard_glProgramUniform2ui; }
+    if (glad_glProgramUniform3ui && glad_glProgramUniform3ui != opr06_guard_glProgramUniform3ui) { opr06_real_glProgramUniform3ui = glad_glProgramUniform3ui; glad_glProgramUniform3ui = opr06_guard_glProgramUniform3ui; }
+    if (glad_glProgramUniform4ui && glad_glProgramUniform4ui != opr06_guard_glProgramUniform4ui) { opr06_real_glProgramUniform4ui = glad_glProgramUniform4ui; glad_glProgramUniform4ui = opr06_guard_glProgramUniform4ui; }
+    if (glad_glProgramUniform1f && glad_glProgramUniform1f != opr06_guard_glProgramUniform1f) { opr06_real_glProgramUniform1f = glad_glProgramUniform1f; glad_glProgramUniform1f = opr06_guard_glProgramUniform1f; }
+    if (glad_glProgramUniform2f && glad_glProgramUniform2f != opr06_guard_glProgramUniform2f) { opr06_real_glProgramUniform2f = glad_glProgramUniform2f; glad_glProgramUniform2f = opr06_guard_glProgramUniform2f; }
+    if (glad_glProgramUniform3f && glad_glProgramUniform3f != opr06_guard_glProgramUniform3f) { opr06_real_glProgramUniform3f = glad_glProgramUniform3f; glad_glProgramUniform3f = opr06_guard_glProgramUniform3f; }
+    if (glad_glProgramUniform4f && glad_glProgramUniform4f != opr06_guard_glProgramUniform4f) { opr06_real_glProgramUniform4f = glad_glProgramUniform4f; glad_glProgramUniform4f = opr06_guard_glProgramUniform4f; }
+    if (glad_glProgramUniform1iv && glad_glProgramUniform1iv != opr06_guard_glProgramUniform1iv) { opr06_real_glProgramUniform1iv = glad_glProgramUniform1iv; glad_glProgramUniform1iv = opr06_guard_glProgramUniform1iv; }
+    if (glad_glProgramUniform2iv && glad_glProgramUniform2iv != opr06_guard_glProgramUniform2iv) { opr06_real_glProgramUniform2iv = glad_glProgramUniform2iv; glad_glProgramUniform2iv = opr06_guard_glProgramUniform2iv; }
+    if (glad_glProgramUniform3iv && glad_glProgramUniform3iv != opr06_guard_glProgramUniform3iv) { opr06_real_glProgramUniform3iv = glad_glProgramUniform3iv; glad_glProgramUniform3iv = opr06_guard_glProgramUniform3iv; }
+    if (glad_glProgramUniform4iv && glad_glProgramUniform4iv != opr06_guard_glProgramUniform4iv) { opr06_real_glProgramUniform4iv = glad_glProgramUniform4iv; glad_glProgramUniform4iv = opr06_guard_glProgramUniform4iv; }
+    if (glad_glProgramUniform1uiv && glad_glProgramUniform1uiv != opr06_guard_glProgramUniform1uiv) { opr06_real_glProgramUniform1uiv = glad_glProgramUniform1uiv; glad_glProgramUniform1uiv = opr06_guard_glProgramUniform1uiv; }
+    if (glad_glProgramUniform2uiv && glad_glProgramUniform2uiv != opr06_guard_glProgramUniform2uiv) { opr06_real_glProgramUniform2uiv = glad_glProgramUniform2uiv; glad_glProgramUniform2uiv = opr06_guard_glProgramUniform2uiv; }
+    if (glad_glProgramUniform3uiv && glad_glProgramUniform3uiv != opr06_guard_glProgramUniform3uiv) { opr06_real_glProgramUniform3uiv = glad_glProgramUniform3uiv; glad_glProgramUniform3uiv = opr06_guard_glProgramUniform3uiv; }
+    if (glad_glProgramUniform4uiv && glad_glProgramUniform4uiv != opr06_guard_glProgramUniform4uiv) { opr06_real_glProgramUniform4uiv = glad_glProgramUniform4uiv; glad_glProgramUniform4uiv = opr06_guard_glProgramUniform4uiv; }
+    if (glad_glProgramUniform1fv && glad_glProgramUniform1fv != opr06_guard_glProgramUniform1fv) { opr06_real_glProgramUniform1fv = glad_glProgramUniform1fv; glad_glProgramUniform1fv = opr06_guard_glProgramUniform1fv; }
+    if (glad_glProgramUniform2fv && glad_glProgramUniform2fv != opr06_guard_glProgramUniform2fv) { opr06_real_glProgramUniform2fv = glad_glProgramUniform2fv; glad_glProgramUniform2fv = opr06_guard_glProgramUniform2fv; }
+    if (glad_glProgramUniform3fv && glad_glProgramUniform3fv != opr06_guard_glProgramUniform3fv) { opr06_real_glProgramUniform3fv = glad_glProgramUniform3fv; glad_glProgramUniform3fv = opr06_guard_glProgramUniform3fv; }
+    if (glad_glProgramUniform4fv && glad_glProgramUniform4fv != opr06_guard_glProgramUniform4fv) { opr06_real_glProgramUniform4fv = glad_glProgramUniform4fv; glad_glProgramUniform4fv = opr06_guard_glProgramUniform4fv; }
+    if (glad_glProgramUniformMatrix2fv && glad_glProgramUniformMatrix2fv != opr06_guard_glProgramUniformMatrix2fv) { opr06_real_glProgramUniformMatrix2fv = glad_glProgramUniformMatrix2fv; glad_glProgramUniformMatrix2fv = opr06_guard_glProgramUniformMatrix2fv; }
+    if (glad_glProgramUniformMatrix3fv && glad_glProgramUniformMatrix3fv != opr06_guard_glProgramUniformMatrix3fv) { opr06_real_glProgramUniformMatrix3fv = glad_glProgramUniformMatrix3fv; glad_glProgramUniformMatrix3fv = opr06_guard_glProgramUniformMatrix3fv; }
+    if (glad_glProgramUniformMatrix4fv && glad_glProgramUniformMatrix4fv != opr06_guard_glProgramUniformMatrix4fv) { opr06_real_glProgramUniformMatrix4fv = glad_glProgramUniformMatrix4fv; glad_glProgramUniformMatrix4fv = opr06_guard_glProgramUniformMatrix4fv; }
+    if (glad_glProgramUniformMatrix2x3fv && glad_glProgramUniformMatrix2x3fv != opr06_guard_glProgramUniformMatrix2x3fv) { opr06_real_glProgramUniformMatrix2x3fv = glad_glProgramUniformMatrix2x3fv; glad_glProgramUniformMatrix2x3fv = opr06_guard_glProgramUniformMatrix2x3fv; }
+    if (glad_glProgramUniformMatrix3x2fv && glad_glProgramUniformMatrix3x2fv != opr06_guard_glProgramUniformMatrix3x2fv) { opr06_real_glProgramUniformMatrix3x2fv = glad_glProgramUniformMatrix3x2fv; glad_glProgramUniformMatrix3x2fv = opr06_guard_glProgramUniformMatrix3x2fv; }
+    if (glad_glProgramUniformMatrix2x4fv && glad_glProgramUniformMatrix2x4fv != opr06_guard_glProgramUniformMatrix2x4fv) { opr06_real_glProgramUniformMatrix2x4fv = glad_glProgramUniformMatrix2x4fv; glad_glProgramUniformMatrix2x4fv = opr06_guard_glProgramUniformMatrix2x4fv; }
+    if (glad_glProgramUniformMatrix4x2fv && glad_glProgramUniformMatrix4x2fv != opr06_guard_glProgramUniformMatrix4x2fv) { opr06_real_glProgramUniformMatrix4x2fv = glad_glProgramUniformMatrix4x2fv; glad_glProgramUniformMatrix4x2fv = opr06_guard_glProgramUniformMatrix4x2fv; }
+    if (glad_glProgramUniformMatrix3x4fv && glad_glProgramUniformMatrix3x4fv != opr06_guard_glProgramUniformMatrix3x4fv) { opr06_real_glProgramUniformMatrix3x4fv = glad_glProgramUniformMatrix3x4fv; glad_glProgramUniformMatrix3x4fv = opr06_guard_glProgramUniformMatrix3x4fv; }
+    if (glad_glProgramUniformMatrix4x3fv && glad_glProgramUniformMatrix4x3fv != opr06_guard_glProgramUniformMatrix4x3fv) { opr06_real_glProgramUniformMatrix4x3fv = glad_glProgramUniformMatrix4x3fv; glad_glProgramUniformMatrix4x3fv = opr06_guard_glProgramUniformMatrix4x3fv; }
+    if (glad_glValidateProgramPipeline && glad_glValidateProgramPipeline != opr06_guard_glValidateProgramPipeline) { opr06_real_glValidateProgramPipeline = glad_glValidateProgramPipeline; glad_glValidateProgramPipeline = opr06_guard_glValidateProgramPipeline; }
+    if (glad_glGetProgramPipelineInfoLog && glad_glGetProgramPipelineInfoLog != opr06_guard_glGetProgramPipelineInfoLog) { opr06_real_glGetProgramPipelineInfoLog = glad_glGetProgramPipelineInfoLog; glad_glGetProgramPipelineInfoLog = opr06_guard_glGetProgramPipelineInfoLog; }
+    if (glad_glBindImageTexture && glad_glBindImageTexture != opr06_guard_glBindImageTexture) { opr06_real_glBindImageTexture = glad_glBindImageTexture; glad_glBindImageTexture = opr06_guard_glBindImageTexture; }
+    if (glad_glGetBooleani_v && glad_glGetBooleani_v != opr06_guard_glGetBooleani_v) { opr06_real_glGetBooleani_v = glad_glGetBooleani_v; glad_glGetBooleani_v = opr06_guard_glGetBooleani_v; }
+    if (glad_glMemoryBarrier && glad_glMemoryBarrier != opr06_guard_glMemoryBarrier) { opr06_real_glMemoryBarrier = glad_glMemoryBarrier; glad_glMemoryBarrier = opr06_guard_glMemoryBarrier; }
+    if (glad_glMemoryBarrierByRegion && glad_glMemoryBarrierByRegion != opr06_guard_glMemoryBarrierByRegion) { opr06_real_glMemoryBarrierByRegion = glad_glMemoryBarrierByRegion; glad_glMemoryBarrierByRegion = opr06_guard_glMemoryBarrierByRegion; }
+    if (glad_glTexStorage2DMultisample && glad_glTexStorage2DMultisample != opr06_guard_glTexStorage2DMultisample) { opr06_real_glTexStorage2DMultisample = glad_glTexStorage2DMultisample; glad_glTexStorage2DMultisample = opr06_guard_glTexStorage2DMultisample; }
+    if (glad_glGetMultisamplefv && glad_glGetMultisamplefv != opr06_guard_glGetMultisamplefv) { opr06_real_glGetMultisamplefv = glad_glGetMultisamplefv; glad_glGetMultisamplefv = opr06_guard_glGetMultisamplefv; }
+    if (glad_glSampleMaski && glad_glSampleMaski != opr06_guard_glSampleMaski) { opr06_real_glSampleMaski = glad_glSampleMaski; glad_glSampleMaski = opr06_guard_glSampleMaski; }
+    if (glad_glGetTexLevelParameteriv && glad_glGetTexLevelParameteriv != opr06_guard_glGetTexLevelParameteriv) { opr06_real_glGetTexLevelParameteriv = glad_glGetTexLevelParameteriv; glad_glGetTexLevelParameteriv = opr06_guard_glGetTexLevelParameteriv; }
+    if (glad_glGetTexLevelParameterfv && glad_glGetTexLevelParameterfv != opr06_guard_glGetTexLevelParameterfv) { opr06_real_glGetTexLevelParameterfv = glad_glGetTexLevelParameterfv; glad_glGetTexLevelParameterfv = opr06_guard_glGetTexLevelParameterfv; }
+    if (glad_glBindVertexBuffer && glad_glBindVertexBuffer != opr06_guard_glBindVertexBuffer) { opr06_real_glBindVertexBuffer = glad_glBindVertexBuffer; glad_glBindVertexBuffer = opr06_guard_glBindVertexBuffer; }
+    if (glad_glVertexAttribFormat && glad_glVertexAttribFormat != opr06_guard_glVertexAttribFormat) { opr06_real_glVertexAttribFormat = glad_glVertexAttribFormat; glad_glVertexAttribFormat = opr06_guard_glVertexAttribFormat; }
+    if (glad_glVertexAttribIFormat && glad_glVertexAttribIFormat != opr06_guard_glVertexAttribIFormat) { opr06_real_glVertexAttribIFormat = glad_glVertexAttribIFormat; glad_glVertexAttribIFormat = opr06_guard_glVertexAttribIFormat; }
+    if (glad_glVertexAttribBinding && glad_glVertexAttribBinding != opr06_guard_glVertexAttribBinding) { opr06_real_glVertexAttribBinding = glad_glVertexAttribBinding; glad_glVertexAttribBinding = opr06_guard_glVertexAttribBinding; }
+    if (glad_glVertexBindingDivisor && glad_glVertexBindingDivisor != opr06_guard_glVertexBindingDivisor) { opr06_real_glVertexBindingDivisor = glad_glVertexBindingDivisor; glad_glVertexBindingDivisor = opr06_guard_glVertexBindingDivisor; }
+    if (glad_glBlendBarrier && glad_glBlendBarrier != opr06_guard_glBlendBarrier) { opr06_real_glBlendBarrier = glad_glBlendBarrier; glad_glBlendBarrier = opr06_guard_glBlendBarrier; }
+    if (glad_glCopyImageSubData && glad_glCopyImageSubData != opr06_guard_glCopyImageSubData) { opr06_real_glCopyImageSubData = glad_glCopyImageSubData; glad_glCopyImageSubData = opr06_guard_glCopyImageSubData; }
+    if (glad_glDebugMessageControl && glad_glDebugMessageControl != opr06_guard_glDebugMessageControl) { opr06_real_glDebugMessageControl = glad_glDebugMessageControl; glad_glDebugMessageControl = opr06_guard_glDebugMessageControl; }
+    if (glad_glDebugMessageInsert && glad_glDebugMessageInsert != opr06_guard_glDebugMessageInsert) { opr06_real_glDebugMessageInsert = glad_glDebugMessageInsert; glad_glDebugMessageInsert = opr06_guard_glDebugMessageInsert; }
+    if (glad_glDebugMessageCallback && glad_glDebugMessageCallback != opr06_guard_glDebugMessageCallback) { opr06_real_glDebugMessageCallback = glad_glDebugMessageCallback; glad_glDebugMessageCallback = opr06_guard_glDebugMessageCallback; }
+    if (glad_glGetDebugMessageLog && glad_glGetDebugMessageLog != opr06_guard_glGetDebugMessageLog) { opr06_real_glGetDebugMessageLog = glad_glGetDebugMessageLog; glad_glGetDebugMessageLog = opr06_guard_glGetDebugMessageLog; }
+    if (glad_glPushDebugGroup && glad_glPushDebugGroup != opr06_guard_glPushDebugGroup) { opr06_real_glPushDebugGroup = glad_glPushDebugGroup; glad_glPushDebugGroup = opr06_guard_glPushDebugGroup; }
+    if (glad_glPopDebugGroup && glad_glPopDebugGroup != opr06_guard_glPopDebugGroup) { opr06_real_glPopDebugGroup = glad_glPopDebugGroup; glad_glPopDebugGroup = opr06_guard_glPopDebugGroup; }
+    if (glad_glObjectLabel && glad_glObjectLabel != opr06_guard_glObjectLabel) { opr06_real_glObjectLabel = glad_glObjectLabel; glad_glObjectLabel = opr06_guard_glObjectLabel; }
+    if (glad_glGetObjectLabel && glad_glGetObjectLabel != opr06_guard_glGetObjectLabel) { opr06_real_glGetObjectLabel = glad_glGetObjectLabel; glad_glGetObjectLabel = opr06_guard_glGetObjectLabel; }
+    if (glad_glObjectPtrLabel && glad_glObjectPtrLabel != opr06_guard_glObjectPtrLabel) { opr06_real_glObjectPtrLabel = glad_glObjectPtrLabel; glad_glObjectPtrLabel = opr06_guard_glObjectPtrLabel; }
+    if (glad_glGetObjectPtrLabel && glad_glGetObjectPtrLabel != opr06_guard_glGetObjectPtrLabel) { opr06_real_glGetObjectPtrLabel = glad_glGetObjectPtrLabel; glad_glGetObjectPtrLabel = opr06_guard_glGetObjectPtrLabel; }
+    if (glad_glGetPointerv && glad_glGetPointerv != opr06_guard_glGetPointerv) { opr06_real_glGetPointerv = glad_glGetPointerv; glad_glGetPointerv = opr06_guard_glGetPointerv; }
+    if (glad_glEnablei && glad_glEnablei != opr06_guard_glEnablei) { opr06_real_glEnablei = glad_glEnablei; glad_glEnablei = opr06_guard_glEnablei; }
+    if (glad_glDisablei && glad_glDisablei != opr06_guard_glDisablei) { opr06_real_glDisablei = glad_glDisablei; glad_glDisablei = opr06_guard_glDisablei; }
+    if (glad_glBlendEquationi && glad_glBlendEquationi != opr06_guard_glBlendEquationi) { opr06_real_glBlendEquationi = glad_glBlendEquationi; glad_glBlendEquationi = opr06_guard_glBlendEquationi; }
+    if (glad_glBlendEquationSeparatei && glad_glBlendEquationSeparatei != opr06_guard_glBlendEquationSeparatei) { opr06_real_glBlendEquationSeparatei = glad_glBlendEquationSeparatei; glad_glBlendEquationSeparatei = opr06_guard_glBlendEquationSeparatei; }
+    if (glad_glBlendFunci && glad_glBlendFunci != opr06_guard_glBlendFunci) { opr06_real_glBlendFunci = glad_glBlendFunci; glad_glBlendFunci = opr06_guard_glBlendFunci; }
+    if (glad_glBlendFuncSeparatei && glad_glBlendFuncSeparatei != opr06_guard_glBlendFuncSeparatei) { opr06_real_glBlendFuncSeparatei = glad_glBlendFuncSeparatei; glad_glBlendFuncSeparatei = opr06_guard_glBlendFuncSeparatei; }
+    if (glad_glColorMaski && glad_glColorMaski != opr06_guard_glColorMaski) { opr06_real_glColorMaski = glad_glColorMaski; glad_glColorMaski = opr06_guard_glColorMaski; }
+    if (glad_glIsEnabledi && glad_glIsEnabledi != opr06_guard_glIsEnabledi) { opr06_real_glIsEnabledi = glad_glIsEnabledi; glad_glIsEnabledi = opr06_guard_glIsEnabledi; }
+    if (glad_glDrawElementsBaseVertex && glad_glDrawElementsBaseVertex != opr06_guard_glDrawElementsBaseVertex) { opr06_real_glDrawElementsBaseVertex = glad_glDrawElementsBaseVertex; glad_glDrawElementsBaseVertex = opr06_guard_glDrawElementsBaseVertex; }
+    if (glad_glDrawRangeElementsBaseVertex && glad_glDrawRangeElementsBaseVertex != opr06_guard_glDrawRangeElementsBaseVertex) { opr06_real_glDrawRangeElementsBaseVertex = glad_glDrawRangeElementsBaseVertex; glad_glDrawRangeElementsBaseVertex = opr06_guard_glDrawRangeElementsBaseVertex; }
+    if (glad_glDrawElementsInstancedBaseVertex && glad_glDrawElementsInstancedBaseVertex != opr06_guard_glDrawElementsInstancedBaseVertex) { opr06_real_glDrawElementsInstancedBaseVertex = glad_glDrawElementsInstancedBaseVertex; glad_glDrawElementsInstancedBaseVertex = opr06_guard_glDrawElementsInstancedBaseVertex; }
+    if (glad_glFramebufferTexture && glad_glFramebufferTexture != opr06_guard_glFramebufferTexture) { opr06_real_glFramebufferTexture = glad_glFramebufferTexture; glad_glFramebufferTexture = opr06_guard_glFramebufferTexture; }
+    if (glad_glPrimitiveBoundingBox && glad_glPrimitiveBoundingBox != opr06_guard_glPrimitiveBoundingBox) { opr06_real_glPrimitiveBoundingBox = glad_glPrimitiveBoundingBox; glad_glPrimitiveBoundingBox = opr06_guard_glPrimitiveBoundingBox; }
+    if (glad_glGetGraphicsResetStatus && glad_glGetGraphicsResetStatus != opr06_guard_glGetGraphicsResetStatus) { opr06_real_glGetGraphicsResetStatus = glad_glGetGraphicsResetStatus; glad_glGetGraphicsResetStatus = opr06_guard_glGetGraphicsResetStatus; }
+    if (glad_glReadnPixels && glad_glReadnPixels != opr06_guard_glReadnPixels) { opr06_real_glReadnPixels = glad_glReadnPixels; glad_glReadnPixels = opr06_guard_glReadnPixels; }
+    if (glad_glGetnUniformfv && glad_glGetnUniformfv != opr06_guard_glGetnUniformfv) { opr06_real_glGetnUniformfv = glad_glGetnUniformfv; glad_glGetnUniformfv = opr06_guard_glGetnUniformfv; }
+    if (glad_glGetnUniformiv && glad_glGetnUniformiv != opr06_guard_glGetnUniformiv) { opr06_real_glGetnUniformiv = glad_glGetnUniformiv; glad_glGetnUniformiv = opr06_guard_glGetnUniformiv; }
+    if (glad_glGetnUniformuiv && glad_glGetnUniformuiv != opr06_guard_glGetnUniformuiv) { opr06_real_glGetnUniformuiv = glad_glGetnUniformuiv; glad_glGetnUniformuiv = opr06_guard_glGetnUniformuiv; }
+    if (glad_glMinSampleShading && glad_glMinSampleShading != opr06_guard_glMinSampleShading) { opr06_real_glMinSampleShading = glad_glMinSampleShading; glad_glMinSampleShading = opr06_guard_glMinSampleShading; }
+    if (glad_glPatchParameteri && glad_glPatchParameteri != opr06_guard_glPatchParameteri) { opr06_real_glPatchParameteri = glad_glPatchParameteri; glad_glPatchParameteri = opr06_guard_glPatchParameteri; }
+    if (glad_glTexParameterIiv && glad_glTexParameterIiv != opr06_guard_glTexParameterIiv) { opr06_real_glTexParameterIiv = glad_glTexParameterIiv; glad_glTexParameterIiv = opr06_guard_glTexParameterIiv; }
+    if (glad_glTexParameterIuiv && glad_glTexParameterIuiv != opr06_guard_glTexParameterIuiv) { opr06_real_glTexParameterIuiv = glad_glTexParameterIuiv; glad_glTexParameterIuiv = opr06_guard_glTexParameterIuiv; }
+    if (glad_glGetTexParameterIiv && glad_glGetTexParameterIiv != opr06_guard_glGetTexParameterIiv) { opr06_real_glGetTexParameterIiv = glad_glGetTexParameterIiv; glad_glGetTexParameterIiv = opr06_guard_glGetTexParameterIiv; }
+    if (glad_glGetTexParameterIuiv && glad_glGetTexParameterIuiv != opr06_guard_glGetTexParameterIuiv) { opr06_real_glGetTexParameterIuiv = glad_glGetTexParameterIuiv; glad_glGetTexParameterIuiv = opr06_guard_glGetTexParameterIuiv; }
+    if (glad_glSamplerParameterIiv && glad_glSamplerParameterIiv != opr06_guard_glSamplerParameterIiv) { opr06_real_glSamplerParameterIiv = glad_glSamplerParameterIiv; glad_glSamplerParameterIiv = opr06_guard_glSamplerParameterIiv; }
+    if (glad_glSamplerParameterIuiv && glad_glSamplerParameterIuiv != opr06_guard_glSamplerParameterIuiv) { opr06_real_glSamplerParameterIuiv = glad_glSamplerParameterIuiv; glad_glSamplerParameterIuiv = opr06_guard_glSamplerParameterIuiv; }
+    if (glad_glGetSamplerParameterIiv && glad_glGetSamplerParameterIiv != opr06_guard_glGetSamplerParameterIiv) { opr06_real_glGetSamplerParameterIiv = glad_glGetSamplerParameterIiv; glad_glGetSamplerParameterIiv = opr06_guard_glGetSamplerParameterIiv; }
+    if (glad_glGetSamplerParameterIuiv && glad_glGetSamplerParameterIuiv != opr06_guard_glGetSamplerParameterIuiv) { opr06_real_glGetSamplerParameterIuiv = glad_glGetSamplerParameterIuiv; glad_glGetSamplerParameterIuiv = opr06_guard_glGetSamplerParameterIuiv; }
+    if (glad_glTexBuffer && glad_glTexBuffer != opr06_guard_glTexBuffer) { opr06_real_glTexBuffer = glad_glTexBuffer; glad_glTexBuffer = opr06_guard_glTexBuffer; }
+    if (glad_glTexBufferRange && glad_glTexBufferRange != opr06_guard_glTexBufferRange) { opr06_real_glTexBufferRange = glad_glTexBufferRange; glad_glTexBufferRange = opr06_guard_glTexBufferRange; }
+    if (glad_glTexStorage3DMultisample && glad_glTexStorage3DMultisample != opr06_guard_glTexStorage3DMultisample) { opr06_real_glTexStorage3DMultisample = glad_glTexStorage3DMultisample; glad_glTexStorage3DMultisample = opr06_guard_glTexStorage3DMultisample; }
     if (glad_glRenderbufferStorageMultisampleAdvancedAMD && glad_glRenderbufferStorageMultisampleAdvancedAMD != opr06_guard_glRenderbufferStorageMultisampleAdvancedAMD) { opr06_real_glRenderbufferStorageMultisampleAdvancedAMD = glad_glRenderbufferStorageMultisampleAdvancedAMD; glad_glRenderbufferStorageMultisampleAdvancedAMD = opr06_guard_glRenderbufferStorageMultisampleAdvancedAMD; }
     if (glad_glNamedRenderbufferStorageMultisampleAdvancedAMD && glad_glNamedRenderbufferStorageMultisampleAdvancedAMD != opr06_guard_glNamedRenderbufferStorageMultisampleAdvancedAMD) { opr06_real_glNamedRenderbufferStorageMultisampleAdvancedAMD = glad_glNamedRenderbufferStorageMultisampleAdvancedAMD; glad_glNamedRenderbufferStorageMultisampleAdvancedAMD = opr06_guard_glNamedRenderbufferStorageMultisampleAdvancedAMD; }
     if (glad_glGetPerfMonitorGroupsAMD && glad_glGetPerfMonitorGroupsAMD != opr06_guard_glGetPerfMonitorGroupsAMD) { opr06_real_glGetPerfMonitorGroupsAMD = glad_glGetPerfMonitorGroupsAMD; glad_glGetPerfMonitorGroupsAMD = opr06_guard_glGetPerfMonitorGroupsAMD; }
@@ -2153,17 +2457,6 @@ void OPR06_GLGuard_Install(void) {
     if (glad_glGetPerfQueryIdByNameINTEL && glad_glGetPerfQueryIdByNameINTEL != opr06_guard_glGetPerfQueryIdByNameINTEL) { opr06_real_glGetPerfQueryIdByNameINTEL = glad_glGetPerfQueryIdByNameINTEL; glad_glGetPerfQueryIdByNameINTEL = opr06_guard_glGetPerfQueryIdByNameINTEL; }
     if (glad_glGetPerfQueryInfoINTEL && glad_glGetPerfQueryInfoINTEL != opr06_guard_glGetPerfQueryInfoINTEL) { opr06_real_glGetPerfQueryInfoINTEL = glad_glGetPerfQueryInfoINTEL; glad_glGetPerfQueryInfoINTEL = opr06_guard_glGetPerfQueryInfoINTEL; }
     if (glad_glBlendBarrierKHR && glad_glBlendBarrierKHR != opr06_guard_glBlendBarrierKHR) { opr06_real_glBlendBarrierKHR = glad_glBlendBarrierKHR; glad_glBlendBarrierKHR = opr06_guard_glBlendBarrierKHR; }
-    if (glad_glDebugMessageControl && glad_glDebugMessageControl != opr06_guard_glDebugMessageControl) { opr06_real_glDebugMessageControl = glad_glDebugMessageControl; glad_glDebugMessageControl = opr06_guard_glDebugMessageControl; }
-    if (glad_glDebugMessageInsert && glad_glDebugMessageInsert != opr06_guard_glDebugMessageInsert) { opr06_real_glDebugMessageInsert = glad_glDebugMessageInsert; glad_glDebugMessageInsert = opr06_guard_glDebugMessageInsert; }
-    if (glad_glDebugMessageCallback && glad_glDebugMessageCallback != opr06_guard_glDebugMessageCallback) { opr06_real_glDebugMessageCallback = glad_glDebugMessageCallback; glad_glDebugMessageCallback = opr06_guard_glDebugMessageCallback; }
-    if (glad_glGetDebugMessageLog && glad_glGetDebugMessageLog != opr06_guard_glGetDebugMessageLog) { opr06_real_glGetDebugMessageLog = glad_glGetDebugMessageLog; glad_glGetDebugMessageLog = opr06_guard_glGetDebugMessageLog; }
-    if (glad_glPushDebugGroup && glad_glPushDebugGroup != opr06_guard_glPushDebugGroup) { opr06_real_glPushDebugGroup = glad_glPushDebugGroup; glad_glPushDebugGroup = opr06_guard_glPushDebugGroup; }
-    if (glad_glPopDebugGroup && glad_glPopDebugGroup != opr06_guard_glPopDebugGroup) { opr06_real_glPopDebugGroup = glad_glPopDebugGroup; glad_glPopDebugGroup = opr06_guard_glPopDebugGroup; }
-    if (glad_glObjectLabel && glad_glObjectLabel != opr06_guard_glObjectLabel) { opr06_real_glObjectLabel = glad_glObjectLabel; glad_glObjectLabel = opr06_guard_glObjectLabel; }
-    if (glad_glGetObjectLabel && glad_glGetObjectLabel != opr06_guard_glGetObjectLabel) { opr06_real_glGetObjectLabel = glad_glGetObjectLabel; glad_glGetObjectLabel = opr06_guard_glGetObjectLabel; }
-    if (glad_glObjectPtrLabel && glad_glObjectPtrLabel != opr06_guard_glObjectPtrLabel) { opr06_real_glObjectPtrLabel = glad_glObjectPtrLabel; glad_glObjectPtrLabel = opr06_guard_glObjectPtrLabel; }
-    if (glad_glGetObjectPtrLabel && glad_glGetObjectPtrLabel != opr06_guard_glGetObjectPtrLabel) { opr06_real_glGetObjectPtrLabel = glad_glGetObjectPtrLabel; glad_glGetObjectPtrLabel = opr06_guard_glGetObjectPtrLabel; }
-    if (glad_glGetPointerv && glad_glGetPointerv != opr06_guard_glGetPointerv) { opr06_real_glGetPointerv = glad_glGetPointerv; glad_glGetPointerv = opr06_guard_glGetPointerv; }
     if (glad_glDebugMessageControlKHR && glad_glDebugMessageControlKHR != opr06_guard_glDebugMessageControlKHR) { opr06_real_glDebugMessageControlKHR = glad_glDebugMessageControlKHR; glad_glDebugMessageControlKHR = opr06_guard_glDebugMessageControlKHR; }
     if (glad_glDebugMessageInsertKHR && glad_glDebugMessageInsertKHR != opr06_guard_glDebugMessageInsertKHR) { opr06_real_glDebugMessageInsertKHR = glad_glDebugMessageInsertKHR; glad_glDebugMessageInsertKHR = opr06_guard_glDebugMessageInsertKHR; }
     if (glad_glDebugMessageCallbackKHR && glad_glDebugMessageCallbackKHR != opr06_guard_glDebugMessageCallbackKHR) { opr06_real_glDebugMessageCallbackKHR = glad_glDebugMessageCallbackKHR; glad_glDebugMessageCallbackKHR = opr06_guard_glDebugMessageCallbackKHR; }
@@ -2176,11 +2469,6 @@ void OPR06_GLGuard_Install(void) {
     if (glad_glGetObjectPtrLabelKHR && glad_glGetObjectPtrLabelKHR != opr06_guard_glGetObjectPtrLabelKHR) { opr06_real_glGetObjectPtrLabelKHR = glad_glGetObjectPtrLabelKHR; glad_glGetObjectPtrLabelKHR = opr06_guard_glGetObjectPtrLabelKHR; }
     if (glad_glGetPointervKHR && glad_glGetPointervKHR != opr06_guard_glGetPointervKHR) { opr06_real_glGetPointervKHR = glad_glGetPointervKHR; glad_glGetPointervKHR = opr06_guard_glGetPointervKHR; }
     if (glad_glMaxShaderCompilerThreadsKHR && glad_glMaxShaderCompilerThreadsKHR != opr06_guard_glMaxShaderCompilerThreadsKHR) { opr06_real_glMaxShaderCompilerThreadsKHR = glad_glMaxShaderCompilerThreadsKHR; glad_glMaxShaderCompilerThreadsKHR = opr06_guard_glMaxShaderCompilerThreadsKHR; }
-    if (glad_glGetGraphicsResetStatus && glad_glGetGraphicsResetStatus != opr06_guard_glGetGraphicsResetStatus) { opr06_real_glGetGraphicsResetStatus = glad_glGetGraphicsResetStatus; glad_glGetGraphicsResetStatus = opr06_guard_glGetGraphicsResetStatus; }
-    if (glad_glReadnPixels && glad_glReadnPixels != opr06_guard_glReadnPixels) { opr06_real_glReadnPixels = glad_glReadnPixels; glad_glReadnPixels = opr06_guard_glReadnPixels; }
-    if (glad_glGetnUniformfv && glad_glGetnUniformfv != opr06_guard_glGetnUniformfv) { opr06_real_glGetnUniformfv = glad_glGetnUniformfv; glad_glGetnUniformfv = opr06_guard_glGetnUniformfv; }
-    if (glad_glGetnUniformiv && glad_glGetnUniformiv != opr06_guard_glGetnUniformiv) { opr06_real_glGetnUniformiv = glad_glGetnUniformiv; glad_glGetnUniformiv = opr06_guard_glGetnUniformiv; }
-    if (glad_glGetnUniformuiv && glad_glGetnUniformuiv != opr06_guard_glGetnUniformuiv) { opr06_real_glGetnUniformuiv = glad_glGetnUniformuiv; glad_glGetnUniformuiv = opr06_guard_glGetnUniformuiv; }
     if (glad_glGetGraphicsResetStatusKHR && glad_glGetGraphicsResetStatusKHR != opr06_guard_glGetGraphicsResetStatusKHR) { opr06_real_glGetGraphicsResetStatusKHR = glad_glGetGraphicsResetStatusKHR; glad_glGetGraphicsResetStatusKHR = opr06_guard_glGetGraphicsResetStatusKHR; }
     if (glad_glReadnPixelsKHR && glad_glReadnPixelsKHR != opr06_guard_glReadnPixelsKHR) { opr06_real_glReadnPixelsKHR = glad_glReadnPixelsKHR; glad_glReadnPixelsKHR = opr06_guard_glReadnPixelsKHR; }
     if (glad_glGetnUniformfvKHR && glad_glGetnUniformfvKHR != opr06_guard_glGetnUniformfvKHR) { opr06_real_glGetnUniformfvKHR = glad_glGetnUniformfvKHR; glad_glGetnUniformfvKHR = opr06_guard_glGetnUniformfvKHR; }

@@ -1,5 +1,5 @@
 // Copyright (C) 2026 DarkMatter Productions
-// PREY's own OpenGL ES 3.0 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
+// PREY's own OpenGL ES 3.2 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
 //
 /*
 ===============================================================================
@@ -1423,7 +1423,7 @@ void R_GLES3_Targets_Init( void ) {
 	static bool commandAdded = false;
 	if ( !commandAdded ) {
 		cmdSystem->AddCommand( "listGLES3Targets", R_GLES3_ListTargets_f, CMD_FL_RENDERER,
-			"lists the render targets of the OpenGL ES 3.0 tile renderer's pool" );
+			"lists the render targets of the OpenGL ES 3.2 tile renderer's pool" );
 		commandAdded = true;
 	}
 }

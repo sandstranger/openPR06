@@ -1,5 +1,5 @@
 // Copyright (C) 2026 DarkMatter Productions
-// PREY's own OpenGL ES 3.0 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
+// PREY's own OpenGL ES 3.2 tile renderer: com.mobilerpgpack.phone (android/GLES3_RENDERER.md).
 //
 /*
 ===============================================================================
@@ -48,12 +48,12 @@
 // the config is shared with the GL module, whose Android default kept stencil shadows: the tile renderer turns
 // shadow maps on once, and the player's choice in the menu stands after that
 static idCVar r_gles3ShadowMapsDefaulted( "r_gles3ShadowMapsDefaulted", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
-	"set once the OpenGL ES 3.0 renderer has turned r_useShadowMap on, its default" );
+	"set once the OpenGL ES 3.2 renderer has turned r_useShadowMap on, its default" );
 
 // MSAA is off unless the player turns it on. The renderer once turned 4x on by itself and the config kept it:
 // put back to off once (r_gles3MsaaOffReset), the player's choice stands after that.
 static idCVar r_gles3MsaaOffReset( "r_gles3MsaaOffReset", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
-	"set once the OpenGL ES 3.0 renderer has put r_multiSamples back to 0, its default" );
+	"set once the OpenGL ES 3.2 renderer has put r_multiSamples back to 0, its default" );
 
 /*
 ===============================================================================
@@ -64,7 +64,7 @@ static idCVar r_gles3MsaaOffReset( "r_gles3MsaaOffReset", "0", CVAR_RENDERER | C
 */
 
 static idCVar r_gles3ShowStats( "r_gles3ShowStats", "0", CVAR_RENDERER | CVAR_BOOL,
-	"print every frame what the OpenGL ES 3.0 renderer drew: the draw calls by what they were for (scene, lighting, "
+	"print every frame what the OpenGL ES 3.2 renderer drew: the draw calls by what they were for (scene, lighting, "
 	"shadows, post and 2D), the instanced and merged draws, the framebuffer, program and texture binds, the multi "
 	"light draws, the shadow maps and their cache, the back end's CPU time" );
 
@@ -112,7 +112,7 @@ void R_ARB2_Init( void ) {
 	R_GLES3_Programs_Init();
 	R_GLES3_Geometry_Init();
 	R_GLES3_Targets_Init();
-	common->Printf( "GLES3: PREY's OpenGL ES 3.0 tile renderer, GLSL ES 3.00 programs\n" );
+	common->Printf( "GLES3: PREY's OpenGL ES 3.2 tile renderer, GLSL ES 3.20 programs\n" );
 }
 
 // the context is still there: its objects are deleted
@@ -1214,7 +1214,7 @@ int RB_LightGridClassicAlbedoStages( const drawSurf_t *, idImage **, idVec4 [2],
 }
 bool RB_LightGridSurfaceModernRepresentable( const drawSurf_t *, const viewDef_t *, const char **reason ) {
 	if ( reason != NULL ) {
-		*reason = "OpenGL ES 3.0 tile renderer";
+		*reason = "OpenGL ES 3.2 tile renderer";
 	}
 	return false;
 }
