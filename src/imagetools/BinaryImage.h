@@ -152,6 +152,9 @@ private:
 private:
 	void				MakeGeneratedFileName( idStr & gfn );
 	bool				LoadFromGeneratedFile( idFile * f, ID_TIME_T sourceFileTime, bool validateSourceFileTime, int dataBytes = -1, const imageFileContent_t* expected = NULL, bool allowLegacyPacked = false );
+	// a generated file by its path, its timestamp in 'timestamp': in the app's build the texture RAM cache first, the
+	// file then (kept in it)
+	bool				LoadGeneratedFileFromPath( const char *path, ID_TIME_T sourceFileTime, bool validateSourceFileTime, ID_TIME_T &timestamp );
 };
 
 #endif // __BINARYIMAGE_H__

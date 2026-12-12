@@ -1134,6 +1134,19 @@ every arena. Other C libraries return memory themselves.
 void Sys_ReleaseFreeHeapMemory( void ) {
 #if defined( __GLIBC__ )
 	malloc_trim( 0 );
+#elif defined( __ANDROID__ )
+	// bionic's allocator (scudo, jemalloc before Android 11) keeps freed pages for reuse as glibc's arenas do:
+	// M_PURGE_ALL (Android 14) or M_PURGE (Android 9) gives them back. mallopt is API 26, the app's minimum 24:
+	// looked up. It returns 1 when the option was taken.
+	typedef int ( *malloptFn_t )( int, int );
+	static const malloptFn_t mallopt_ = reinterpret_cast<malloptFn_t>( dlsym( RTLD_DEFAULT, "mallopt" ) );
+	if ( mallopt_ != NULL ) {
+		const int purgeAll = -104;	// M_PURGE_ALL
+		const int purge = -101;		// M_PURGE
+		if ( mallopt_( purgeAll, 0 ) != 1 ) {
+			mallopt_( purge, 0 );
+		}
+	}
 #endif
 }
 

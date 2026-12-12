@@ -30,13 +30,40 @@ struct opr06CacheHeader {
 #pragma pack(pop)
 
 opr06BlobCache &opr06BlobCache::Shaders() {
-    static opr06BlobCache *instance = new opr06BlobCache("OSHD", 1, ".shd", "shader cache");
+    static opr06BlobCache *instance = new opr06BlobCache("OSHD", 1, ".shd", "shader cache", false, false);
     return *instance;
 }
 
-opr06BlobCache::opr06BlobCache(const char *magic, const uint32_t version, const char *suffix, const char *name)
-    : m_version(version), m_suffix(suffix), m_name(name) {
+// The BFG port's texture RAM cache: 200 MB in a 64-bit process, 16 MB in a 32-bit one (its ID_LOW_MEMORY), the
+// oldest evicted for a new one, emptied on a low memory notice and in the background. Its disk is the engine's.
+opr06BlobCache &opr06BlobCache::Textures() {
+    static opr06BlobCache *instance = [] {
+        opr06BlobCache *cache = new opr06BlobCache("OTEX", 1, ".tex", "texture RAM cache", true, true);
+        cache->InitRam(sizeof(void *) >= 8 ? static_cast<size_t>(200) * 1024 * 1024 : static_cast<size_t>(16) * 1024 * 1024);
+        return cache;
+    }();
+    return *instance;
+}
+
+opr06BlobCache::opr06BlobCache(const char *magic, const uint32_t version, const char *suffix, const char *name,
+                               const bool evictOldest, const bool clearInBackground)
+    : m_version(version), m_suffix(suffix), m_name(name), m_evictOldest(evictOldest),
+      m_clearInBackground(clearInBackground) {
     std::memcpy(m_magic, magic, sizeof(m_magic));
+}
+
+void opr06BlobCache::InitRam(const size_t maxRamBytes) {
+    {
+        std::lock_guard<std::mutex> lock(m_ramMutex);
+        m_maxRamBytes = maxRamBytes;
+    }
+    WatchEvents();
+}
+
+void opr06BlobCache::WatchEvents() {
+    if (!m_watching) {
+        m_watching = SDL_AddEventWatch(LowMemoryWatch, this);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -179,7 +206,7 @@ void opr06BlobCache::Init(const std::string &cacheDir, const uint64_t maxDiskByt
         m_stopWriter = false;
     }
     m_writer = std::thread(&opr06BlobCache::WriterThread, this);
-    SDL_AddEventWatch(LowMemoryWatch, this);
+    WatchEvents();
     m_initialized = true;
 }
 
@@ -187,7 +214,10 @@ void opr06BlobCache::Shutdown() {
     if (!m_initialized) {
         return;
     }
-    SDL_RemoveEventWatch(LowMemoryWatch, this);
+    if (m_watching) {
+        SDL_RemoveEventWatch(LowMemoryWatch, this);
+        m_watching = false;
+    }
     {
         std::lock_guard<std::mutex> lock(m_queueMutex);
         m_stopWriter = true;    // (the writer empties the queue first)
@@ -229,6 +259,15 @@ void opr06BlobCache::SaveToRam(const uint64_t hash, const void *data, const size
     if (data == nullptr || size == 0 || size > m_maxRamBytes / 4) {
         return;
     }
+    const uint8_t *bytes = static_cast<const uint8_t *>(data);
+    SaveToRam(hash, std::vector<uint8_t>(bytes, bytes + size));
+}
+
+void opr06BlobCache::SaveToRam(const uint64_t hash, std::vector<uint8_t> &&data) {
+    const size_t size = data.size();
+    if (size == 0 || size > m_maxRamBytes / 4) {
+        return;
+    }
     std::lock_guard<std::mutex> lock(m_ramMutex);
     const auto it = m_ramIndex.find(hash);
     if (it != m_ramIndex.end()) {
@@ -237,24 +276,47 @@ void opr06BlobCache::SaveToRam(const uint64_t hash, const void *data, const size
     }
     // Full: this one is not kept, rather than the oldest pushed out for it (the app's Doom 3 BFG port, 9e1858d2).
     // Programs are asked for again in the order they were made (a context made again), and an LRU smaller than all
-    // of them pushed out, each time, the very binary asked for next: it served none.
-    if (m_ramBytes + size > m_maxRamBytes) {
+    // of them pushed out, each time, the very binary asked for next: it served none. The textures make room as the
+    // BFG port's texture RAM cache does (EvictRamIfNeeded).
+    if (!m_evictOldest && m_ramBytes + size > m_maxRamBytes) {
         return;
     }
-    const uint8_t *bytes = static_cast<const uint8_t *>(data);
-    m_ramList.push_front(RamEntry{hash, std::vector<uint8_t>(bytes, bytes + size)});
+    m_ramList.push_front(RamEntry{hash, std::move(data)});
     m_ramIndex[hash] = m_ramList.begin();
     m_ramBytes += size;
     EvictRamIfNeeded();
 }
 
 void opr06BlobCache::EvictRamIfNeeded() {
+    // past the limit: the oldest fifth of the entries at a time (at least one), as idTextureCache::EvictRamCacheIfNeeded
     while (m_ramBytes > m_maxRamBytes && !m_ramList.empty()) {
-        const RamEntry &oldest = m_ramList.back();
-        m_ramBytes -= oldest.data.size();
-        m_ramIndex.erase(oldest.hash);
-        m_ramList.pop_back();
+        size_t toRemove = m_ramList.size() / 5;
+        if (toRemove < 1) {
+            toRemove = 1;
+        }
+        for (size_t i = 0; i < toRemove && !m_ramList.empty(); ++i) {
+            const RamEntry &oldest = m_ramList.back();
+            m_ramBytes -= oldest.data.size();
+            m_ramIndex.erase(oldest.hash);
+            m_ramList.pop_back();
+        }
     }
+}
+
+void opr06BlobCache::RemoveFromRam(const uint64_t hash) {
+    std::lock_guard<std::mutex> lock(m_ramMutex);
+    const auto it = m_ramIndex.find(hash);
+    if (it == m_ramIndex.end()) {
+        return;
+    }
+    m_ramBytes -= it->second->data.size();
+    m_ramList.erase(it->second);
+    m_ramIndex.erase(it);
+}
+
+size_t opr06BlobCache::RamBytes() {
+    std::lock_guard<std::mutex> lock(m_ramMutex);
+    return m_ramBytes;
 }
 
 void opr06BlobCache::ClearRam() {
@@ -276,10 +338,13 @@ bool opr06BlobCache::TryClearRam() {
 }
 
 // Android's onTrimMemory, as SDL raises it (on the thread that pumps the events): the RAM copies go, the disk keeps
-// them
+// them. The texture RAM cache goes in the background too (the BFG port's AndroidLifeCycleEventFilter).
 bool SDLCALL opr06BlobCache::LowMemoryWatch(void *userdata, SDL_Event *event) {
+    opr06BlobCache *cache = static_cast<opr06BlobCache *>(userdata);
     if (event != nullptr && event->type == SDL_EVENT_LOW_MEMORY) {
-        static_cast<opr06BlobCache *>(userdata)->TryClearRam();
+        cache->TryClearRam();
+    } else if (event != nullptr && event->type == SDL_EVENT_WILL_ENTER_BACKGROUND && cache->m_clearInBackground) {
+        cache->ClearRam();
     }
     return true;
 }

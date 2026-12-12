@@ -38,6 +38,9 @@ If you have questions concerning this license or the applicable additional terms
 #ifdef OPENQ4_RENDERER_VK_MODULE
 #include "Vulkan/vk_Image.h"
 #endif
+#if defined( OPR06_ANDROID_RENDERER )
+#include "opr06_texture_cache.h"
+#endif
 
 #include <chrono>
 #include <condition_variable>
@@ -2024,6 +2027,17 @@ void idImageManager::BeginLevelLoad() {
 	R_ImagePolicyLifecycleChanged();
 	R_RenderThread_Sync( "image registry" );
 	insideLevelLoad = true;
+
+#if defined( OPR06_ANDROID_RENDERER )
+	// the texture RAM cache holds the files of the level before: emptied between levels, as the app's Doom 3 BFG port
+	// empties its own (idFileSystemLocal::UnloadMapResources)
+	opr06BlobCache &textureRam = opr06BlobCache::Textures();
+	const size_t textureRamBytes = textureRam.RamBytes();
+	textureRam.ClearRam();
+	if ( textureRamBytes > 0 ) {
+		common->Printf( "texture RAM cache: %zu KB of the level before freed\n", textureRamBytes / 1024 );
+	}
+#endif
 
 	// search paths are stable for the whole load, so DDS replacement probes
 	// can be memoized until EndLevelLoad finishes LoadLevelImages

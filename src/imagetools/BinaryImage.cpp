@@ -41,6 +41,7 @@ If you have questions concerning this license or the applicable additional terms
 #if defined( OPR06_APP_LAUNCHER )
 // the com.mobilerpgpack.phone build: ETC2 encoded with the app's etcpak (NEON), android/etc2
 #include "opr06_etc2.h"
+#include "opr06_texture_cache.h"
 #endif
 #include "DXT/DXTCodec.h"
 #include "ETC/ETCCodec.h"
@@ -110,6 +111,25 @@ static void R_MakeCompactBinaryImageFileName( idStr &compactFileName, const char
 	digestHex[ sizeof( digestHex ) - 1 ] = '\0';
 	compactFileName = va( "generated/images/_compact/v1/%s.bimage", digestHex );
 }
+
+#if defined( OPR06_APP_LAUNCHER )
+// the texture RAM cache's key of a generated image file: its path (idBinaryImage::LoadGeneratedFileFromPath)
+static uint64_t R_GeneratedImageRamKey( const char *path ) {
+	return opr06Hash64( path, strlen( path ), 0x62696d6167652e31ULL );
+}
+
+// a generated image file as the disk has it into the texture RAM cache: its timestamp, then its bytes
+static void R_KeepGeneratedImageInRam( const char *path, ID_TIME_T timestamp, const byte *data, int bytes ) {
+	if ( data == NULL || bytes <= 0 ) {
+		return;
+	}
+	const int64 stamp = static_cast<int64>( timestamp );
+	std::vector<uint8_t> blob( sizeof( stamp ) + static_cast<size_t>( bytes ) );
+	memcpy( blob.data(), &stamp, sizeof( stamp ) );
+	memcpy( blob.data() + sizeof( stamp ), data, static_cast<size_t>( bytes ) );
+	opr06BlobCache::Textures().SaveToRam( R_GeneratedImageRamKey( path ), std::move( blob ) );
+}
+#endif
 
 static bool R_BinaryImageFormatIsBlockCompressed( textureFormat_t format ) {
 	return BytesPerBlockForFormat( format ) > 0;
@@ -803,10 +823,28 @@ ID_TIME_T idBinaryImage::WriteGeneratedFile( ID_TIME_T sourceFileTime ) {
 		idLib::Printf( "Writing %s\n", writeFileName.c_str() );
 	}
 
+#if defined( OPR06_APP_LAUNCHER )
+	// the file made in memory: written in one go, and kept in the texture RAM cache as the disk has it, under the
+	// name written (the other name's copy goes, the readers try the long name first)
+	idFile_Memory memoryFile( writeFileName.c_str() );
+	if ( !WriteToFile( &memoryFile, sourceFileTime ) ||
+		 file->Write( memoryFile.GetDataPtr(), memoryFile.Length() ) != memoryFile.Length() ) {
+		return FILE_NOT_FOUND_TIMESTAMP;
+	}
+	const ID_TIME_T timestamp = file->Timestamp();
+	idStr compactFileName;
+	R_MakeCompactBinaryImageFileName( compactFileName, GetName() );
+	opr06BlobCache &ram = opr06BlobCache::Textures();
+	ram.RemoveFromRam( R_GeneratedImageRamKey( binaryFileName.c_str() ) );
+	ram.RemoveFromRam( R_GeneratedImageRamKey( compactFileName.c_str() ) );
+	R_KeepGeneratedImageInRam( writeFileName.c_str(), timestamp, reinterpret_cast<const byte *>( memoryFile.GetDataPtr() ), memoryFile.Length() );
+	return timestamp;
+#else
 	if ( !WriteToFile( file, sourceFileTime ) ) {
 		return FILE_NOT_FOUND_TIMESTAMP;
 	}
 	return file->Timestamp();
+#endif
 }
 
 /*
@@ -819,20 +857,19 @@ Load the preprocessed image from the generated folder.
 ID_TIME_T idBinaryImage::LoadFromGeneratedFile( ID_TIME_T sourceFileTime ) {
 	idStr binaryFileName;
 	MakeGeneratedFileName( binaryFileName );
-	idFileLocal bFile = fileSystem->OpenFileRead( binaryFileName );
-	if ( bFile != NULL && LoadFromGeneratedFile( bFile, sourceFileTime, true ) ) {
+	ID_TIME_T timestamp = FILE_NOT_FOUND_TIMESTAMP;
+	if ( LoadGeneratedFileFromPath( binaryFileName.c_str(), sourceFileTime, true, timestamp ) ) {
 		imageFileContent_t content;
         if (R_MakeImageFileContent(IFC_OBSERVED_BIMAGE,binaryFileName.c_str(),loadedFileData,loadedFileBytes,content)) fileContent=content;
-		return bFile->Timestamp();
+		return timestamp;
 	}
 
 	idStr compactFileName;
 	R_MakeCompactBinaryImageFileName( compactFileName, GetName() );
-	idFileLocal compactFile = fileSystem->OpenFileRead( compactFileName );
-	if ( compactFile != NULL && LoadFromGeneratedFile( compactFile, sourceFileTime, true ) ) {
+	if ( LoadGeneratedFileFromPath( compactFileName.c_str(), sourceFileTime, true, timestamp ) ) {
 		imageFileContent_t content;
         if (R_MakeImageFileContent(IFC_OBSERVED_BIMAGE,compactFileName.c_str(),loadedFileData,loadedFileBytes,content)) fileContent=content;
-		return compactFile->Timestamp();
+		return timestamp;
 	}
 	return FILE_NOT_FOUND_TIMESTAMP;
 }
@@ -848,11 +885,11 @@ must compare the header timestamp before using the data outside production mode.
 ID_TIME_T idBinaryImage::LoadFromGeneratedFileUnchecked() {
 	idStr binaryFileName;
 	MakeGeneratedFileName( binaryFileName );
-	idFileLocal bFile = fileSystem->OpenFileRead( binaryFileName );
-	if ( bFile != NULL && LoadFromGeneratedFile( bFile, FILE_NOT_FOUND_TIMESTAMP, false ) ) {
+	ID_TIME_T timestamp = FILE_NOT_FOUND_TIMESTAMP;
+	if ( LoadGeneratedFileFromPath( binaryFileName.c_str(), FILE_NOT_FOUND_TIMESTAMP, false, timestamp ) ) {
 		imageFileContent_t content;
         if (R_MakeImageFileContent(IFC_OBSERVED_BIMAGE,binaryFileName.c_str(),loadedFileData,loadedFileBytes,content)) fileContent=content;
-		return bFile->Timestamp();
+		return timestamp;
 	}
 	return FILE_NOT_FOUND_TIMESTAMP;
 }
@@ -869,13 +906,55 @@ ordinary generated identity remains authoritative because callers probe it first
 ID_TIME_T idBinaryImage::LoadFromCompactGeneratedFileUnchecked() {
 	idStr compactFileName;
 	R_MakeCompactBinaryImageFileName( compactFileName, GetName() );
-	idFileLocal compactFile = fileSystem->OpenFileRead( compactFileName );
-	if ( compactFile != NULL && LoadFromGeneratedFile( compactFile, FILE_NOT_FOUND_TIMESTAMP, false ) ) {
+	ID_TIME_T timestamp = FILE_NOT_FOUND_TIMESTAMP;
+	if ( LoadGeneratedFileFromPath( compactFileName.c_str(), FILE_NOT_FOUND_TIMESTAMP, false, timestamp ) ) {
 		imageFileContent_t content;
         if (R_MakeImageFileContent(IFC_OBSERVED_BIMAGE,compactFileName.c_str(),loadedFileData,loadedFileBytes,content)) fileContent=content;
-		return compactFile->Timestamp();
+		return timestamp;
 	}
 	return FILE_NOT_FOUND_TIMESTAMP;
+}
+
+/*
+==========================
+idBinaryImage::LoadGeneratedFileFromPath
+
+The app's build keeps the generated image files in its texture RAM cache (opr06BlobCache::Textures, the RAM cache
+of the BFG port's idTextureCache): the cache of ETC2 on a GPU without DXT, where every texture of a level is one of
+these files. A file read from the disk or written is kept with its timestamp under a key of its path; a renderer
+restart or another load of the image in the level reads it from RAM. idImageManager::BeginLevelLoad empties the
+cache between levels, a low memory notice and the app going to the background too.
+==========================
+*/
+bool idBinaryImage::LoadGeneratedFileFromPath( const char *path, ID_TIME_T sourceFileTime, bool validateSourceFileTime, ID_TIME_T &timestamp ) {
+#if defined( OPR06_APP_LAUNCHER )
+	opr06BlobCache &ram = opr06BlobCache::Textures();
+	const uint64_t key = R_GeneratedImageRamKey( path );
+	std::vector<uint8_t> blob;
+	size_t blobSize = 0;
+	if ( ram.TryGetFromRam( key, blob, &blobSize ) ) {
+		int64 stamp = 0;
+		if ( blobSize > sizeof( stamp ) ) {
+			memcpy( &stamp, blob.data(), sizeof( stamp ) );
+			idFile_Memory memoryFile( path, reinterpret_cast<const char *>( blob.data() + sizeof( stamp ) ), static_cast<int>( blobSize - sizeof( stamp ) ) );
+			if ( LoadFromGeneratedFile( &memoryFile, sourceFileTime, validateSourceFileTime ) ) {
+				timestamp = static_cast<ID_TIME_T>( stamp );
+				return true;
+			}
+		}
+		// not taken (its source is newer): the disk decides, the RAM copy goes
+		ram.RemoveFromRam( key );
+	}
+#endif
+	idFileLocal file( fileSystem->OpenFileRead( path ) );
+	if ( file == NULL || !LoadFromGeneratedFile( file, sourceFileTime, validateSourceFileTime ) ) {
+		return false;
+	}
+	timestamp = file->Timestamp();
+#if defined( OPR06_APP_LAUNCHER )
+	R_KeepGeneratedImageInRam( path, timestamp, loadedFileData, loadedFileBytes );
+#endif
+	return true;
 }
 
 /*
