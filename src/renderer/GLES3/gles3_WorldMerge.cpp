@@ -12,12 +12,16 @@
 	tile its casters.
 
 	Every static world surface of the level (the area models of the render
-	world) has its idDrawVerts once in one vertex buffer of its own, made when
-	the level is first drawn and never written again (no write into a buffer
-	the GPU may be reading, Mali's rule): a few MB for a level. A merged draw is
-	the surfaces' indexes, shifted to their place in it, through the backend's
-	stream; a light's triangles of a surface (lightTris) index its ambient
-	surface's vertexes.
+	world) has its idDrawVerts once in one vertex buffer of its own, and its
+	indexes, shifted to their place in it, once in one index buffer of its
+	own: both made when the level is first drawn and never written again (no
+	write into a buffer the GPU may be reading, Mali's rule), a few MB for a
+	level. A merged draw of surfaces whose triangles are their world
+	surface's own is ranges of that index buffer -- sorted, the ranges that
+	follow each other joined, in one glMultiDrawElementsEXT where the context
+	has it -- with no index written; a light's triangles of a surface
+	(lightTris, a subset indexing its ambient surface's vertexes) are shifted
+	and go through the backend's stream as before.
 
 	The vertexes are the surfaces' own and every program transforms them with
 	the same expression (the world's model rows are the identity's,
@@ -32,6 +36,7 @@
 #include "../../idlib/precompiled.h"
 #pragma hdrstop
 
+#include <algorithm>
 #include <unordered_map>
 
 #include "gles3_local.h"
@@ -45,6 +50,7 @@ idCVar r_gles3WorldMerge( "r_gles3WorldMerge", "1", CVAR_RENDERER | CVAR_ARCHIVE
 struct gles3WorldSurf_t {
 	const srfTriangles_t *	tri;
 	int						base;
+	int						firstIndex;		// its indexes in the world's index buffer
 	bool					lit;
 };
 
@@ -56,6 +62,7 @@ static int							gles3WorldSurfCapacity = 0;
 static int							gles3WorldUnlit = 0;		// surfaces copied before their tangents were derived
 static int							gles3WorldCheckFrame = 0;
 static GLuint						gles3WorldVbo = 0;
+static GLuint						gles3WorldIbo = 0;		// every surface's indexes, shifted to its vertexes
 static int							gles3WorldGeneration = -1;
 static const idRenderWorldLocal *	gles3WorldWorld = NULL;
 static ID_TIME_T					gles3WorldStamp = 0;
@@ -67,6 +74,17 @@ static int							gles3WorldVerts = 0;
 static glIndex_t *	gles3MergeIndexes = NULL;
 static int			gles3MergeIndexCapacity = 0;
 
+// a merged draw's ranges of the world's index buffer, and the surfaces it shifts through the stream
+struct gles3WorldRange_t {
+	int		first;
+	int		count;
+};
+static gles3WorldRange_t *		gles3MergeRanges = NULL;
+static GLsizei *				gles3MergeCounts = NULL;
+static const void **			gles3MergeOffsets = NULL;
+static const drawSurf_t **		gles3MergeShifted = NULL;
+static int						gles3MergeSurfCapacity = 0;
+
 static void R_GLES3_ForgetWorld( void ) {
 	if ( gles3WorldBases != NULL ) {
 		gles3WorldBases->clear();
@@ -74,6 +92,7 @@ static void R_GLES3_ForgetWorld( void ) {
 	gles3NumWorldSurfs = 0;
 	gles3WorldUnlit = 0;
 	gles3WorldVbo = 0;
+	gles3WorldIbo = 0;
 	gles3WorldWorld = NULL;
 	gles3WorldVerts = 0;
 }
@@ -139,6 +158,7 @@ static bool RB_GLES3_EnsureWorldPositions( void ) {
 	gles3WorldBases->clear();
 	gles3NumWorldSurfs = 0;
 	int numVerts = 0;
+	int numIndexes = 0;
 	for ( int i = 0; i < world->localModels.Num(); i++ ) {
 		const idRenderModel *model = world->localModels[i];
 		for ( int s = 0; model != NULL && s < model->NumSurfaces(); s++ ) {
@@ -157,9 +177,11 @@ static bool RB_GLES3_EnsureWorldPositions( void ) {
 				gles3WorldSurf_t &surf = gles3WorldSurfs[ gles3NumWorldSurfs ];
 				surf.tri = tri;
 				surf.base = numVerts;
+				surf.firstIndex = numIndexes;
 				surf.lit = false;
 				( *gles3WorldBases )[tri] = gles3NumWorldSurfs++;
 				numVerts += tri->numVerts;
+				numIndexes += Max( tri->numIndexes, 0 );
 			}
 		}
 	}
@@ -177,6 +199,24 @@ static bool RB_GLES3_EnsureWorldPositions( void ) {
 		return false;
 	}
 	RB_GLES3_UploadWorldVerts();
+	// the indexes, shifted once: they never change, the vertexes made again for tangents keep their places
+	if ( numIndexes > 0 ) {
+		glIndex_t *indexes = static_cast<glIndex_t *>( Mem_Alloc( numIndexes * sizeof( glIndex_t ), MA_RENDER ) );
+		for ( int i = 0; i < gles3NumWorldSurfs; i++ ) {
+			const gles3WorldSurf_t &surf = gles3WorldSurfs[i];
+			glIndex_t *out = indexes + surf.firstIndex;
+			const glIndex_t base = static_cast<glIndex_t>( surf.base );
+			for ( int k = 0; k < surf.tri->numIndexes; k++ ) {
+				out[k] = surf.tri->indexes[k] + base;
+			}
+		}
+		if ( gles3WorldIbo == 0 ) {
+			glGenBuffers( 1, &gles3WorldIbo );
+		}
+		idVertexCache::BindIndexBuffer( gles3WorldIbo );
+		glBufferData( GL_ELEMENT_ARRAY_BUFFER, numIndexes * sizeof( glIndex_t ), indexes, GL_STATIC_DRAW );
+		Mem_Free( indexes );
+	}
 	common->Printf( "GLES3: the world's vertexes for merged draws, %d (%.1f MB), %d of %d surfaces without their tangents yet\n",
 		numVerts, numVerts * static_cast<float>( sizeof( idDrawVert ) ) / ( 1024.0f * 1024.0f ), gles3WorldUnlit, gles3NumWorldSurfs );
 	return true;
@@ -230,14 +270,67 @@ bool RB_GLES3_DrawMergedWorld( const drawSurf_t *const *surfs, int count ) {
 	static const int MAX_MERGED_INDEXES = ( 2 * 1024 * 1024 ) / sizeof( glIndex_t );
 	RB_GLES3_PointDrawVertsBuffer( gles3WorldVbo );
 	R_GLES3_CommitParms();
+	if ( gles3MergeSurfCapacity < count ) {
+		gles3MergeSurfCapacity = Max( count, Max( 1024, gles3MergeSurfCapacity * 2 ) );
+		if ( gles3MergeRanges != NULL ) {
+			Mem_Free( gles3MergeRanges );
+			Mem_Free( gles3MergeCounts );
+			Mem_Free( gles3MergeOffsets );
+			Mem_Free( gles3MergeShifted );
+		}
+		gles3MergeRanges = static_cast<gles3WorldRange_t *>( Mem_Alloc( gles3MergeSurfCapacity * sizeof( gles3WorldRange_t ), MA_RENDER ) );
+		gles3MergeCounts = static_cast<GLsizei *>( Mem_Alloc( gles3MergeSurfCapacity * sizeof( GLsizei ), MA_RENDER ) );
+		gles3MergeOffsets = static_cast<const void **>( Mem_Alloc( gles3MergeSurfCapacity * sizeof( const void * ), MA_RENDER ) );
+		gles3MergeShifted = static_cast<const drawSurf_t **>( Mem_Alloc( gles3MergeSurfCapacity * sizeof( const drawSurf_t * ), MA_RENDER ) );
+	}
+
+	// the surfaces whose triangles are their world surface's own (the render thread's copies of it included): ranges
+	// of the world's indexes; the others (a light's triangles of a surface) shifted through the stream
+	int numRanges = 0;
+	int numShifted = 0;
+	for ( int i = 0; i < count; i++ ) {
+		const srfTriangles_t *tri = surfs[i]->geo;
+		const gles3WorldSurf_t *world = gles3WorldIbo != 0 ? RB_GLES3_FindWorldSurf( tri ) : NULL;
+		if ( world != NULL && R_GLES3_SourceTri( tri ) == world->tri && tri->numIndexes == world->tri->numIndexes ) {
+			gles3MergeRanges[ numRanges ].first = world->firstIndex;
+			gles3MergeRanges[ numRanges ].count = tri->numIndexes;
+			numRanges++;
+			backEnd.pc.c_drawIndexes += tri->numIndexes;
+			backEnd.pc.c_drawVertexes += tri->numVerts;
+		} else {
+			gles3MergeShifted[ numShifted++ ] = surfs[i];
+		}
+	}
+	if ( numRanges > 0 ) {
+		// in the buffer's order (a material's surfaces come in no particular order anyway), the ranges that follow
+		// each other joined
+		std::sort( gles3MergeRanges, gles3MergeRanges + numRanges,
+			[]( const gles3WorldRange_t &x, const gles3WorldRange_t &y ) { return x.first < y.first; } );
+		int runs = 0;
+		for ( int i = 0; i < numRanges; i++ ) {
+			const gles3WorldRange_t &range = gles3MergeRanges[i];
+			if ( runs > 0 && gles3MergeRanges[ runs - 1 ].first + gles3MergeRanges[ runs - 1 ].count == range.first ) {
+				gles3MergeRanges[ runs - 1 ].count += range.count;
+			} else {
+				gles3MergeRanges[ runs++ ] = range;
+			}
+		}
+		for ( int i = 0; i < runs; i++ ) {
+			gles3MergeCounts[i] = gles3MergeRanges[i].count;
+			gles3MergeOffsets[i] = reinterpret_cast<const void *>( static_cast<uintptr_t>( gles3MergeRanges[i].first ) * sizeof( glIndex_t ) );
+		}
+		backEnd.pc.c_drawElements++;
+		RB_GLES3_DrawIndexRanges( gles3WorldIbo, gles3MergeCounts, gles3MergeOffsets, runs );
+	}
+
 	bool drawn = true;
-	for ( int first = 0; first < count; ) {
+	for ( int first = 0; first < numShifted; ) {
 		int numIndexes = 0;
 		int numVerts = 0;
 		int last = first;
-		while ( last < count && ( last == first || numIndexes + surfs[last]->geo->numIndexes <= MAX_MERGED_INDEXES ) ) {
-			numIndexes += surfs[last]->geo->numIndexes;
-			numVerts += surfs[last]->geo->numVerts;
+		while ( last < numShifted && ( last == first || numIndexes + gles3MergeShifted[last]->geo->numIndexes <= MAX_MERGED_INDEXES ) ) {
+			numIndexes += gles3MergeShifted[last]->geo->numIndexes;
+			numVerts += gles3MergeShifted[last]->geo->numVerts;
 			last++;
 		}
 		if ( numIndexes > MAX_MERGED_INDEXES ) {
@@ -252,7 +345,7 @@ bool RB_GLES3_DrawMergedWorld( const drawSurf_t *const *surfs, int count ) {
 		}
 		glIndex_t *out = gles3MergeIndexes;
 		for ( int i = first; i < last; i++ ) {
-			const srfTriangles_t *tri = surfs[i]->geo;
+			const srfTriangles_t *tri = gles3MergeShifted[i]->geo;
 			const glIndex_t base = static_cast<glIndex_t>( RB_GLES3_WorldBase( tri ) );
 			for ( int k = 0; k < tri->numIndexes; k++ ) {
 				out[k] = tri->indexes[k] + base;
@@ -285,8 +378,14 @@ void RB_GLES3_DrawIndexList( const glIndex_t *indexes, int numIndexes ) {
 
 
 void R_GLES3_WorldMerge_PurgeGL( void ) {
-	if ( gles3WorldGeneration == tr.glContextGeneration && gles3WorldVbo != 0 && glConfig.isInitialized ) {
-		glDeleteBuffers( 1, &gles3WorldVbo );
+	if ( gles3WorldGeneration == tr.glContextGeneration && glConfig.isInitialized ) {
+		if ( gles3WorldVbo != 0 ) {
+			glDeleteBuffers( 1, &gles3WorldVbo );
+		}
+		if ( gles3WorldIbo != 0 ) {
+			glDeleteBuffers( 1, &gles3WorldIbo );
+		}
+		idVertexCache::InvalidateBufferBindings();
 	}
 	R_GLES3_ForgetWorld();
 }

@@ -184,10 +184,11 @@ bool idBufferAllocator::AllocStaticBuffer( void *data, int bytes, bool indexBuff
 		op.indexBuffer = indexBuffer;
 		op.streamDraw = streamDraw;
 		op.remove = false;
-		if ( data != NULL ) {
-			op.data.assign( static_cast<const byte *>( data ), static_cast<const byte *>( data ) + bytes );
-		} else {
-			op.data.resize( static_cast<size_t>( bytes ) );
+		op.data.resize( static_cast<size_t>( bytes ) );
+		if ( data != NULL && bytes > 0 ) {
+			// one memcpy: vector::assign from pointers went byte by byte through construct_at (the main thread's
+			// third cost on the phone, every frame's dynamic geometry)
+			memcpy( op.data.data(), data, static_cast<size_t>( bytes ) );
 		}
 		{
 			std::lock_guard<std::mutex> lock( deferredMutex );

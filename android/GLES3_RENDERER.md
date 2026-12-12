@@ -24,6 +24,13 @@ It is the app's only PREY renderer: the OpenGL module, gl4es for PREY and the AR
   where there were seven glVertexAttribPointer, the render thread's largest cost under ANGLE; the instances' rows on
   a binding of their own with divisor 1. (glDrawRangeElementsBaseVertex is not used: ANGLE ignores the range, and a
   range a surface oversteps is undefined behaviour.)
+- **World merge on ES 3.2** (gles3_WorldMerge.cpp): the static world's indexes are shifted once into an index buffer
+  of their own beside its vertexes; a merged draw of surfaces whose triangles are their world surface's own is ranges
+  of it (sorted, adjoining ones joined, one `glMultiDrawElementsEXT` where EXT_multi_draw_arrays is listed), no index
+  written per frame; a light's triangles of a surface still go through the stream.
+- **Copies on ES 3.2** (gles3_Targets.cpp): the frame's colour into the scene copy, `_currentRender`-style images of
+  its size and format and the r_screenFraction corner by `glCopyImageSubData`, no framebuffer bound for them; a
+  scaled or format-converting copy and the depth copy (a resolve) keep their blits.
 - **Shaders**: GLSL ES 3.20 (`#version 320 es`) written for this renderer, nothing converted. PREY's ARB programs (the 38 `glprogs` of
   its packs, and the mod's `interaction.vfp`) are rewritten by hand; a material that names one gets its rewrite by
   name. The fixed function stages (texgen, texture matrices, vertex colour, alpha test) are variants of one stage

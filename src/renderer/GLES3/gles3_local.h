@@ -293,6 +293,8 @@ bool			RB_GLES3_GeometryInstanceable( const srfTriangles_t *tri );
 // a buffer of idDrawVerts from its start as the vertex attributes (the merged world)
 void			RB_GLES3_PointDrawVertsBuffer( GLuint vbo );
 bool			RB_GLES3_DrawStreamIndexes( const glIndex_t *indexes, int numIndexes );
+// ranges of an index buffer over the bound vertices: one multi draw where the context has one
+void			RB_GLES3_DrawIndexRanges( GLuint ibo, const GLsizei *counts, const void *const *offsets, int numRanges );
 
 /*
 A group draw (gles3_Passes.cpp, gles3_LightBatch.cpp): while one is begun, a draw of the group's triangles (its first

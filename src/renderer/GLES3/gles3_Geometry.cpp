@@ -611,6 +611,28 @@ bool RB_GLES3_DrawStreamIndexes( const glIndex_t *indexes, int numIndexes ) {
 	return true;
 }
 
+// Ranges of an index buffer over the bound vertices (the merged world's surfaces of its static indexes): one
+// glMultiDrawElementsEXT where the context has EXT_multi_draw_arrays, a draw a range otherwise
+void RB_GLES3_DrawIndexRanges( GLuint ibo, const GLsizei *counts, const void *const *offsets, int numRanges ) {
+	if ( numRanges <= 0 ) {
+		return;
+	}
+	idVertexCache::BindIndexBuffer( ibo );
+	if ( numRanges > 1 && gles3Bound.baseVertex == 0 && GLAD_GL_EXT_multi_draw_arrays && glMultiDrawElementsEXT != NULL ) {
+		GLsizei total = 0;
+		for ( int i = 0; i < numRanges; i++ ) {
+			total += counts[i];
+		}
+		RB_GLES3_CountDraw( total );
+		glMultiDrawElementsEXT( GL_TRIANGLES, counts, GL_INDEX_TYPE, offsets, numRanges );
+		return;
+	}
+	for ( int i = 0; i < numRanges; i++ ) {
+		RB_GLES3_CountDraw( counts[i] );
+		glDrawElementsBaseVertex( GL_TRIANGLES, counts[i], GL_INDEX_TYPE, offsets[i], gles3Bound.baseVertex );
+	}
+}
+
 // a surface whose triangles can be drawn as instances: its vertices in a buffer of the cache, shared by every
 // entity of its model
 bool RB_GLES3_GeometryInstanceable( const srfTriangles_t *tri ) {

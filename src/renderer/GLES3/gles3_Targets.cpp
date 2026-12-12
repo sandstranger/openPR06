@@ -1102,23 +1102,18 @@ bool RB_GLES3_ReadFrameColor( int x, int y, int width, int height, float *rgba )
 RB_GLES3_CopyFrameToTexture
 
 A region of the frame into a texture of the pool at its corner (the scene's post process: a copy in the frame's own
-format, so an HDR scene keeps its range), by a blit out of the single-sampled frame. False without the frame target
-or while the game draws into a render texture of its own.
+format, so an HDR scene keeps its range), out of the single-sampled frame by ES 3.2's glCopyImageSubData: texture to
+texture, no framebuffer bound or attached for it. False without the frame target or while the game draws into a
+render texture of its own.
 ====================
 */
 bool RB_GLES3_CopyFrameToTexture( GLuint texture, int x, int y, int width, int height ) {
 	if ( !gles3Frame.active || backEnd.renderTexture != NULL || texture == 0 || width <= 0 || height <= 0 ) {
 		return false;
 	}
-	const GLuint readFbo = RB_GLES3_FrameReadFramebuffer( x, y, width, height );
-	const GLuint copyFbo = R_GLES3_CopyFramebuffer();
-	glDisable( GL_SCISSOR_TEST );
-	R_GLStateCache().BindFramebuffer( GL_READ_FRAMEBUFFER, readFbo );
-	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, copyFbo );
-	glFramebufferTexture2D( GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0 );
-	glBlitFramebuffer( x, y, x + width, y + height, 0, 0, width, height, GL_COLOR_BUFFER_BIT, GL_NEAREST );
-	glFramebufferTexture2D( GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0 );
-	glEnable( GL_SCISSOR_TEST );
+	// (the renderbuffer path resolves the region into the colour texture first)
+	( void )RB_GLES3_FrameReadFramebuffer( x, y, width, height );
+	glCopyImageSubData( gles3Frame.colorTexture, GL_TEXTURE_2D, 0, x, y, 0, texture, GL_TEXTURE_2D, 0, 0, 0, 0, width, height, 1 );
 	RB_GLES3_RebindDrawTarget();
 	return true;
 }
@@ -1161,15 +1156,22 @@ bool RB_GLES3_CopyFrameToImage( idImage *image, int x, int y, int width, int hei
 		}
 	}
 	const GLuint readFbo = RB_GLES3_FrameReadFramebuffer( x, y, width, height );
-	const GLuint copyFbo = R_GLES3_CopyFramebuffer();
-	glDisable( GL_SCISSOR_TEST );
-	R_GLStateCache().BindFramebuffer( GL_READ_FRAMEBUFFER, readFbo );
-	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, copyFbo );
-	glFramebufferTexture2D( GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image->GetDeviceHandle(), 0 );
-	glBlitFramebuffer( x, y, x + width, y + height, 0, 0, imageWidth, imageHeight, GL_COLOR_BUFFER_BIT,
-		imageWidth == width && imageHeight == height ? GL_NEAREST : GL_LINEAR );
-	glFramebufferTexture2D( GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0 );
-	glEnable( GL_SCISSOR_TEST );
+	if ( imageWidth == width && imageHeight == height && gles3Frame.colorFormat == GL_RGBA8 ) {
+		// the same size and format (the image is RGBA8): ES 3.2's texture to texture copy, no framebuffer
+		glCopyImageSubData( gles3Frame.colorTexture, GL_TEXTURE_2D, 0, x, y, 0, image->GetDeviceHandle(), GL_TEXTURE_2D, 0,
+			0, 0, 0, width, height, 1 );
+	} else {
+		// scaled (g_lowresFullscreenFX) or out of an HDR frame: a blit converts
+		const GLuint copyFbo = R_GLES3_CopyFramebuffer();
+		glDisable( GL_SCISSOR_TEST );
+		R_GLStateCache().BindFramebuffer( GL_READ_FRAMEBUFFER, readFbo );
+		R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, copyFbo );
+		glFramebufferTexture2D( GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image->GetDeviceHandle(), 0 );
+		glBlitFramebuffer( x, y, x + width, y + height, 0, 0, imageWidth, imageHeight, GL_COLOR_BUFFER_BIT,
+			imageWidth == width && imageHeight == height ? GL_NEAREST : GL_LINEAR );
+		glFramebufferTexture2D( GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0 );
+		glEnable( GL_SCISSOR_TEST );
+	}
 	RB_GLES3_RebindDrawTarget();
 	backEnd.c_copyFrameBuffer++;
 	return true;
@@ -1299,16 +1301,11 @@ void RB_GLES3_ResolveSceneResolutionScale( void ) {
 		tr.resolutionScaleSuppressed = true;
 		return;
 	}
-	// the corner out of the frame
-	const GLuint readFbo = RB_GLES3_FrameReadFramebuffer( viewX, viewY, sourceWidth, sourceHeight );
-	const GLuint copyFbo = R_GLES3_CopyFramebuffer();
+	// the corner out of the frame: the same size and format, ES 3.2's texture to texture copy (no framebuffer)
+	( void )RB_GLES3_FrameReadFramebuffer( viewX, viewY, sourceWidth, sourceHeight );
 	glDisable( GL_SCISSOR_TEST );
-	R_GLStateCache().BindFramebuffer( GL_READ_FRAMEBUFFER, readFbo );
-	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, copyFbo );
-	glFramebufferTexture2D( GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gles3ScaleTexture, 0 );
-	glBlitFramebuffer( viewX, viewY, viewX + sourceWidth, viewY + sourceHeight, 0, 0, sourceWidth, sourceHeight,
-		GL_COLOR_BUFFER_BIT, GL_NEAREST );
-	glFramebufferTexture2D( GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0 );
+	glCopyImageSubData( gles3Frame.colorTexture, GL_TEXTURE_2D, 0, viewX, viewY, 0, gles3ScaleTexture, GL_TEXTURE_2D, 0,
+		0, 0, 0, sourceWidth, sourceHeight, 1 );
 	idRenderTexture::BindNull();
 
 	// drawn over the whole view: bilinear, nearest, or (r_resolutionScaleMode 2) with resolutionscale.fs' unsharp mask
