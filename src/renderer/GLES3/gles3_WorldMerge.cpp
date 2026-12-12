@@ -291,12 +291,9 @@ bool RB_GLES3_DrawMergedWorld( const drawSurf_t *const *surfs, int count ) {
 	// of the world's indexes; the others (a light's triangles of a surface) shifted through the stream
 	int numRanges = 0;
 	int numShifted = 0;
-	// OFF: the static index ranges (one multi draw where the context has EXT_multi_draw_arrays) flickered on Adreno 830
-	// under ANGLE; every surface goes through the index stream again, as before them
-	constexpr bool useStaticRanges = false;
 	for ( int i = 0; i < count; i++ ) {
 		const srfTriangles_t *tri = surfs[i]->geo;
-		const gles3WorldSurf_t *world = ( useStaticRanges && gles3WorldIbo != 0 ) ? RB_GLES3_FindWorldSurf( tri ) : NULL;
+		const gles3WorldSurf_t *world = gles3WorldIbo != 0 ? RB_GLES3_FindWorldSurf( tri ) : NULL;
 		if ( world != NULL && R_GLES3_SourceTri( tri ) == world->tri && tri->numIndexes == world->tri->numIndexes ) {
 			gles3MergeRanges[ numRanges ].first = world->firstIndex;
 			gles3MergeRanges[ numRanges ].count = tri->numIndexes;
