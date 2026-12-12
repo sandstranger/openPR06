@@ -642,6 +642,8 @@ public:
 	int					RequestedUpscaleLodBiasStep() const { return requestedLodBiasStep; }
 	// the step default samplers carry now: image_lodbias plus the upscaling bias
 	int					AppliedLodBiasStep() const { return appliedLodBiasStep; }
+	// the same in mips: on OpenGL ES the tile renderer's lit programs take it as a uniform (no sampler LOD bias there)
+	float				AppliedLodBias() const;
 	int					LodBiasChanges() const { return lodBiasChanges; }
 
 	// unbind all textures from all texture units

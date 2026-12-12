@@ -235,6 +235,12 @@ void opr06BlobCache::SaveToRam(const uint64_t hash, const void *data, const size
         m_ramList.splice(m_ramList.begin(), m_ramList, it->second);
         return;
     }
+    // Full: this one is not kept, rather than the oldest pushed out for it (the app's Doom 3 BFG port, 9e1858d2).
+    // Programs are asked for again in the order they were made (a context made again), and an LRU smaller than all
+    // of them pushed out, each time, the very binary asked for next: it served none.
+    if (m_ramBytes + size > m_maxRamBytes) {
+        return;
+    }
     const uint8_t *bytes = static_cast<const uint8_t *>(data);
     m_ramList.push_front(RamEntry{hash, std::vector<uint8_t>(bytes, bytes + size)});
     m_ramIndex[hash] = m_ramList.begin();

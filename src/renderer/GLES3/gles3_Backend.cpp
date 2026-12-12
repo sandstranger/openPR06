@@ -330,6 +330,8 @@ static void RB_GLES3_DrawView( void ) {
 	}
 
 	RB_GLES3_InvalidateGeometryState();
+	// image_lodbias and the upscaling bias for the lit programs' material maps (GLES3_GLSL_MATERIAL_TEXTURE)
+	R_GLES3_SetParm( RP_TEXTURE_LOD_BIAS, globalImages->AppliedLodBias(), 0.0f, 0.0f, 0.0f );
 	const bool view2D = backEnd.viewDef->viewEntitys == NULL;
 	gles3FrameStats.views++;
 	if ( gles3FrameStatsStart == 0 && r_gles3ShowStats.GetBool() ) {

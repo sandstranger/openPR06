@@ -666,4 +666,13 @@
 	"	return t;\n" \
 	"}\n"
 
+// a material map of a lit program (bump, diffuse, specular and the maps PREY's interaction programs add), read with
+// RP_TEXTURE_LOD_BIAS as the texture()'s bias: OpenGL ES has no GL_TEXTURE_LOD_BIAS (the app's Doom 3 BFG port's
+// uTextureLodBias, 4e48a70d). Light images, lookup tables and everything unlit read as before.
+#define GLES3_GLSL_MATERIAL_TEXTURE \
+	"uniform mediump vec4 rp_textureLodBias;\n" \
+	"vec4 MaterialTexture( sampler2D s, vec2 uv ) {\n" \
+	"	return texture( s, uv, rp_textureLodBias.x );\n" \
+	"}\n"
+
 #endif /* !__GLES3_SHADOW_GLSL_H__ */

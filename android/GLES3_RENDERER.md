@@ -96,6 +96,8 @@ reads them (the rings).
    In its place the static batching of the app's Doom 3 BFG port, at load (src/renderer/Model.cpp):
    `r_staticBatchingWorld` merges the world's opaque surfaces of a material and a 2048 unit cell across BSP areas into
    static world models (`_staticbatch_N`, kept by the render world cache), `r_staticBatching` a static model's.
+   `image_lodbias` (and the temporal upscaling's bias) reaches the lit programs' material maps as a shader bias
+   (`RP_TEXTURE_LOD_BIAS`, `MaterialTexture`): OpenGL ES has no GL_TEXTURE_LOD_BIAS (the BFG port's uTextureLodBias).
 7. MSAA and the render target formats on device; the switch: the launcher stops loading gl4es for PREY, the GL module,
    gl4es' PREY cache and `android/arbglsl` leave the Android build.
 

@@ -135,6 +135,9 @@ enum gles3RenderParm_t {
 	RP_CEL_PARAMS,
 	// r_enhancedMaterials: x the normal's XY scale, y the specular boost, z the fresnel
 	RP_ENHANCED_PARAMS,
+	// x image_lodbias and the temporal upscaling's bias, in mips: the lit programs' material maps
+	// (GLES3_GLSL_MATERIAL_TEXTURE; OpenGL ES has no GL_TEXTURE_LOD_BIAS)
+	RP_TEXTURE_LOD_BIAS,
 
 	RP_COUNT
 };

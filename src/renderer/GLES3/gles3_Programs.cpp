@@ -93,6 +93,7 @@ static const char *const rp_names[RP_COUNT] = {
 	"rp_post12", "rp_post13", "rp_post14", "rp_post15",
 	"rp_celParams",
 	"rp_enhancedParms",
+	"rp_textureLodBias",
 };
 
 static float		rp_values[RP_COUNT][4];
@@ -471,8 +472,10 @@ static void R_GLES3_StartCache( void ) {
 	gles3CacheStarted = true;	// (tried once per GL init)
 	const char *root = SDL_GetAndroidCachePath();
 	if ( root != NULL && root[0] != '\0' ) {
+		// the RAM copies serve a context made again: as many as the BFG port keeps (64 MB, 16 MB on 32 bit), a
+		// low memory notice empties them
 		opr06BlobCache::Shaders().Init( std::string( root ) + "/openpr06_shaders", 64ull * 1024 * 1024,
-			sizeof( void * ) >= 8 ? 8u * 1024 * 1024 : 2u * 1024 * 1024 );
+			sizeof( void * ) >= 8 ? 64u * 1024 * 1024 : 16u * 1024 * 1024 );
 		R_GLES3_StartWarmupReader( root );
 	}
 }

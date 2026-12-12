@@ -546,7 +546,7 @@ void main() {
 }
 )glsl";
 
-#define GLES3_PREY_INTERACTION_IN GLES3_GLSL_SHADOW_FS \
+#define GLES3_PREY_INTERACTION_IN GLES3_GLSL_SHADOW_FS GLES3_GLSL_MATERIAL_TEXTURE \
 	"in vec4 v_toLight;\nin vec4 v_texCoord1;\nin vec4 v_falloff;\nin vec4 v_lightProjection;\nin vec4 v_toViewer;\n" \
 	"in mediump vec4 v_color;\nuniform vec4 rp_env0;\nlayout(location = 0) out vec4 fragColor;\n" \
 	"vec4 NormalizeAll( vec4 v ) { return v * inversesqrt( dot( v.xyz, v.xyz ) ); }\n" \
@@ -557,7 +557,7 @@ void main() {
 // the rxgb normal of unit 1 at the coordinate, normalized
 #define GLES3_PREY_RXGB_NORMAL \
 	"vec4 RxgbNormal( vec2 tc ) {\n" \
-	"	vec4 n = BumpTexel( texture( u_tex1, tc ) );\n" \
+	"	vec4 n = BumpTexel( MaterialTexture( u_tex1, tc ) );\n" \
 	"	n.x = n.a;\n" \
 	"	n.xyz = n.xyz * 2.0 - 1.0;\n" \
 	"	n.xyz *= inversesqrt( dot( n.xyz, n.xyz ) );\n" \
@@ -584,13 +584,13 @@ uniform vec4 rp_user6;
 void main() {
 	vec4 toLight = NormalizeAll( v_toLight );
 	vec4 toViewer = NormalizeAll( v_toViewer );
-	vec4 localNormal = BumpTexel( texture( u_tex1, v_texCoord1.xy ) );
+	vec4 localNormal = BumpTexel( MaterialTexture( u_tex1, v_texCoord1.xy ) );
 	localNormal.x = localNormal.a;
 	localNormal.xyz = localNormal.xyz * 2.0 - 1.0;
 	localNormal = mix( localNormal, toViewer, rp_user6.x );
 	localNormal.xyz *= inversesqrt( dot( localNormal.xyz, localNormal.xyz ) );
 	float light = dot( toLight.xyz, localNormal.xyz );
-	vec4 color = texture( u_tex4, v_texCoord1.xy ) * light;
+	vec4 color = MaterialTexture( u_tex4, v_texCoord1.xy ) * light;
 	vec3 halfAngle = toLight.xyz + toViewer.xyz;
 	halfAngle *= inversesqrt( dot( halfAngle, halfAngle ) );
 	float s = clamp( dot( halfAngle, localNormal.xyz ), 0.0, 1.0 );
@@ -600,8 +600,8 @@ void main() {
 	specY *= rim;
 	vec4 r1 = specY * rp_user5;
 	vec4 spec = specX * rp_user4;
-	color += spec * texture( u_tex5, v_texCoord1.xy );
-	color += r1 * texture( u_tex6, v_texCoord1.xy );
+	color += spec * MaterialTexture( u_tex5, v_texCoord1.xy );
+	color += r1 * MaterialTexture( u_tex6, v_texCoord1.xy );
 	vec4 sss = vec4( clamp( light * rp_user2.x + rp_user2.y, 0.0, 1.0 ) );
 	sss = sss * -sss + sss;
 	sss *= rp_user1;
@@ -609,7 +609,7 @@ void main() {
 	color += sss;
 	color *= clamp( 1.5 * dot( toLight.xyz, localNormal.xyz ) + 0.25, 0.0, 1.0 );
 	color *= LightFalloffAndImage( u_tex2, u_tex3 );
-	color *= dot( texture( u_tex7, v_texCoord1.xy ), rp_user0 );
+	color *= dot( MaterialTexture( u_tex7, v_texCoord1.xy ), rp_user0 );
 	fragColor = color * rp_env0;
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
 	fragColor.rgb *= ShadowVisibility();
@@ -632,14 +632,14 @@ void main() {
 	vec4 toViewer = NormalizeAll( v_toViewer );
 	vec4 localNormal = RxgbNormal( v_texCoord1.xy );
 	vec4 light = dot( toLight.xyz, localNormal.xyz ) * LightFalloffAndImage( u_tex2, u_tex3 );
-	vec4 color = texture( u_tex4, v_texCoord1.xy );
+	vec4 color = MaterialTexture( u_tex4, v_texCoord1.xy );
 	vec3 halfAngle = toLight.xyz + toViewer.xyz;
 	halfAngle *= inversesqrt( dot( halfAngle, halfAngle ) );
 	float r1 = pow( clamp( dot( halfAngle, localNormal.xyz ), 0.0, 1.0 ), 22.0 ) * 1.4;
-	vec4 r2 = texture( u_tex5, v_texCoord1.xy ) * 2.0;
+	vec4 r2 = MaterialTexture( u_tex5, v_texCoord1.xy ) * 2.0;
 	color = r1 * r2 + color;
 	color = light * color * rp_env0;
-	color *= dot( texture( u_tex7, v_texCoord1.xy ), rp_user0 );
+	color *= dot( MaterialTexture( u_tex7, v_texCoord1.xy ), rp_user0 );
 	fragColor = vec4( color.xyz * v_color.xyz, color.w * v_color.w );
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
 	fragColor.rgb *= ShadowVisibility();
@@ -670,14 +670,14 @@ void main() {
 	light = clamp( light * 0.5 + 0.5, 0.0, 1.0 );
 	light = clamp( light * 8.0, 0.0, 1.0 );
 	light = r1 * light * rp_user1.y;
-	vec4 color = texture( u_tex4, v_texCoord1.xy ) * light;
+	vec4 color = MaterialTexture( u_tex4, v_texCoord1.xy ) * light;
 	light = clamp( dot( localNormal.xyz, toLight.xyz ) * 0.6 + 0.4, 0.0, 1.0 );
 	light = ( light * -light + light ) * rp_user2.x + light;
 	r1 = pow( 1.0 - clamp( dot( localNormal.xyz, toViewer.xyz ), 0.0, 1.0 ), rp_user2.y ) * rp_user2.z;
 	light = pow( r1 * light, rp_user2.w );
 	color = light * rp_user3.x + color;
 	color *= LightFalloffAndImage( u_tex2, u_tex3 );
-	color *= dot( texture( u_tex6, v_texCoord1.xy ), rp_user0 );
+	color *= dot( MaterialTexture( u_tex6, v_texCoord1.xy ), rp_user0 );
 	fragColor = vec4( color.xyz * rp_env0.xyz, color.w );
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
 	fragColor.rgb *= ShadowVisibility();
@@ -706,7 +706,7 @@ void main() {
 	vec4 toViewer = NormalizeAll( v_toViewer );
 	vec4 localNormal = RxgbNormal( v_texCoord1.xy );
 	float light = clamp( 0.75 * dot( toLight.xyz, localNormal.xyz ) + 0.25, 0.0, 1.0 );
-	vec4 tangent = texture( u_tex6, v_texCoord1.xy );
+	vec4 tangent = MaterialTexture( u_tex6, v_texCoord1.xy );
 	tangent.xyz = tangent.xyz * 2.0 - 1.0;
 	vec3 halfAngle = toLight.xyz + toViewer.xyz;
 	halfAngle *= inversesqrt( dot( halfAngle, halfAngle ) );
@@ -718,11 +718,11 @@ void main() {
 	vec4 color = pow( clamp( t1 * -t1 + 1.0, 0.0, 1.0 ), rp_user3.w ) * rp_user3;
 	t1 = dot( ( localNormal * rp_user2.y + tangent ).xyz, halfAngle );
 	color = pow( clamp( t1 * -t1 + 1.0, 0.0, 1.0 ), rp_user4.w ) * rp_user4 + color;
-	color = texture( u_tex4, v_texCoord1.xy ) * rp_user5 * light + color;
+	color = MaterialTexture( u_tex4, v_texCoord1.xy ) * rp_user5 * light + color;
 	color *= clamp( 1.75 * dot( localNormal.xyz, toLight.xyz ) + 0.25, 0.0, 1.0 );
-	color *= texture( u_tex5, v_texCoord1.xy );
+	color *= MaterialTexture( u_tex5, v_texCoord1.xy );
 	color *= LightFalloffAndImage( u_tex2, u_tex3 );
-	color *= dot( texture( u_tex7, v_texCoord1.xy ), rp_user0 );
+	color *= dot( MaterialTexture( u_tex7, v_texCoord1.xy ), rp_user0 );
 	fragColor = color * rp_env0 * 0.75;
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
 	fragColor.rgb *= ShadowVisibility();
@@ -745,16 +745,16 @@ void main() {
 	vec3 toLight = v_toLight.xyz * inversesqrt( dot( v_toLight.xyz, v_toLight.xyz ) );
 	float viewerScale = inversesqrt( dot( v_toViewer.xyz, v_toViewer.xyz ) );
 	vec4 toViewer = vec4( v_toViewer.xyz * viewerScale, viewerScale );
-	vec4 height = texture( u_tex7, v_texCoord1.xy ) * rp_user0.x + rp_user0.y;
+	vec4 height = MaterialTexture( u_tex7, v_texCoord1.xy ) * rp_user0.x + rp_user0.y;
 	vec4 newTexCoord = height * toViewer + v_texCoord1;
 	vec4 localNormal = RxgbNormal( newTexCoord.xy );
 	float lightDot = dot( toLight, localNormal.xyz );
 	vec4 light = vec4( lightDot * LightFalloffAndImage( u_tex2, u_tex3 ).rgb, lightDot );
-	vec4 color = texture( u_tex4, newTexCoord.xy );
+	vec4 color = MaterialTexture( u_tex4, newTexCoord.xy );
 	vec3 halfAngle = toLight + toViewer.xyz;
 	halfAngle *= inversesqrt( dot( halfAngle, halfAngle ) );
 	float spec = pow( clamp( dot( halfAngle, localNormal.xyz ), 0.0, 1.0 ), rp_user1.x );
-	color = spec * texture( u_tex5, newTexCoord.xy ) * 2.0 + color;
+	color = spec * MaterialTexture( u_tex5, newTexCoord.xy ) * 2.0 + color;
 	color = light * color * rp_env0;
 	fragColor = vec4( color.xyz * v_color.xyz, color.w * v_color.w );
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
@@ -779,17 +779,17 @@ void main() {
 	vec4 toLight = NormalizeAll( v_toLight );
 	vec4 toViewer = NormalizeAll( v_toViewer );
 	vec4 newTexCoord = v_texCoord1 * rp_user0.xyxy + rp_user0.zwzw;
-	vec4 deform = texture( u_tex7, newTexCoord.xy ).wyzx * 2.0 - 1.0;
+	vec4 deform = MaterialTexture( u_tex7, newTexCoord.xy ).wyzx * 2.0 - 1.0;
 	newTexCoord = deform * rp_user1 + v_texCoord1;
-	vec4 localNormal = BumpTexel( texture( u_tex1, newTexCoord.xy ) );
+	vec4 localNormal = BumpTexel( MaterialTexture( u_tex1, newTexCoord.xy ) );
 	localNormal.xyz = localNormal.wyz * 2.0 - 1.0;
 	localNormal.xyz *= inversesqrt( dot( localNormal.xyz, localNormal.xyz ) );
 	vec4 light = dot( toLight.xyz, localNormal.xyz ) * LightFalloffAndImage( u_tex2, u_tex3 );
-	vec4 color = texture( u_tex4, newTexCoord.xy );
+	vec4 color = MaterialTexture( u_tex4, newTexCoord.xy );
 	vec3 halfAngle = toLight.xyz + toViewer.xyz;
 	halfAngle *= inversesqrt( dot( halfAngle, halfAngle ) );
 	float spec = pow( clamp( dot( halfAngle, localNormal.xyz ), 0.0, 1.0 ), rp_user2.x );
-	color = spec * texture( u_tex5, newTexCoord.xy ) * 2.0 + color;
+	color = spec * MaterialTexture( u_tex5, newTexCoord.xy ) * 2.0 + color;
 	fragColor = light * color * rp_env0 * v_color;
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
 	fragColor.rgb *= ShadowVisibility();
@@ -812,16 +812,16 @@ void main() {
 	vec4 toLight = texture( u_tex0, v_toLight.xyz ) * 2.0 - 1.0;
 	float viewerScale = inversesqrt( dot( v_toViewer.xyz, v_toViewer.xyz ) );
 	vec4 toViewer = viewerScale * v_toViewer;
-	vec4 height = texture( u_tex7, v_texCoord1.xy ) * rp_user0.x + rp_user0.y;
+	vec4 height = MaterialTexture( u_tex7, v_texCoord1.xy ) * rp_user0.x + rp_user0.y;
 	vec4 newTexCoord = height * toViewer + v_texCoord1;
 	vec4 localNormal = RxgbNormal( newTexCoord.xy );
 	float lightDot = dot( toLight.xyz, localNormal.xyz );
 	vec4 light = vec4( lightDot * LightFalloffAndImage( u_tex2, u_tex3 ).rgb, lightDot );
-	vec4 color = texture( u_tex4, newTexCoord.xy );
+	vec4 color = MaterialTexture( u_tex4, newTexCoord.xy );
 	vec3 halfAngle = toLight.xyz + toViewer.xyz;
 	halfAngle *= inversesqrt( dot( halfAngle, halfAngle ) );
 	float spec = pow( clamp( dot( halfAngle, localNormal.xyz ), 0.0, 1.0 ), 12.0 );
-	color = spec * texture( u_tex5, newTexCoord.xy ) * 2.0 + color;
+	color = spec * MaterialTexture( u_tex5, newTexCoord.xy ) * 2.0 + color;
 	color = light * color;
 	fragColor = vec4( color.xyz * rp_env0.xyz, color.w );
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
@@ -844,11 +844,11 @@ void main() {
 	vec4 toViewer = NormalizeAll( v_toViewer );
 	vec4 localNormal = RxgbNormal( v_texCoord1.xy );
 	vec4 light = dot( toLight.xyz, localNormal.xyz ) * LightFalloffAndImage( u_tex2, u_tex3 );
-	vec4 color = texture( u_tex4, v_texCoord1.xy );
+	vec4 color = MaterialTexture( u_tex4, v_texCoord1.xy );
 	vec3 halfAngle = toLight.xyz + toViewer.xyz;
 	halfAngle *= inversesqrt( dot( halfAngle, halfAngle ) );
 	float s = clamp( dot( halfAngle, localNormal.xyz ), 0.0, 1.0 );
-	vec4 specular = texture( u_tex5, v_texCoord1.xy );
+	vec4 specular = MaterialTexture( u_tex5, v_texCoord1.xy );
 	specular.a = specular.a * rp_user0.x + rp_user0.y;
 	float spec = pow( s, specular.a );
 	color = spec * ( specular + specular ) + color;
@@ -898,19 +898,19 @@ void main() {
 	vec4 toLight = NormalizeAll( v_toLight );
 	vec4 toViewer = NormalizeAll( v_toViewer );
 	vec4 scroll = rp_user1;
-	vec4 localNormal = BumpTexel( texture( u_tex1, ( ( scroll * 0.02 + v_texCoord1 ) * 0.9 ).xy ) );
-	localNormal += BumpTexel( texture( u_tex1, ( ( scroll.zyxy * 0.1 + v_texCoord1 ) * 0.125 ).xy ) );
-	localNormal += BumpTexel( texture( u_tex1, ( ( scroll.wxxy * -0.17 + v_texCoord1 ) * 0.5 ).xy ) );
-	localNormal += BumpTexel( texture( u_tex1, ( ( scroll.wwxy * 0.2 + v_texCoord1 ) * 0.25 ).xy ) );
+	vec4 localNormal = BumpTexel( MaterialTexture( u_tex1, ( ( scroll * 0.02 + v_texCoord1 ) * 0.9 ).xy ) );
+	localNormal += BumpTexel( MaterialTexture( u_tex1, ( ( scroll.zyxy * 0.1 + v_texCoord1 ) * 0.125 ).xy ) );
+	localNormal += BumpTexel( MaterialTexture( u_tex1, ( ( scroll.wxxy * -0.17 + v_texCoord1 ) * 0.5 ).xy ) );
+	localNormal += BumpTexel( MaterialTexture( u_tex1, ( ( scroll.wwxy * 0.2 + v_texCoord1 ) * 0.25 ).xy ) );
 	localNormal = localNormal.agbr * 2.0 - 4.0;
 	localNormal.xy *= 1.5;
 	localNormal.xyz *= inversesqrt( dot( localNormal.xyz, localNormal.xyz ) );
 	vec4 light = dot( toLight.xyz, localNormal.xyz ) * LightFalloffAndImage( u_tex2, u_tex3 );
-	vec4 color = texture( u_tex4, v_texCoord1.xy );
+	vec4 color = MaterialTexture( u_tex4, v_texCoord1.xy );
 	vec3 halfAngle = toLight.xyz + toViewer.xyz;
 	halfAngle *= inversesqrt( dot( halfAngle, halfAngle ) );
 	float spec = pow( clamp( dot( halfAngle, localNormal.xyz ), 0.0, 1.0 ), rp_user0.x );
-	color = spec * texture( u_tex5, v_texCoord1.xy ) * 2.0 + color;
+	color = spec * MaterialTexture( u_tex5, v_texCoord1.xy ) * 2.0 + color;
 	fragColor = light * color * rp_env0 * v_color;
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
 	fragColor.rgb *= ShadowVisibility();

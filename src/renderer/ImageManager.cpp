@@ -105,7 +105,7 @@ idCVar image_lodbias(
 	"image_lodbias",
 	"0",
 	CVAR_RENDERER | CVAR_ARCHIVE | CVAR_FLOAT,
-	"mip level bias for mipmapped material textures, in mips (applied in quarter-mip steps): negative samples sharper mips, positive blurrier ones; OpenGL ES ignores it",
+	"mip level bias for mipmapped material textures, in mips (applied in quarter-mip steps): negative samples sharper mips, positive blurrier ones; on OpenGL ES the lit programs apply it to their material maps",
 	-2.0f,
 	2.0f );
 
@@ -511,7 +511,10 @@ void idImageManager::ApplyPendingImageCvars( bool finishReloads ) {
 	if ( samplerChanged ) {
 		common->Printf( "Texture sampling changed, updating samplers...\n" );
 	}
-	if ( samplerChanged || lodBiasChanged ) {
+	// OpenGL ES has no sampler LOD bias: the tile renderer's lit programs read the applied step as a uniform, so a
+	// bias change alone (the upscaling bias follows dynamic resolution during play) has no sampler to update
+	const bool samplersTakeLodBias = glConfig.backendCaps.profile != RENDERER_CONTEXT_PROFILE_ES;
+	if ( samplerChanged || ( lodBiasChanged && samplersTakeLodBias ) ) {
 		for ( int i = 0; i < images.Num(); i++ ) {
 			idImage *image = images[i];
 			if ( image != NULL && image->IsLoaded() && image->GetFilter() == TF_DEFAULT ) {
@@ -623,6 +626,10 @@ int idImageManager::WantedLodBiasStep() const {
 	const int userStep = static_cast<int>( userSteps < 0.0f ? userSteps - 0.5f : userSteps + 0.5f );
 	return idMath::ClampInt( -3 * TEMPORAL_LOD_BIAS_STEPS_PER_MIP, 2 * TEMPORAL_LOD_BIAS_STEPS_PER_MIP,
 		userStep + requestedLodBiasStep );
+}
+
+float idImageManager::AppliedLodBias() const {
+	return static_cast<float>( appliedLodBiasStep ) / TEMPORAL_LOD_BIAS_STEPS_PER_MIP;
 }
 
 /*

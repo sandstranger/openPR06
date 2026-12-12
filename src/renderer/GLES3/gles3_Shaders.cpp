@@ -424,7 +424,7 @@ void main() {
 }
 )glsl";
 
-static const char *const gles3InteractionFS = GLES3_GLSL_SHADOW_FS GLES3_GLSL_BUMP R"glsl(
+static const char *const gles3InteractionFS = GLES3_GLSL_SHADOW_FS GLES3_GLSL_BUMP GLES3_GLSL_MATERIAL_TEXTURE R"glsl(
 uniform sampler2D u_tex1;		// bump
 uniform sampler2D u_tex2;		// light falloff
 uniform sampler2D u_tex3;		// light projection
@@ -445,13 +445,16 @@ in vec2 v_lightFalloff;
 in mediump vec4 v_color;
 layout(location = 0) out mediump vec4 fragColor;
 void main() {
-	mediump vec4 diffuseMap = texture( u_tex4, v_bumpDiffuse.zw );
 #if defined( ALPHA_TEST )
+	// unbiased where it is cut: the cut-out is the depth pass's
+	mediump vec4 diffuseMap = texture( u_tex4, v_bumpDiffuse.zw );
 	if ( diffuseMap.a < rp_alphaTest.x ) {
 		discard;
 	}
+#else
+	mediump vec4 diffuseMap = MaterialTexture( u_tex4, v_bumpDiffuse.zw );
 #endif
-	mediump vec4 bump = BumpTexel( texture( u_tex1, v_bumpDiffuse.xy ) );
+	mediump vec4 bump = BumpTexel( MaterialTexture( u_tex1, v_bumpDiffuse.xy ) );
 #if defined( ENHANCED )
 	mediump vec3 n = EnhancedNormal( bump );
 #else
@@ -471,7 +474,7 @@ void main() {
 	mediump vec3 specularTable = texture( u_tex6, vec2( nh, nh ) ).rgb;
 	vec3 h = normalize( normalize( v_viewVector ) + l );
 	mediump float corrected = pow( max( clamp( dot( h, n ), 0.0, 1.0 ), 0.000001 ), rp_specularParms.x ) * rp_specularParms.y;
-	mediump vec3 specularMap = texture( u_tex5, v_specular ).rgb;
+	mediump vec3 specularMap = MaterialTexture( u_tex5, v_specular ).rgb;
 #if defined( ENHANCED )
 	mediump vec3 specularTerm = vec3( EnhancedSpecular( normalize( v_halfAngle ), normalize( v_viewVector ), n, specularMap ) );
 #else
@@ -674,7 +677,7 @@ void main() {
 }
 )glsl";
 
-static const char *const gles3InteractionMultiFS = GLES3_GLSL_BUMP GLES3_GLSL_SHADOW_FILTER R"glsl(
+static const char *const gles3InteractionMultiFS = GLES3_GLSL_BUMP GLES3_GLSL_MATERIAL_TEXTURE GLES3_GLSL_SHADOW_FILTER R"glsl(
 #define SLOT_VEC4S 20
 uniform sampler2D u_tex0;		// bump
 uniform sampler2D u_tex1;		// diffuse
@@ -829,20 +832,23 @@ mediump vec3 SlotLight( int base, sampler2D lightImage, sampler2D lightFalloff, 
 void main() {
 	g_dPosX = dFdx( v_position );
 	g_dPosY = dFdy( v_position );
-	mediump vec4 diffuseMap = texture( u_tex1, v_bumpDiffuse.zw );
 #if defined( ALPHA_TEST )
+	// unbiased where it is cut: the cut-out is the depth pass's
+	mediump vec4 diffuseMap = texture( u_tex1, v_bumpDiffuse.zw );
 	if ( diffuseMap.a < rp_alphaTest.x ) {
 		discard;
 	}
+#else
+	mediump vec4 diffuseMap = MaterialTexture( u_tex1, v_bumpDiffuse.zw );
 #endif
-	mediump vec4 bump = BumpTexel( texture( u_tex0, v_bumpDiffuse.xy ) );
+	mediump vec4 bump = BumpTexel( MaterialTexture( u_tex0, v_bumpDiffuse.xy ) );
 #if defined( ENHANCED )
 	mediump vec3 n = EnhancedNormal( bump );
 #else
 	mediump vec3 n = vec3( bump.a, bump.g, bump.b ) * 2.0 - 1.0;
 	n = mix( n, n * inversesqrt( max( dot( n, n ), 0.00000001 ) ), rp_specularParms.w );
 #endif
-	mediump vec3 specularMap = texture( u_tex2, v_specular ).rgb;
+	mediump vec3 specularMap = MaterialTexture( u_tex2, v_specular ).rgb;
 	vec3 view = normalize( v_viewVector );
 	mediump vec3 color = SlotLight( 0, u_tex4, u_tex8, n, diffuseMap.rgb, specularMap, view );
 	if ( rp_user0.x > 1.5 ) {
