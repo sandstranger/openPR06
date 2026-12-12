@@ -55,6 +55,12 @@ static idCVar r_gles3ShadowMapsDefaulted( "r_gles3ShadowMapsDefaulted", "0", CVA
 static idCVar r_gles3MsaaOffReset( "r_gles3MsaaOffReset", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"set once the OpenGL ES 3.2 renderer has put r_multiSamples back to 0, its default" );
 
+// the merged world is off by default (gles3_WorldMerge.cpp): a 1 the config kept is put back to 0 once, the player's
+// choice stands after that
+extern idCVar r_gles3WorldMerge;
+static idCVar r_gles3WorldMergeOffReset( "r_gles3WorldMergeOffReset", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+	"set once the OpenGL ES 3.2 renderer has put r_gles3WorldMerge back to 0, its default" );
+
 /*
 ===============================================================================
 
@@ -107,6 +113,10 @@ void R_ARB2_Init( void ) {
 	if ( !r_gles3MsaaOffReset.GetBool() ) {
 		r_multiSamples.SetInteger( 0 );
 		r_gles3MsaaOffReset.SetBool( true );
+	}
+	if ( !r_gles3WorldMergeOffReset.GetBool() ) {
+		r_gles3WorldMerge.SetBool( false );
+		r_gles3WorldMergeOffReset.SetBool( true );
 	}
 	glConfig.allowARB2Path = false;
 	R_GLES3_Programs_Init();

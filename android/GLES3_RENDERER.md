@@ -90,7 +90,9 @@ reads them (the rings).
 4. Shadows: the atlas, its cache and budget; stencil volumes instanced as the retail-faithful option.
 5. PREY's effects: heat haze family (with the scene depth test), glass, liquid, membrane, refraction, cloth, hair,
    skin, parallax, environment, glow, beams, spirit walk / deathwalk screen effects, radial blur.
-6. GPU instancing for every pass, skinned models included (joints per instance), and the world merge.
+6. GPU instancing for every pass, skinned models included (joints per instance), and the world merge (off by default
+   since 2026-12-12: with it, the multi light draws of shadow mapped lights lost their light in flickering triangles
+   on the Adreno 830; `r_gles3WorldMerge 1` turns it back on).
 7. MSAA and the render target formats on device; the switch: the launcher stops loading gl4es for PREY, the GL module,
    gl4es' PREY cache and `android/arbglsl` leave the Android build.
 
