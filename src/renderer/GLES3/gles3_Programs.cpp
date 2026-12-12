@@ -150,10 +150,32 @@ struct gles3Program_t {
 	std::vector<gles3Uniform_t>	uniforms;
 	uint64						committedAt;	// rp_serial when every uniform was last brought up to date
 	GLint						slotsLocation;	// u_slots, the multi light interactions' light slots
+	std::vector<float>			slotsUploaded;	// what u_slots holds in this program object
 };
 
 GLint R_GLES3_ProgramSlotsLocation( gles3Program_t *program ) {
 	return program != NULL ? program->slotsLocation : -1;
+}
+
+/*
+====================
+R_GLES3_UploadSlots
+
+The multi light interactions' slots into u_slots of the program in use, unless it holds them already: the surfaces of
+one space lit by the same lights have the same slots draw after draw, and each upload of up to 80 vec4s was a write
+of the uniform data under ANGLE (with the light batching the back end took 9.2 ms a frame, 8.1 without it).
+====================
+*/
+void R_GLES3_UploadSlots( gles3Program_t *program, const float *data, int vec4s ) {
+	if ( program == NULL || program->slotsLocation < 0 || vec4s <= 0 ) {
+		return;
+	}
+	const size_t floats = static_cast<size_t>( vec4s ) * 4;
+	if ( program->slotsUploaded.size() == floats && memcmp( program->slotsUploaded.data(), data, floats * sizeof( float ) ) == 0 ) {
+		return;
+	}
+	glUniform4fv( program->slotsLocation, vec4s, data );
+	program->slotsUploaded.assign( data, data + floats );
 }
 
 static const char *const gles3ProgramNames[GLES3_NUM_BUILTIN_PROGRAMS] = {
@@ -564,6 +586,7 @@ static void R_GLES3_FindUniforms( gles3Program_t &prog ) {
 	// the samplers' units, once: they are part of the program's state
 	glUseProgram( prog.program );
 	prog.slotsLocation = glGetUniformLocation( prog.program, "u_slots" );
+	prog.slotsUploaded.clear();
 	for ( int unit = 0; unit < 16; unit++ ) {	// 8 and up: untracked units (the shadow atlases and cache, the slots' falloffs, PCSS's raw depth)
 		const GLint location = glGetUniformLocation( prog.program, va( "u_tex%d", unit ) );
 		if ( location >= 0 ) {

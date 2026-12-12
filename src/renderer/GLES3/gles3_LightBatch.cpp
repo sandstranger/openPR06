@@ -285,8 +285,18 @@ static gles3BatchStats_t gles3BatchStats;
 
 // one interaction set of the surface for slots [first, first + count)
 static void RB_GLES3_DrawSlots( const drawSurf_t *surf, const drawInteraction_t &din, int first, int count ) {
+	// the slots, and whether any of them reads a shadow map, are constants of the program (gles3InteractionMultiFS:
+	// SLOTS, PROGRAM_A): every pixel of a draw had paid for four slots' shadow filters
+	static const int slotsVariant[GLES3_LIGHT_BATCH_SLOTS + 1] = { 0, 0, GLES3_VAR_PROGRAM_B, GLES3_VAR_PROGRAM_C, GLES3_VAR_PROGRAM_D };
+	int shapeVariant = slotsVariant[ idMath::ClampInt( 1, GLES3_LIGHT_BATCH_SLOTS, count ) ];
+	for ( int i = 0; i < count; i++ ) {
+		if ( gles3Slots[ first + i ].data[4].w > 0.5f ) {
+			shapeVariant |= GLES3_VAR_PROGRAM_A;
+			break;
+		}
+	}
 	const int variant = ( din.alphaTestThreshold > 0.0f ? GLES3_VAR_ALPHA_TEST : 0 ) | R_GLES3_NormalMapVariant( din.bumpImage )
-		| ( RB_GLES3_SetCelParms( surf ) ? GLES3_VAR_CEL : 0 ) | RB_GLES3_EnhancedVariant();
+		| ( RB_GLES3_SetCelParms( surf ) ? GLES3_VAR_CEL : 0 ) | RB_GLES3_EnhancedVariant() | shapeVariant;
 	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_INTERACTION_MULTI, variant );
 	if ( program == NULL ) {
 		return;
@@ -347,13 +357,12 @@ static void RB_GLES3_DrawSlots( const drawSurf_t *surf, const drawInteraction_t 
 	GL_SelectTexture( 0 );
 
 	R_GLES3_UseProgram( program );
-	const GLint slotsLocation = R_GLES3_ProgramSlotsLocation( program );
-	if ( slotsLocation >= 0 ) {
+	if ( R_GLES3_ProgramSlotsLocation( program ) >= 0 ) {
 		static float slotData[ GLES3_LIGHT_BATCH_SLOTS * GLES3_LIGHT_SLOT_VEC4S * 4 ];
 		for ( int i = 0; i < count; i++ ) {
 			memcpy( &slotData[ i * GLES3_LIGHT_SLOT_VEC4S * 4 ], gles3Slots[ first + i ].data, sizeof( gles3Slots[0].data ) );
 		}
-		glUniform4fv( slotsLocation, count * GLES3_LIGHT_SLOT_VEC4S, slotData );
+		R_GLES3_UploadSlots( program, slotData, count * GLES3_LIGHT_SLOT_VEC4S );
 	}
 	switch ( gles3BatchDrawMode ) {
 		case GLES3_BATCH_MODEL:

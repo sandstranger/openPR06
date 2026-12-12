@@ -257,6 +257,8 @@ gles3Program_t *R_GLES3_Program( gles3ProgramId_t id, int variant );
 void			R_GLES3_WarmPrograms( void );
 // in use, its samplers set, its changed parms uploaded
 void			R_GLES3_UseProgram( gles3Program_t *program );
+// the multi light interactions' slots into the program in use's u_slots, skipped when it holds them already
+void			R_GLES3_UploadSlots( gles3Program_t *program, const float *data, int vec4s );
 void			R_GLES3_CommitParms( void );
 void			R_GLES3_UnbindProgram( void );
 const char *	R_GLES3_ProgramName( gles3ProgramId_t id );

@@ -679,6 +679,20 @@ void main() {
 
 static const char *const gles3InteractionMultiFS = GLES3_GLSL_BUMP GLES3_GLSL_MATERIAL_TEXTURE GLES3_GLSL_SHADOW_FILTER R"glsl(
 #define SLOT_VEC4S 20
+// The draw's slots, and whether any of them has a shadow map, are the program's constants (RB_GLES3_DrawSlots):
+// PROGRAM_B, PROGRAM_C, PROGRAM_D two, three, four slots, one without any; PROGRAM_A the shadow filters. Left to the
+// pixel (a uniform count, the slot's shadow kind), every draw paid the registers of four slots' shadow filters and
+// the tile GPU ran it at a fraction of its threads: under MSAA 4x on the Adreno 830 the multi light draws took the
+// frame from 59 to 43 fps, against 59 with every light drawn alone.
+#if defined( PROGRAM_D )
+#define SLOTS 4
+#elif defined( PROGRAM_C )
+#define SLOTS 3
+#elif defined( PROGRAM_B )
+#define SLOTS 2
+#else
+#define SLOTS 1
+#endif
 uniform sampler2D u_tex0;		// bump
 uniform sampler2D u_tex1;		// diffuse
 uniform sampler2D u_tex2;		// specular
@@ -817,6 +831,7 @@ mediump vec3 SlotLight( int base, sampler2D lightImage, sampler2D lightFalloff, 
 	mediump vec3 specular = specularTerm * rp_specularColor.rgb * specularMap;
 	mediump vec3 color = ( diffuse * rp_diffuseColor.rgb + specular ) * light * u_slots[base + 5].rgb;
 	color = max( color, vec3( 0.0 ) );
+#if defined( PROGRAM_A )
 	if ( origin.w > 3.5 ) {
 		color *= PointShadow( base, normalize( v_normal ), toLight, true );
 	} else if ( origin.w > 2.5 ) {
@@ -826,12 +841,15 @@ mediump vec3 SlotLight( int base, sampler2D lightImage, sampler2D lightFalloff, 
 	} else if ( origin.w > 0.5 ) {
 		color *= ProjectedShadow( base, normalize( v_normal ), toLight, false );
 	}
+#endif
 	return color;
 }
 
 void main() {
+#if defined( PROGRAM_A )
 	g_dPosX = dFdx( v_position );
 	g_dPosY = dFdy( v_position );
+#endif
 #if defined( ALPHA_TEST )
 	// unbiased where it is cut: the cut-out is the depth pass's
 	mediump vec4 diffuseMap = texture( u_tex1, v_bumpDiffuse.zw );
@@ -851,15 +869,15 @@ void main() {
 	mediump vec3 specularMap = MaterialTexture( u_tex2, v_specular ).rgb;
 	vec3 view = normalize( v_viewVector );
 	mediump vec3 color = SlotLight( 0, u_tex4, u_tex8, n, diffuseMap.rgb, specularMap, view );
-	if ( rp_user0.x > 1.5 ) {
-		color += SlotLight( SLOT_VEC4S, u_tex5, u_tex9, n, diffuseMap.rgb, specularMap, view );
-	}
-	if ( rp_user0.x > 2.5 ) {
-		color += SlotLight( SLOT_VEC4S * 2, u_tex6, u_tex10, n, diffuseMap.rgb, specularMap, view );
-	}
-	if ( rp_user0.x > 3.5 ) {
-		color += SlotLight( SLOT_VEC4S * 3, u_tex7, u_tex11, n, diffuseMap.rgb, specularMap, view );
-	}
+#if SLOTS > 1
+	color += SlotLight( SLOT_VEC4S, u_tex5, u_tex9, n, diffuseMap.rgb, specularMap, view );
+#endif
+#if SLOTS > 2
+	color += SlotLight( SLOT_VEC4S * 2, u_tex6, u_tex10, n, diffuseMap.rgb, specularMap, view );
+#endif
+#if SLOTS > 3
+	color += SlotLight( SLOT_VEC4S * 3, u_tex7, u_tex11, n, diffuseMap.rgb, specularMap, view );
+#endif
 	fragColor = vec4( color * v_color.rgb, 1.0 );
 }
 )glsl";
