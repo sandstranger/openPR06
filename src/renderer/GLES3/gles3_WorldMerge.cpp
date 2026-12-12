@@ -18,10 +18,12 @@
 	write into a buffer the GPU may be reading, Mali's rule), a few MB for a
 	level. A merged draw of surfaces whose triangles are their world
 	surface's own is ranges of that index buffer -- sorted, the ranges that
-	follow each other joined, in one glMultiDrawElementsEXT where the context
-	has it -- with no index written; a light's triangles of a surface
-	(lightTris, a subset indexing its ambient surface's vertexes) are shifted
-	and go through the backend's stream as before.
+	follow each other joined, no index written -- when that stays one draw:
+	one glMultiDrawElementsEXT where the context has EXT_multi_draw_arrays, or
+	ranges that all join into one. Otherwise (Mali's own driver has no multi
+	draw) their indexes are shifted and go through the backend's stream in one
+	draw as before, as a light's triangles of a surface (lightTris, a subset
+	indexing its ambient surface's vertexes) always do.
 
 	The vertexes are the surfaces' own and every program transforms them with
 	the same expression (the world's model rows are the identity's,
@@ -76,8 +78,9 @@ static int			gles3MergeIndexCapacity = 0;
 
 // a merged draw's ranges of the world's index buffer, and the surfaces it shifts through the stream
 struct gles3WorldRange_t {
-	int		first;
-	int		count;
+	int					first;
+	int					count;
+	const drawSurf_t *	surf;
 };
 static gles3WorldRange_t *		gles3MergeRanges = NULL;
 static GLsizei *				gles3MergeCounts = NULL;
@@ -294,9 +297,8 @@ bool RB_GLES3_DrawMergedWorld( const drawSurf_t *const *surfs, int count ) {
 		if ( world != NULL && R_GLES3_SourceTri( tri ) == world->tri && tri->numIndexes == world->tri->numIndexes ) {
 			gles3MergeRanges[ numRanges ].first = world->firstIndex;
 			gles3MergeRanges[ numRanges ].count = tri->numIndexes;
+			gles3MergeRanges[ numRanges ].surf = surfs[i];
 			numRanges++;
-			backEnd.pc.c_drawIndexes += tri->numIndexes;
-			backEnd.pc.c_drawVertexes += tri->numVerts;
 		} else {
 			gles3MergeShifted[ numShifted++ ] = surfs[i];
 		}
@@ -306,6 +308,25 @@ bool RB_GLES3_DrawMergedWorld( const drawSurf_t *const *surfs, int count ) {
 		// each other joined
 		std::sort( gles3MergeRanges, gles3MergeRanges + numRanges,
 			[]( const gles3WorldRange_t &x, const gles3WorldRange_t &y ) { return x.first < y.first; } );
+		// ranges only while they stay one draw: without a multi draw (Mali's own driver has none) a run a draw would be
+		// more draws than the one the shifted indexes make, so those surfaces go that way
+		const bool multiDraw = GLAD_GL_EXT_multi_draw_arrays && glMultiDrawElementsEXT != NULL;
+		bool oneRun = true;
+		for ( int i = 1; i < numRanges && oneRun; i++ ) {
+			oneRun = gles3MergeRanges[ i - 1 ].first + gles3MergeRanges[ i - 1 ].count == gles3MergeRanges[i].first;
+		}
+		if ( !multiDraw && !oneRun ) {
+			for ( int i = 0; i < numRanges; i++ ) {
+				gles3MergeShifted[ numShifted++ ] = gles3MergeRanges[i].surf;
+			}
+			numRanges = 0;
+		}
+	}
+	if ( numRanges > 0 ) {
+		for ( int i = 0; i < numRanges; i++ ) {
+			backEnd.pc.c_drawIndexes += gles3MergeRanges[i].count;
+			backEnd.pc.c_drawVertexes += gles3MergeRanges[i].surf->geo->numVerts;
+		}
 		int runs = 0;
 		for ( int i = 0; i < numRanges; i++ ) {
 			const gles3WorldRange_t &range = gles3MergeRanges[i];
