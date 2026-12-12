@@ -19,8 +19,9 @@
 	level. A merged draw of surfaces whose triangles are their world
 	surface's own is ranges of that index buffer -- sorted, the ranges that
 	follow each other joined, no index written -- when that stays one draw:
-	one glMultiDrawElementsEXT where the context has EXT_multi_draw_arrays, or
-	ranges that all join into one. Otherwise (Mali's own driver has no multi
+	one glMultiDrawElementsIndirectEXT where GL_EXT_multi_draw_indirect passed
+	its test, one glMultiDrawElementsEXT where the context has
+	EXT_multi_draw_arrays, or ranges that all join into one. Otherwise (Mali's own driver has no multi
 	draw) their indexes are shifted and go through the backend's stream in one
 	draw as before, as a light's triangles of a surface (lightTris, a subset
 	indexing its ambient surface's vertexes) always do.
@@ -311,9 +312,10 @@ bool RB_GLES3_DrawMergedWorld( const drawSurf_t *const *surfs, int count ) {
 		// each other joined
 		std::sort( gles3MergeRanges, gles3MergeRanges + numRanges,
 			[]( const gles3WorldRange_t &x, const gles3WorldRange_t &y ) { return x.first < y.first; } );
-		// ranges only while they stay one draw: without a multi draw (Mali's own driver has none) a run a draw would be
-		// more draws than the one the shifted indexes make, so those surfaces go that way
-		const bool multiDraw = GLAD_GL_EXT_multi_draw_arrays && glMultiDrawElementsEXT != NULL;
+		// ranges only while they stay one draw: without a multi draw (GL_EXT_multi_draw_indirect that passed its test,
+		// or EXT_multi_draw_arrays; Mali's own driver has neither) a run a draw would be more draws than the one the
+		// shifted indexes make, so those surfaces go that way
+		const bool multiDraw = RB_GLES3_MultiDrawRanges();
 		bool oneRun = true;
 		for ( int i = 1; i < numRanges && oneRun; i++ ) {
 			oneRun = gles3MergeRanges[ i - 1 ].first + gles3MergeRanges[ i - 1 ].count == gles3MergeRanges[i].first;

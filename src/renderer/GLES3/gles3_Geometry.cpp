@@ -21,6 +21,14 @@
 	earlier draw of it reads, orphaned with glBufferData( NULL ) when full,
 	never GL_MAP_INVALIDATE_BUFFER_BIT.
 
+	Ranges of one index buffer (the merged world's) go in one draw:
+	glMultiDrawElementsIndirectEXT where the driver lists
+	GL_EXT_multi_draw_indirect, gives its entry point and draws its test
+	right when the context is made (R_GLES3_TestMultiDrawIndirect: a native
+	driver or ANGLE may list it and still draw it wrong), the commands
+	through a stream of their own; else glMultiDrawElementsEXT
+	(EXT_multi_draw_arrays) at base vertex 0; else a draw a range.
+
 ===============================================================================
 */
 
@@ -30,6 +38,7 @@
 #pragma hdrstop
 
 #include "gles3_local.h"
+#include "../GLStateCache.h"
 // (VertexCache.h comes with tr_local.h)
 
 #if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
@@ -81,27 +90,32 @@ struct gles3Stream_t {
 	int		used;
 };
 
-static gles3Stream_t gles3Streams[2] = { { GL_ARRAY_BUFFER, 0, 0 }, { GL_ELEMENT_ARRAY_BUFFER, 0, 0 } };
+// the vertices, the indexes, the multi draws' indirect commands
+static gles3Stream_t gles3Streams[3] = { { GL_ARRAY_BUFFER, 0, 0 }, { GL_ELEMENT_ARRAY_BUFFER, 0, 0 },
+	{ GL_DRAW_INDIRECT_BUFFER, 0, 0 } };
+static const int GLES3_NUM_STREAMS = 3;
+
+static void R_GLES3_BindStream( const gles3Stream_t &stream ) {
+	if ( stream.target == GL_ARRAY_BUFFER ) {
+		idVertexCache::BindArrayBuffer( stream.buffer );
+	} else if ( stream.target == GL_ELEMENT_ARRAY_BUFFER ) {
+		idVertexCache::BindIndexBuffer( stream.buffer );
+	} else {
+		glBindBuffer( stream.target, stream.buffer );	// the indirect binding: the multi draws' alone
+	}
+}
 
 // The data in the stream of its target, bound there; its offset, -1 if it does not fit
 static int R_GLES3_Stream( gles3Stream_t &stream, const void *data, int bytes ) {
 	if ( bytes <= 0 || bytes > GLES3_STREAM_BYTES ) {
 		return -1;
 	}
-	if ( stream.target == GL_ARRAY_BUFFER ) {
-		idVertexCache::BindArrayBuffer( stream.buffer );
-	} else {
-		idVertexCache::BindIndexBuffer( stream.buffer );
-	}
+	R_GLES3_BindStream( stream );
 	const int offset = ( stream.used + 15 ) & ~15;
 	if ( stream.buffer == 0 || offset + bytes > GLES3_STREAM_BYTES ) {
 		if ( stream.buffer == 0 ) {
 			glGenBuffers( 1, &stream.buffer );
-			if ( stream.target == GL_ARRAY_BUFFER ) {
-				idVertexCache::BindArrayBuffer( stream.buffer );
-			} else {
-				idVertexCache::BindIndexBuffer( stream.buffer );
-			}
+			R_GLES3_BindStream( stream );
 		}
 		// fresh storage: the draws of the old one keep it until they are done
 		glBufferData( stream.target, GLES3_STREAM_BYTES, NULL, GL_STREAM_DRAW );
@@ -126,6 +140,228 @@ static int R_GLES3_Stream( gles3Stream_t &stream, const void *data, int bytes ) 
 
 ===============================================================================
 */
+/*
+===============================================================================
+
+	GL_EXT_multi_draw_indirect
+
+===============================================================================
+*/
+static idCVar r_gles3MultiDrawIndirect( "r_gles3MultiDrawIndirect", "1", CVAR_RENDERER | CVAR_BOOL,
+	"OpenGL ES 3.2 renderer: ranges of one index buffer in one glMultiDrawElementsIndirectEXT where the driver has "
+	"GL_EXT_multi_draw_indirect and it drew its test right when the context was made" );
+
+static bool gles3MultiDrawIndirect = false;	// the driver has it and it passed the test (this context)
+
+bool RB_GLES3_MultiDrawIndirect( void ) {
+	return gles3MultiDrawIndirect && r_gles3MultiDrawIndirect.GetBool();
+}
+
+// several ranges of an index buffer in one draw (RB_GLES3_DrawIndexRanges): indirect, or EXT_multi_draw_arrays
+bool RB_GLES3_MultiDrawRanges( void ) {
+	return RB_GLES3_MultiDrawIndirect() || ( GLAD_GL_EXT_multi_draw_arrays && glMultiDrawElementsEXT != NULL );
+}
+
+// the extension in the context's own list (glGetStringi), word for word
+static bool R_GLES3_ContextListsExtension( const char *name ) {
+	GLint count = 0;
+	glGetIntegerv( GL_NUM_EXTENSIONS, &count );
+	for ( GLint i = 0; i < count; i++ ) {
+		const char *extension = reinterpret_cast<const char *>( glGetStringi( GL_EXTENSIONS, static_cast<GLuint>( i ) ) );
+		if ( extension != NULL && idStr::Cmp( extension, name ) == 0 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static GLuint R_GLES3_TestShader( GLenum type, const char *source ) {
+	GLuint shader = glCreateShader( type );
+	glShaderSource( shader, 1, &source, NULL );
+	glCompileShader( shader );
+	GLint compiled = GL_FALSE;
+	glGetShaderiv( shader, GL_COMPILE_STATUS, &compiled );
+	if ( compiled != GL_TRUE ) {
+		glDeleteShader( shader );
+		return 0;
+	}
+	return shader;
+}
+
+/*
+====================
+R_GLES3_RunMultiDrawIndirectTest
+
+Three commands of one glMultiDrawElementsIndirectEXT into a 6 x 1 target:
+quads over columns 0, 2 and 4, the first from the start of the indexes, the
+second from its own (firstIndex 6), the third from the first's indexes with
+base vertex 8. Columns 0, 2, 4 white and 1, 3, 5 black, no GL error: NULL;
+else what went wrong. Its objects are its own, made and deleted here.
+====================
+*/
+static const char *R_GLES3_RunMultiDrawIndirectTest( void ) {
+	static char failure[128];
+	static const int WIDTH = 6;
+	static const char *const vsSource = "#version 320 es\nlayout(location = 0) in vec4 a_position;\n"
+		"void main() { gl_Position = a_position; }\n";
+	static const char *const fsSource = "#version 320 es\nprecision mediump float;\nlayout(location = 0) out vec4 fragColor;\n"
+		"void main() { fragColor = vec4( 1.0 ); }\n";
+
+	const GLuint vs = R_GLES3_TestShader( GL_VERTEX_SHADER, vsSource );
+	const GLuint fs = R_GLES3_TestShader( GL_FRAGMENT_SHADER, fsSource );
+	GLuint program = 0;
+	if ( vs != 0 && fs != 0 ) {
+		program = glCreateProgram();
+		glAttachShader( program, vs );
+		glAttachShader( program, fs );
+		glLinkProgram( program );
+		GLint linked = GL_FALSE;
+		glGetProgramiv( program, GL_LINK_STATUS, &linked );
+		if ( linked != GL_TRUE ) {
+			glDeleteProgram( program );
+			program = 0;
+		}
+	}
+	if ( vs != 0 ) {
+		glDeleteShader( vs );
+	}
+	if ( fs != 0 ) {
+		glDeleteShader( fs );
+	}
+	if ( program == 0 ) {
+		return "its test program did not build";
+	}
+
+	float verts[12][4];
+	static const int columns[3] = { 0, 2, 4 };
+	for ( int q = 0; q < 3; q++ ) {
+		const float x0 = -1.0f + columns[q] * ( 2.0f / WIDTH );
+		const float x1 = x0 + 2.0f / WIDTH;
+		const float corners[4][2] = { { x0, -1.0f }, { x1, -1.0f }, { x1, 1.0f }, { x0, 1.0f } };
+		for ( int c = 0; c < 4; c++ ) {
+			verts[q * 4 + c][0] = corners[c][0];
+			verts[q * 4 + c][1] = corners[c][1];
+			verts[q * 4 + c][2] = 0.0f;
+			verts[q * 4 + c][3] = 1.0f;
+		}
+	}
+	static const glIndex_t indexes[18] = { 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 0, 1, 2, 0, 2, 3 };
+	static const gles3DrawCommand_t commands[3] = { { 6, 1, 0, 0, 0 }, { 6, 1, 6, 0, 0 }, { 6, 1, 12, 8, 0 } };
+
+	GLuint vao = 0;
+	GLuint buffers[3] = { 0, 0, 0 };
+	GLuint renderbuffer = 0;
+	GLuint framebuffer = 0;
+	glGenVertexArrays( 1, &vao );
+	glBindVertexArray( vao );
+	glGenBuffers( 3, buffers );
+	glBindBuffer( GL_ARRAY_BUFFER, buffers[0] );
+	glBufferData( GL_ARRAY_BUFFER, sizeof( verts ), verts, GL_STATIC_DRAW );
+	glVertexAttribPointer( 0, 4, GL_FLOAT, GL_FALSE, 0, NULL );
+	glEnableVertexAttribArray( 0 );
+	glBindBuffer( GL_ELEMENT_ARRAY_BUFFER, buffers[1] );
+	glBufferData( GL_ELEMENT_ARRAY_BUFFER, sizeof( indexes ), indexes, GL_STATIC_DRAW );
+	glBindBuffer( GL_DRAW_INDIRECT_BUFFER, buffers[2] );
+	glBufferData( GL_DRAW_INDIRECT_BUFFER, sizeof( commands ), commands, GL_STATIC_DRAW );
+	glGenRenderbuffers( 1, &renderbuffer );
+	glBindRenderbuffer( GL_RENDERBUFFER, renderbuffer );
+	glRenderbufferStorage( GL_RENDERBUFFER, GL_RGBA8, WIDTH, 1 );
+	glGenFramebuffers( 1, &framebuffer );
+	glBindFramebuffer( GL_FRAMEBUFFER, framebuffer );
+	glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, renderbuffer );
+
+	const char *result = NULL;
+	if ( glCheckFramebufferStatus( GL_FRAMEBUFFER ) != GL_FRAMEBUFFER_COMPLETE ) {
+		result = "its test target was incomplete";
+	} else {
+		glViewport( 0, 0, WIDTH, 1 );
+		glDisable( GL_SCISSOR_TEST );
+		glDisable( GL_DEPTH_TEST );
+		glDisable( GL_STENCIL_TEST );
+		glDisable( GL_BLEND );
+		glDisable( GL_CULL_FACE );
+		glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+		glClearColor( 0.0f, 0.0f, 0.0f, 1.0f );
+		glClear( GL_COLOR_BUFFER_BIT );
+		glUseProgram( program );
+		for ( int i = 0; i < 32 && glGetError() != GL_NO_ERROR; i++ ) {
+		}
+		glMultiDrawElementsIndirectEXT( GL_TRIANGLES, GL_INDEX_TYPE, NULL, 3, sizeof( gles3DrawCommand_t ) );
+		const GLenum error = glGetError();
+		byte pixels[WIDTH * 4];
+		memset( pixels, 0x7f, sizeof( pixels ) );
+		glReadPixels( 0, 0, WIDTH, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels );
+		if ( error != GL_NO_ERROR ) {
+			idStr::snPrintf( failure, sizeof( failure ), "its test draw raised GL error 0x%04x", error );
+			result = failure;
+		} else {
+			for ( int x = 0; x < WIDTH && result == NULL; x++ ) {
+				const int wanted = ( x & 1 ) == 0 ? 255 : 0;
+				for ( int c = 0; c < 3; c++ ) {
+					if ( abs( pixels[x * 4 + c] - wanted ) > 16 ) {
+						idStr::snPrintf( failure, sizeof( failure ), "its test drew column %d wrong (%d %d %d)", x,
+							pixels[x * 4 + 0], pixels[x * 4 + 1], pixels[x * 4 + 2] );
+						result = failure;
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	glUseProgram( 0 );
+	glBindFramebuffer( GL_FRAMEBUFFER, 0 );
+	glDeleteFramebuffers( 1, &framebuffer );
+	glBindRenderbuffer( GL_RENDERBUFFER, 0 );
+	glDeleteRenderbuffers( 1, &renderbuffer );
+	glBindBuffer( GL_DRAW_INDIRECT_BUFFER, 0 );
+	glBindBuffer( GL_ARRAY_BUFFER, 0 );
+	glBindVertexArray( 0 );
+	glDeleteVertexArrays( 1, &vao );
+	glDeleteBuffers( 3, buffers );
+	glDeleteProgram( program );
+	return result;
+}
+
+/*
+====================
+R_GLES3_TestMultiDrawIndirect
+
+With the context: whether the backend draws ranges with
+glMultiDrawElementsIndirectEXT. The flag and the pointer glad gives say
+little - a driver, or ANGLE over a Vulkan device, may list the extension
+and draw it wrong (the BFG port turned its batching off on a Snapdragon 8+
+Gen 1 for that) - so it has to be in the context's own list, ES 3.1 or more
+(ES draws indirect only there), its entry point loaded, and a test of
+three commands drawn right. The state the test touched is the caches' to set
+again.
+====================
+*/
+static void R_GLES3_TestMultiDrawIndirect( void ) {
+	gles3MultiDrawIndirect = false;
+	const char *failure = NULL;
+	if ( !GLAD_GL_ES_VERSION_3_1 ) {
+		failure = "the context is below OpenGL ES 3.1";
+	} else if ( !R_GLES3_ContextListsExtension( "GL_EXT_multi_draw_indirect" ) ) {
+		failure = "not listed by the driver";
+	} else if ( !GLAD_GL_EXT_multi_draw_indirect || glMultiDrawElementsIndirectEXT == NULL ) {
+		failure = "listed, but glMultiDrawElementsIndirectEXT did not load";
+	} else {
+		failure = R_GLES3_RunMultiDrawIndirectTest();
+		// the test's binds went past the caches: the array object, the buffers, the program, the state bits
+		if ( gles3Vao != 0 ) {
+			glBindVertexArray( gles3Vao );
+		}
+		idVertexCache::InvalidateBufferBindings();
+		R_GLStateCache().InvalidateAll( "GLES3 multi draw indirect test" );
+		backEnd.glState.forceGlState = true;
+		backEnd.glState.faceCulling = -1;
+	}
+	gles3MultiDrawIndirect = failure == NULL;
+	common->Printf( "GLES3: GL_EXT_multi_draw_indirect %s%s\n", gles3MultiDrawIndirect ? "used" : "not used: ",
+		failure != NULL ? failure : "" );
+}
+
 void R_GLES3_Geometry_Init( void ) {
 	if ( gles3Vao == 0 ) {
 		glGenVertexArrays( 1, &gles3Vao );
@@ -143,14 +379,19 @@ void R_GLES3_Geometry_Init( void ) {
 	glVertexBindingDivisor( GLES3_BINDING_INSTANCE, 1 );
 	// a buffer the element binding of the array object may still name from before
 	idVertexCache::InvalidateBufferBindings();
+
+	R_GLES3_TestMultiDrawIndirect();
 }
 
 void R_GLES3_Geometry_Shutdown( void ) {
 	// the context is gone with its objects
 	gles3Vao = 0;
-	gles3Streams[0].buffer = gles3Streams[1].buffer = 0;
-	gles3Streams[0].used = gles3Streams[1].used = 0;
+	for ( int i = 0; i < GLES3_NUM_STREAMS; i++ ) {
+		gles3Streams[i].buffer = 0;
+		gles3Streams[i].used = 0;
+	}
 	memset( &gles3Bound, 0, sizeof( gles3Bound ) );
+	gles3MultiDrawIndirect = false;
 }
 
 void RB_GLES3_InvalidateGeometryState( void ) {
@@ -612,12 +853,41 @@ bool RB_GLES3_DrawStreamIndexes( const glIndex_t *indexes, int numIndexes ) {
 }
 
 // Ranges of an index buffer over the bound vertices (the merged world's surfaces of its static indexes): one
-// glMultiDrawElementsEXT where the context has EXT_multi_draw_arrays, a draw a range otherwise
+// glMultiDrawElementsIndirectEXT where GL_EXT_multi_draw_indirect passed its test, else one glMultiDrawElementsEXT
+// where the context has EXT_multi_draw_arrays (base vertex 0), a draw a range otherwise
 void RB_GLES3_DrawIndexRanges( GLuint ibo, const GLsizei *counts, const void *const *offsets, int numRanges ) {
 	if ( numRanges <= 0 ) {
 		return;
 	}
 	idVertexCache::BindIndexBuffer( ibo );
+	if ( numRanges > 1 && RB_GLES3_MultiDrawIndirect() ) {
+		static gles3DrawCommand_t *commands = NULL;	// grown, never freed: no destructor at exit()
+		static int commandCapacity = 0;
+		if ( commandCapacity < numRanges ) {
+			if ( commands != NULL ) {
+				Mem_Free( commands );
+			}
+			commandCapacity = Max( numRanges, Max( 1024, commandCapacity * 2 ) );
+			commands = static_cast<gles3DrawCommand_t *>( Mem_Alloc( commandCapacity * sizeof( gles3DrawCommand_t ), MA_RENDER ) );
+		}
+		GLsizei total = 0;
+		for ( int i = 0; i < numRanges; i++ ) {
+			commands[i].count = static_cast<GLuint>( counts[i] );
+			commands[i].instanceCount = 1;
+			commands[i].firstIndex = static_cast<GLuint>( reinterpret_cast<uintptr_t>( offsets[i] ) / sizeof( glIndex_t ) );
+			commands[i].baseVertex = gles3Bound.baseVertex;
+			commands[i].reservedMustBeZero = 0;	// a base instance needs EXT_base_instance
+			total += counts[i];
+		}
+		const int offset = R_GLES3_Stream( gles3Streams[2], commands, numRanges * static_cast<int>( sizeof( gles3DrawCommand_t ) ) );
+		if ( offset >= 0 ) {
+			RB_GLES3_CountDraw( total );
+			gles3FrameStats.multiDrawCommands += numRanges;
+			glMultiDrawElementsIndirectEXT( GL_TRIANGLES, GL_INDEX_TYPE, reinterpret_cast<const void *>( static_cast<uintptr_t>( offset ) ),
+				numRanges, sizeof( gles3DrawCommand_t ) );
+			return;
+		}
+	}
 	if ( numRanges > 1 && gles3Bound.baseVertex == 0 && GLAD_GL_EXT_multi_draw_arrays && glMultiDrawElementsEXT != NULL ) {
 		GLsizei total = 0;
 		for ( int i = 0; i < numRanges; i++ ) {

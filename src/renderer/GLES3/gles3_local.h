@@ -298,6 +298,18 @@ void			RB_GLES3_PointDrawVertsBuffer( GLuint vbo );
 bool			RB_GLES3_DrawStreamIndexes( const glIndex_t *indexes, int numIndexes );
 // ranges of an index buffer over the bound vertices: one multi draw where the context has one
 void			RB_GLES3_DrawIndexRanges( GLuint ibo, const GLsizei *counts, const void *const *offsets, int numRanges );
+// glMultiDrawElementsIndirectEXT's command (DrawElementsIndirectCommand)
+struct gles3DrawCommand_t {
+	GLuint	count;
+	GLuint	instanceCount;
+	GLuint	firstIndex;
+	GLint	baseVertex;
+	GLuint	reservedMustBeZero;		// the base instance: EXT_base_instance's
+};
+// GL_EXT_multi_draw_indirect listed, loaded and drawn right by its test when the context was made (r_gles3MultiDrawIndirect)
+bool			RB_GLES3_MultiDrawIndirect( void );
+// whether RB_GLES3_DrawIndexRanges draws several ranges in one call: indirect, or EXT_multi_draw_arrays
+bool			RB_GLES3_MultiDrawRanges( void );
 
 /*
 A group draw (gles3_Passes.cpp, gles3_LightBatch.cpp): while one is begun, a draw of the group's triangles (its first
@@ -390,6 +402,7 @@ struct gles3FrameStats_t {
 	int		batchedLights;	// lights the multi light draws took
 	int		batchModelDraws;
 	int		batchPairs;		// light stage / surface pairs the multi light draws lit
+	int		multiDrawCommands;	// ranges drawn by glMultiDrawElementsIndirectEXT
 	int		shadowLights;
 	int		shadowMaps;
 	int		shadowCasterDraws;
