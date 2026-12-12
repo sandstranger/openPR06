@@ -152,9 +152,14 @@ private:
 private:
 	void				MakeGeneratedFileName( idStr & gfn );
 	bool				LoadFromGeneratedFile( idFile * f, ID_TIME_T sourceFileTime, bool validateSourceFileTime, int dataBytes = -1, const imageFileContent_t* expected = NULL, bool allowLegacyPacked = false );
+	// the bytes LoadFromGeneratedFile read into loadedFileData (loadedFileBytes of them) checked and taken apart
+	bool				ParseLoadedFile( ID_TIME_T sourceFileTime, bool validateSourceFileTime, int dataBytes, const imageFileContent_t* expected, bool allowLegacyPacked );
 	// a generated file by its path, its timestamp in 'timestamp': in the app's build the texture RAM cache first, the
 	// file then (kept in it)
 	bool				LoadGeneratedFileFromPath( const char *path, ID_TIME_T sourceFileTime, bool validateSourceFileTime, ID_TIME_T &timestamp );
+	// the bytes WriteToFile writes, made in memory (the renderer module has no idFile_Memory: framework/File.cpp is
+	// the engine's)
+	void				MakeGeneratedFileBytes( idList<byte> &out, ID_TIME_T sourceFileTime );
 };
 
 #endif // __BINARYIMAGE_H__

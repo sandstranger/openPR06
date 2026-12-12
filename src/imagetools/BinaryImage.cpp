@@ -792,6 +792,61 @@ bool idBinaryImage::WriteToFile( idFile *file, ID_TIME_T sourceFileTime ) {
 
 /*
 ========================
+idBinaryImage::MakeGeneratedFileBytes
+
+WriteToFile's bytes in memory: the same fields in the same order, big endian as idFile::WriteBig writes them.
+========================
+*/
+template<class type> static byte *R_PutBig( byte *out, type value ) {
+	idSwap::Big( value );
+	memcpy( out, &value, sizeof( value ) );
+	return out + sizeof( value );
+}
+
+void idBinaryImage::MakeGeneratedFileBytes( idList<byte> &out, ID_TIME_T sourceFileTime ) {
+	fileData.headerMagic = R_BinaryImageMagic( fileData.format );
+	fileData.sourceFileTime = sourceFileTime;
+
+	const int headerBytes = sizeof( fileData.sourceFileTime ) + sizeof( fileData.headerMagic ) + sizeof( fileData.textureType ) +
+		sizeof( fileData.format ) + sizeof( fileData.colorFormat ) + sizeof( fileData.width ) + sizeof( fileData.height ) +
+		sizeof( fileData.numLevels );
+	int64 total = headerBytes;
+	for ( int i = 0; i < images.Num(); i++ ) {
+		const idBinaryImageData &img = images[ i ];
+		total += sizeof( img.level ) + sizeof( img.destZ ) + sizeof( img.width ) + sizeof( img.height ) + sizeof( img.dataSize );
+		total += img.dataSize > 0 ? img.dataSize : 0;
+	}
+	if ( total > MAX_BINARY_IMAGE_DATA_SIZE ) {
+		out.Clear();
+		return;
+	}
+	out.SetNum( static_cast<int>( total ) );
+	byte *cursor = out.Ptr();
+	cursor = R_PutBig( cursor, fileData.sourceFileTime );
+	cursor = R_PutBig( cursor, fileData.headerMagic );
+	cursor = R_PutBig( cursor, fileData.textureType );
+	cursor = R_PutBig( cursor, fileData.format );
+	cursor = R_PutBig( cursor, fileData.colorFormat );
+	cursor = R_PutBig( cursor, fileData.width );
+	cursor = R_PutBig( cursor, fileData.height );
+	cursor = R_PutBig( cursor, fileData.numLevels );
+	for ( int i = 0; i < images.Num(); i++ ) {
+		const idBinaryImageData &img = images[ i ];
+		cursor = R_PutBig( cursor, img.level );
+		cursor = R_PutBig( cursor, img.destZ );
+		cursor = R_PutBig( cursor, img.width );
+		cursor = R_PutBig( cursor, img.height );
+		cursor = R_PutBig( cursor, img.dataSize );
+		if ( img.dataSize > 0 ) {
+			memcpy( cursor, img.data, img.dataSize );
+			cursor += img.dataSize;
+		}
+	}
+	assert( cursor == out.Ptr() + out.Num() );
+}
+
+/*
+========================
 idBinaryImage::WriteGeneratedFile
 ========================
 */
@@ -826,9 +881,9 @@ ID_TIME_T idBinaryImage::WriteGeneratedFile( ID_TIME_T sourceFileTime ) {
 #if defined( OPR06_APP_LAUNCHER )
 	// the file made in memory: written in one go, and kept in the texture RAM cache as the disk has it, under the
 	// name written (the other name's copy goes, the readers try the long name first)
-	idFile_Memory memoryFile( writeFileName.c_str() );
-	if ( !WriteToFile( &memoryFile, sourceFileTime ) ||
-		 file->Write( memoryFile.GetDataPtr(), memoryFile.Length() ) != memoryFile.Length() ) {
+	idList<byte> fileBytes;
+	MakeGeneratedFileBytes( fileBytes, sourceFileTime );
+	if ( fileBytes.Num() <= 0 || file->Write( fileBytes.Ptr(), fileBytes.Num() ) != fileBytes.Num() ) {
 		return FILE_NOT_FOUND_TIMESTAMP;
 	}
 	const ID_TIME_T timestamp = file->Timestamp();
@@ -837,7 +892,7 @@ ID_TIME_T idBinaryImage::WriteGeneratedFile( ID_TIME_T sourceFileTime ) {
 	opr06BlobCache &ram = opr06BlobCache::Textures();
 	ram.RemoveFromRam( R_GeneratedImageRamKey( binaryFileName.c_str() ) );
 	ram.RemoveFromRam( R_GeneratedImageRamKey( compactFileName.c_str() ) );
-	R_KeepGeneratedImageInRam( writeFileName.c_str(), timestamp, reinterpret_cast<const byte *>( memoryFile.GetDataPtr() ), memoryFile.Length() );
+	R_KeepGeneratedImageInRam( writeFileName.c_str(), timestamp, fileBytes.Ptr(), fileBytes.Num() );
 	return timestamp;
 #else
 	if ( !WriteToFile( file, sourceFileTime ) ) {
@@ -934,12 +989,18 @@ bool idBinaryImage::LoadGeneratedFileFromPath( const char *path, ID_TIME_T sourc
 	size_t blobSize = 0;
 	if ( ram.TryGetFromRam( key, blob, &blobSize ) ) {
 		int64 stamp = 0;
-		if ( blobSize > sizeof( stamp ) ) {
+		const size_t fileBytes = blobSize > sizeof( stamp ) ? blobSize - sizeof( stamp ) : 0;
+		if ( fileBytes >= sizeof( fileData ) && fileBytes <= static_cast<size_t>( MAX_BINARY_IMAGE_DATA_SIZE ) ) {
 			memcpy( &stamp, blob.data(), sizeof( stamp ) );
-			idFile_Memory memoryFile( path, reinterpret_cast<const char *>( blob.data() + sizeof( stamp ) ), static_cast<int>( blobSize - sizeof( stamp ) ) );
-			if ( LoadFromGeneratedFile( &memoryFile, sourceFileTime, validateSourceFileTime ) ) {
-				timestamp = static_cast<ID_TIME_T>( stamp );
-				return true;
+			Clear();
+			loadedFileData = (byte *)Mem_Alloc( static_cast<int>( fileBytes ) );
+			if ( loadedFileData != NULL ) {
+				memcpy( loadedFileData, blob.data() + sizeof( stamp ), fileBytes );
+				loadedFileBytes = static_cast<int>( fileBytes );
+				if ( ParseLoadedFile( sourceFileTime, validateSourceFileTime, -1, NULL, false ) ) {
+					timestamp = static_cast<ID_TIME_T>( stamp );
+					return true;
+				}
 			}
 		}
 		// not taken (its source is newer): the disk decides, the RAM copy goes
@@ -1005,6 +1066,22 @@ bool idBinaryImage::LoadFromGeneratedFile( idFile * bFile, ID_TIME_T sourceFileT
 	}
 
 	loadedFileBytes = fileLength;
+	return ParseLoadedFile( sourceFileTime, validateSourceFileTime, dataBytes, expected, allowLegacyPacked );
+}
+
+/*
+==========================
+idBinaryImage::ParseLoadedFile
+
+The bytes of a generated file in loadedFileData: checked and taken apart, the levels views into them.
+==========================
+*/
+bool idBinaryImage::ParseLoadedFile( ID_TIME_T sourceFileTime, bool validateSourceFileTime, int dataBytes, const imageFileContent_t* expected, bool allowLegacyPacked ) {
+	const int fileLength = loadedFileBytes;
+	if ( loadedFileData == NULL || fileLength < (int)sizeof( fileData ) ) {
+		Clear();
+		return false;
+	}
     if (expected) {
         imageFileContent_t actual;
         if (!R_MakeImageFileContent(IFC_OBSERVED_BIMAGE,expected->qpath,loadedFileData,fileLength,actual) ||
