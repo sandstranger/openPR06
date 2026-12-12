@@ -61,6 +61,12 @@ extern idCVar r_gles3WorldMerge;
 static idCVar r_gles3WorldMergeOffReset( "r_gles3WorldMergeOffReset", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"set once the OpenGL ES 3.2 renderer has put r_gles3WorldMerge back to 0, its default" );
 
+// the multi light draws are off by default (gles3_LightBatch.cpp): a 1 the config kept is put back to 0 once, the
+// player's choice stands after that
+extern idCVar r_gles3LightBatching;
+static idCVar r_gles3LightBatchingOffReset( "r_gles3LightBatchingOffReset", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+	"set once the OpenGL ES 3.2 renderer has put r_gles3LightBatching back to 0, its default" );
+
 /*
 ===============================================================================
 
@@ -118,6 +124,10 @@ void R_ARB2_Init( void ) {
 	if ( !r_gles3WorldMergeOffReset.GetBool() ) {
 		r_gles3WorldMerge.SetBool( false );
 		r_gles3WorldMergeOffReset.SetBool( true );
+	}
+	if ( !r_gles3LightBatchingOffReset.GetBool() ) {
+		r_gles3LightBatching.SetBool( false );
+		r_gles3LightBatchingOffReset.SetBool( true );
 	}
 	glConfig.allowARB2Path = false;
 	R_GLES3_Programs_Init();

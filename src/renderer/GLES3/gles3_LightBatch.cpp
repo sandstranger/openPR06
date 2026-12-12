@@ -50,7 +50,12 @@
 
 #include "gles3_local.h"
 
-idCVar r_gles3LightBatching( "r_gles3LightBatching", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+// Off by default. Measured on the Adreno 830 (ANGLE, 3168x1440, the roadhouse, MSAA 4x, 2026-12-12): no shadows, 1613
+// draws a frame with it against 1490 without (lighting 1031 against 909: the lights drawn alone are grouped as
+// instances, and its own estimate of 2258 counts none of that), the back end 10.3 ms against 7.6; shadow maps on, 45
+// fps against 60, 3824 draws against 3700, 12.5 ms against 11.2. It halves the lighting's triangles and nothing else.
+// gles3_Backend.cpp puts a saved 1 back to 0 once.
+idCVar r_gles3LightBatching( "r_gles3LightBatching", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"OpenGL ES 3.2 renderer: lights without stencil shadows light a surface up to four light stages at a time, one draw per interaction instead of one per light" );
 idCVar r_gles3ShowLightBatches( "r_gles3ShowLightBatches", "0", CVAR_RENDERER | CVAR_BOOL,
 	"print for every view what the multi light interactions drew" );
