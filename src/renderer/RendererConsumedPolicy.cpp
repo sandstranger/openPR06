@@ -251,8 +251,12 @@ bool R_CompleteConsumedImageUploads() {
 #else
     const uint64_t through = issuedGL;
     GL_CheckErrors();
+#if !defined( OPR06_GLES3 )
+    // (the tile renderer never waits for the GPU: its uploads are ordered before every later GL use of them, and an
+    // upload's error is raised by the call itself)
     glFinish();
     GL_CheckErrors();
+#endif
 #endif
     renderDisplayPresentation_t after{}; R_GetDisplayPresentation(&after);
     if (completionFailed || epoch != R_ConsumedPolicyObservationEpoch() ||

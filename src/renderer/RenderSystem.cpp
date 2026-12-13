@@ -1902,6 +1902,13 @@ void idRenderSystemLocal::EndFrame( int *frontEndMsec, int *backEndMsec ) {
 	} else {
 		R_GLDebugOutput_FlushMessages();
 	}
+#elif defined( OPR06_GLES3 )
+	// the tile renderer: no glGetError every frame while errors are ignored (r_ignoreGLErrors 1, the default)
+	if ( !r_ignoreGLErrors.GetBool() || R_ImagePolicyActive() ) {
+		GL_CheckErrors();
+	} else {
+		R_GLDebugOutput_FlushMessages();
+	}
 #else
 	GL_CheckErrors();
 #endif

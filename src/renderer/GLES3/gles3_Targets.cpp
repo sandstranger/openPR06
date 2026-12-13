@@ -702,9 +702,34 @@ static GLuint R_GLES3_BoundDrawFramebuffer( void ) {
 	return drawFbo;
 }
 
-// the current surface cleared now, unscissored and unmasked; the masks, the scissor test, the clear values and the draw
-// framebuffer put back after it, as whatever runs next had set them
+// the current surface cleared now where its pass begins (a view's start, a read, the composite, the present): bound,
+// unscissored and unmasked, leaving what RB_SetBuffer's clear always left (every mask on, the frame's clear values,
+// the scissor test on, GL_State forced), which the code after it sets again. No state is asked for.
+static void RB_GLES3_ClearSurfaceAtPassStart( void ) {
+	gles3Frame.clearPending = false;
+	R_GLES3_NotePendingClear();
+	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, gles3Frame.fbo );
+	glDisable( GL_SCISSOR_TEST );
+	glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+	glDepthMask( GL_TRUE );
+	glStencilMask( 0xff );
+	glClearColor( gles3Frame.clearColor[0], gles3Frame.clearColor[1], gles3Frame.clearColor[2], gles3Frame.clearColor[3] );
+	glClearDepthf( 1.0f );
+	glClearStencil( R_GLES3_StencilClearValue() );
+	glClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT );
+	glEnable( GL_SCISSOR_TEST );
+	backEnd.glState.forceGlState = true;
+}
+
+// the same clear inside a draw that reached the surface first (RB_GLES3_CountDraw), which none of the paths above
+// leaves to it: that draw's masks, scissor test, clear values and draw framebuffer are asked for and put back. Said
+// once, as a path that should have cleared it was missed.
 static void RB_GLES3_ClearSurfaceNow( void ) {
+	static bool reported = false;
+	if ( !reported ) {
+		reported = true;
+		common->Printf( "GLES3: a draw reached the frame before its pass began (its clear made inside the draw)\n" );
+	}
 	gles3Frame.clearPending = false;
 	R_GLES3_NotePendingClear();
 	GLboolean colorMask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
@@ -747,18 +772,27 @@ static void RB_GLES3_ClearSurfaceNow( void ) {
 	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, drawFbo );
 }
 
-// the current surface's first pass begins (a read of it, the present): its clear first, if it still waits
+// the current surface's first pass begins (a view's start, a read of it, the composite, the present): its clear
+// first, if it still waits
 void RB_GLES3_ClearPendingSurface( void ) {
 	if ( gles3Frame.clearPending && gles3Frame.fbo != 0 ) {
-		RB_GLES3_ClearSurfaceNow();
+		RB_GLES3_ClearSurfaceAtPassStart();
 	}
 }
 
-// a draw or a clear about to go into the bound draw framebuffer (gles3_Geometry.cpp's draws, a view's start,
-// RC_CLEAR_RENDERTARGET): the pending clear first when that is the surface waiting for it
-void RB_GLES3_ClearPendingForDraw( void ) {
+// a view's start or RC_CLEAR_RENDERTARGET: the pending clear first when the bound draw framebuffer is the surface
+// waiting for it
+void RB_GLES3_ClearPendingForPass( void ) {
 	if ( gles3PendingClearFbo != 0 && R_GLES3_BoundDrawFramebuffer() == gles3PendingClearFbo ) {
 		RB_GLES3_ClearPendingSurface();
+	}
+}
+
+// a draw (RB_GLES3_CountDraw): the same, its state kept
+void RB_GLES3_ClearPendingForDraw( void ) {
+	if ( gles3PendingClearFbo != 0 && R_GLES3_BoundDrawFramebuffer() == gles3PendingClearFbo
+			&& gles3Frame.clearPending && gles3Frame.fbo != 0 ) {
+		RB_GLES3_ClearSurfaceNow();
 	}
 }
 
@@ -1461,14 +1495,12 @@ static GLuint RB_GLES3_FrameReadFramebuffer( int x, int y, int width, int height
 		// scissor test applies to a blit: under the last draw's scissor (a light's, a surface's) only that part was
 		// resolved and the rest of the read target kept an older frame, so a heat haze read its own last frame and
 		// the roadhouse's rain glass fed on itself to white (the renderbuffer path: ANGLE, r_gles3MsaaPath 2)
-		const GLboolean scissor = glIsEnabled( GL_SCISSOR_TEST );
+		// (the backend keeps the scissor test on between its passes: put back on, never asked for)
 		glDisable( GL_SCISSOR_TEST );
 		R_GLStateCache().BindFramebuffer( GL_READ_FRAMEBUFFER, gles3Frame.fbo );
 		R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, gles3Frame.readFbo );
 		RB_GLES3_ResolveBlit( x, y, width, height, x, y, GL_COLOR_BUFFER_BIT );
-		if ( scissor ) {
-			glEnable( GL_SCISSOR_TEST );
-		}
+		glEnable( GL_SCISSOR_TEST );
 		R_CountMSAAResolve( false );
 	}
 	return gles3Frame.readFbo;

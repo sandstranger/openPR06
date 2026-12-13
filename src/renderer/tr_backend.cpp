@@ -1290,12 +1290,14 @@ const void	RB_SwapBuffers( const void *data ) {
 		RB_ShowImages();
 	}
 
-	// force a gl sync if requested
+	// force a gl sync if requested (never in the tile renderer: no glFinish there)
+#if !defined( OPR06_GLES3 )
 	if ( r_finish.GetBool() ) {
 		const unsigned long long begin = R_RendererMetrics_CpuClock();
 		glFinish();
 		R_RendererMetrics_EndPresentPhase( RENDERER_PRESENT_FINISH, begin );
 	}
+#endif
 
 	RB_LogComment( "***************** RB_SwapBuffers *****************\n\n\n" );
 
@@ -1563,15 +1565,20 @@ static void RB_ClearRenderTarget(const void* data) {
 
 #if defined( OPR06_GLES3 )
 	// the frame's own clear first where it still waits for its first pass (GLES3/gles3_Targets.cpp)
-	extern void RB_GLES3_ClearPendingForDraw( void );
-	RB_GLES3_ClearPendingForDraw();
+	extern void RB_GLES3_ClearPendingForPass( void );
+	RB_GLES3_ClearPendingForPass();
 #endif
 
 	// this command means "clear the whole target": it must not be clipped by
 	// whatever scissor box the previous view left (same hazard as the alpha
 	// clear at the top of this file, and measured on Android clipping the
 	// postprocess target's clear to one surface's box)
+#if defined( OPR06_GLES3 )
+	// the tile renderer keeps the scissor test on between its passes: no state query
+	const GLboolean clearScissorWasEnabled = GL_TRUE;
+#else
 	const GLboolean clearScissorWasEnabled = glIsEnabled( GL_SCISSOR_TEST );
+#endif
 	if ( clearScissorWasEnabled ) {
 		glDisable( GL_SCISSOR_TEST );
 	}

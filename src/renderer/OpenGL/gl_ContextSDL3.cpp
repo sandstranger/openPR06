@@ -955,7 +955,10 @@ void GLimp_DeactivateContext(void) {
 		return;
 	}
 
+#if !defined( OPR06_GLES3 )
+	// (the tile renderer never waits for the GPU: releasing the context submits what it queued)
 	glFinish();
+#endif
 	if (!s_glWindowServices->MakeGLContextCurrent(NULL)) {
 		if (s_glWindowServices != NULL && s_glWindowServices->CountContextError != NULL) {
 			s_glWindowServices->CountContextError();

@@ -558,6 +558,7 @@ GLuint			RB_GLES3_FrameFramebuffer( void );
 // the frame's and a capture's clear wait for their first pass: a draw, clear, copy or read of them (RB_GLES3_CountDraw
 // runs before every draw)
 void			RB_GLES3_ClearPendingSurface( void );
+void			RB_GLES3_ClearPendingForPass( void );		// a view's start, RC_CLEAR_RENDERTARGET
 // tr_backend.cpp's command loop: the capture targets begun and ended; a view's end: its depth given up
 void			RB_GLES3_BeforeBackEndCommand( const emptyCommand_t *cmd );
 void			RB_GLES3_DiscardViewDepth( const emptyCommand_t *next );

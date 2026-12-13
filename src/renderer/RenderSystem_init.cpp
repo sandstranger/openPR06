@@ -2999,6 +2999,19 @@ static void R_BenchmarkFinish( void ) {
 #ifdef OPENQ4_RENDERER_VK_MODULE
 	extern void VK_Device_WaitIdleForTiming( void );
 	VK_Device_WaitIdleForTiming();
+#elif defined( OPR06_GLES3 )
+	// the tile renderer has no glFinish: the benchmark (a console command, never a frame of play) waits on a fence
+	// for the GPU work it times, five seconds at most
+	GLsync fence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
+	if ( fence != NULL ) {
+		for ( int wait = 0; wait < 50; wait++ ) {
+			const GLenum result = glClientWaitSync( fence, GL_SYNC_FLUSH_COMMANDS_BIT, 100000000ull );
+			if ( result != GL_TIMEOUT_EXPIRED ) {
+				break;
+			}
+		}
+		glDeleteSync( fence );
+	}
 #else
 	glFinish();
 #endif

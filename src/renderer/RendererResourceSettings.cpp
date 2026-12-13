@@ -355,7 +355,10 @@ bool Preflight(Attempt& a, char* error, int errorSize) {
         return Error(error, errorSize, "Existing Vulkan image uploads did not complete");
 #else
     if (!GLimp_EnsureActiveContext("checked image policy preflight")) return Error(error, errorSize, "Image policy requires the current GL context");
-    glFinish(); GL_CheckErrors();
+#if !defined( OPR06_GLES3 )
+    glFinish();
+#endif
+    GL_CheckErrors();
 #endif
     return Check(a, error, errorSize);
 }
@@ -685,7 +688,10 @@ bool R_ImagePolicyFinish(char* error, int size) {
         return Error(error, size, "Vulkan image upload submission or completion failed");
 #else
     if (!GLimp_EnsureActiveContext("checked image policy completion")) return Error(error, size, "GL context was lost during image policy work");
-    glFinish(); GL_CheckErrors();
+#if !defined( OPR06_GLES3 )
+    glFinish();
+#endif
+    GL_CheckErrors();
     if (!GLimp_EnsureActiveContext("checked image policy completed context")) return Error(error, size, "GL context changed during image completion");
 #endif
     if (!Check(*a, error, size, true)) return false;

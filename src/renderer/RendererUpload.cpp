@@ -681,8 +681,12 @@ void idUploadManager::ResizeFrameStream( void ) {
 
 	// The GPU may still be reading earlier frames out of the old storage. One
 	// finish, on a settings change, is cheaper to reason about than a fence
-	// per slot, and the map-range and subdata paths keep no fences.
+	// per slot, and the map-range and subdata paths keep no fences. The tile
+	// renderer maps nothing persistently: a deleted buffer's storage lives on
+	// in the driver until the GPU is done with it, no wait is needed.
+#if !defined( OPR06_GLES3 )
 	glFinish();
+#endif
 	ShutdownFrameBuffers();
 
 	frameBufferCount = bufferCount;
@@ -1087,8 +1091,11 @@ static void R_RendererUpload_FailSafeFenceWait( rendererUploadStats_t &stats ) {
 	R_RendererMetrics_AddBufferStall();
 	// A failed sync wait gives us no proof that the mapped range is idle.
 	// Finish is deliberately conservative and only used on this driver-error
-	// path; continuing to write would risk GPU-visible corruption.
+	// path; continuing to write would risk GPU-visible corruption. (The tile
+	// renderer has no persistent storage and no fences: never reached there.)
+#if !defined( OPR06_GLES3 )
 	glFinish();
+#endif
 }
 
 bool idUploadManager::RetireFrameFence( frameBuffer_t &frame, bool allowBlocking ) {
@@ -1149,7 +1156,9 @@ bool idUploadManager::RetireFrameFence( frameBuffer_t &frame, bool allowBlocking
 	const GLenum finalWait = glClientWaitSync( frame.fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED );
 	if ( !R_RendererUpload_FenceSignaled( finalWait ) ) {
 		stats.frameFenceWaitFailures++;
+#if !defined( OPR06_GLES3 )
 		glFinish();
+#endif
 	}
 	glDeleteSync( frame.fence );
 	frame.fence = NULL;
@@ -1200,7 +1209,9 @@ void idUploadManager::FenceCurrentFrame( void ) {
 		stats.frameFenceSubmissionFailures++;
 		stats.frameStalls++;
 		R_RendererMetrics_AddBufferStall();
+#if !defined( OPR06_GLES3 )
 		glFinish();
+#endif
 	}
 }
 
