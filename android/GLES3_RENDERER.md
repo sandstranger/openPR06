@@ -154,7 +154,10 @@ Every step above is written; none was run on a device before it was committed (t
   copy of the frame into an image (_currentRender for the heat haze, glass and water, the captures) at most
   512 x 512, as g_lowresFullscreenFX; the SSAO / volumetric / cel world depth DEPTH_COMPONENT16 (was 24); the
   interactions run one side of r_correctspecular and r_normalizebumpmap (uniform branches, they are 0 or 1) instead
-  of both mixed, the half angle and falloff varyings mediump.
+  of both mixed, the half angle and falloff varyings mediump; PREY's own lit programs (skin, masked, cloth, hair,
+  parallax, deform, exp, atmosphere, liquid) do their colour and lighting math in mediump as the stock interaction
+  (their ARB originals ran with ARB_precision_hint_fastest), the light and eye vectors normalized from the highp
+  varyings, texture coordinates and the liquid's scroll highp.
 - Groups (`gles3_Passes.cpp`, `gles3_Geometry.cpp`, `gles3_WorldMerge.cpp`): in the depth pass (perforated too), the
   material stages, the interactions, fog and blend lights and the stencil volumes, the visible static world
   surfaces of a material are one draw over the world's vertexes, and the same model with the same material, the
