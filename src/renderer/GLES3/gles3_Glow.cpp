@@ -232,17 +232,42 @@ static void RB_GLES3_GlowDrawTexture( GLuint texture ) {
 	RB_GLES3_DrawFullscreenTriangle();
 }
 
+// the glow image the view's pass adds at its end (RB_GLES3_GlowPrepare's), held from the pool until then
+static bool					gles3GlowReady = false;
+static GLuint				gles3GlowResult = 0;
+static const viewDef_t *	gles3GlowFor = NULL;
+
+// back to the view's target, the state the view's passes expect
+static void RB_GLES3_GlowBackToView( void ) {
+	if ( backEnd.renderTexture != NULL ) {
+		backEnd.renderTexture->MakeCurrent();
+	} else {
+		idRenderTexture::BindNull();
+	}
+}
+
 /*
 ====================
-RB_GLES3_GlowOverlay
+RB_GLES3_GlowPrepare
 
-After the view's post process stages, before the HUD.
+The glow image, before the view's pass (gles3_Backend.cpp, after the shadow maps and the SSAO's targets): retail
+draws every view's glow before it draws any view (RB_GlowDrawSubviews), and drawn at the end of the view the glow
+view's passes ended the view's pass in the middle, the tile GPU writing the view's colour, depth and stencil out and
+reading them back for the composite. The glow view reads no capture of this view (it never did: the copies the view's
+own stages made were already there or not taken).
 ====================
 */
-void RB_GLES3_GlowOverlay( void ) {
+void RB_GLES3_GlowPrepare( void ) {
+	// (a view without glow leaves the glow image of a view prepared ahead alone: RB_GLES3_PrepareViewGroup)
 	if ( !RB_GLES3_GlowEnabled() ) {
 		return;
 	}
+	if ( gles3GlowReady ) {
+		// a view that never reached its composite
+		RB_GLES3_GlowReleaseTargets();
+		gles3GlowReady = false;
+	}
+	gles3GlowFor = NULL;
 	const viewDef_t *view = backEnd.viewDef;
 	const bool subviewsGlow = RB_GLES3_GlowSubviewsHaveGlowStages( view, 0 );
 	if ( !RB_GLES3_ViewHasGlowStages( view ) && !subviewsGlow ) {
@@ -267,18 +292,14 @@ void RB_GLES3_GlowOverlay( void ) {
 	// the view's depth fill, its glow stages
 	if ( !RB_GLES3_GlowTarget( GLES3_GLOW_VIEW, renderWidth, renderHeight, true ) ) {
 		RB_GLES3_GlowReleaseTargets();
-		if ( backEnd.renderTexture != NULL ) {
-			backEnd.renderTexture->MakeCurrent();
-		} else {
-			idRenderTexture::BindNull();
-		}
+		RB_GLES3_GlowBackToView();
 		return;
 	}
 	const int savedDepthFunc = backEnd.depthFunc;
 	viewDef_t glowView = *view;
 	glowView.isGlowView = true;
 	backEnd.depthFunc = GLS_DEPTHFUNC_EQUAL;
-	backEnd.currentRenderCopied = true;		// no captures: the glow view reads the scene's
+	backEnd.currentRenderCopied = true;		// no captures in the glow view
 	backEnd.currentDepthCopied = true;
 	RB_GLES3_InvalidateGeometryState();
 	bool cleared = false;
@@ -331,28 +352,64 @@ void RB_GLES3_GlowOverlay( void ) {
 		RB_GLES3_GlowDrawTexture( source );
 		source = gles3GlowColor[target];
 	}
-
-	// added over the view
-	if ( backEnd.renderTexture != NULL ) {
-		backEnd.renderTexture->MakeCurrent();
-	} else {
-		idRenderTexture::BindNull();
-	}
-	glViewport( RB_TileOffsetX() + view->viewport.x1, RB_TileOffsetY() + view->viewport.y1, viewWidth, viewHeight );
-	glScissor( RB_TileOffsetX() + view->viewport.x1 + view->scissor.x1, RB_TileOffsetY() + view->viewport.y1 + view->scissor.y1,
-		view->scissor.x2 - view->scissor.x1 + 1, view->scissor.y2 - view->scissor.y1 + 1 );
-	backEnd.currentScissor = view->scissor;
-	glEnable( GL_SCISSOR_TEST );
 	if ( ok ) {
+		gles3GlowReady = true;
+		gles3GlowResult = source;
+		gles3GlowFor = view;
+	} else {
+		RB_GLES3_GlowReleaseTargets();
+	}
+
+	// back to the view's target, before its pass begins
+	RB_GLES3_GlowBackToView();
+	glEnable( GL_SCISSOR_TEST );
+	glEnable( GL_STENCIL_TEST );
+	GL_Cull( CT_FRONT_SIDED );
+	RB_GLES3_InvalidateGeometryState();
+	backEnd.currentScissor.Clear();
+	backEnd.currentRenderCopied = false;
+	backEnd.currentDepthCopied = false;
+}
+
+/*
+====================
+RB_GLES3_GlowOverlay
+
+After the view's post process stages, before the HUD: the glow image RB_GLES3_GlowPrepare drew, added over the view.
+====================
+*/
+void RB_GLES3_GlowOverlay( void ) {
+	if ( !gles3GlowReady ) {
+		return;
+	}
+	const viewDef_t *view = backEnd.viewDef;
+	if ( gles3GlowFor != view ) {
+		return;		// another view's (RB_GLES3_GlowPrepare gives it up)
+	}
+	gles3GlowReady = false;
+	gles3GlowFor = NULL;
+	gles3Program_t *composite = R_GLES3_Program( GLES3_PROG_BLIT, GLES3_VAR_PROGRAM_A );
+	const int viewWidth = view->viewport.x2 - view->viewport.x1 + 1;
+	const int viewHeight = view->viewport.y2 - view->viewport.y1 + 1;
+	if ( composite != NULL && RB_GLES3_GlowEnabled() ) {
+		RB_GLES3_GlowBackToView();
+		glViewport( RB_TileOffsetX() + view->viewport.x1, RB_TileOffsetY() + view->viewport.y1, viewWidth, viewHeight );
+		glScissor( RB_TileOffsetX() + view->viewport.x1 + view->scissor.x1, RB_TileOffsetY() + view->viewport.y1 + view->scissor.y1,
+			view->scissor.x2 - view->scissor.x1 + 1, view->scissor.y2 - view->scissor.y1 + 1 );
+		backEnd.currentScissor = view->scissor;
+		glEnable( GL_SCISSOR_TEST );
+		glDisable( GL_STENCIL_TEST );
+		GL_Cull( CT_TWO_SIDED );
 		GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE );
 		const float strength = r_glowStrength.GetFloat();
 		R_GLES3_SetParm( RP_COLOR, strength, strength, strength, strength );
 		R_GLES3_UseProgram( composite );
-		RB_GLES3_GlowDrawTexture( source );
+		RB_GLES3_GlowDrawTexture( gles3GlowResult );
+		glEnable( GL_STENCIL_TEST );
+		GL_Cull( CT_FRONT_SIDED );
 	}
-	glEnable( GL_STENCIL_TEST );
-	GL_Cull( CT_FRONT_SIDED );
 	RB_GLES3_GlowReleaseTargets();
+	gles3GlowResult = 0;
 	RB_GLES3_InvalidateGeometryState();
 	backEnd.currentRenderCopied = false;
 	backEnd.currentDepthCopied = false;

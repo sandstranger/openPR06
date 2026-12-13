@@ -2960,11 +2960,12 @@ void RB_GLES3_VolumetricCompositeFog( void ) {
 }
 
 // the view's end: its shared world depth and what the volumetric lighting held back to the pool
+// (only the view's own: a view prepared ahead of its subviews keeps its targets through theirs, RB_GLES3_PrepareViewGroup)
 void RB_GLES3_EndViewTargets( void ) {
-	if ( gles3Vol.active || gles3Vol.fogPending ) {
+	if ( ( gles3Vol.active || gles3Vol.fogPending ) && gles3Vol.view == backEnd.viewDef ) {
 		RB_GLES3_VolumetricRelease();
 	}
-	if ( gles3WorldDepthView != NULL ) {
+	if ( gles3WorldDepthView != NULL && gles3WorldDepthView == backEnd.viewDef ) {
 		gles3WorldDepthView = NULL;
 		RB_GLES3_PostReleaseTarget( gles3SSAODepth );
 	}

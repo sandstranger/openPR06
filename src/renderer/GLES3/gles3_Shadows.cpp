@@ -145,9 +145,12 @@ static int								gles3PointFaceSize = 0;		// the frame's point faces
 static GLuint		gles3ShadowAtlas[GLES3_NUM_ATLASES];
 static int			gles3ShadowAtlasSize[GLES3_NUM_ATLASES];
 static GLuint		gles3ShadowFbo[GLES3_NUM_ATLASES];
+static GLuint		gles3ShadowFboTexture[GLES3_NUM_ATLASES];	// what each framebuffer has attached
 static GLuint		gles3ShadowCopySampler = 0;			// the cache read as plain depth: no compare
+static GLuint		gles3CacheScratchFbo = 0;			// the rebuilt cache blocks' scratch (RB_GLES3_DrawCacheRebuilds)
 static GLuint		gles3MomentTexture[3];				// r_shadowMapTranslucentMoments' atlas: R, G, B
 static GLuint		gles3MomentFbo = 0;
+static GLuint		gles3MomentFboTexture = 0;			// the R texture its first attachment is
 static int			gles3MomentSize = 0;
 static int			gles3MomentMaps = 0;				// the view's maps with moments
 static int			gles3ShadowGeneration = -1;
@@ -201,10 +204,13 @@ static void R_GLES3_ShadowCheckContext( void ) {
 		memset( gles3ShadowAtlas, 0, sizeof( gles3ShadowAtlas ) );
 		memset( gles3ShadowAtlasSize, 0, sizeof( gles3ShadowAtlasSize ) );
 		memset( gles3ShadowFbo, 0, sizeof( gles3ShadowFbo ) );
+		memset( gles3ShadowFboTexture, 0, sizeof( gles3ShadowFboTexture ) );
 		gles3ShadowCopySampler = 0;
 		memset( gles3MomentTexture, 0, sizeof( gles3MomentTexture ) );
 		gles3MomentFbo = 0;
+		gles3MomentFboTexture = 0;
 		gles3MomentSize = 0;
+		gles3CacheScratchFbo = 0;
 		gles3ShadowGeneration = tr.glContextGeneration;
 		R_GLES3_ShadowCacheReset( 0 );
 	}
@@ -213,6 +219,9 @@ static void R_GLES3_ShadowCheckContext( void ) {
 // backEnd.frameCount when each atlas and the moments were last drawn into (RB_GLES3_AgeShadowAtlases)
 static int gles3ShadowAtlasLastFrame[GLES3_NUM_ATLASES];
 static int gles3MomentLastFrame = 0;
+// the atlases the current view's pass took (RB_GLES3_ShadowStashView puts only those aside)
+static bool gles3ShadowAtlasTaken[GLES3_NUM_ATLASES];
+static bool gles3MomentTaken = false;
 
 static void R_GLES3_ReleaseShadowAtlas( int atlas ) {
 	if ( gles3ShadowAtlas[atlas] != 0 ) {
@@ -250,6 +259,7 @@ static bool R_GLES3_EnsureShadowAtlas( int atlas, int size ) {
 		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_COMPARE_FUNC, GL_LEQUAL );
 		R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3ShadowFbo[atlas] );
 		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, gles3ShadowAtlas[atlas], 0 );
+		gles3ShadowFboTexture[atlas] = gles3ShadowAtlas[atlas];
 		static const GLenum none[1] = { GL_NONE };
 		glDrawBuffers( 1, none );
 		glReadBuffer( GL_NONE );
@@ -259,7 +269,14 @@ static bool R_GLES3_EnsureShadowAtlas( int atlas, int size ) {
 		}
 		gles3ShadowResourcesGoodRestart = tr.videoRestartCount;
 	}
+	if ( gles3ShadowFboTexture[atlas] != gles3ShadowAtlas[atlas] ) {
+		// the atlas a view put aside came back (RB_GLES3_ShadowRestoreView) after another view's pass attached its own
+		R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3ShadowFbo[atlas] );
+		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, gles3ShadowAtlas[atlas], 0 );
+		gles3ShadowFboTexture[atlas] = gles3ShadowAtlas[atlas];
+	}
 	gles3ShadowAtlasLastFrame[atlas] = backEnd.frameCount;
+	gles3ShadowAtlasTaken[atlas] = true;
 	return true;
 }
 
@@ -1550,9 +1567,9 @@ static int RB_GLES3_PackPoint( int cacheFaceSize ) {
 ===============================================================================
 */
 
-// the cache entries drawn again this view: their static casters, their blocks cleared first; the other entries
-// stay, so the pass loads the cache
-static void RB_GLES3_DrawCacheRebuilds( void ) {
+// RB_GLES3_DrawCacheRebuilds' fallback when its scratch cannot be made: the blocks drawn in the cache itself, each
+// cleared first; the other entries stay, so that pass loads the whole cache and stores it back
+static void RB_GLES3_DrawCacheRebuildsInPlace( void ) {
 	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3ShadowFbo[GLES3_ATLAS_CACHE] );
 	RB_GLES3_BeginCasterState();
 	glEnable( GL_SCISSOR_TEST );
@@ -1584,6 +1601,163 @@ static void RB_GLES3_DrawCacheRebuilds( void ) {
 			}
 			entry.drawn = true;
 		}
+	}
+}
+
+// a rebuilt cache block: its light, map and face, and its place in the scratch
+struct gles3RebuildBlock_t {
+	short	light;
+	short	map;
+	short	block;
+	int		edge;
+	int		x;
+	int		y;
+};
+static gles3RebuildBlock_t	gles3RebuildBlocks[ GLES3_MAX_SHADOW_LIGHTS * 2 * 6 ];
+
+/*
+====================
+RB_GLES3_DrawCacheRebuilds
+
+The cache entries drawn again this view. Their static casters go into a scratch depth target only as big as the
+rebuilt blocks, cleared at its pass' start (nothing loaded), and each block is then copied into its place in the
+cache (ES 3.2's glCopyImageSubData, depth to depth): the cache is written where it changed and never read back. Drawn
+in the cache itself, scissored to the blocks, the pass loaded the whole cache from memory and stored it back (with
+r_gles3ShadowCacheSize 4096, 32 MB each way) on every view that rebuilt an entry.
+====================
+*/
+static void RB_GLES3_DrawCacheRebuilds( void ) {
+	int count = 0;
+	for ( int i = 0; i < gles3NumShadowLights; i++ ) {
+		const gles3ShadowLight_t &light = gles3ShadowLights[i];
+		if ( !light.valid ) {
+			continue;
+		}
+		for ( int map = 0; map < light.numMaps; map++ ) {
+			const gles3ShadowMap_t &smap = light.maps[map];
+			if ( !smap.cacheRebuild || smap.cacheEntry < 0 ) {
+				continue;
+			}
+			const gles3ShadowCacheEntry_t &entry = gles3CacheEntries[ smap.cacheEntry ];
+			for ( int block = 0; block < entry.numBlocks; block++ ) {
+				gles3RebuildBlock_t &rebuilt = gles3RebuildBlocks[ count++ ];
+				rebuilt.light = static_cast<short>( i );
+				rebuilt.map = static_cast<short>( map );
+				rebuilt.block = static_cast<short>( block );
+				rebuilt.edge = entry.edge;
+			}
+		}
+	}
+	const int cacheSize = gles3ShadowAtlasSize[GLES3_ATLAS_CACHE];
+	const GLuint cacheTexture = gles3ShadowAtlas[GLES3_ATLAS_CACHE];
+	if ( count == 0 || cacheSize <= 0 || cacheTexture == 0 ) {
+		return;
+	}
+	if ( gles3CacheScratchFbo == 0 ) {
+		glGenFramebuffers( 1, &gles3CacheScratchFbo );
+	}
+	for ( int first = 0; first < count; ) {
+		// the batch: the blocks in order, packed in rows across a width about the square root of their area
+		int maxEdge = 0;
+		int64 area = 0;
+		for ( int k = first; k < count; k++ ) {
+			maxEdge = Max( maxEdge, gles3RebuildBlocks[k].edge );
+			area += static_cast<int64>( gles3RebuildBlocks[k].edge ) * gles3RebuildBlocks[k].edge;
+		}
+		int width = Min( maxEdge, cacheSize );
+		while ( static_cast<int64>( width ) * width < area && width < cacheSize ) {
+			width *= 2;
+		}
+		int x = 0;
+		int y = 0;
+		int rowHeight = 0;
+		int usedHeight = 0;
+		int last = first;
+		for ( ; last < count; last++ ) {
+			gles3RebuildBlock_t &rebuilt = gles3RebuildBlocks[last];
+			if ( x + rebuilt.edge > width ) {
+				y += rowHeight;
+				x = 0;
+				rowHeight = 0;
+			}
+			if ( y + rebuilt.edge > cacheSize || rebuilt.edge > width ) {
+				break;
+			}
+			rebuilt.x = x;
+			rebuilt.y = y;
+			x += rebuilt.edge;
+			rowHeight = Max( rowHeight, rebuilt.edge );
+			usedHeight = Max( usedHeight, y + rebuilt.edge );
+		}
+		if ( last == first ) {
+			RB_GLES3_DrawCacheRebuildsInPlace();
+			return;
+		}
+		int height = 1;
+		while ( height < usedHeight ) {
+			height *= 2;
+		}
+		const gles3TargetDesc_t desc = { false, width, height, GL_DEPTH_COMPONENT16, 0, false, false };
+		const GLuint scratch = R_GLES3_AcquireTarget( desc, "shadow cache scratch" );
+		if ( scratch == 0 ) {
+			RB_GLES3_DrawCacheRebuildsInPlace();
+			return;
+		}
+		R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3CacheScratchFbo );
+		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, scratch, 0 );
+		static const GLenum none[1] = { GL_NONE };
+		glDrawBuffers( 1, none );
+		glReadBuffer( GL_NONE );
+		if ( glCheckFramebufferStatus( GL_FRAMEBUFFER ) != GL_FRAMEBUFFER_COMPLETE ) {
+			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0 );
+			R_GLES3_ReleaseTarget( scratch, false );
+			RB_GLES3_DrawCacheRebuildsInPlace();
+			return;
+		}
+		// the pass' clear: nothing loaded
+		static const GLenum depth[1] = { GL_DEPTH_ATTACHMENT };
+		glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, depth );
+		glDisable( GL_SCISSOR_TEST );
+		glDepthMask( GL_TRUE );
+		glClearDepthf( 1.0f );
+		glClear( GL_DEPTH_BUFFER_BIT );
+		glEnable( GL_SCISSOR_TEST );
+		RB_GLES3_BeginCasterState();
+		int lightDrawn = -1;
+		int mapDrawn = -1;
+		for ( int k = first; k < last; k++ ) {
+			const gles3RebuildBlock_t &rebuilt = gles3RebuildBlocks[k];
+			const gles3ShadowLight_t &light = gles3ShadowLights[ rebuilt.light ];
+			if ( rebuilt.light != lightDrawn ) {
+				RB_GLES3_BeginLightCasters( light );
+				lightDrawn = rebuilt.light;
+				mapDrawn = -1;
+			}
+			if ( rebuilt.map != mapDrawn ) {
+				RB_GLES3_GatherCasters( light.vLight, light.maps[ rebuilt.map ].localCasters, GLES3_CASTERS_STATIC, NULL, light.point );
+				mapDrawn = rebuilt.map;
+			}
+			backEnd.glState.forceGlState = true;
+			GL_State( GLS_DEPTHFUNC_LESS | GLS_COLORMASK | GLS_ALPHAMASK );
+			if ( light.point ) {
+				RB_GLES3_DrawPointFace( light, rebuilt.block, rebuilt.x, rebuilt.y, rebuilt.edge );
+			} else {
+				RB_GLES3_DrawProjectedTiles( rebuilt.light, rebuilt.x, rebuilt.y );
+			}
+		}
+		// each block into its place in the cache
+		for ( int k = first; k < last; k++ ) {
+			const gles3RebuildBlock_t &rebuilt = gles3RebuildBlocks[k];
+			const gles3ShadowMap_t &smap = gles3ShadowLights[ rebuilt.light ].maps[ rebuilt.map ];
+			gles3ShadowCacheEntry_t &entry = gles3CacheEntries[ smap.cacheEntry ];
+			glCopyImageSubData( scratch, GL_TEXTURE_2D, 0, rebuilt.x, rebuilt.y, 0, cacheTexture, GL_TEXTURE_2D, 0,
+				entry.blockX[ rebuilt.block ], entry.blockY[ rebuilt.block ], 0, rebuilt.edge, rebuilt.edge, 1 );
+			entry.drawn = true;
+		}
+		// the framebuffer lets go of the scratch, which goes back to the pool
+		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, 0, 0 );
+		R_GLES3_ReleaseTarget( scratch, false );
+		first = last;
 	}
 }
 
@@ -1691,7 +1865,16 @@ static bool R_GLES3_EnsureMomentAtlas( int size ) {
 		glGenFramebuffers( 1, &gles3MomentFbo );
 	}
 	gles3MomentLastFrame = backEnd.frameCount;
+	gles3MomentTaken = true;
 	if ( gles3MomentTexture[0] != 0 && gles3MomentSize == size ) {
+		if ( gles3MomentFboTexture != gles3MomentTexture[0] ) {
+			// put aside and back (RB_GLES3_ShadowRestoreView) after another view's pass attached its own
+			R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3MomentFbo );
+			for ( int i = 0; i < 3; i++ ) {
+				glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, gles3MomentTexture[i], 0 );
+			}
+			gles3MomentFboTexture = gles3MomentTexture[0];
+		}
 		return true;
 	}
 	R_GLES3_ReleaseMomentAtlas();
@@ -1709,6 +1892,7 @@ static bool R_GLES3_EnsureMomentAtlas( int size ) {
 	for ( int i = 0; i < 3; i++ ) {
 		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0 + i, GL_TEXTURE_2D, gles3MomentTexture[i], 0 );
 	}
+	gles3MomentFboTexture = gles3MomentTexture[0];
 	static const GLenum buffers[3] = { GL_COLOR_ATTACHMENT0, GL_COLOR_ATTACHMENT1, GL_COLOR_ATTACHMENT2 };
 	glDrawBuffers( 3, buffers );
 	if ( glCheckFramebufferStatus( GL_FRAMEBUFFER ) != GL_FRAMEBUFFER_COMPLETE ) {
@@ -2084,6 +2268,8 @@ Before a 3D view: the maps of every light the view draws with shadow maps.
 void RB_GLES3_ShadowAtlasPass( void ) {
 	gles3NumShadowLights = 0;
 	gles3ShadowViewDef = backEnd.viewDef;
+	memset( gles3ShadowAtlasTaken, 0, sizeof( gles3ShadowAtlasTaken ) );
+	gles3MomentTaken = false;
 	memset( &gles3ShadowStats, 0, sizeof( gles3ShadowStats ) );
 	if ( !r_shadows.GetBool() || !r_useShadowMap.GetBool() || backEnd.viewDef->viewEntitys == NULL
 			|| backEnd.viewDef->viewLights == NULL ) {
@@ -2571,6 +2757,165 @@ float RB_GLES3_ShadowAtlasTexel( int atlas ) {
 ===============================================================================
 */
 
+/*
+===============================================================================
+
+	Views drawn into one surface
+
+	RB_GLES3_PrepareViewGroup (gles3_Backend.cpp) runs the passes of a view and of
+	the subviews drawn under it before any of them draws. Each view's maps are put
+	aside after its atlas pass, its atlases with them (the next view's pass takes
+	atlases of its own from the pool), and put back before it draws; a view's
+	atlases go back to the pool when the next view's come back, and the last
+	view's (the root's) stay for the next frame, as a lone view's do.
+
+===============================================================================
+*/
+struct gles3ShadowStash_t {
+	const viewDef_t *				view;
+	bool							restored;
+	int								numLights;
+	shadowMapProjectedLightState_t *states;			// GLES3_MAX_SHADOW_LIGHTS, kept for the next group
+	gles3ShadowLight_t *			lights;
+	int								pointFaceSize;
+	GLuint							atlas[2];		// projected, point
+	int								atlasSize[2];
+	GLuint							moments[3];
+	int								momentSize;
+	int								momentMaps;
+	gles3ShadowStats_t				stats;
+};
+static const int					GLES3_MAX_SHADOW_STASHES = 8;
+static gles3ShadowStash_t			gles3ShadowStashes[ GLES3_MAX_SHADOW_STASHES ];
+static int							gles3NumShadowStashes = 0;
+
+int RB_GLES3_ShadowStashCapacity( void ) {
+	return GLES3_MAX_SHADOW_STASHES;
+}
+
+// after the view's RB_GLES3_ShadowAtlasPass: its maps put aside, the module left without atlases for the next pass
+bool RB_GLES3_ShadowStashView( void ) {
+	if ( gles3NumShadowStashes >= GLES3_MAX_SHADOW_STASHES ) {
+		return false;
+	}
+	gles3ShadowStash_t &stash = gles3ShadowStashes[ gles3NumShadowStashes ];
+	if ( stash.states == NULL ) {
+		stash.states = static_cast<shadowMapProjectedLightState_t *>(
+			Mem_Alloc( GLES3_MAX_SHADOW_LIGHTS * sizeof( shadowMapProjectedLightState_t ), MA_RENDER ) );
+		stash.lights = static_cast<gles3ShadowLight_t *>( Mem_Alloc( GLES3_MAX_SHADOW_LIGHTS * sizeof( gles3ShadowLight_t ), MA_RENDER ) );
+		if ( stash.states == NULL || stash.lights == NULL ) {
+			return false;
+		}
+	}
+	gles3NumShadowStashes++;
+	stash.view = gles3ShadowViewDef;
+	stash.restored = false;
+	stash.numLights = gles3NumShadowLights;
+	if ( gles3NumShadowLights > 0 ) {
+		memcpy( stash.states, gles3ShadowStates, gles3NumShadowLights * sizeof( shadowMapProjectedLightState_t ) );
+		memcpy( stash.lights, gles3ShadowLights, gles3NumShadowLights * sizeof( gles3ShadowLight_t ) );
+	}
+	stash.pointFaceSize = gles3PointFaceSize;
+	// the atlases its pass took go aside with it; the others stay for the next pass
+	static const int kinds[2] = { GLES3_ATLAS_PROJECTED, GLES3_ATLAS_POINT };
+	for ( int a = 0; a < 2; a++ ) {
+		const int atlas = kinds[a];
+		const bool taken = gles3ShadowAtlasTaken[atlas] && gles3ShadowAtlas[atlas] != 0;
+		stash.atlas[a] = taken ? gles3ShadowAtlas[atlas] : 0;
+		stash.atlasSize[a] = taken ? gles3ShadowAtlasSize[atlas] : 0;
+		if ( taken ) {
+			gles3ShadowAtlas[atlas] = 0;
+			gles3ShadowAtlasSize[atlas] = 0;
+		}
+	}
+	const bool momentsTaken = gles3MomentTaken && gles3MomentTexture[0] != 0;
+	if ( momentsTaken ) {
+		memcpy( stash.moments, gles3MomentTexture, sizeof( stash.moments ) );
+		stash.momentSize = gles3MomentSize;
+		memset( gles3MomentTexture, 0, sizeof( gles3MomentTexture ) );
+		gles3MomentSize = 0;
+	} else {
+		memset( stash.moments, 0, sizeof( stash.moments ) );
+		stash.momentSize = 0;
+	}
+	stash.momentMaps = gles3MomentMaps;
+	stash.stats = gles3ShadowStats;
+	gles3MomentMaps = 0;
+	memset( gles3ShadowAtlasTaken, 0, sizeof( gles3ShadowAtlasTaken ) );
+	gles3MomentTaken = false;
+	gles3NumShadowLights = 0;
+	gles3ShadowViewDef = NULL;
+	gles3BoundShadowLight = NULL;
+	return true;
+}
+
+// the frame atlases and moments the module holds (a view drawn) back to the pool
+static void R_GLES3_ShadowReleaseFrameAtlases( void ) {
+	R_GLES3_ReleaseShadowAtlas( GLES3_ATLAS_PROJECTED );
+	R_GLES3_ReleaseShadowAtlas( GLES3_ATLAS_POINT );
+	R_GLES3_ReleaseMomentAtlas();
+}
+
+// before a view put aside draws: its maps back, those of the view drawn before it back to the pool
+void RB_GLES3_ShadowRestoreView( const viewDef_t *view ) {
+	for ( int i = 0; i < gles3NumShadowStashes; i++ ) {
+		gles3ShadowStash_t &stash = gles3ShadowStashes[i];
+		if ( stash.view != view || stash.restored ) {
+			continue;
+		}
+		R_GLES3_ShadowReleaseFrameAtlases();
+		stash.restored = true;
+		gles3NumShadowLights = stash.numLights;
+		if ( stash.numLights > 0 ) {
+			memcpy( gles3ShadowStates, stash.states, stash.numLights * sizeof( shadowMapProjectedLightState_t ) );
+			memcpy( gles3ShadowLights, stash.lights, stash.numLights * sizeof( gles3ShadowLight_t ) );
+		}
+		gles3ShadowViewDef = stash.view;
+		gles3PointFaceSize = stash.pointFaceSize;
+		gles3ShadowAtlas[GLES3_ATLAS_PROJECTED] = stash.atlas[0];
+		gles3ShadowAtlas[GLES3_ATLAS_POINT] = stash.atlas[1];
+		gles3ShadowAtlasSize[GLES3_ATLAS_PROJECTED] = stash.atlasSize[0];
+		gles3ShadowAtlasSize[GLES3_ATLAS_POINT] = stash.atlasSize[1];
+		memcpy( gles3MomentTexture, stash.moments, sizeof( gles3MomentTexture ) );
+		gles3MomentSize = stash.momentSize;
+		gles3MomentMaps = stash.momentMaps;
+		gles3ShadowStats = stash.stats;
+		gles3BoundShadowLight = NULL;
+		return;
+	}
+}
+
+// the group drawn: the maps of a view put aside that never drew back to the pool
+void RB_GLES3_ShadowStashesEnd( void ) {
+	for ( int i = 0; i < gles3NumShadowStashes; i++ ) {
+		gles3ShadowStash_t &stash = gles3ShadowStashes[i];
+		if ( stash.restored ) {
+			continue;
+		}
+		for ( int a = 0; a < 2; a++ ) {
+			if ( stash.atlas[a] != 0 ) {
+				R_GLES3_ReleaseTarget( stash.atlas[a], false );
+			}
+		}
+		for ( int m = 0; m < 3; m++ ) {
+			if ( stash.moments[m] != 0 ) {
+				R_GLES3_ReleaseTarget( stash.moments[m], false );
+			}
+		}
+		stash.restored = true;
+	}
+	gles3NumShadowStashes = 0;
+}
+
+// the context gone: the names in the stashes with it (the arrays are kept)
+static void R_GLES3_ShadowStashesForget( void ) {
+	for ( int i = 0; i < GLES3_MAX_SHADOW_STASHES; i++ ) {
+		gles3ShadowStashes[i].view = NULL;
+		gles3ShadowStashes[i].restored = true;
+	}
+	gles3NumShadowStashes = 0;
+}
+
 void R_GLES3_Shadows_PurgeGL( void ) {
 	if ( gles3ShadowGeneration == tr.glContextGeneration && glConfig.isInitialized ) {
 		for ( int atlas = 0; atlas < GLES3_NUM_ATLASES; atlas++ ) {
@@ -2589,6 +2934,11 @@ void R_GLES3_Shadows_PurgeGL( void ) {
 			glDeleteFramebuffers( 1, &gles3MomentFbo );
 			R_GLStateCache().NotifyFramebufferDeleted( gles3MomentFbo );
 		}
+		if ( gles3CacheScratchFbo != 0 ) {
+			R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, 0 );
+			glDeleteFramebuffers( 1, &gles3CacheScratchFbo );
+			R_GLStateCache().NotifyFramebufferDeleted( gles3CacheScratchFbo );
+		}
 		R_GLES3_ReleaseMomentAtlas();
 	}
 	R_GLES3_Shadows_Shutdown();
@@ -2598,11 +2948,15 @@ void R_GLES3_Shadows_Shutdown( void ) {
 	memset( gles3ShadowAtlas, 0, sizeof( gles3ShadowAtlas ) );
 	memset( gles3ShadowAtlasSize, 0, sizeof( gles3ShadowAtlasSize ) );
 	memset( gles3ShadowFbo, 0, sizeof( gles3ShadowFbo ) );
+	memset( gles3ShadowFboTexture, 0, sizeof( gles3ShadowFboTexture ) );
 	gles3ShadowCopySampler = 0;
 	memset( gles3MomentTexture, 0, sizeof( gles3MomentTexture ) );
 	gles3MomentFbo = 0;
+	gles3MomentFboTexture = 0;
 	gles3MomentSize = 0;
 	gles3MomentMaps = 0;
+	gles3CacheScratchFbo = 0;
+	R_GLES3_ShadowStashesForget();
 	R_GLES3_ShadowCacheReset( 0 );
 	gles3NumShadowLights = 0;
 	gles3ShadowViewDef = NULL;

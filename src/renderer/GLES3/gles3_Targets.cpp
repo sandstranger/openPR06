@@ -28,10 +28,13 @@
 	  renderbuffer.
 
 	The frame starts with a clear of everything (the pass' clear, nothing is
-	loaded from memory) and ends with the present: depth and stencil
+	loaded from memory), made where its first pass begins (the surfaces'
+	clears, below), and ends with the present: depth and stencil
 	invalidated, the window's attachments invalidated and the frame drawn
 	over it once, r_brightness / r_gamma applied in the same pass (the
-	window gets one full-screen write and its alpha is 1).
+	window gets one full-screen write and its alpha is 1). A subview copied
+	into an image draws into a capture target of its own (below), not the
+	frame.
 
 	Reads of the frame (_currentRender, subview captures, depth for the heat
 	haze) go through a second framebuffer holding the same colour texture
@@ -58,6 +61,8 @@ idCVar r_gles3MsaaPath( "r_gles3MsaaPath", "0", CVAR_RENDERER | CVAR_INTEGER,
 	"MSAA of the frame target (r_multiSamples): 0 = EXT_multisampled_render_to_texture where the driver has it, else multisampled renderbuffers resolved by blits; 1 = only the extension; 2 = only renderbuffers", 0, 2 );
 idCVar r_gles3TargetAge( "r_gles3TargetAge", "10", CVAR_RENDERER | CVAR_INTEGER,
 	"frames a render target nobody holds stays cached before it is deleted", 1, 600 );
+idCVar r_gles3CaptureTargets( "r_gles3CaptureTargets", "1", CVAR_RENDERER | CVAR_BOOL,
+	"a subview copied into an image (remote cameras, render map portals and mirrors) draws into a target of its capture's size, its skybox and direct subviews with it, instead of a corner of the frame: the frame's pass is not broken by it; 0 = into the frame" );
 
 /*
 ===============================================================================
@@ -328,9 +333,17 @@ struct gles3FrameTarget_t {
 	bool			presented;				// the frame was drawn into the window with an alpha of 1
 	bool			msaaRefused;			// the driver refused the samples: one sample until a restart
 	bool			floatRefused;			// the driver refused the float colour: RGBA8 until a restart
+	bool			clearPending;			// its clear waits for its first pass (RB_GLES3_ClearPendingSurface)
+	float			clearColor[4];
 };
 
 static gles3FrameTarget_t	gles3Frame;
+// gles3Frame.fbo while its clear waits, else 0: what a draw checks (RB_GLES3_ClearPendingForDraw)
+GLuint						gles3PendingClearFbo = 0;
+
+static void R_GLES3_NotePendingClear( void ) {
+	gles3PendingClearFbo = gles3Frame.clearPending ? gles3Frame.fbo : 0;
+}
 // The main 3D view's HDR scene target (r_hdrSceneTarget): while the view draws into it, its attachments are
 // gles3Frame's and the frame's are here, so every read of "the frame" during the view (the post process stages'
 // copies, subview captures, the resolution scale) reads the scene.
@@ -352,6 +365,7 @@ static void R_GLES3_SwapSurfaces( void ) {
 	gles3Scene = frame;
 	gles3Frame.active = active;
 	gles3Frame.presented = presented;
+	R_GLES3_NotePendingClear();
 }
 static GLuint				gles3CopyFbo = 0;			// the captures' destination
 static int					gles3CopyFboGeneration = -1;
@@ -366,7 +380,9 @@ static void R_GLES3_FrameForgetNames( void ) {
 	gles3Frame.colorFormat = 0;
 	gles3Frame.mode = GLES3_MSAA_NONE;
 	gles3Frame.active = false;
+	gles3Frame.clearPending = false;
 	gles3Frame.generation = tr.glContextGeneration;
+	R_GLES3_NotePendingClear();
 }
 
 static void R_GLES3_FrameReleaseAttachments( void ) {
@@ -658,6 +674,409 @@ GLuint RB_GLES3_FrameFramebuffer( void ) {
 }
 
 /*
+===============================================================================
+
+	The surfaces' clears
+
+	The frame and a capture (below) begin with a clear of everything, made where
+	their first pass begins: at the first draw, clear, copy or read of them, not
+	where they are bound. Bound and cleared at the start of the frame, the frame's
+	pass was ended by the shadow, SSAO and capture passes that run before the first
+	view draws into it, and the tile GPU wrote the cleared frame out and read it
+	back in for the view.
+
+===============================================================================
+*/
+
+static int R_GLES3_StencilClearValue( void ) {
+	return 1 << ( idMath::ClampInt( 1, 8, glConfig.stencilBits > 0 ? glConfig.stencilBits : 8 ) - 1 );
+}
+
+static GLuint R_GLES3_BoundDrawFramebuffer( void ) {
+	GLuint drawFbo = 0;
+	if ( !R_GLStateCache().TryGetDrawFramebuffer( drawFbo ) ) {
+		GLint bound = 0;
+		glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &bound );
+		drawFbo = static_cast<GLuint>( bound );
+	}
+	return drawFbo;
+}
+
+// the current surface cleared now, unscissored and unmasked; the masks, the scissor test, the clear values and the draw
+// framebuffer put back after it, as whatever runs next had set them
+static void RB_GLES3_ClearSurfaceNow( void ) {
+	gles3Frame.clearPending = false;
+	R_GLES3_NotePendingClear();
+	GLboolean colorMask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
+	GLboolean depthMask = GL_TRUE;
+	GLint stencilMask = 0xff;
+	GLint stencilBackMask = 0xff;
+	GLint clearStencil = 0;
+	GLfloat clearColor[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	GLfloat clearDepth = 1.0f;
+	glGetBooleanv( GL_COLOR_WRITEMASK, colorMask );
+	glGetBooleanv( GL_DEPTH_WRITEMASK, &depthMask );
+	glGetIntegerv( GL_STENCIL_WRITEMASK, &stencilMask );
+	glGetIntegerv( GL_STENCIL_BACK_WRITEMASK, &stencilBackMask );
+	glGetFloatv( GL_COLOR_CLEAR_VALUE, clearColor );
+	glGetFloatv( GL_DEPTH_CLEAR_VALUE, &clearDepth );
+	glGetIntegerv( GL_STENCIL_CLEAR_VALUE, &clearStencil );
+	const GLboolean scissor = glIsEnabled( GL_SCISSOR_TEST );
+	const GLuint drawFbo = R_GLES3_BoundDrawFramebuffer();
+
+	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, gles3Frame.fbo );
+	glDisable( GL_SCISSOR_TEST );
+	glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+	glDepthMask( GL_TRUE );
+	glStencilMask( 0xff );
+	glClearColor( gles3Frame.clearColor[0], gles3Frame.clearColor[1], gles3Frame.clearColor[2], gles3Frame.clearColor[3] );
+	glClearDepthf( 1.0f );
+	glClearStencil( R_GLES3_StencilClearValue() );
+	glClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT );
+
+	glClearColor( clearColor[0], clearColor[1], clearColor[2], clearColor[3] );
+	glClearDepthf( clearDepth );
+	glClearStencil( clearStencil );
+	glColorMask( colorMask[0], colorMask[1], colorMask[2], colorMask[3] );
+	glDepthMask( depthMask );
+	glStencilMaskSeparate( GL_FRONT, static_cast<GLuint>( stencilMask ) );
+	glStencilMaskSeparate( GL_BACK, static_cast<GLuint>( stencilBackMask ) );
+	if ( scissor ) {
+		glEnable( GL_SCISSOR_TEST );
+	}
+	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, drawFbo );
+}
+
+// the current surface's first pass begins (a read of it, the present): its clear first, if it still waits
+void RB_GLES3_ClearPendingSurface( void ) {
+	if ( gles3Frame.clearPending && gles3Frame.fbo != 0 ) {
+		RB_GLES3_ClearSurfaceNow();
+	}
+}
+
+// a draw or a clear about to go into the bound draw framebuffer (gles3_Geometry.cpp's draws, a view's start,
+// RC_CLEAR_RENDERTARGET): the pending clear first when that is the surface waiting for it
+void RB_GLES3_ClearPendingForDraw( void ) {
+	if ( gles3PendingClearFbo != 0 && R_GLES3_BoundDrawFramebuffer() == gles3PendingClearFbo ) {
+		RB_GLES3_ClearPendingSurface();
+	}
+}
+
+/*
+===============================================================================
+
+	Capture targets
+
+	A subview copied into an image (R_GenerateSubViews' first pass: remote
+	cameras, the render map mirrors and portals, PREY's portal render maps) is
+	drawn in the frame's corner and copied out by the RC_COPY_RENDERs after it.
+	Drawn into the frame, it ended the frame's pass and the next view read the
+	whole frame back in. Here it draws into a surface of its own, just big enough
+	for its viewport and its copies, from the first view drawn under it (its
+	skybox, its direct portals and mirrors) to the last of its copies: that
+	surface's pass clears and stores the capture's corner alone, and its
+	attachments go back to the pool after the copies, never stored again.
+	The surface stands in for the frame meanwhile (as the scene target does), so
+	everything that reads "the frame" during those views reads it. Captures nest:
+	one met inside another's views covers it until its own copies are done.
+
+===============================================================================
+*/
+
+static const int			GLES3_MAX_CAPTURES = 4;
+struct gles3Capture_t {
+	const viewDef_t *		root;		// the captured view: the views drawn under it lead to it by their direct links
+	const emptyCommand_t *	end;		// the first command after its copies
+};
+static gles3FrameTarget_t	gles3CaptureSurface[ GLES3_MAX_CAPTURES ];	// each depth's framebuffers, kept for the next
+static gles3FrameTarget_t	gles3CaptureUnder[ GLES3_MAX_CAPTURES ];	// the surface a capture covers
+static gles3Capture_t		gles3Captures[ GLES3_MAX_CAPTURES ];
+static int					gles3NumCaptures = 0;
+
+// tr_subview.cpp's direct links: the skybox and the direct portals and mirrors are drawn into their parent's surface
+static bool R_GLES3_DrawnUnderParent( const viewDef_t *view ) {
+	const viewDef_t *parent = view->superView;
+	if ( !view->isSubview || parent == NULL ) {
+		return false;
+	}
+	if ( parent->skyboxSubview == view ) {
+		return true;
+	}
+	for ( int i = 0; i < parent->numDirectSubviews; i++ ) {
+		if ( parent->directSubviews[i] == view ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// the view whose surface the view draws into
+const viewDef_t *R_GLES3_SurfaceRoot( const viewDef_t *view ) {
+	for ( int depth = 0; depth < 16 && view != NULL && R_GLES3_DrawnUnderParent( view ); depth++ ) {
+		view = view->superView;
+	}
+	return view;
+}
+
+static const emptyCommand_t *R_GLES3_NextCommand( const emptyCommand_t *cmd ) {
+	return reinterpret_cast<const emptyCommand_t *>( cmd->next );
+}
+
+static void RB_GLES3_PopCapture( void ) {
+	const int index = --gles3NumCaptures;
+	// nothing of the capture is read again: given up, never stored
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
+	static const GLenum everything[2] = { GL_COLOR_ATTACHMENT0, GL_DEPTH_STENCIL_ATTACHMENT };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 2, everything );
+	// the pool may delete the attachments once nobody holds them: the framebuffers let go of them first
+	glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0 );
+	glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0 );
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.readFbo );
+	glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0 );
+	R_GLES3_FrameReleaseAttachments();
+	gles3CaptureSurface[index].fbo = gles3Frame.fbo;
+	gles3CaptureSurface[index].readFbo = gles3Frame.readFbo;
+	gles3CaptureSurface[index].generation = gles3Frame.generation;
+	gles3Frame = gles3CaptureUnder[index];
+	R_GLES3_NotePendingClear();
+	R_SetDefaultFramebufferStandIn( gles3Frame.fbo );
+	if ( backEnd.renderTexture != NULL ) {
+		backEnd.renderTexture->MakeCurrent();
+	} else {
+		idRenderTexture::BindNull();
+	}
+	RB_GLES3_InvalidateGeometryState();
+	backEnd.glState.forceGlState = true;
+}
+
+static void RB_GLES3_PopAllCaptures( void ) {
+	while ( gles3NumCaptures > 0 ) {
+		RB_GLES3_PopCapture();
+	}
+}
+
+static void RB_GLES3_RebindDrawTarget( void );
+
+static bool RB_GLES3_PushCapture( const viewDef_t *root, const emptyCommand_t *end, int width, int height ) {
+	if ( gles3NumCaptures >= GLES3_MAX_CAPTURES ) {
+		return false;
+	}
+	const int index = gles3NumCaptures;
+	gles3FrameTarget_t &kept = gles3CaptureSurface[index];
+	if ( kept.generation != tr.glContextGeneration ) {
+		kept.fbo = kept.readFbo = 0;
+		kept.generation = tr.glContextGeneration;
+	}
+	if ( kept.fbo == 0 ) {
+		glGenFramebuffers( 1, &kept.fbo );
+		glGenFramebuffers( 1, &kept.readFbo );
+	}
+	gles3CaptureUnder[index] = gles3Frame;
+	const gles3FrameTarget_t &under = gles3CaptureUnder[index];
+	// the frame's samples and MSAA path, RGBA8
+	gles3Frame.fbo = kept.fbo;
+	gles3Frame.readFbo = kept.readFbo;
+	gles3Frame.generation = tr.glContextGeneration;
+	gles3Frame.width = width;
+	gles3Frame.height = height;
+	gles3Frame.colorFormat = GL_RGBA8;
+	gles3Frame.colorTexture = gles3Frame.colorRenderbuffer = gles3Frame.depthStencil = 0;
+	const gles3TargetDesc_t color = { false, width, height, GL_RGBA8, 0, false, true };
+	const gles3TargetDesc_t depth = { true, width, height, GL_DEPTH24_STENCIL8, under.samples, under.mode == GLES3_MSAA_ON_TILE, false };
+	gles3Frame.colorTexture = R_GLES3_AcquireTarget( color, "capture colour" );
+	gles3Frame.depthStencil = R_GLES3_AcquireTarget( depth, "capture depth stencil" );
+	if ( under.mode == GLES3_MSAA_RENDERBUFFERS ) {
+		const gles3TargetDesc_t samples = { true, width, height, GL_RGBA8, under.samples, false, false };
+		gles3Frame.colorRenderbuffer = R_GLES3_AcquireTarget( samples, "capture colour samples" );
+	}
+	const bool made = gles3Frame.colorTexture != 0 && gles3Frame.depthStencil != 0
+		&& ( under.mode != GLES3_MSAA_RENDERBUFFERS || gles3Frame.colorRenderbuffer != 0 );
+	if ( !made || !R_GLES3_AttachFrame() ) {
+		R_GLES3_FrameReleaseAttachments();
+		gles3Frame = gles3CaptureUnder[index];
+		R_GLES3_NotePendingClear();
+		RB_GLES3_RebindDrawTarget();
+		return false;
+	}
+	// cleared where its first pass begins, in the frame's clear colour (the corner of the frame it stands in for)
+	gles3Frame.clearPending = true;
+	memcpy( gles3Frame.clearColor, under.clearColor, sizeof( gles3Frame.clearColor ) );
+	gles3Captures[index].root = root;
+	gles3Captures[index].end = end;
+	gles3NumCaptures++;
+	R_GLES3_NotePendingClear();
+	R_SetDefaultFramebufferStandIn( gles3Frame.fbo );
+	idRenderTexture::BindNull();
+	RB_GLES3_InvalidateGeometryState();
+	backEnd.glState.forceGlState = true;
+	return true;
+}
+
+static void RB_GLES3_BeginCaptureFor( const emptyCommand_t *cmd );
+
+/*
+====================
+RB_GLES3_BeforeBackEndCommand
+
+tr_backend.cpp's command loop, before each command: the captures that command is past end, and the first view drawn
+into a capture's surface begins it.
+====================
+*/
+void RB_GLES3_BeforeBackEndCommand( const emptyCommand_t *cmd ) {
+	while ( gles3NumCaptures > 0 && gles3Captures[ gles3NumCaptures - 1 ].end == cmd ) {
+		RB_GLES3_PopCapture();
+	}
+	RB_GLES3_BeginCaptureFor( cmd );
+	// the passes of the views drawn into one surface, before the first of them draws (into the capture just begun)
+	if ( cmd != NULL ) {
+		RB_GLES3_PrepareViewGroup( cmd );
+	}
+}
+
+static void RB_GLES3_BeginCaptureFor( const emptyCommand_t *cmd ) {
+	if ( cmd == NULL || cmd->commandId != RC_DRAW_VIEW || !r_gles3CaptureTargets.GetBool() || !gles3Frame.active
+			|| gles3SceneActive || backEnd.renderTexture != NULL || tr.viewportOffset[0] != 0 || tr.viewportOffset[1] != 0
+			|| gles3NumCaptures >= GLES3_MAX_CAPTURES ) {
+		return;
+	}
+	const viewDef_t *view = reinterpret_cast<const drawSurfsCommand_t *>( cmd )->viewDef;
+	const viewDef_t *root = view != NULL ? R_GLES3_SurfaceRoot( view ) : NULL;
+	if ( root == NULL || !root->isSubview || ( gles3NumCaptures > 0 && gles3Captures[ gles3NumCaptures - 1 ].root == root ) ) {
+		return;
+	}
+	// the captured view's command ahead, the extent of every view drawn under it and of its copies
+	int width = 0;
+	int height = 0;
+	const emptyCommand_t *rootCmd = cmd;
+	for ( int scanned = 0; rootCmd != NULL && scanned < 4096; rootCmd = R_GLES3_NextCommand( rootCmd ), scanned++ ) {
+		if ( rootCmd->commandId != RC_DRAW_VIEW ) {
+			continue;
+		}
+		const viewDef_t *drawn = reinterpret_cast<const drawSurfsCommand_t *>( rootCmd )->viewDef;
+		if ( drawn != NULL && R_GLES3_SurfaceRoot( drawn ) == root ) {
+			width = Max( width, drawn->viewport.x2 + 1 );
+			height = Max( height, drawn->viewport.y2 + 1 );
+			if ( drawn->viewport.x1 < 0 || drawn->viewport.y1 < 0 ) {
+				return;
+			}
+		}
+		if ( drawn == root ) {
+			break;
+		}
+	}
+	if ( rootCmd == NULL || rootCmd->commandId != RC_DRAW_VIEW
+			|| reinterpret_cast<const drawSurfsCommand_t *>( rootCmd )->viewDef != root ) {
+		return;
+	}
+	int copies = 0;
+	const emptyCommand_t *end = R_GLES3_NextCommand( rootCmd );
+	for ( ; end != NULL && end->commandId == RC_COPY_RENDER; end = R_GLES3_NextCommand( end ) ) {
+		const copyRenderCommand_t *copy = reinterpret_cast<const copyRenderCommand_t *>( end );
+		if ( copy->x < 0 || copy->y < 0 ) {
+			return;
+		}
+		width = Max( width, copy->x + copy->imageWidth );
+		height = Max( height, copy->y + copy->imageHeight );
+		copies++;
+	}
+	// not captured (the view stays in the frame), or the copies end the list (nothing would end the capture)
+	if ( copies == 0 || end == NULL || width <= 0 || height <= 0 || width > glConfig.vidWidth || height > glConfig.vidHeight ) {
+		return;
+	}
+	( void )RB_GLES3_PushCapture( root, end, width, height );
+}
+
+/*
+====================
+R_GLES3_SurfaceDepthReadAhead
+
+Whether the depth and stencil of the surface the view drew into (the frame, a capture) may be read after cmd before
+a 3D view drawn into it, or a clear of it, overwrites them: a depth copy, a command this does not know, or the end of
+the list (a frame can go on in the next one). Views and copies while a render texture of the game's is bound (a
+retained menu layer) are not the surface's.
+====================
+*/
+static bool R_GLES3_SurfaceDepthReadAhead( const emptyCommand_t *cmd, bool intoRenderTexture ) {
+	for ( ; cmd != NULL; cmd = R_GLES3_NextCommand( cmd ) ) {
+		switch ( cmd->commandId ) {
+			case RC_DRAW_VIEW: {
+				const viewDef_t *view = reinterpret_cast<const drawSurfsCommand_t *>( cmd )->viewDef;
+				if ( !intoRenderTexture && view != NULL && view->viewEntitys != NULL && view->numDrawSurfs > 0 ) {
+					return false;		// a 3D view that draws: it clears them
+				}
+				break;
+			}
+			case RC_COPY_RENDER:
+				if ( !intoRenderTexture && reinterpret_cast<const copyRenderCommand_t *>( cmd )->copyDepth ) {
+					return true;
+				}
+				break;
+			case RC_SET_RENDERTEXTURE:
+				intoRenderTexture = reinterpret_cast<const setRenderTargetCommand_t *>( cmd )->renderTexture != NULL;
+				break;
+			case RC_CLEAR_RENDERTARGET:
+				if ( !intoRenderTexture && reinterpret_cast<const renderClearBufferCommand_t *>( cmd )->clearDepth ) {
+					return false;
+				}
+				break;
+			case RC_SWAP_BUFFERS:
+			case RC_SET_BUFFER:
+				return false;
+			case RC_NOP:
+			case RC_SET_POSTPROCESS_SOURCE_SIZE:
+			case RC_SET_POSTPROCESS_SOURCE_COLOR_SPACE:
+			case RC_SET_POSTPROCESS_SMAA_QUALITY:
+			case RC_DRAW_SPECIAL_EFFECTS:
+				break;
+			default:
+				return true;	// resolves, VR targets, the temporal presentation: kept
+		}
+	}
+	return true;
+}
+
+static void R_GLES3_InvalidateSurfaceDepth( void ) {
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
+	static const GLenum depthStencil[1] = { GL_DEPTH_STENCIL_ATTACHMENT };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, depthStencil );
+}
+
+/*
+====================
+RB_GLES3_DiscardViewDepth
+
+The end of a subview drawn into the frame or a capture: the next view's own passes (its shadow maps) or the capture's
+copy end the surface's pass right after it, and its depth and stencil are not stored when nothing reads them before
+the next 3D view clears them (every 3D view clears its own, a 2D view leaves them alone). The other views' depth goes
+at the present, the same pass.
+====================
+*/
+void RB_GLES3_DiscardViewDepth( const emptyCommand_t *next ) {
+	if ( !gles3Frame.active || gles3SceneActive || backEnd.renderTexture != NULL || backEnd.viewDef == NULL
+			|| !backEnd.viewDef->isSubview || R_GLES3_SurfaceDepthReadAhead( next, false ) ) {
+		return;
+	}
+	R_GLES3_InvalidateSurfaceDepth();
+}
+
+/*
+====================
+RB_GLES3_BeforeRenderTexture
+
+RC_SET_RENDERTEXTURE from the frame to a render texture of the game's (a retained menu layer drawn again): the
+frame's pass ends there and goes on after it, its depth and stencil not stored and read back when nothing reads them
+before a 3D view or a clear overwrites them (the menus' 2D draws never do).
+====================
+*/
+void RB_GLES3_BeforeRenderTexture( const emptyCommand_t *next ) {
+	if ( !gles3Frame.active || gles3SceneActive || backEnd.renderTexture != NULL || gles3Frame.clearPending
+			|| R_GLES3_SurfaceDepthReadAhead( next, true ) ) {
+		return;
+	}
+	R_GLES3_InvalidateSurfaceDepth();
+}
+
+/*
 ====================
 RB_GLES3_BeginFrame
 
@@ -683,6 +1102,8 @@ static void R_GLES3_AgeSceneTarget( void ) {
 }
 
 bool RB_GLES3_BeginFrame( GLenum drawBuffer ) {
+	// a capture an earlier backend run left open (its commands cut short)
+	RB_GLES3_PopAllCaptures();
 	R_GLES3_TargetPoolBeginFrame();
 	R_GLES3_AgeSceneTarget();
 	// the targets held across frames go back to the pool once their passes stop running
@@ -690,6 +1111,8 @@ bool RB_GLES3_BeginFrame( GLenum drawBuffer ) {
 	RB_GLES3_AgeShadowAtlases();
 	gles3Frame.active = false;
 	gles3Frame.presented = false;
+	gles3Frame.clearPending = false;
+	R_GLES3_NotePendingClear();
 	R_SetDefaultFramebufferStandIn( 0 );
 	if ( drawBuffer != GL_BACK || r_frontBuffer.GetBool() || !r_gles3FrameTarget.GetBool()
 			|| glConfig.vidWidth <= 0 || glConfig.vidHeight <= 0 ) {
@@ -704,17 +1127,19 @@ bool RB_GLES3_BeginFrame( GLenum drawBuffer ) {
 	idRenderTexture::BindNull();
 	RB_GLES3_InvalidateGeometryState();
 
-	// the pass' clear, unscissored and unmasked: nothing of the frame is loaded from memory
+	// the pass' clear, unscissored and unmasked (nothing of the frame is loaded from memory), made where the frame's
+	// first pass begins (RB_GLES3_ClearPendingForDraw); the state it leaves is set here as before
 	float color[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
 	( void )RB_FrameClearColor( color );
-	glDisable( GL_SCISSOR_TEST );
+	memcpy( gles3Frame.clearColor, color, sizeof( color ) );
+	gles3Frame.clearPending = true;
+	R_GLES3_NotePendingClear();
 	glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
 	glDepthMask( GL_TRUE );
 	glStencilMask( 0xff );
 	glClearColor( color[0], color[1], color[2], color[3] );
 	glClearDepthf( 1.0f );
-	glClearStencil( 1 << ( idMath::ClampInt( 1, 8, glConfig.stencilBits > 0 ? glConfig.stencilBits : 8 ) - 1 ) );
-	glClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT );
+	glClearStencil( R_GLES3_StencilClearValue() );
 	glEnable( GL_SCISSOR_TEST );
 	backEnd.glState.forceGlState = true;
 	return true;
@@ -737,7 +1162,7 @@ static void RB_GLES3_DiscardFrameSamples( bool depthStencil );
 static void RB_GLES3_SceneTakeFrameSubviews( GLuint frameColor );
 
 bool RB_GLES3_BeginSceneTarget( void ) {
-	if ( !gles3Frame.active || gles3SceneActive || backEnd.renderTexture != NULL ) {
+	if ( !gles3Frame.active || gles3SceneActive || backEnd.renderTexture != NULL || gles3NumCaptures > 0 ) {
 		return false;
 	}
 	const bool hdr = RB_GLES3_SceneHDRWanted();
@@ -799,7 +1224,8 @@ cleared, so without its region the mirror came out black under temporal AA or SM
 ====================
 */
 void RB_GLES3_NoteFrameSubview( int x1, int y1, int x2, int y2 ) {
-	if ( !gles3Frame.active || gles3SceneActive || x2 < x1 || y2 < y1 ) {
+	// (a view drawn into a capture is not in the frame)
+	if ( !gles3Frame.active || gles3SceneActive || gles3NumCaptures > 0 || x2 < x1 || y2 < y1 ) {
 		return;
 	}
 	if ( !gles3FrameSubviews ) {
@@ -933,6 +1359,14 @@ void RB_GLES3_EndSceneTarget( void ) {
 	gles3SceneActive = false;
 	R_SetDefaultFramebufferStandIn( gles3Frame.fbo );
 	idRenderTexture::BindNull();
+	// the frame's pass resumes with the composite. Over the whole frame nothing under it is wanted (the subviews drawn
+	// into the frame went into the scene at its start, the composite is opaque), so that pass starts with the frame's
+	// clear instead of reading the frame back in
+	if ( x == 0 && y == 0 && width >= gles3Frame.width && height >= gles3Frame.height ) {
+		gles3Frame.clearPending = true;
+		R_GLES3_NotePendingClear();
+	}
+	RB_GLES3_ClearPendingSurface();
 
 	// the view's region of the scene into the frame, its range clamped: SMAA's blend, the temporal tail's present, or
 	// a blit
@@ -1021,6 +1455,7 @@ samples resolved into it first (RB_GLES3_ResolveBlit).
 ====================
 */
 static GLuint RB_GLES3_FrameReadFramebuffer( int x, int y, int width, int height ) {
+	RB_GLES3_ClearPendingSurface();		// read before anything was drawn into it
 	if ( gles3Frame.mode == GLES3_MSAA_RENDERBUFFERS ) {
 		// the samples resolved into the colour texture (a resolve blit takes the same rectangle on both sides). The
 		// scissor test applies to a blit: under the last draw's scissor (a light's, a surface's) only that part was
@@ -1134,6 +1569,9 @@ bool RB_GLES3_CopyFrameToImage( idImage *image, int x, int y, int width, int hei
 	if ( image == NULL || width <= 0 || height <= 0 ) {
 		return false;
 	}
+	if ( gles3Frame.active && backEnd.renderTexture == NULL ) {
+		RB_GLES3_ClearPendingSurface();		// (the image's own copy below reads the bound frame too)
+	}
 	if ( !gles3Frame.active || backEnd.renderTexture != NULL || image->GetOpts().textureType != TT_2D || cubeFace != 0 ) {
 		const bool copied = image->CopyFramebuffer( x, y, width, height, cubeFace );
 		// the copy binds framebuffers behind the state cache's back
@@ -1190,6 +1628,7 @@ bool RB_GLES3_CopyFrameDepthToImage( idImage *image, int x, int y, int width, in
 	if ( image == NULL || width <= 0 || height <= 0 || !gles3Frame.active || backEnd.renderTexture != NULL ) {
 		return false;
 	}
+	RB_GLES3_ClearPendingSurface();
 	const idImageOpts &current = image->GetOpts();
 	if ( !image->IsLoaded() || current.textureType != TT_2D || current.format != FMT_DEPTH_STENCIL
 			|| current.numLevels != 1 || current.width != width || current.height != height ) {
@@ -1233,6 +1672,9 @@ mirrors, PREY's portals and the game's _scratch.
 void RB_GLES3_CopyRender( const copyRenderCommand_t *cmd ) {
 	if ( cmd->image == NULL ) {
 		return;
+	}
+	if ( gles3Frame.active && backEnd.renderTexture == NULL ) {
+		RB_GLES3_ClearPendingSurface();		// (the images' own copies read the bound frame)
 	}
 	if ( cmd->copyDepth ) {
 		if ( !RB_GLES3_CopyFrameDepthToImage( cmd->image, cmd->x, cmd->y, cmd->imageWidth, cmd->imageHeight ) ) {
@@ -1354,9 +1796,11 @@ attachments never loaded.
 ====================
 */
 bool RB_GLES3_PresentFrame( void ) {
+	RB_GLES3_PopAllCaptures();
 	if ( !gles3Frame.active ) {
 		return false;
 	}
+	RB_GLES3_ClearPendingSurface();		// a frame nothing was drawn into
 	gles3Frame.active = false;
 	R_SetDefaultFramebufferStandIn( 0 );
 
@@ -1430,6 +1874,20 @@ void R_GLES3_Targets_PurgeGL( void ) {
 	if ( gles3PoolGeneration == tr.glContextGeneration && glConfig.isInitialized ) {
 		R_SetDefaultFramebufferStandIn( 0 );
 		R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, 0 );
+		if ( gles3NumCaptures > 0 ) {
+			gles3Frame = gles3CaptureUnder[0];		// the attachments are the pool's, deleted below
+			gles3NumCaptures = 0;
+		}
+		for ( int i = 0; i < GLES3_MAX_CAPTURES; i++ ) {
+			gles3FrameTarget_t &kept = gles3CaptureSurface[i];
+			if ( kept.generation == tr.glContextGeneration && kept.fbo != 0 ) {
+				glDeleteFramebuffers( 1, &kept.fbo );
+				glDeleteFramebuffers( 1, &kept.readFbo );
+				R_GLStateCache().NotifyFramebufferDeleted( kept.fbo );
+				R_GLStateCache().NotifyFramebufferDeleted( kept.readFbo );
+			}
+			kept.fbo = kept.readFbo = 0;
+		}
 		if ( gles3SceneActive ) {
 			R_GLES3_SwapSurfaces();
 			gles3SceneActive = false;
@@ -1463,6 +1921,14 @@ void R_GLES3_Targets_Shutdown( void ) {
 	gles3NumTargets = 0;
 	gles3CopyFbo = 0;
 	gles3ScaleTexture = 0;
+	if ( gles3NumCaptures > 0 ) {
+		gles3Frame = gles3CaptureUnder[0];
+		gles3NumCaptures = 0;
+	}
+	for ( int i = 0; i < GLES3_MAX_CAPTURES; i++ ) {
+		gles3CaptureSurface[i].fbo = gles3CaptureSurface[i].readFbo = 0;
+		gles3CaptureSurface[i].generation = -1;
+	}
 	if ( gles3SceneActive ) {
 		R_GLES3_SwapSurfaces();
 		gles3SceneActive = false;

@@ -136,9 +136,13 @@ void R_ARB2_Init( void ) {
 	common->Printf( "GLES3: PREY's OpenGL ES 3.2 tile renderer, GLSL ES 3.20 programs\n" );
 }
 
+static void R_GLES3_Cinematics_PurgeGL( void );
+static void R_GLES3_Cinematics_Forget( void );
+
 // the context is still there: its objects are deleted
 void RB_ShutdownScenePostProcess( void ) {
 	if ( glConfig.isInitialized ) {
+		R_GLES3_Cinematics_PurgeGL();
 		R_GLES3_WorldMerge_PurgeGL();
 		R_GLES3_Shadows_PurgeGL();
 		R_GLES3_Targets_PurgeGL();
@@ -148,6 +152,7 @@ void RB_ShutdownScenePostProcess( void ) {
 
 // GLimp_Shutdown: the context goes, its objects with it; the shader cache's writer stopped
 void R_GLES3_ContextShutdown( void ) {
+	R_GLES3_Cinematics_Forget();
 	R_GLES3_LightBatch_Shutdown();
 	R_GLES3_WorldMerge_Shutdown();
 	R_GLES3_Shadows_Shutdown();
@@ -237,6 +242,121 @@ static const idCinematic *	rb_lastCinematic = NULL;
 static int					rb_lastCinematicSerial = 0;
 static uint64_t				rb_lastCinematicStorageGeneration = 0;
 
+/*
+====================
+The cinematics' textures
+
+Each cinematic frame a view shows has a texture of its own: a slot per cinematic, two textures in it, the frame
+uploaded into the one the GPU did not read last frame. Through the one _cinematic image, two cinematics in a view (or
+one at two time offsets) uploaded into the image the pass had already drawn from: ANGLE ended the view's pass for the
+copy (the write of an image the pass reads) and a native driver copied the whole image aside.
+====================
+*/
+static const int			GLES3_CINEMATIC_SLOTS = 8;
+struct gles3CinematicSlot_t {
+	const idCinematic *	cinematic;
+	int					frameSerial;	// the frame textures[current] holds
+	int					usedFrame;		// backEnd.frameCount when it was last bound
+	int					current;
+	GLuint				textures[2];
+	int					width[2];
+	int					height[2];
+};
+static gles3CinematicSlot_t	gles3CinematicSlots[ GLES3_CINEMATIC_SLOTS ];
+static int					gles3CinematicGeneration = -1;
+
+// the context is gone: the names with it
+static void R_GLES3_Cinematics_Forget( void ) {
+	memset( gles3CinematicSlots, 0, sizeof( gles3CinematicSlots ) );
+	gles3CinematicGeneration = -1;
+}
+
+static void R_GLES3_CinematicCheckContext( void ) {
+	if ( gles3CinematicGeneration != tr.glContextGeneration ) {
+		memset( gles3CinematicSlots, 0, sizeof( gles3CinematicSlots ) );
+		gles3CinematicGeneration = tr.glContextGeneration;
+	}
+}
+
+// the context is still there: its textures are deleted
+static void R_GLES3_Cinematics_PurgeGL( void ) {
+	if ( gles3CinematicGeneration == tr.glContextGeneration ) {
+		for ( int i = 0; i < GLES3_CINEMATIC_SLOTS; i++ ) {
+			for ( int t = 0; t < 2; t++ ) {
+				if ( gles3CinematicSlots[i].textures[t] != 0 ) {
+					R_GLStateCache().NotifyTextureDeleted( gles3CinematicSlots[i].textures[t] );
+					glDeleteTextures( 1, &gles3CinematicSlots[i].textures[t] );
+				}
+			}
+		}
+	}
+	R_GLES3_Cinematics_Forget();
+}
+
+// the cinematic's frame bound on the current unit from a texture of its own; false: no slot free this frame
+static bool RB_GLES3_BindCinematicFrame( const idCinematic *cinematic, const cinData_t &cin ) {
+	if ( cin.frameSerial == 0 || cin.imageHeight == cin.imageWidth * 6 ) {
+		return false;		// no serial to tell frames apart, or a cube map animation: the _cinematic image's way
+	}
+	R_GLES3_CinematicCheckContext();
+	const int frame = backEnd.frameCount;
+	gles3CinematicSlot_t *slot = NULL;
+	for ( int i = 0; i < GLES3_CINEMATIC_SLOTS; i++ ) {
+		gles3CinematicSlot_t &candidate = gles3CinematicSlots[i];
+		if ( candidate.cinematic == cinematic && candidate.frameSerial == cin.frameSerial
+				&& candidate.textures[ candidate.current ] != 0 ) {
+			candidate.usedFrame = frame;
+			R_BindTextureForDirectAccess( GL_TEXTURE_2D, candidate.textures[ candidate.current ] );
+			return true;
+		}
+	}
+	// a new frame: the cinematic's own slot when nothing read it this frame, else the slot read longest ago
+	for ( int i = 0; i < GLES3_CINEMATIC_SLOTS && slot == NULL; i++ ) {
+		if ( gles3CinematicSlots[i].cinematic == cinematic && gles3CinematicSlots[i].usedFrame != frame ) {
+			slot = &gles3CinematicSlots[i];
+		}
+	}
+	if ( slot == NULL ) {
+		for ( int i = 0; i < GLES3_CINEMATIC_SLOTS; i++ ) {
+			gles3CinematicSlot_t &candidate = gles3CinematicSlots[i];
+			if ( candidate.usedFrame != frame && ( slot == NULL || candidate.usedFrame < slot->usedFrame ) ) {
+				slot = &candidate;
+			}
+		}
+	}
+	if ( slot == NULL ) {
+		return false;		// every slot read this frame: the _cinematic image's way
+	}
+	if ( slot->cinematic != cinematic ) {
+		slot->cinematic = cinematic;
+		slot->frameSerial = 0;
+	}
+	// the texture the GPU did not read last frame
+	const int target = slot->textures[ slot->current ] != 0 ? slot->current ^ 1 : slot->current;
+	if ( slot->textures[target] == 0 ) {
+		glGenTextures( 1, &slot->textures[target] );
+		slot->width[target] = slot->height[target] = 0;
+	}
+	R_BindTextureForDirectAccess( GL_TEXTURE_2D, slot->textures[target] );
+	glPixelStorei( GL_UNPACK_ALIGNMENT, 4 );
+	if ( slot->width[target] != cin.imageWidth || slot->height[target] != cin.imageHeight ) {
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT );
+		glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0 );
+		glTexImage2D( GL_TEXTURE_2D, 0, GL_RGBA8, cin.imageWidth, cin.imageHeight, 0, GL_RGBA, GL_UNSIGNED_BYTE, cin.image );
+		slot->width[target] = cin.imageWidth;
+		slot->height[target] = cin.imageHeight;
+	} else {
+		glTexSubImage2D( GL_TEXTURE_2D, 0, 0, 0, cin.imageWidth, cin.imageHeight, GL_RGBA, GL_UNSIGNED_BYTE, cin.image );
+	}
+	slot->current = target;
+	slot->frameSerial = cin.frameSerial;
+	slot->usedFrame = frame;
+	return true;
+}
+
 void RB_BindVariableStageImage( const textureStage_t *texture, const float *shaderRegisters ) {
 	( void )shaderRegisters;
 	if ( !texture->cinematic ) {
@@ -253,6 +373,9 @@ void RB_BindVariableStageImage( const textureStage_t *texture, const float *shad
 	const cinData_t cin = texture->cinematic->ImageForTime( (int)( 1000 * ( backEnd.viewDef->floatTime + backEnd.viewDef->renderView.shaderParms[11] ) ) );
 	if ( !cin.image ) {
 		globalImages->blackImage->Bind();
+		return;
+	}
+	if ( RB_GLES3_BindCinematicFrame( texture->cinematic, cin ) ) {
 		return;
 	}
 	idImage *cinImage = globalImages->cinematicImage;
@@ -313,6 +436,141 @@ static bool RB_GLES3_IsMainSceneView( const viewDef_t *viewDef ) {
 	return !viewDef->isXraySubview;
 }
 
+// the command after the view being drawn (RB_DrawView): what RB_GLES3_DiscardViewDepth looks ahead from
+static const emptyCommand_t *gles3ViewNextCommand = NULL;
+
+/*
+====================
+RB_GLES3_PrepareViewGroup
+
+tr_backend.cpp's command loop (RB_GLES3_BeforeBackEndCommand), before each command. The views drawn into one surface
+(a view and the subviews drawn under it before it: its skybox, its direct portals and mirrors) run their own passes
+before the first of them draws: each one's shadow atlas pass, its maps put aside for its draw (gles3_Shadows.cpp),
+then the root's SSAO, cel depth, volumetric lighting and glow image. View by view, the root's passes came after its
+subviews had drawn into the surface and ended that surface's pass in the middle: the tile GPU wrote it out and read
+it back in for the root. A view of another surface among them (a capture's), a command other than a view's, or more
+views than the maps can be put aside for leave the views to the view by view order.
+====================
+*/
+static const int				GLES3_MAX_VIEW_GROUP = 8;
+static const viewDef_t *		gles3GroupViews[ GLES3_MAX_VIEW_GROUP ];
+static int						gles3GroupCount = 0;
+static const viewDef_t *		gles3GroupRoot = NULL;
+static const emptyCommand_t *	gles3GroupEnd = NULL;		// the command after the root's
+
+static bool RB_GLES3_ViewPassesPrepared( const viewDef_t *view ) {
+	for ( int i = 0; i < gles3GroupCount; i++ ) {
+		if ( gles3GroupViews[i] == view ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void RB_GLES3_EndViewGroup( void ) {
+	if ( gles3GroupCount > 0 ) {
+		RB_GLES3_ShadowStashesEnd();
+	}
+	gles3GroupCount = 0;
+	gles3GroupRoot = NULL;
+	gles3GroupEnd = NULL;
+}
+
+// a view RB_DrawView draws (not skipped)
+static bool RB_GLES3_ViewDrawn( const viewDef_t *view ) {
+	return view != NULL && view->numDrawSurfs > 0 && !( r_skipRender.GetBool() && view->viewEntitys != NULL );
+}
+
+void RB_GLES3_PrepareViewGroup( const emptyCommand_t *cmd ) {
+	if ( gles3GroupCount > 0 && ( cmd == gles3GroupEnd || cmd->commandId == RC_SET_BUFFER || cmd->commandId == RC_SWAP_BUFFERS ) ) {
+		RB_GLES3_EndViewGroup();
+	}
+	if ( cmd->commandId != RC_DRAW_VIEW || gles3GroupCount > 0 || tr.viewportOffset[0] != 0 || tr.viewportOffset[1] != 0 ) {
+		return;
+	}
+	const viewDef_t *view = reinterpret_cast<const drawSurfsCommand_t *>( cmd )->viewDef;
+	if ( view == NULL || view->viewEntitys == NULL || !RB_GLES3_ViewDrawn( view ) ) {
+		return;
+	}
+	// a subview drawn under its root, the first of the group
+	const viewDef_t *root = R_GLES3_SurfaceRoot( view );
+	if ( root == NULL || root == view || root->viewEntitys == NULL ) {
+		return;
+	}
+	const viewDef_t *views[ GLES3_MAX_VIEW_GROUP ];
+	int count = 0;
+	const int capacity = Min( GLES3_MAX_VIEW_GROUP, RB_GLES3_ShadowStashCapacity() );
+	const emptyCommand_t *rootCmd = cmd;
+	for ( int scanned = 0; rootCmd != NULL && scanned < 4096;
+			rootCmd = reinterpret_cast<const emptyCommand_t *>( rootCmd->next ), scanned++ ) {
+		const renderCommand_t id = rootCmd->commandId;
+		if ( id == RC_NOP || id == RC_SET_POSTPROCESS_SOURCE_SIZE || id == RC_SET_POSTPROCESS_SOURCE_COLOR_SPACE
+				|| id == RC_SET_POSTPROCESS_SMAA_QUALITY || id == RC_DRAW_SPECIAL_EFFECTS ) {
+			continue;
+		}
+		if ( id != RC_DRAW_VIEW ) {
+			return;		// a copy, a render texture, a clear among them
+		}
+		const viewDef_t *drawn = reinterpret_cast<const drawSurfsCommand_t *>( rootCmd )->viewDef;
+		if ( drawn == NULL ) {
+			return;
+		}
+		if ( drawn->viewEntitys == NULL ) {
+			continue;		// a 2D view: no passes of its own
+		}
+		if ( R_GLES3_SurfaceRoot( drawn ) != root ) {
+			return;		// another surface's view
+		}
+		if ( RB_GLES3_ViewDrawn( drawn ) ) {
+			if ( count >= capacity ) {
+				return;
+			}
+			views[ count++ ] = drawn;
+		}
+		if ( drawn == root ) {
+			break;
+		}
+	}
+	if ( rootCmd == NULL || rootCmd->commandId != RC_DRAW_VIEW
+			|| reinterpret_cast<const drawSurfsCommand_t *>( rootCmd )->viewDef != root || count < 2 || views[ count - 1 ] != root ) {
+		return;
+	}
+	const emptyCommand_t *end = reinterpret_cast<const emptyCommand_t *>( rootCmd->next );
+	if ( end == NULL ) {
+		return;
+	}
+
+	// the passes, view by view, each view's maps put aside; the root's own passes after its maps
+	const viewDef_t *saved = backEnd.viewDef;
+	const int category = RB_GLES3_DrawCategory( GLES3_DRAW_SHADOW );
+	int prepared = 0;
+	for ( int i = 0; i < count; i++ ) {
+		backEnd.viewDef = const_cast<viewDef_t *>( views[i] );
+		backEnd.currentRenderCopied = false;
+		backEnd.currentDepthCopied = false;
+		RB_GLES3_InvalidateGeometryState();
+		R_GLES3_SetParm( RP_TEXTURE_LOD_BIAS, globalImages->AppliedLodBias(), 0.0f, 0.0f, 0.0f );
+		RB_GLES3_DrawCategory( GLES3_DRAW_SHADOW );
+		RB_GLES3_ShadowAtlasPass();
+		if ( views[i] == root ) {
+			RB_GLES3_PrepareSSAO();
+			RB_GLES3_PrepareCelWorldDepth();
+			RB_GLES3_PrepareVolumetric();
+			RB_DetermineLightScale();
+			RB_GLES3_GlowPrepare();
+		}
+		if ( !RB_GLES3_ShadowStashView() ) {
+			break;		// the rest view by view (a root not put aside runs its passes again)
+		}
+		gles3GroupViews[ prepared++ ] = views[i];
+	}
+	RB_GLES3_DrawCategory( category );
+	backEnd.viewDef = saved;
+	gles3GroupCount = prepared;
+	gles3GroupRoot = prepared > 0 ? root : NULL;
+	gles3GroupEnd = prepared > 0 ? end : NULL;
+}
+
 static void RB_GLES3_DrawView( void ) {
 	drawSurf_t **drawSurfs = (drawSurf_t **)&backEnd.viewDef->drawSurfs[0];
 	const int numDrawSurfs = backEnd.viewDef->numDrawSurfs;
@@ -324,6 +582,36 @@ static void RB_GLES3_DrawView( void ) {
 		const int y = RB_TileOffsetY() + backEnd.viewDef->viewport.y1;
 		RB_GLES3_NoteFrameSubview( x + backEnd.viewDef->scissor.x1, y + backEnd.viewDef->scissor.y1,
 			x + backEnd.viewDef->scissor.x2, y + backEnd.viewDef->scissor.y2 );
+	}
+
+	RB_GLES3_InvalidateGeometryState();
+	// image_lodbias and the upscaling bias for the lit programs' material maps (GLES3_GLSL_MATERIAL_TEXTURE)
+	R_GLES3_SetParm( RP_TEXTURE_LOD_BIAS, globalImages->AppliedLodBias(), 0.0f, 0.0f, 0.0f );
+	const bool view2D = backEnd.viewDef->viewEntitys == NULL;
+	gles3FrameStats.views++;
+	if ( gles3FrameStatsStart == 0 && r_gles3ShowStats.GetBool() ) {
+		gles3FrameStatsStart = R_RendererMetrics_CpuClock();
+	}
+	// every pass of the view's own first: the shadow maps, the ambient occlusion's world depth and occlusion target, the
+	// cel outline's depth, the volumetric lighting, the glow image. Only then does the view's target begin (the scene
+	// target's clear, the frame's pending one: gles3_Targets.cpp), so its pass stays on its tiles to the view's end and
+	// is never written out cleared and read back in.
+	// (run ahead for the views drawn into one surface: RB_GLES3_PrepareViewGroup; their maps put back here)
+	const bool prepared = RB_GLES3_ViewPassesPrepared( backEnd.viewDef );
+	if ( prepared ) {
+		RB_GLES3_ShadowRestoreView( backEnd.viewDef );
+	} else {
+		RB_GLES3_DrawCategory( GLES3_DRAW_SHADOW );
+		RB_GLES3_ShadowAtlasPass();
+		if ( !view2D ) {
+			RB_GLES3_PrepareSSAO();
+			RB_GLES3_PrepareCelWorldDepth();
+			RB_GLES3_PrepareVolumetric();
+		}
+	}
+	RB_DetermineLightScale();
+	if ( !prepared ) {
+		RB_GLES3_GlowPrepare();
 	}
 
 	// the main 3D view into the HDR scene target while an effect reads its range (gles3_Post.cpp)
@@ -340,26 +628,8 @@ static void RB_GLES3_DrawView( void ) {
 			: RB_GLES3_FrameSamples();
 	}
 
-	RB_GLES3_InvalidateGeometryState();
-	// image_lodbias and the upscaling bias for the lit programs' material maps (GLES3_GLSL_MATERIAL_TEXTURE)
-	R_GLES3_SetParm( RP_TEXTURE_LOD_BIAS, globalImages->AppliedLodBias(), 0.0f, 0.0f, 0.0f );
-	const bool view2D = backEnd.viewDef->viewEntitys == NULL;
-	gles3FrameStats.views++;
-	if ( gles3FrameStatsStart == 0 && r_gles3ShowStats.GetBool() ) {
-		gles3FrameStatsStart = R_RendererMetrics_CpuClock();
-	}
-	// every shadow map of the view first, in passes of their own: the view's pass then stays on its tiles
-	RB_GLES3_DrawCategory( GLES3_DRAW_SHADOW );
-	RB_GLES3_ShadowAtlasPass();
-	// the ambient occlusion's world depth and occlusion target, in passes of their own too
-	if ( !view2D ) {
-		RB_GLES3_PrepareSSAO();
-		RB_GLES3_PrepareCelWorldDepth();
-		RB_GLES3_PrepareVolumetric();
-	}
 	RB_GLES3_DrawCategory( view2D ? GLES3_DRAW_POST : GLES3_DRAW_SCENE );
 	RB_GLES3_BeginDrawingView();
-	RB_DetermineLightScale();
 
 	// the depth pre-pass, then the lights
 	RB_GLES3_FillDepthBuffer( drawSurfs, numDrawSurfs );
@@ -425,6 +695,14 @@ static void RB_GLES3_DrawView( void ) {
 	if ( sceneTarget ) {
 		RB_GLES3_EndSceneTarget();
 	}
+	// the frame's or the capture's depth and stencil, unless a copy reads them before the next 3D view clears them (a
+	// subview of a prepared group is followed by the next view of the same pass, which clears them on the tile)
+	if ( !prepared || backEnd.viewDef == gles3GroupRoot ) {
+		RB_GLES3_DiscardViewDepth( gles3ViewNextCommand );
+	}
+	if ( prepared && backEnd.viewDef == gles3GroupRoot ) {
+		RB_GLES3_EndViewGroup();
+	}
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
 	GL_Cull( CT_FRONT_SIDED );
 }
@@ -446,7 +724,9 @@ void RB_DrawView( const void *data ) {
 	if ( backEnd.viewDef->viewEntitys != NULL ) {
 		RB_GLES3_ShowOverdraw();		// tr_render.cpp's: the surfaces' material swapped before the view draws
 	}
+	gles3ViewNextCommand = reinterpret_cast<const emptyCommand_t *>( cmd->next );
 	RB_GLES3_DrawView();
+	gles3ViewNextCommand = NULL;
 }
 
 // Raven's (Quake 4) special effects frame: PREY has none

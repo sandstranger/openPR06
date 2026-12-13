@@ -236,6 +236,14 @@ bool idGLStateCache::TryGetProgram( GLuint &outProgram ) const {
 	return true;
 }
 
+bool idGLStateCache::TryGetDrawFramebuffer( GLuint &outFramebuffer ) const {
+	if ( !drawFramebuffer.valid ) {
+		return false;
+	}
+	outFramebuffer = drawFramebuffer.value;
+	return true;
+}
+
 bool idGLStateCache::TryGetBufferBase( GLenum target, GLuint index, GLuint &outBuffer, GLintptr &outOffset, GLsizeiptr &outSize, bool &outRange ) const {
 	if ( index >= GL_STATE_CACHE_MAX_BUFFER_BINDINGS ) {
 		return false;

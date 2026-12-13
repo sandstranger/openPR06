@@ -112,6 +112,25 @@ Every step above is written; none was run on a device before it was committed (t
   (`EXT_multisampled_render_to_texture`, else multisampled renderbuffers), the pass' clear, the present with
   r_brightness / r_gamma into the invalidated window; captures blit out of a single-sampled read of it; a render
   target pool (`listGLES3Targets`). The window is single-sampled.
+- Passes on the tile (2026-12-14, not yet run on a device): the frame's clear (and a capture target's) waits for its
+  first pass, made at the first draw, clear, copy or read of it (`RB_GLES3_ClearPendingForDraw`, run before every
+  draw by `RB_GLES3_CountDraw`), so the shadow, SSAO, cel, volumetric and glow passes that run before a view draws
+  never leave a cleared frame to be written out and read back. A view runs all its own passes first (shadow maps,
+  SSAO, cel depth, volumetric lighting, the glow image: `RB_GLES3_GlowPrepare`, before any view as retail does),
+  then begins the scene target (cleared) and draws; the glow is only added at its end. The views drawn into one
+  surface (a view and its skybox, direct portals and mirrors drawn under it) run all those passes before the first
+  of them draws (`RB_GLES3_PrepareViewGroup`): each view's shadow maps are put aside after its atlas pass, its
+  atlases with it, and put back before it draws (`RB_GLES3_ShadowStashView` / `RB_GLES3_ShadowRestoreView`), so
+  the sky, the portals and the view share one pass of the frame. A subview copied into an
+  image (remote cameras, render map portals and mirrors, with its skybox and direct subviews) draws into a capture
+  target of its copies' size, not the frame (`RB_GLES3_BeforeBackEndCommand` in the command loop,
+  `r_gles3CaptureTargets`); a subview's depth and stencil are invalidated at its end unless a depth copy follows
+  (`RB_GLES3_DiscardViewDepth`); the scene target's composite over the whole frame starts the frame's pass with a
+  clear. Rebuilt shadow cache blocks are drawn into a scratch as small as they are and copied into the cache
+  (`glCopyImageSubData`), never loading or storing the whole cache; each cinematic's frames go into textures of its
+  own, two per cinematic. Still breaking a pass by design: `_currentRender` / `_currentDepth` captures and
+  r_screenFraction's copy inside a view (the effect reads what the view drew), a render map captured inside a
+  portal's view (its group then runs view by view), and retained menu layers redrawn between the menu's draws.
 - The view (`gles3_Backend.cpp`, `gles3_Passes.cpp`): the classic order of `RB_STD_DrawView`; the depth pre-pass;
   per light the stencil volumes (retail) or the shadow maps; the material stages (every texgen, texture matrices,
   vertex colour, alpha test, cube maps, decal colours, reflections as environment.vfp / bumpyEnvironment.vfp); fog

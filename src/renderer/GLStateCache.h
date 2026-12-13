@@ -57,6 +57,8 @@ public:
 	void NotifyVertexArrayDeleted( GLuint vertexArray );
 	void NotifySamplerDeleted( GLuint sampler );
 	bool TryGetProgram( GLuint &outProgram ) const;
+	// the draw framebuffer as last bound through the cache; false when the cache does not know it
+	bool TryGetDrawFramebuffer( GLuint &outFramebuffer ) const;
 	bool TryGetBufferBase( GLenum target, GLuint index, GLuint &outBuffer, GLintptr &outOffset, GLsizeiptr &outSize, bool &outRange ) const;
 	void SyncActiveTextureUnit( int unit );
 	void LegacyHandoffReset( const char *reason );

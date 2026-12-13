@@ -421,7 +421,15 @@ ID_INLINE int	RB_GLES3_DrawCategory( int category ) {
 	gles3FrameStats.category = category;
 	return previous;
 }
+// gles3_Targets.cpp: the surface whose clear waits for its first pass, and that clear made if the bound draw
+// framebuffer is it
+extern GLuint	gles3PendingClearFbo;
+void			RB_GLES3_ClearPendingForDraw( void );
+// before every draw (gles3_Geometry.cpp)
 ID_INLINE void	RB_GLES3_CountDraw( int numIndexes ) {
+	if ( gles3PendingClearFbo != 0 ) {
+		RB_GLES3_ClearPendingForDraw();
+	}
 	gles3FrameStats.draws[ gles3FrameStats.category ]++;
 	gles3FrameStats.indexes[ gles3FrameStats.category ] += numIndexes;
 }
@@ -547,6 +555,17 @@ bool			RB_GLES3_FrameTargetActive( void );
 void			RB_GLES3_NoteFrameSubview( int x1, int y1, int x2, int y2 );	// a subview drawn into the frame (a mirror)
 int				RB_GLES3_FrameSamples( void );
 GLuint			RB_GLES3_FrameFramebuffer( void );
+// the frame's and a capture's clear wait for their first pass: a draw, clear, copy or read of them (RB_GLES3_CountDraw
+// runs before every draw)
+void			RB_GLES3_ClearPendingSurface( void );
+// tr_backend.cpp's command loop: the capture targets begun and ended; a view's end: its depth given up
+void			RB_GLES3_BeforeBackEndCommand( const emptyCommand_t *cmd );
+void			RB_GLES3_DiscardViewDepth( const emptyCommand_t *next );
+void			RB_GLES3_BeforeRenderTexture( const emptyCommand_t *next );	// RC_SET_RENDERTEXTURE away from the frame
+// the view whose surface (the frame, a capture) a view draws into: through its skybox and direct subview links
+const viewDef_t *R_GLES3_SurfaceRoot( const viewDef_t *view );
+// gles3_Backend.cpp: the views drawn into one surface run their own passes before the first of them draws
+void			RB_GLES3_PrepareViewGroup( const emptyCommand_t *cmd );
 // reads of the frame
 bool			RB_GLES3_CopyFrameToImage( idImage *image, int x, int y, int width, int height, int cubeFace );
 bool			RB_GLES3_CopyFrameDepthToImage( idImage *image, int x, int y, int width, int height );
@@ -556,6 +575,11 @@ void			RB_GLES3_ResolveSceneResolutionScale( void );
 
 // shadow maps (gles3_Shadows.cpp): every map of the view drawn before it, in one atlas pass
 void			RB_GLES3_ShadowAtlasPass( void );
+// a view's maps put aside after its atlas pass and put back before it draws (RB_GLES3_PrepareViewGroup)
+int				RB_GLES3_ShadowStashCapacity( void );
+bool			RB_GLES3_ShadowStashView( void );
+void			RB_GLES3_ShadowRestoreView( const viewDef_t *view );
+void			RB_GLES3_ShadowStashesEnd( void );
 // the light has a map this view; false: its shadows are the stencil volumes'
 bool			RB_GLES3_LightShadowMapped( const viewLight_t *vLight );
 // the map of the light's receivers of that ownership bound (unit 8) and its parms set; the program variant bits
@@ -599,7 +623,9 @@ void			RB_GLES3_BakeTextureMatrixIntoTexgen( idPlane lightProject[3], const floa
 // the location of a program's u_slots array, -1 without one
 GLint			R_GLES3_ProgramSlotsLocation( gles3Program_t *program );
 
-// PREY's glow (gles3_Glow.cpp): the glow view drawn small, blurred and added over the view
+// PREY's glow (gles3_Glow.cpp): the glow view drawn small and blurred before the view's pass, added over the view
+// after its post process stages
+void			RB_GLES3_GlowPrepare( void );
 void			RB_GLES3_GlowOverlay( void );
 // a view drawn into a target of its own of width x height (the glow's): no view scissors
 void			RB_GLES3_BeginOffscreenView( int width, int height, bool clearColor, bool batched = false );

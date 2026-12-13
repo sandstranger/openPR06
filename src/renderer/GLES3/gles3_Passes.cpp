@@ -129,6 +129,8 @@ scissor, a depth and stencil clear for a 3D view.
 ====================
 */
 void RB_GLES3_BeginDrawingView( void ) {
+	// the view's pass begins: the surface's own clear first where it still waits (gles3_Targets.cpp)
+	RB_GLES3_ClearPendingForDraw();
 	memcpy( gles3Projection, backEnd.viewDef->projectionMatrix, sizeof( gles3Projection ) );
 	gles3ProjectionHacked = false;
 	RB_GLES3_UpdateViewProjection();

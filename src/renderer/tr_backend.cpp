@@ -1397,6 +1397,14 @@ static void RB_SetRenderTexture(const void* data) {
 
 	cmd = (setRenderTargetCommand_t*)data;
 
+#if defined( OPR06_GLES3 )
+	// the tile renderer's frame: its depth and stencil not stored when nothing reads them (GLES3/gles3_Targets.cpp)
+	if ( cmd->renderTexture != NULL ) {
+		extern void RB_GLES3_BeforeRenderTexture( const emptyCommand_t *next );
+		RB_GLES3_BeforeRenderTexture( (const emptyCommand_t *)cmd->next );
+	}
+#endif
+
 	if ( cmd->renderTexture != NULL && cmd->renderTexture->MakeCurrent() ) {
 		backEnd.renderTexture = cmd->renderTexture;
 		backEnd.feedbackRenderTexture = cmd->feedbackRenderTexture;
@@ -1552,6 +1560,12 @@ static void RB_ClearRenderTarget(const void* data) {
 	const renderClearBufferCommand_t* cmd;
 
 	cmd = (renderClearBufferCommand_t*)data;
+
+#if defined( OPR06_GLES3 )
+	// the frame's own clear first where it still waits for its first pass (GLES3/gles3_Targets.cpp)
+	extern void RB_GLES3_ClearPendingForDraw( void );
+	RB_GLES3_ClearPendingForDraw();
+#endif
 
 	// this command means "clear the whole target": it must not be clipped by
 	// whatever scissor box the previous view left (same hazard as the alpha
@@ -1915,6 +1929,11 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 	//globalImages->CompleteBackgroundImageLoads();
 
 	for ( ; cmds ; cmds = (const emptyCommand_t *)cmds->next ) {
+#if defined( OPR06_GLES3 )
+		// the tile renderer's capture targets begin and end between commands (GLES3/gles3_Targets.cpp)
+		extern void RB_GLES3_BeforeBackEndCommand( const emptyCommand_t *cmd );
+		RB_GLES3_BeforeBackEndCommand( cmds );
+#endif
 		if ( pendingSharedSubview != NULL
 				&& cmds->commandId != RC_COPY_RENDER ) {
 			if ( pendingSharedSubview->backendOutcome[
