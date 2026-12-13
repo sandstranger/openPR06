@@ -460,16 +460,31 @@ static int R_GLES3_FrameSamples( gles3MsaaMode_t &mode ) {
 		return 0;
 	}
 	const int path = r_gles3MsaaPath.GetInteger();
+	// the drivers' limits asked once a context (this runs every frame: RB_GLES3_BeginFrame)
+	static int gles3MaxSamplesGeneration = -1;
+	static GLint gles3MaxSamplesOnTile = 0;
+	static GLint gles3MaxSamplesRenderbuffers = 0;
+	if ( gles3MaxSamplesGeneration != tr.glContextGeneration ) {
+		gles3MaxSamplesGeneration = tr.glContextGeneration;
+		gles3MaxSamplesOnTile = 0;
+		if ( R_GLES3_OnTileMsaaAvailable() ) {
+			glGetIntegerv( GL_MAX_SAMPLES_EXT, &gles3MaxSamplesOnTile );
+		}
+		glGetIntegerv( GL_MAX_SAMPLES, &gles3MaxSamplesRenderbuffers );
+	}
 	GLint maxSamples = 0;
 	if ( path != 2 && R_GLES3_OnTileMsaaAvailable() ) {
 		mode = GLES3_MSAA_ON_TILE;
-		glGetIntegerv( GL_MAX_SAMPLES_EXT, &maxSamples );
+		maxSamples = gles3MaxSamplesOnTile;
 	} else if ( path != 1 ) {
 		mode = GLES3_MSAA_RENDERBUFFERS;
-		glGetIntegerv( GL_MAX_SAMPLES, &maxSamples );
+		maxSamples = gles3MaxSamplesRenderbuffers;
 	}
+	// a phone's budget: 4 samples at most (ARM's guide: 4x on the tile is nearly free, 8x and 16x are not), whatever the
+	// setting and the driver offer
+	static const int GLES3_MAX_FRAME_SAMPLES = 4;
 	int samples = 1;
-	while ( samples * 2 <= requested && samples * 2 <= maxSamples ) {
+	while ( samples * 2 <= requested && samples * 2 <= maxSamples && samples * 2 <= GLES3_MAX_FRAME_SAMPLES ) {
 		samples *= 2;
 	}
 	if ( samples <= 1 ) {
@@ -479,8 +494,8 @@ static int R_GLES3_FrameSamples( gles3MsaaMode_t &mode ) {
 	// The setting says what is drawn: a count the driver does not take comes down to the most it takes (none
 	// without multisampling), so the menu shows the samples paid for, as R_NormalizeMultiSamplesValue does for steps.
 	if ( samples != requested ) {
-		common->Printf( "GLES3: r_multiSamples %d is more than the driver takes (%d samples at most); using %d\n",
-			requested, static_cast<int>( maxSamples ), samples );
+		common->Printf( "GLES3: r_multiSamples %d is more than the driver or a phone's budget takes (%d samples at most); using %d\n",
+			requested, static_cast<int>( Min( maxSamples, static_cast<GLint>( GLES3_MAX_FRAME_SAMPLES ) ) ), samples );
 		r_multiSamples.SetInteger( samples );
 		r_multiSamples.ClearModified();
 	}

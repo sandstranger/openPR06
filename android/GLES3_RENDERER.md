@@ -136,6 +136,16 @@ Every step above is written; none was run on a device before it was committed (t
   vertex colour, alpha test, cube maps, decal colours, reflections as environment.vfp / bumpyEnvironment.vfp); fog
   and blend lights; post process stages; PREY's glow, small on the tile; 2D, cinematics, portal fades,
   r_screenFraction, the debug tools.
+- A phone's budget for every effect (2026-12-14, not yet run on a device; caps in the GLES3 code only, the cvars and
+  the desktop modules unchanged): SSAO always at half the view's size a side, R8 targets (was RGBA16F), at most 8
+  samples, its filter weighed by the half size world depth, the resolve one bilinear fetch; one half size world depth
+  pass shared by the SSAO and the volumetric lighting; bloom dual filtered (quarter size extract, at most 4 levels,
+  2 x levels - 1 passes instead of 3 a level from half size); auto exposure 4 x 4 a pass; depth of field gathered at a
+  quarter a side, at most 24 samples (the qualities asked 32 to 192); motion blur vectors at half size, at most 6
+  samples; temporal AA history R11F_G11F_B10F, SSR at most 8 steps, SSGI 4 taps; volumetric lighting at a quarter a
+  side, at most 8 steps and 8 lights, R11F_G11F_B10F targets, a 2 x 2 upsample; cel world depth at half size; SMAA
+  luma edges, threshold at least 0.12, at most 8 search steps; MSAA at most 4 samples; glow image 128 (view drawn at
+  256), its taps halved to the same reach; shadow PCF at most 5 taps, PCSS blocker search 4 taps.
 - Groups (`gles3_Passes.cpp`, `gles3_Geometry.cpp`, `gles3_WorldMerge.cpp`): in the depth pass (perforated too), the
   material stages, the interactions, fog and blend lights and the stencil volumes, the visible static world
   surfaces of a material are one draw over the world's vertexes, and the same model with the same material, the

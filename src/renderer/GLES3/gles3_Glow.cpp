@@ -36,7 +36,10 @@ extern idCVar r_glowAlpha;
 extern idCVar r_glowAlphaChange;
 extern idCVar r_skipGlowOverlay;
 
-static const int GLES3_GLOW_IMAGE_SIZE = 256;	// retail's glow image
+// retail's glow image is 256: a phone's budget halves it a side (the glow view is drawn at twice it, 256, a quarter of
+// the fragments, then reduced and blurred at 128); the glow is soft, its blur hides the difference
+static const int GLES3_GLOW_IMAGE_SIZE = 128;
+static const int GLES3_GLOW_MAX_STEPS = 8;		// blur taps a side (r_glowSteps' default; it allows 256)
 
 enum {
 	GLES3_GLOW_VIEW,		// the glow view, up to twice the glow image's size
@@ -334,9 +337,14 @@ void RB_GLES3_GlowPrepare( void ) {
 			source = gles3GlowColor[GLES3_GLOW_A];
 		}
 	}
-	const int steps = idMath::ClampInt( 0, 256, r_glowSteps.GetInteger() );
-	const float startAlpha = idMath::ClampFloat( 0.0f, 8.0f, r_glowAlpha.GetFloat() );
-	const float alphaChange = idMath::ClampFloat( 0.0f, 8.0f, r_glowAlphaChange.GetFloat() );
+	// retail's taps are texels of its 256 image: one texel of the 128 one is two of them, so half the taps reach as far,
+	// each with the pair's weight (a tap adds its colour times a squared: glow_blur's s * s.a), the alpha change
+	// squared a tap
+	const int retailSteps = idMath::ClampInt( 0, 256, r_glowSteps.GetInteger() );
+	const int steps = idMath::ClampInt( 0, GLES3_GLOW_MAX_STEPS, retailSteps > 1 ? 1 + retailSteps / 2 : retailSteps );
+	const float retailChange = idMath::ClampFloat( 0.0f, 8.0f, r_glowAlphaChange.GetFloat() );
+	const float startAlpha = idMath::ClampFloat( 0.0f, 8.0f, r_glowAlpha.GetFloat() * idMath::Sqrt( 1.0f + retailChange * retailChange ) );
+	const float alphaChange = idMath::ClampFloat( 0.0f, 8.0f, retailChange * retailChange );
 	// horizontal into B, vertical into A
 	for ( int axis = 0; axis < 2 && ok; axis++ ) {
 		const int target = axis == 0 ? GLES3_GLOW_B : GLES3_GLOW_A;

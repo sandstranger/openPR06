@@ -18,17 +18,17 @@
 	Bloom and tone mapping (r_bloom, r_hdrToneMap, r_hdrDebugView):
 
 	- the view's region is copied once, in the scene's own format;
-	- the bloom levels start at half the view's size (the GL module's first
-	  level is the view's own: two full screen blur passes and a full screen
-	  extract on a phone) and halve down to r_bloomMipCount levels; each level
-	  is extracted or reduced from the one above, then blurred along each axis,
-	  every pass into a small target of the pool that it overwrites whole
-	  (nothing loaded from memory), RGBA16F with an HDR scene;
+	- dual filtered for a phone (RB_GLES3_DrawBloomLevels): the bright part
+	  straight into a quarter of the view's size, at most four levels each
+	  half the one above, then back up, each the tent of the one below plus its
+	  own weighted: 2 x levels - 1 passes at a sixteenth of the view or less,
+	  each into a small target of the pool it overwrites whole (nothing loaded
+	  from memory), R11F_G11F_B10F with an HDR scene;
 	- one pass over the view adds the weighted levels to the scene and tone
 	  maps the sum (bloom.fs).
 
 	Auto exposure (r_hdrAutoExposure, with tone mapping): the log luminance of
-	the copy halved down to one R16F texel, read back through a ring of pixel
+	the copy quartered a side a pass down to one R16F texel, read back through a ring of pixel
 	pack buffers whose fences are only polled (a reading from a few frames
 	ago, never a stall), and adapted as the GL module does.
 
@@ -38,9 +38,10 @@
 	- before the view's pass, in passes of their own as the shadow maps (the
 	  view's pass then stays on its tiles): the world's depth (the GL
 	  module's filter: no view weapon, depth hacked model, translucent,
-	  sky, GUI or effect) into a depth texture of the view's size, the
-	  occlusion target (RGBA16F, half or full resolution) from it and its
-	  separable filter;
+	  sky, GUI or effect) into a depth texture of half the view's size a side
+	  (shared with the volumetric lighting), the occlusion target (R8, that
+	  size, at most 8 samples a pixel) from it and its separable filter, which
+	  weighs by that depth (as Doom 3 BFG's tile SSAO);
 	- after the fog, the resolve over the view: a DST_COLOR, ZERO blend on
 	  the view's own tiles, the fragment's depth the world's one unit nearer
 	  and a LEQUAL test against the view's depth, which leaves what the view
@@ -210,10 +211,10 @@ static const viewDef_t *	gles3CelWorldView = NULL;
 static int					gles3CelWorldFrame = -1;
 static gles3PostTarget_t	gles3SSAOOcclusion;
 static gles3PostTarget_t	gles3SSAOFilter;
-// the SSAO's own depth at the occlusion target's size when that is half the view's (as Doom 3 BFG's tile SSAO): a
-// quarter of the full size world depth pass's fragments and stores; the volumetric lighting keeps the full size one
-static gles3PostTarget_t	gles3SSAOHalfDepth;
+// the world depth at half the view's size a side (as Doom 3 BFG's tile SSAO), one pass for the SSAO and the volumetric
+// lighting (RB_GLES3_EnsureWorldDepth): a quarter of a full size pass's fragments and stores
 static GLuint				gles3SSAODepthTexture = 0;	// the depth the occlusion, its filter and the resolve read
+static const int			GLES3_SSAO_MAX_SAMPLES = 8;	// depth samples a pixel, whatever r_ssaoSamples asks
 static float				gles3SSAODepthStep = 1.0f;	// view pixels per texel of that depth
 static const viewDef_t *	gles3SSAOView = NULL;	// the view the occlusion target holds
 static int					gles3SSAOFrame = -1;
@@ -331,7 +332,6 @@ static void RB_GLES3_PostCheckContext( void ) {
 		memset( &gles3SSAODepth, 0, sizeof( gles3SSAODepth ) );
 		memset( &gles3SSAOOcclusion, 0, sizeof( gles3SSAOOcclusion ) );
 		memset( &gles3SSAOFilter, 0, sizeof( gles3SSAOFilter ) );
-		memset( &gles3SSAOHalfDepth, 0, sizeof( gles3SSAOHalfDepth ) );
 		gles3SSAODepthTexture = 0;
 		gles3SSAOView = NULL;
 		memset( gles3PostChain, 0, sizeof( gles3PostChain ) );
@@ -543,44 +543,55 @@ static bool RB_GLES3_BloomTarget( gles3PostTarget_t &target, int width, int heig
 ====================
 RB_GLES3_DrawBloomLevels
 
-The view's bloom: r_bloomMipCount levels from half the view's size, each blurred. Fills the levels' textures and
-weights; false when a target could not be made (the composite then adds none).
+The view's bloom, dual filtered for a phone (Bandwidth-Efficient Rendering, Bjørge 2015): the scene's bright part
+straight into a quarter of the view's size (four bilinear taps over each 4 x 4 block), at most four levels each half
+the one above (one downsample pass each), then back up the levels, each the tent of the one below plus its own
+weighted (postBlur): 2 x levels - 1 passes, all at a sixteenth of the view or less. The GL module's chain started at
+half the view's size and blurred every level along each axis (three passes a level). levels[0] holds the bloom with
+every level in it, weights[0] its weight 1; false when a target could not be made (the composite then adds none).
 ====================
 */
+static const int GLES3_BLOOM_PHONE_LEVELS = 4;
+
 static bool RB_GLES3_DrawBloomLevels( const gles3PostScene_t &scene, int viewWidth, int viewHeight,
 		GLuint levels[GLES3_BLOOM_LEVELS], float weights[GLES3_BLOOM_LEVELS] ) {
 	gles3Program_t *extract = R_GLES3_Program( GLES3_PROG_POST_BLOOM_EXTRACT, 0 );
 	gles3Program_t *downsample = R_GLES3_Program( GLES3_PROG_POST_DOWNSAMPLE, 0 );
-	gles3Program_t *blur = R_GLES3_Program( GLES3_PROG_POST_BLUR, 0 );
-	if ( extract == NULL || downsample == NULL || blur == NULL ) {
+	gles3Program_t *upsample = R_GLES3_Program( GLES3_PROG_POST_BLUR, 0 );
+	if ( extract == NULL || downsample == NULL || upsample == NULL ) {
 		return false;
 	}
 	// the levels hold colour alone, never negative: R11F_G11F_B10F, half the bytes of RGBA16F, where the context
 	// renders into it (a driver that refuses it gets RGBA16F from then on)
 	const GLenum format = !scene.hdr ? GL_RGBA8 : R_GLES3_PackedFloatTargetAvailable() ? GL_R11F_G11F_B10F : GL_RGBA16F;
-	const int count = idMath::ClampInt( 1, GLES3_BLOOM_LEVELS, r_bloomMipCount.GetInteger() );
+	const int count = idMath::ClampInt( 1, GLES3_BLOOM_PHONE_LEVELS, r_bloomMipCount.GetInteger() );
 	const float radius = Max( r_bloomRadius.GetFloat(), 0.1f );
 	float weightSum = 0.0f;
 	for ( int level = 0; level < count; level++ ) {
 		weightSum += gles3BloomBaseWeights[level];
 	}
-	int width = viewWidth;
-	int height = viewHeight;
+	float levelWeights[GLES3_BLOOM_LEVELS] = {};
 	for ( int level = 0; level < count; level++ ) {
-		const int sourceWidth = width;
-		const int sourceHeight = height;
-		width = Max( 1, ( width + 1 ) / 2 );
-		height = Max( 1, ( height + 1 ) / 2 );
-		gles3PostTarget_t &main = gles3BloomTargets[level][0];
-		gles3PostTarget_t &ping = gles3BloomTargets[level][1];
+		levelWeights[level] = gles3BloomBaseWeights[level] / weightSum;
+	}
 
-		// the level: the scene's bright part, or the level above reduced
+	// down: the bright part at a quarter of the view's size, then each level half the one above
+	int width = Max( 1, ( viewWidth + 3 ) / 4 );
+	int height = Max( 1, ( viewHeight + 3 ) / 4 );
+	for ( int level = 0; level < count; level++ ) {
+		if ( level > 0 ) {
+			width = Max( 1, ( width + 1 ) / 2 );
+			height = Max( 1, ( height + 1 ) / 2 );
+		}
+		gles3PostTarget_t &main = gles3BloomTargets[level][0];
 		if ( !RB_GLES3_BloomTarget( main, width, height, format, "bloom level" ) ) {
 			return false;
 		}
 		RB_GLES3_PostBeginPass( main );
 		if ( level == 0 ) {
-			R_GLES3_SetParm( RP_USER_0, 1.0f / scene.textureWidth, 1.0f / scene.textureHeight,
+			// the extract's taps are 0.75 of rp_user0.xy from the centre: one texel of the scene, each bilinear tap
+			// the average of a 2 x 2 quad, the four of them the 4 x 4 block
+			R_GLES3_SetParm( RP_USER_0, 1.0f / ( 0.75f * scene.textureWidth ), 1.0f / ( 0.75f * scene.textureHeight ),
 				r_bloomThreshold.GetFloat(), r_bloomSoftKnee.GetFloat() );
 			R_GLES3_UseProgram( extract );
 			RB_GLES3_PostBindScene( scene, 0 );
@@ -588,32 +599,38 @@ static bool RB_GLES3_DrawBloomLevels( const gles3PostScene_t &scene, int viewWid
 			RB_GLES3_DrawFullscreenTriangle();
 		} else {
 			const gles3PostTarget_t &above = gles3BloomTargets[level - 1][0];
-			const bool even = ( sourceWidth & 1 ) == 0 && ( sourceHeight & 1 ) == 0;
+			const bool even = ( above.width & 1 ) == 0 && ( above.height & 1 ) == 0;
 			R_GLES3_SetParm( RP_USER_0, 1.0f / above.width, 1.0f / above.height, even ? 1.0f : 0.0f, 0.0f );
 			R_GLES3_UseProgram( downsample );
 			RB_GLES3_PostDraw( above.color, 1.0f, 1.0f );
 		}
-
-		// blurred along x into the ping target, along y back (the GL module's radius of the level this one's size)
-		const float levelRadius = radius * ( 1.0f + static_cast<float>( level + 1 ) * 0.65f );
-		if ( !RB_GLES3_BloomTarget( ping, width, height, format, "bloom blur" ) ) {
-			return false;
-		}
-		RB_GLES3_PostBeginPass( ping );
-		R_GLES3_SetParm( RP_USER_0, 1.0f / width, 0.0f, levelRadius, 0.0f );
-		R_GLES3_UseProgram( blur );
-		RB_GLES3_PostDraw( main.color, 1.0f, 1.0f );
-		if ( !RB_GLES3_BloomTarget( main, width, height, format, "bloom level" ) ) {
-			return false;
-		}
-		RB_GLES3_PostBeginPass( main );
-		R_GLES3_SetParm( RP_USER_0, 0.0f, 1.0f / height, levelRadius, 0.0f );
-		R_GLES3_UseProgram( blur );
-		RB_GLES3_PostDraw( ping.color, 1.0f, 1.0f );
-
-		levels[level] = main.color;
-		weights[level] = gles3BloomBaseWeights[level] / weightSum;
 	}
+
+	// up: each level plus the tent of the one below, which already carries every level under it
+	GLuint result = gles3BloomTargets[0][0].color;
+	float resultWeight = levelWeights[0];
+	if ( count > 1 ) {
+		R_GLES3_UseProgram( upsample );
+		for ( int level = count - 2; level >= 0; level-- ) {
+			const bool deepest = level == count - 2;
+			const gles3PostTarget_t &below = deepest ? gles3BloomTargets[level + 1][0] : gles3BloomTargets[level + 1][1];
+			const gles3PostTarget_t &own = gles3BloomTargets[level][0];
+			gles3PostTarget_t &sum = gles3BloomTargets[level][1];
+			if ( !RB_GLES3_BloomTarget( sum, own.width, own.height, format, "bloom sum" ) ) {
+				return false;
+			}
+			RB_GLES3_PostBeginPass( sum );
+			RB_GLES3_PostBindTexture( 1, own.color );
+			R_GLES3_SetParm( RP_USER_0, 1.0f / below.width, 1.0f / below.height, radius, deepest ? levelWeights[level + 1] : 1.0f );
+			R_GLES3_SetParm( RP_USER_1, levelWeights[level], 0.0f, 0.0f, 0.0f );
+			RB_GLES3_PostDraw( below.color, 1.0f, 1.0f );
+		}
+		RB_GLES3_PostBindTexture( 1, 0 );
+		result = gles3BloomTargets[0][1].color;
+		resultWeight = 1.0f;
+	}
+	levels[0] = result;
+	weights[0] = resultWeight;
 	return true;
 }
 
@@ -640,27 +657,28 @@ static float RB_GLES3_UpdateAutoExposure( const gles3PostScene_t &scene, int vie
 		return gles3ExposureInitialized ? gles3ExposureAdapted : 1.0f;
 	}
 
-	// the pyramid
+	// the pyramid, a quarter a side each level (4 x 4 texels into one): half the passes of halving, the first at a
+	// sixteenth of the view's pixels
 	int width = viewWidth;
 	int height = viewHeight;
 	const gles3PostTarget_t *source = NULL;
 	int level = 0;
 	for ( ; level < GLES3_LUMINANCE_LEVELS; level++ ) {
-		width = Max( 1, ( width + 1 ) / 2 );
-		height = Max( 1, ( height + 1 ) / 2 );
+		width = Max( 1, ( width + 3 ) / 4 );
+		height = Max( 1, ( height + 3 ) / 4 );
 		gles3PostTarget_t &target = gles3LuminanceTargets[level];
 		if ( !RB_GLES3_PostTarget( target, width, height, GL_R16F, "auto exposure" ) ) {
 			return gles3ExposureInitialized ? gles3ExposureAdapted : 1.0f;
 		}
 		RB_GLES3_PostBeginPass( target );
 		if ( source == NULL ) {
-			R_GLES3_SetParm( RP_USER_0, 1.0f / scene.textureWidth, 1.0f / scene.textureHeight, 0.0f, 0.0f );
+			R_GLES3_SetParm( RP_USER_0, 1.0f / scene.textureWidth, 1.0f / scene.textureHeight, 1.0f, 0.0f );
 			R_GLES3_UseProgram( colorPass );
 			RB_GLES3_PostBindScene( scene, 0 );
 			R_GLES3_SetParm( RP_TEXMATRIX_S, scene.scaleS, scene.scaleT, 0.0f, 0.0f );
 			RB_GLES3_DrawFullscreenTriangle();
 		} else {
-			R_GLES3_SetParm( RP_USER_0, 1.0f / source->width, 1.0f / source->height, 0.0f, 0.0f );
+			R_GLES3_SetParm( RP_USER_0, 1.0f / source->width, 1.0f / source->height, 1.0f, 0.0f );
 			R_GLES3_UseProgram( averagePass );
 			RB_GLES3_PostDraw( source->color, 1.0f, 1.0f );
 		}
@@ -806,6 +824,20 @@ static bool RB_GLES3_DepthOfFieldWanted( const viewDef_t *view, int viewWidth, i
 		}
 		return false;
 	}
+	// a phone's budget: the gather at a quarter of the view's size a side (a quarter of the half size gather's pixels,
+	// r_dofQuality 3's full size never), at most GLES3_DOF_MAX_SAMPLES samples on the largest disc (the qualities ask
+	// 32 to 192); the tiles and the dilation follow the gather's size as DepthOfFieldCore_ResolveSettings makes them
+	static const int GLES3_DOF_MAX_SAMPLES = 24;
+	settings.fullResolution = false;
+	settings.gatherWidth = Max( 1, ( viewWidth + 3 ) / 4 );
+	settings.gatherHeight = Max( 1, ( viewHeight + 3 ) / 4 );
+	settings.gatherScale = static_cast<float>( settings.gatherWidth ) / static_cast<float>( viewWidth );
+	settings.samples = Min( settings.samples, GLES3_DOF_MAX_SAMPLES );
+	settings.minSamples = Min( settings.minSamples, settings.samples );
+	settings.tileWidth = ( settings.gatherWidth + DOF_TILE_SIZE - 1 ) / DOF_TILE_SIZE;
+	settings.tileHeight = ( settings.gatherHeight + DOF_TILE_SIZE - 1 ) / DOF_TILE_SIZE;
+	settings.dilateTiles = idMath::ClampInt( 1, DOF_MAX_DILATE_TILES,
+		static_cast<int>( ceilf( settings.maxRadius * settings.gatherScale / static_cast<float>( DOF_TILE_SIZE ) ) ) );
 	return true;
 }
 
@@ -1232,7 +1264,12 @@ static bool RB_GLES3_DrawMotionVectors( const viewDef_t *view, int viewWidth, in
 		*complete = false;
 	}
 	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_POST_MOTION_VECTORS, 0 );
-	if ( program == NULL || !RB_GLES3_PostTarget( gles3MotionVectors, viewWidth, viewHeight, GL_RGBA16F, "motion vectors" ) ) {
+	// the motion blur's vectors at half the view's size a side (the blur reads them filtered, in view pixels: the
+	// vertex stage's clip positions and viewportSize make them so at any size); the temporal resolve reprojects each
+	// pixel by its own and keeps them at the view's size
+	const int vectorsWidth = temporal ? viewWidth : Max( 1, ( viewWidth + 1 ) / 2 );
+	const int vectorsHeight = temporal ? viewHeight : Max( 1, ( viewHeight + 1 ) / 2 );
+	if ( program == NULL || !RB_GLES3_PostTarget( gles3MotionVectors, vectorsWidth, vectorsHeight, GL_RGBA16F, "motion vectors" ) ) {
 		return false;
 	}
 	motionBlurStats_t &stats = R_TemporalPresentation_MotionBlurStats();
@@ -1241,7 +1278,7 @@ static bool RB_GLES3_DrawMotionVectors( const viewDef_t *view, int viewWidth, in
 	ownership.frameNumber = backEnd.frameCount;
 	bool missed = false;
 	RB_GLES3_InvalidateGeometryState();
-	RB_GLES3_BeginOffscreenView( viewWidth, viewHeight, false );
+	RB_GLES3_BeginOffscreenView( vectorsWidth, vectorsHeight, false );
 	glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
 	glClear( GL_COLOR_BUFFER_BIT );
 	glDisable( GL_STENCIL_TEST );
@@ -1412,7 +1449,8 @@ static bool RB_GLES3_DrawMotionBlur( const viewDef_t *view, int viewWidth, int v
 	const float params[4] = {
 		idMath::ClampFloat( 0.0f, 2.0f, r_motionBlurStrength.GetFloat() ),
 		idMath::ClampFloat( 0.0f, 64.0f, r_motionBlurMaxPixels.GetFloat() ),
-		static_cast<float>( idMath::ClampInt( 1, 16, r_motionBlurSamples.GetInteger() ) ),
+		// a phone's budget: at most 6 samples along the motion (r_motionBlurSamples asks 8 to 16)
+		static_cast<float>( idMath::ClampInt( 1, 6, r_motionBlurSamples.GetInteger() ) ),
 		r_motionBlurDebug.GetBool() ? 1.0f : 0.0f
 	};
 	// uv over the view: the depth and the vectors are the view's size, the scene's samples scaled
@@ -1613,7 +1651,6 @@ static int RB_GLES3_EnsureWorldDepth( const viewDef_t *view, int width, int heig
 static void RB_GLES3_SSAOReleaseTargets( void ) {
 	gles3WorldDepthView = NULL;
 	RB_GLES3_PostReleaseTarget( gles3SSAODepth );
-	RB_GLES3_PostReleaseTarget( gles3SSAOHalfDepth );
 	RB_GLES3_PostReleaseTarget( gles3SSAOOcclusion );
 	RB_GLES3_PostReleaseTarget( gles3SSAOFilter );
 	gles3SSAODepthTexture = 0;
@@ -1632,7 +1669,9 @@ static void RB_GLES3_SSAOParms( const viewDef_t *view, int width, int height, fl
 	R_GLES3_SetParm( RP_USER_2, 1.0f / width, 1.0f / height, axisX, axisY );
 	R_GLES3_SetParm( RP_USER_3, gles3SSAOHalfInfo[0], gles3SSAOHalfInfo[1], gles3SSAOHalfInfo[2], gles3SSAOHalfInfo[3] );
 	R_GLES3_SetParm( RP_USER_4, r_ssaoRadius.GetFloat(), r_ssaoBias.GetFloat(), r_ssaoIntensity.GetFloat(), r_ssaoPower.GetFloat() );
-	R_GLES3_SetParm( RP_USER_5, r_ssaoMaxDistance.GetFloat(), static_cast<float>( idMath::ClampInt( 4, 32, r_ssaoSamples.GetInteger() ) ),
+	// a phone's budget (Doom 3 BFG's tile SSAO: 8 taps): at most GLES3_SSAO_MAX_SAMPLES depth samples a pixel
+	R_GLES3_SetParm( RP_USER_5, r_ssaoMaxDistance.GetFloat(),
+		static_cast<float>( idMath::ClampInt( 4, GLES3_SSAO_MAX_SAMPLES, r_ssaoSamples.GetInteger() ) ),
 		r_ssaoDebug.GetBool() ? 1.0f : 0.0f, 1.0f );
 	R_GLES3_SetParm( RP_USER_6, aoInfo );
 	R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
@@ -1665,31 +1704,18 @@ void RB_GLES3_PrepareSSAO( void ) {
 	if ( width <= 0 || height <= 0 || occlusion == NULL || R_GLES3_Program( GLES3_PROG_POST_SSAO, GLES3_VAR_PROGRAM_A ) == NULL ) {
 		return;
 	}
-	if ( !R_GLES3_FloatFrameAvailable() ) {
-		static bool warned = false;
-		if ( !warned ) {
-			warned = true;
-			common->Printf( "GLES3: no SSAO (r_ssao): the context renders into no RGBA16F target\n" );
-		}
-		return;
-	}
 
 	// the world's depth: its own pass, the depth stored for the passes below. At the occlusion target's size when
 	// that is half the view's (the occlusion samples it in view pixels, its neighbours a texel apart): a quarter of the
 	// fragments and of the depth stored and read; at full resolution the world depth the volumetric lighting shares
-	const bool half = R_SSAOHalfResolution();
-	const int targetWidth = half ? ( width + 1 ) / 2 : width;
-	const int targetHeight = half ? ( height + 1 ) / 2 : height;
-	int count;
-	if ( half ) {
-		count = RB_GLES3_FilteredDepthPass( view, gles3SSAOHalfDepth, RB_GLES3_SSAOWorldSurf, targetWidth, targetHeight, "ssao depth" );
-		gles3SSAODepthTexture = gles3SSAOHalfDepth.color;
-		gles3SSAODepthStep = static_cast<float>( width ) / static_cast<float>( targetWidth );
-	} else {
-		count = RB_GLES3_EnsureWorldDepth( view, width, height );
-		gles3SSAODepthTexture = gles3SSAODepth.color;
-		gles3SSAODepthStep = 1.0f;
-	}
+	// always half the view's size on a phone (r_ssaoResolution, the samples and the reference method notwithstanding),
+	// the depth too: the filter and the resolve read it texel for texel
+	const bool half = true;
+	const int targetWidth = ( width + 1 ) / 2;
+	const int targetHeight = ( height + 1 ) / 2;
+	const int count = RB_GLES3_EnsureWorldDepth( view, targetWidth, targetHeight );
+	gles3SSAODepthTexture = gles3SSAODepth.color;
+	gles3SSAODepthStep = static_cast<float>( width ) / static_cast<float>( targetWidth );
 	if ( count == 0 ) {
 		RB_GLES3_BindViewTarget();
 		RB_GLES3_SSAOReleaseTargets();
@@ -1706,7 +1732,8 @@ void RB_GLES3_PrepareSSAO( void ) {
 	glDisable( GL_STENCIL_TEST );
 	GL_Cull( CT_TWO_SIDED );
 	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
-	ok = ok && RB_GLES3_PostTarget( gles3SSAOOcclusion, targetWidth, targetHeight, GL_RGBA16F, "ssao occlusion" );
+	// R8: the AO alone (the depth the filter and the resolve weigh by is the depth texture's): an eighth of RGBA16F
+	ok = ok && RB_GLES3_PostTarget( gles3SSAOOcclusion, targetWidth, targetHeight, GL_R8, "ssao occlusion" );
 	if ( ok ) {
 		RB_GLES3_PostBeginPass( gles3SSAOOcclusion );
 		RB_GLES3_SSAOBindDepth();
@@ -1715,14 +1742,14 @@ void RB_GLES3_PrepareSSAO( void ) {
 		RB_GLES3_DrawFullscreenTriangle();
 	}
 	if ( ok && R_SSAOFiltered() ) {
-		ok = RB_GLES3_PostTarget( gles3SSAOFilter, targetWidth, targetHeight, GL_RGBA16F, "ssao filter" );
+		ok = RB_GLES3_PostTarget( gles3SSAOFilter, targetWidth, targetHeight, GL_R8, "ssao filter" );
 		if ( ok ) {
 			RB_GLES3_PostBeginPass( gles3SSAOFilter );
 			RB_GLES3_PostBindTexture( 4, gles3SSAOOcclusion.color );
 			RB_GLES3_SSAOParms( view, width, height, 5.0f, 1.0f, 0.0f );
 			R_GLES3_UseProgram( occlusion );
 			RB_GLES3_DrawFullscreenTriangle();
-			ok = RB_GLES3_PostTarget( gles3SSAOOcclusion, targetWidth, targetHeight, GL_RGBA16F, "ssao occlusion" );
+			ok = RB_GLES3_PostTarget( gles3SSAOOcclusion, targetWidth, targetHeight, GL_R8, "ssao occlusion" );
 		}
 		if ( ok ) {
 			RB_GLES3_PostBeginPass( gles3SSAOOcclusion );
@@ -1896,18 +1923,16 @@ void RB_GLES3_ScenePostProcess( void ) {
 	// over the view
 	RB_GLES3_PostBeginView( view, viewWidth, viewHeight );
 	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
-	for ( int level = 0; level < GLES3_BLOOM_LEVELS; level++ ) {
-		// a level the bloom did not make is read with no weight: any texture will do, the scene's
-		if ( levels[level] != 0 ) {
-			RB_GLES3_PostBindTexture( 1 + level, levels[level] );
-		} else {
-			RB_GLES3_PostBindScene( scene, 1 + level );
-		}
+	// the bloom (every level in the first: RB_GLES3_DrawBloomLevels); none read with no weight: the scene will do
+	if ( levels[0] != 0 ) {
+		RB_GLES3_PostBindTexture( 1, levels[0] );
+	} else {
+		RB_GLES3_PostBindScene( scene, 1 );
 	}
 	RB_GLES3_PostBindScene( scene, 0 );
 	R_GLES3_SetParm( RP_TEXMATRIX_S, scene.scaleS, scene.scaleT, 0.0f, 0.0f );
-	R_GLES3_SetParm( RP_USER_0, weights[0], weights[1], weights[2], weights[3] );
-	R_GLES3_SetParm( RP_USER_1, weights[4], bloom ? r_bloomIntensity.GetFloat() : 0.0f, toneMap ? 1.0f : 0.0f, exposure );
+	R_GLES3_SetParm( RP_USER_0, weights[0], 0.0f, 0.0f, 0.0f );
+	R_GLES3_SetParm( RP_USER_1, 0.0f, bloom ? r_bloomIntensity.GetFloat() : 0.0f, toneMap ? 1.0f : 0.0f, exposure );
 	R_GLES3_SetParm( RP_USER_2, r_hdrWhitePoint.GetFloat(), r_hdrLift.GetFloat(), r_hdrPostGamma.GetFloat(), r_hdrGain.GetFloat() );
 	R_GLES3_SetParm( RP_USER_3, r_hdrVibrance.GetFloat(), r_hdrSaturation.GetFloat(), r_hdrContrast.GetFloat(),
 		r_hdrHighlightDesaturation.GetFloat() );
@@ -1915,9 +1940,7 @@ void RB_GLES3_ScenePostProcess( void ) {
 	R_GLES3_UseProgram( composite );
 	RB_GLES3_DrawFullscreenTriangle();
 
-	for ( int level = GLES3_BLOOM_LEVELS; level >= 1; level-- ) {
-		RB_GLES3_PostBindTexture( level, 0 );
-	}
+	RB_GLES3_PostBindTexture( 1, 0 );
 	RB_GLES3_PostEndChain();
 }
 
@@ -2077,7 +2100,10 @@ static bool RB_GLES3_EnsureTemporalHistory( int width, int height, unsigned int 
 	if ( h.texture[0] == 0 || h.texture[1] == 0 || h.width != width || h.height != height ) {
 		// held from the pool while temporal AA runs, back to it once it is off for r_gles3TargetAge frames
 		// (RB_GLES3_PostAgeHeldTargets); the history starts again in whatever the pool hands out
-		const gles3TargetDesc_t desc = { false, width, height, GL_RGBA16F, 0, false, true };
+		// the resolve reads the history's colour alone (its alpha is the scene's, read by nothing): R11F_G11F_B10F, half
+		// the bytes of RGBA16F written and read every frame, where the context renders into it
+		const bool packed = R_GLES3_PackedFloatTargetAvailable();
+		const gles3TargetDesc_t desc = { false, width, height, packed ? GL_R11F_G11F_B10F : GL_RGBA16F, 0, false, true };
 		for ( int i = 0; i < 2; i++ ) {
 			R_GLES3_ReleaseTarget( h.texture[i], false );
 			h.texture[i] = 0;
@@ -2090,6 +2116,10 @@ static bool RB_GLES3_EnsureTemporalHistory( int width, int height, unsigned int 
 			R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, h.fbo[i] );
 			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, h.texture[i], 0 );
 			if ( h.texture[i] == 0 || glCheckFramebufferStatus( GL_FRAMEBUFFER ) != GL_FRAMEBUFFER_COMPLETE ) {
+				if ( packed ) {
+					// the driver does not complete the packed format: RGBA16F from now on, next frame
+					R_GLES3_RefusePackedFloatTarget();
+				}
 				common->Warning( "GLES3: the %dx%d temporal AA history could not be made", width, height );
 				for ( int k = 0; k < 2; k++ ) {
 					R_GLES3_ReleaseTarget( h.texture[k], false );
@@ -2102,7 +2132,7 @@ static bool RB_GLES3_EnsureTemporalHistory( int width, int height, unsigned int 
 		h.width = width;
 		h.height = height;
 		RB_GLES3_ResetTemporalHistory();
-		common->Printf( "GLES3: temporal AA history %dx%d RGBA16F\n", width, height );
+		common->Printf( "GLES3: temporal AA history %dx%d %s\n", width, height, packed ? "R11F_G11F_B10F" : "RGBA16F" );
 	}
 	return true;
 }
@@ -2618,7 +2648,14 @@ static gles3Program_t *RB_GLES3_VolumetricBeginLight( const gles3VolumetricLight
 
 // a target of the march, bound and cleared on its first light
 static bool RB_GLES3_VolumetricTarget( gles3PostTarget_t &target, const char *owner ) {
-	if ( !RB_GLES3_PostTarget( target, gles3Vol.targetWidth, gles3Vol.targetHeight, GL_RGBA16F, owner ) ) {
+	// the composites read the colour alone: R11F_G11F_B10F, half the bytes of RGBA16F, where the context renders into it
+	const bool packed = R_GLES3_PackedFloatTargetAvailable();
+	if ( !RB_GLES3_PostTarget( target, gles3Vol.targetWidth, gles3Vol.targetHeight, packed ? GL_R11F_G11F_B10F : GL_RGBA16F, owner ) ) {
+		if ( packed ) {
+			R_GLES3_RefusePackedFloatTarget();
+			RB_GLES3_PostReleaseTarget( target );
+			return RB_GLES3_VolumetricTarget( target, owner );
+		}
 		return false;
 	}
 	glViewport( 0, 0, gles3Vol.targetWidth, gles3Vol.targetHeight );
@@ -2664,6 +2701,15 @@ void RB_GLES3_PrepareVolumetric( void ) {
 	state.view = view;
 	state.frame = backEnd.frameCount;
 	R_Volumetric_BuildViewSettings( view, decline, state.settings );
+	// a phone's budget: the march at a quarter of the view's size a side (r_volumetricResolution asks half or full), at
+	// most 8 steps along a ray (r_froxelVolumetricSlices asks 12) and 8 lights (r_volumetricMaxLights 32)
+	static const int GLES3_VOLUMETRIC_MAX_STEPS = 8;
+	static const int GLES3_VOLUMETRIC_MAX_LIGHTS = 8;
+	state.settings.resolutionDivisor = 4;
+	state.settings.steps = Min( state.settings.steps, GLES3_VOLUMETRIC_MAX_STEPS );
+	if ( state.settings.maxLights <= 0 || state.settings.maxLights > GLES3_VOLUMETRIC_MAX_LIGHTS ) {
+		state.settings.maxLights = GLES3_VOLUMETRIC_MAX_LIGHTS;
+	}
 	R_Volumetric_BeginViewStats( state.stats, state.settings, view );
 	if ( !state.settings.active ) {
 		if ( state.settings.requested ) {
@@ -2684,8 +2730,8 @@ void RB_GLES3_PrepareVolumetric( void ) {
 	state.fogCount = R_Volumetric_CollectFogVolumes( view, state.settings, state.fog, state.stats.fogVolumesDark );
 	state.stats.fogVolumes = state.fogCount;
 
-	// the view's world depth: the rays end there
-	const int depth = RB_GLES3_EnsureWorldDepth( view, state.sceneWidth, state.sceneHeight );
+	// the view's world depth: the rays end there. Half the view's size a side, the SSAO's same pass
+	const int depth = RB_GLES3_EnsureWorldDepth( view, Max( 1, ( state.sceneWidth + 1 ) / 2 ), Max( 1, ( state.sceneHeight + 1 ) / 2 ) );
 	if ( depth <= 0 ) {
 		if ( depth < 0 ) {
 			RB_GLES3_BindViewTarget();
@@ -3047,7 +3093,10 @@ void RB_GLES3_PrepareCelWorldDepth( void ) {
 	if ( width <= 0 || height <= 0 ) {
 		return;
 	}
-	const int count = RB_GLES3_FilteredDepthPass( view, gles3CelWorldDepth, RB_GLES3_CelWorldSurf, width, height, "cel world depth" );
+	// at half the view's size a side: a quarter of the fragments and the depth stored (the ink keeps its width in view
+	// pixels: RB_GLES3_CelWorldOutline reads it in its texels)
+	const int count = RB_GLES3_FilteredDepthPass( view, gles3CelWorldDepth, RB_GLES3_CelWorldSurf, Max( 1, ( width + 1 ) / 2 ),
+		Max( 1, ( height + 1 ) / 2 ), "cel world depth" );
 	if ( count == 0 ) {
 		return;
 	}
@@ -3105,11 +3154,13 @@ void RB_GLES3_CelWorldOutline( void ) {
 		idVec4 color;
 		R_CelWorldOutlineColor( color );
 		R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
-		R_GLES3_SetParm( RP_POST_0, 1.0f / width, 1.0f / height, 0.0f, 0.0f );
+		// the half size world depth (RB_GLES3_PrepareCelWorldDepth): its texels, the ink's radius in them
+		R_GLES3_SetParm( RP_POST_0, 1.0f / gles3CelWorldDepth.width, 1.0f / gles3CelWorldDepth.height, 0.0f, 0.0f );
 		R_GLES3_SetParm( RP_POST_1, 1.0f / projection[0], 1.0f / projection[5], projection[8], projection[9] );
 		R_GLES3_SetParm( RP_POST_2, projection[10], projection[14], 0.0f, 0.0f );
-		R_GLES3_SetParm( RP_POST_3, R_CelWorldOutlineWidth(), R_CelWorldOutlineDepthThreshold(), R_CelWorldOutlineNormalThreshold(),
-			debug ? 1.0f : 0.0f );
+		const float texelsPerPixel = static_cast<float>( gles3CelWorldDepth.width ) / static_cast<float>( width );
+		R_GLES3_SetParm( RP_POST_3, Max( 1.0f, R_CelWorldOutlineWidth() * texelsPerPixel ), R_CelWorldOutlineDepthThreshold(),
+			R_CelWorldOutlineNormalThreshold(), debug ? 1.0f : 0.0f );
 		R_GLES3_SetParm( RP_POST_4, color.ToFloatPtr() );
 		R_GLES3_UseProgram( program );
 		RB_GLES3_DrawFullscreenTriangle();
@@ -3150,6 +3201,11 @@ static void RB_GLES3_SMAAQuality( float quality[4] ) {
 		case 4:	quality[0] = 1.0f; quality[2] = 16.0f; break;			// colour edges
 		default: break;													// medium
 	}
+	// a phone's budget, whatever the mode: luma edges (colour edges read three times as much), a threshold of at least
+	// 0.12 (fewer edge pixels to weigh) and at most 8 search steps along an edge (SMAA's medium preset is 8, ultra 32)
+	quality[0] = 0.0f;
+	quality[1] = Max( quality[1], 0.12f );
+	quality[2] = Min( quality[2], 8.0f );
 }
 
 // the view's passes: view uv, and the source texture's coordinates of it (transform: xy scale, zw offset)

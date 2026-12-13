@@ -354,7 +354,10 @@
 	"		blockers += d0;\n" \
 	"		count += 1.0;\n" \
 	"	}\n" \
-	"	for ( int i = 0; i < 8; i++ ) {\n" \
+	"	// a phone's budget: four of the Poisson set, one a quadrant, instead of eight\n" \
+	"	const int kBlockerTaps[4] = int[4]( 0, 4, 6, 2 );\n" \
+	"	for ( int t = 0; t < 4; t++ ) {\n" \
+	"		int i = kBlockerTaps[t];\n" \
 	"		float d = texture( u_tex15, clamp( uv + rot * kShadowPoisson[i] * reach, box.xy, box.zw ) ).r;\n" \
 	"		if ( d < depth - kShadowPoissonLength[i] * searchBias ) {\n" \
 	"			blockers += d;\n" \

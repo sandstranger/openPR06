@@ -1327,23 +1327,32 @@ void main() {
 )glsl";
 
 /*
-	postBlur: bloom_blur.fs, a 7 tap Gaussian along one axis
-	rp_user0: xy one texel along the axis, z the radius (r_bloomRadius per level)
+	postBlur: the bloom's upsample (dual filtering, Bandwidth-Efficient Rendering, Bjørge 2015): the level below, already
+	carrying every level under it, read with a 3 x 3 tent of bilinear taps a radius apart and scaled, plus this level
+	weighted. It replaces bloom_blur.fs' two 7 tap Gaussian passes a level.
+	u_tex0 the level below, u_tex1 this level
+	rp_user0: xy one texel of the level below, z the radius (r_bloomRadius), w the level below's scale
+	rp_user1: x this level's weight
 */
 static const char *const gles3PostBlurFS = R"glsl(
 uniform highp sampler2D u_tex0;
+uniform highp sampler2D u_tex1;
 uniform vec4 rp_user0;
+uniform vec4 rp_user1;
 in vec2 v_texCoord;
 layout(location = 0) out vec4 fragColor;
 void main() {
-	vec2 stepSize = rp_user0.xy * max( rp_user0.z, 0.1 );
-	vec3 color = texture( u_tex0, v_texCoord ).rgb * 0.19648255;
-	color += texture( u_tex0, v_texCoord + stepSize * 1.4117647 ).rgb * 0.29690696;
-	color += texture( u_tex0, v_texCoord - stepSize * 1.4117647 ).rgb * 0.29690696;
-	color += texture( u_tex0, v_texCoord + stepSize * 3.2941176 ).rgb * 0.0944704;
-	color += texture( u_tex0, v_texCoord - stepSize * 3.2941176 ).rgb * 0.0944704;
-	color += texture( u_tex0, v_texCoord + stepSize * 5.1764706 ).rgb * 0.01038136;
-	color += texture( u_tex0, v_texCoord - stepSize * 5.1764706 ).rgb * 0.01038136;
+	vec2 o = rp_user0.xy * clamp( rp_user0.z, 0.5, 3.0 );
+	vec3 below = texture( u_tex0, v_texCoord ).rgb * 4.0;
+	below += texture( u_tex0, v_texCoord + vec2( o.x, 0.0 ) ).rgb * 2.0;
+	below += texture( u_tex0, v_texCoord - vec2( o.x, 0.0 ) ).rgb * 2.0;
+	below += texture( u_tex0, v_texCoord + vec2( 0.0, o.y ) ).rgb * 2.0;
+	below += texture( u_tex0, v_texCoord - vec2( 0.0, o.y ) ).rgb * 2.0;
+	below += texture( u_tex0, v_texCoord + o ).rgb;
+	below += texture( u_tex0, v_texCoord - o ).rgb;
+	below += texture( u_tex0, v_texCoord + vec2( o.x, -o.y ) ).rgb;
+	below += texture( u_tex0, v_texCoord + vec2( -o.x, o.y ) ).rgb;
+	vec3 color = below * ( rp_user0.w / 16.0 ) + texture( u_tex1, v_texCoord ).rgb * rp_user1.x;
 	fragColor = vec4( max( color, vec3( 0.0 ) ), 1.0 );
 }
 )glsl";
@@ -1352,9 +1361,9 @@ void main() {
 	postComposite: bloom.fs over the view: the scene plus the weighted bloom
 	levels, then r_hdrToneMap's shoulder and the colour adjustments (the
 	perceptual scene path: no PBR linear scene here), or r_hdrDebugView.
-	u_tex0 the scene (_currentRender), u_tex1..5 the bloom levels
-	rp_user0: the weights of levels 0..3
-	rp_user1: x level 4's weight, y the bloom's intensity (0: none), z tone mapping, w the exposure
+	u_tex0 the scene (_currentRender), u_tex1 the bloom (every level, weighted, upsampled into the first: postBlur)
+	rp_user0: x the bloom's weight
+	rp_user1: y the bloom's intensity (0: none), z tone mapping, w the exposure
 	rp_user2: x white point, y lift, z post gamma, w gain
 	rp_user3: x vibrance, y saturation, z contrast, w highlight desaturation
 	rp_user4: x gamut compression, y the debug view, zw the scene texture coordinates' scale (the bloom's are 0..1)
@@ -1362,10 +1371,6 @@ void main() {
 static const char *const gles3PostCompositeFS = R"glsl(
 uniform highp sampler2D u_tex0;
 uniform highp sampler2D u_tex1;
-uniform highp sampler2D u_tex2;
-uniform highp sampler2D u_tex3;
-uniform highp sampler2D u_tex4;
-uniform highp sampler2D u_tex5;
 uniform vec4 rp_user0;
 uniform vec4 rp_user1;
 uniform vec4 rp_user2;
@@ -1374,12 +1379,7 @@ uniform vec4 rp_user4;
 in vec2 v_texCoord;
 layout(location = 0) out vec4 fragColor;
 vec3 SampleBloom( vec2 uv ) {
-	vec3 bloom = max( texture( u_tex1, uv ).rgb, vec3( 0.0 ) ) * rp_user0.x;
-	bloom += max( texture( u_tex2, uv ).rgb, vec3( 0.0 ) ) * rp_user0.y;
-	bloom += max( texture( u_tex3, uv ).rgb, vec3( 0.0 ) ) * rp_user0.z;
-	bloom += max( texture( u_tex4, uv ).rgb, vec3( 0.0 ) ) * rp_user0.w;
-	bloom += max( texture( u_tex5, uv ).rgb, vec3( 0.0 ) ) * rp_user1.x;
-	return max( bloom, vec3( 0.0 ) );
+	return max( texture( u_tex1, uv ).rgb, vec3( 0.0 ) ) * rp_user0.x;
 }
 vec3 HighlightCompress( vec3 color ) {
 	float luma = dot( color, vec3( 0.2126, 0.7152, 0.0722 ) );
@@ -1465,9 +1465,10 @@ void main() {
 )glsl";
 
 /*
-	postLuminance: hdr_luminance.fs, the auto exposure's pyramid: four taps at +-0.5 texels of the source, the log
-	of their luminance on the first level (PROGRAM_A), their average on the others; into an R16F target
-	rp_user0: xy one texel of the source
+	postLuminance: hdr_luminance.fs, the auto exposure's pyramid, a quarter of the source a side each level: four
+	bilinear taps one texel of the source from the centre (each the average of a 2 x 2 quad, the four of them the
+	4 x 4 block), the log of their luminance on the first level (PROGRAM_A), their average on the others; into R16F
+	rp_user0: xy one texel of the source, z the taps' distance in its texels
 */
 static const char *const gles3PostLuminanceFS = R"glsl(
 uniform highp sampler2D u_tex0;
@@ -1484,7 +1485,7 @@ float SampleValue( vec2 uv ) {
 #endif
 }
 void main() {
-	vec2 halfTexel = rp_user0.xy * 0.5;
+	vec2 halfTexel = rp_user0.xy * rp_user0.z;
 	float value = SampleValue( v_texCoord + vec2( -halfTexel.x, -halfTexel.y ) );
 	value += SampleValue( v_texCoord + vec2( halfTexel.x, -halfTexel.y ) );
 	value += SampleValue( v_texCoord + vec2( -halfTexel.x, halfTexel.y ) );
@@ -1498,17 +1499,17 @@ void main() {
 ===============================================================================
 
 	postSSAO: the GL module's ssao.fs (r_ssao, r_ssaoMethod 0 SSAO, 1 HBAO, 2 GTAO, 3 the reference), its modes the
-	tile renderer draws (gles3_Post.cpp): 3 the occlusion target (half or full resolution) and 5 one axis of its
-	separable filter, both before the view's pass; PROGRAM_A, mode 4, the resolve, multiplied into the view on its
-	tiles (or the debug view). The scene is never read: the resolve writes the factor under a DST_COLOR, ZERO blend
+	tile renderer draws (gles3_Post.cpp): 3 the occlusion target (R8, half the view's size a side, from the world depth
+	of that size) and 5 one axis of its separable filter (weighed by that depth), both before the view's pass;
+	PROGRAM_A, mode 4, the resolve, one bilinear fetch multiplied into the view on its tiles (or the debug view). The scene is never read: the resolve writes the factor under a DST_COLOR, ZERO blend
 	and discards where it is 1.
 
 ===============================================================================
 */
 static const char *const gles3PostSSAOFS = R"glsl(
 // highp: the prelude's samplers are lowp, a half float depth would put every pixel on a few planes
-uniform highp sampler2D u_tex1;	// DepthBuffer: the world's depth (gles3_Post.cpp's world depth pass)
-uniform highp sampler2D u_tex4;	// AOField: the occlusion target
+uniform highp sampler2D u_tex1;	// DepthBuffer: the world's depth at the occlusion target's size (gles3_Post.cpp)
+uniform highp sampler2D u_tex4;	// AOField: the occlusion target, R8
 uniform vec4 rp_user0;			// projectionInfo
 uniform vec4 rp_user1;			// xy depthProjection, z projectionScale, w the mode (3 occlusion, 5 filter)
 uniform vec4 rp_user2;			// xy invTexSize (one texel of the depth images), zw blurAxis
@@ -1935,12 +1936,12 @@ void OcclusionMain( vec2 uv ) {
 	vec2 fullUv = ( fullPixel + 0.5 ) * invTexSize;
 	float depth = SampleDepth( fullUv );
 	if ( depth >= 0.99999 ) {
-		fragColor = vec4( 1.0, -1.0, 0.0, 0.0 );
+		fragColor = vec4( 1.0 );
 		return;
 	}
 	float viewDepth = -ViewSpaceZFromDepth( depth );
 	if ( viewDepth >= ssaoMaxDistance * 1.04 + 2.0 ) {
-		fragColor = vec4( 1.0, viewDepth, 0.0, 0.0 );
+		fragColor = vec4( 1.0 );
 		return;
 	}
 	// A model in front of the world (the GL module's PixelIsForeground) is left to the resolve's depth test: its
@@ -1951,107 +1952,53 @@ void OcclusionMain( vec2 uv ) {
 		viewDepth * ( ndc.y + projectionInfo.w ) * projectionInfo.y,
 		-viewDepth );
 	vec3 occlusion = ComputeAmbientOcclusion( fullUv, centerPos, PatternIndex( texel ) );
-	fragColor = vec4( occlusion.x, viewDepth, occlusion.yz );
+	fragColor = vec4( occlusion.x );		// the R8 target keeps the AO alone: the depth is the depth texture's
 }
 
-// Mode 5, drawn over a second target of the occlusion target's size: one axis
-// (blurAxis) of a tent over five occlusion texels, weights 1/2, 1, 1, 1, 1/2.
-// The sixteen sample patterns repeat every four texels, so the two halves
-// weigh one pattern together and each pattern counts exactly once along the
-// axis; the horizontal and then the vertical pass cancel the pattern. Each tap
-// also counts by how well the plane it sampled (its depth and slope) predicts
-// this texel's depth, within 3% of the depth or one unit, so occlusion keeps
-// to its surface across silhouettes and grazing floors alike. The texel keeps
-// its own depth and slope; one that takes no AO passes through.
+// The view depth of a texel of the depth (the occlusion target's size), -1 for the sky.
+float TexelViewDepth( vec2 texel ) {
+	float depth = texelFetch( u_tex1, ivec2( texel ), 0 ).x;
+	return depth >= 0.99999 ? -1.0 : -ViewSpaceZFromDepth( depth );
+}
+
+// Mode 5, drawn over a second target of the occlusion target's size (R8): one axis (blurAxis) of a tent over five
+// occlusion texels, weights 1/2, 1, 1, 1, 1/2. The sixteen sample patterns repeat every four texels, so the two halves
+// weigh one pattern together and each pattern counts exactly once along the axis; the horizontal and then the vertical
+// pass cancel the pattern. Each tap counts by how well this texel's plane along the axis (its depth and the slope to
+// its nearer neighbour, from the depth texture: none across an edge) predicts the tap's depth, within 3% of the depth
+// or one unit, so occlusion keeps to its surface across silhouettes and grazing floors alike.
 void FilterMain( vec2 uv ) {
-	vec2 texel = min( floor( uv * halfInfo.xy ), halfInfo.xy - 1.0 );
-	vec2 invHalf = 1.0 / halfInfo.xy;
-	vec4 centreTap = texture( u_tex4, ( texel + 0.5 ) * invHalf );
-	if ( centreTap.g < 0.0 || centreTap.g >= ssaoMaxDistance * 1.04 + 2.0 ) {
-		fragColor = centreTap;
+	vec2 last = halfInfo.xy - 1.0;
+	vec2 texel = min( floor( uv * halfInfo.xy ), last );
+	float centreAo = texelFetch( u_tex4, ivec2( texel ), 0 ).r;
+	float z0 = TexelViewDepth( texel );
+	if ( z0 < 0.0 || z0 >= ssaoMaxDistance * 1.04 + 2.0 ) {
+		fragColor = vec4( centreAo );
 		return;
 	}
-	float scale = OcclusionScale();
-	vec2 pixel = OcclusionPixel( texel, scale );
-	vec2 last = halfInfo.xy - 1.0;
-	float invTolerance = 1.0 / max( centreTap.g * 0.03, 1.0 );
-	float weighted = centreTap.r;
+	float z[5];
+	float ao[5];
+	for ( int i = -2; i <= 2; ++i ) {
+		vec2 position = clamp( texel + blurAxis * float( i ), vec2( 0.0 ), last );
+		z[i + 2] = TexelViewDepth( position );
+		ao[i + 2] = texelFetch( u_tex4, ivec2( position ), 0 ).r;
+	}
+	float back = z0 - z[1];
+	float ahead = z[3] - z0;
+	float slope = z[1] < 0.0 ? ahead : z[3] < 0.0 ? back : ( abs( back ) < abs( ahead ) ? back : ahead );
+	float invTolerance = 1.0 / max( z0 * 0.03, 1.0 );
+	float weighted = centreAo;
 	float weight = 1.0;
 	for ( int i = -2; i <= 2; ++i ) {
-		if ( i == 0 ) {
+		if ( i == 0 || z[i + 2] < 0.0 ) {
 			continue;
 		}
-		vec2 position = clamp( texel + blurAxis * float( i ), vec2( 0.0 ), last );
-		vec4 tap = texture( u_tex4, ( position + 0.5 ) * invHalf );
-		if ( tap.g < 0.0 ) {
-			continue;
-		}
-		float predicted = tap.g + dot( tap.ba, pixel - OcclusionPixel( position, scale ) );
-		float w = ( abs( float( i ) ) > 1.5 ? 0.5 : 1.0 )
-			* max( 0.0, 1.0 - abs( predicted - centreTap.g ) * invTolerance );
-		weighted += tap.r * w;
+		float predicted = z0 + slope * float( i );
+		float w = ( abs( float( i ) ) > 1.5 ? 0.5 : 1.0 ) * max( 0.0, 1.0 - abs( predicted - z[i + 2] ) * invTolerance );
+		weighted += ao[i + 2] * w;
 		weight += w;
 	}
-	fragColor = vec4( weighted / weight, centreTap.gba );
-}
-
-// The AO of a view pixel from the filtered occlusion target: at full
-// resolution its own texel; at half resolution the texels of the even pixels
-// around it, bilinearly (one, two or four), so the occlusion slides with every
-// view pixel instead of stepping with each texel. A texel counts by how well
-// its plane predicts this pixel's depth; with none on this pixel's surface the
-// closest in depth stands in.
-float ResolvedOcclusion( vec2 uv, float viewDepth ) {
-	vec2 pixel = floor( uv * halfInfo.zw );
-	float scale = OcclusionScale();
-	vec2 last = halfInfo.xy - 1.0;
-	vec2 invHalf = 1.0 / halfInfo.xy;
-	if ( scale < 1.5 ) {
-		vec4 tap = texture( u_tex4, ( min( pixel, last ) + 0.5 ) * invHalf );
-		return tap.g < 0.0 ? 1.0 : tap.r;
-	}
-	vec2 base = floor( pixel / scale );
-	vec2 fraction = ( pixel - base * scale ) / scale;
-	float invTolerance = 1.0 / max( viewDepth * 0.03, 1.0 );
-	float weighted = 0.0;
-	float weight = 0.0;
-	float closestAo = 1.0;
-	float closestDelta = 1e30;
-	for ( int y = 0; y < 2; ++y ) {
-		for ( int x = 0; x < 2; ++x ) {
-			vec2 corner = vec2( float( x ), float( y ) );
-			vec2 bilinear = mix( 1.0 - fraction, fraction, corner );
-			float bWeight = bilinear.x * bilinear.y;
-			if ( bWeight <= 0.0 ) {
-				continue;
-			}
-			vec2 texel = min( base + corner, last );
-			vec4 tap = texture( u_tex4, ( texel + 0.5 ) * invHalf );
-			if ( tap.g < 0.0 ) {
-				continue;
-			}
-			float predicted = tap.g + dot( tap.ba, pixel - OcclusionPixel( texel, scale ) );
-			float delta = abs( predicted - viewDepth );
-			float w = bWeight * max( 0.0, 1.0 - delta * invTolerance );
-			weighted += tap.r * w;
-			weight += w;
-			if ( delta < closestDelta ) {
-				closestDelta = delta;
-				closestAo = tap.r;
-			}
-		}
-	}
-	return weight > 0.0 ? weighted / weight : closestAo;
-}
-
-// The resolved AO of a world pixel at view depth viewDepth; none past the
-// fade distance.
-float PixelOcclusion( vec2 uv, float depth ) {
-	float viewDepth = -ViewSpaceZFromDepth( depth );
-	if ( viewDepth >= ssaoMaxDistance ) {
-		return 1.0;
-	}
-	return min( ResolvedOcclusion( uv, viewDepth ), 1.0 );
+	fragColor = vec4( weighted / weight );
 }
 
 #ifdef PROGRAM_A
@@ -2067,17 +2014,8 @@ void ResolveMain( vec2 uv ) {
 	float viewDepth = -ViewSpaceZFromDepth( depth );
 	float nearer = max( viewDepth - 1.0, 0.01 );
 	gl_FragDepth = clamp( ( depthProjection.y / nearer - depthProjection.x ) * 0.5 + 0.5, 0.0, 1.0 );
-	float ao = 1.0;
-	if ( OcclusionScale() < 1.5 ) {
-		vec2 pixel = floor( uv * halfInfo.zw );
-		vec2 last = halfInfo.xy - 1.0;
-		vec4 tap = texture( u_tex4, ( min( pixel, last ) + 0.5 ) / halfInfo.xy );
-		if ( tap.g >= 0.0 && tap.g < ssaoMaxDistance ) {
-			ao = min( tap.r, 1.0 );
-		}
-	} else {
-		ao = PixelOcclusion( uv, depth );
-	}
+	// the filtered occlusion at the target's size, one bilinear fetch (Doom 3 BFG's tile SSAO apply)
+	float ao = viewDepth >= ssaoMaxDistance ? 1.0 : min( texture( u_tex4, uv ).r, 1.0 );
 	if ( ssaoDebugView > 0.5 ) {
 		fragColor = vec4( ao, ao, ao, 1.0 );
 		return;
@@ -2242,7 +2180,8 @@ vec4 PrefilterPass( vec2 uv ) {
 		vec3 color = max( texture( u_tex0, uv * sceneUVScale ).rgb, vec3( 0.0 ) );
 		return vec4( color, CircleOfConfusion( RawDepth( uv ), focus ) );
 	}
-	vec2 h = 0.5 * viewInvSize;
+	// four bilinear taps over the view pixels a gather texel covers: 2 x 2 at half size, 4 x 4 at a quarter (GLES3)
+	vec2 h = ( 0.25 / max( gatherScale, 0.25 ) ) * viewInvSize;
 	vec2 uv0 = uv + vec2( -h.x, -h.y );
 	vec2 uv1 = uv + vec2( h.x, -h.y );
 	vec2 uv2 = uv + vec2( -h.x, h.y );
@@ -3298,8 +3237,9 @@ vec3 ApplyScreenSpaceGI( vec3 baseColor, vec2 uv, float depth, vec3 position, ve
 	if ( !ScreenEffectEnabled( 4.0 ) || MotionParams.z < 0.5 || depth >= 0.99999 ) return baseColor;
 	vec3 indirect = vec3( 0.0 );
 	float totalWeight = 0.0;
-	for ( int i = 0; i < 8; ++i ) {
-		float fi = float( i );
+	// a phone's budget: four taps over the same reach as the eight of the GL module
+	for ( int i = 0; i < 4; ++i ) {
+		float fi = float( i ) * 2.0;
 		float angle = fi * 2.39996323;
 		vec2 offset = vec2( cos( angle ), sin( angle ) ) * ( 2.0 + fi * 1.5 ) * InvSceneSize;
 		vec2 sampleUV = clamp( uv + offset, vec2( 0.0 ), vec2( 1.0 ) );
@@ -3323,12 +3263,13 @@ vec3 ApplyScreenSpaceReflection( vec3 baseColor, vec2 uv, float depth, vec3 posi
 	if ( !ScreenEffectEnabled( 2.0 ) || MotionParams.z < 0.5 || depth >= 0.99999 ) return baseColor;
 	vec3 incident = normalize( position );
 	vec3 rayDirection = normalize( reflect( incident, normal ) );
-	float stepCount = clamp( floor( ScreenEffects1.z + 0.5 ), 4.0, 16.0 );
+	// a phone's budget: at most 8 steps along the ray (the setting asks up to 16), over the same length
+	float stepCount = clamp( floor( ScreenEffects1.z + 0.5 ), 4.0, 8.0 );
 	float stepLength = ScreenEffects1.y / stepCount;
 	vec3 rayPosition = position + normal * max( 1.0, abs( position.z ) * 0.002 );
 	vec3 hitColor = baseColor;
 	float hitWeight = 0.0;
-	for ( int i = 0; i < 16; ++i ) {
+	for ( int i = 0; i < 8; ++i ) {
 		if ( float( i ) >= stepCount ) break;
 		rayPosition += rayDirection * stepLength;
 		if ( rayPosition.z >= -0.5 ) break;
@@ -4293,13 +4234,14 @@ void main() {
 		float divisor = uParams1.w;
 		vec2 targetPos = pixel / divisor;
 		float halfTexel = 0.5 / divisor;
-		vec2 base = floor( targetPos + 0.5 - halfTexel );
+		// the 2 x 2 texels around the pixel (a phone's budget: the GL module weighs the 3 x 3 around the nearest)
+		vec2 base = floor( targetPos - halfTexel );
 		vec3 sum = vec3( 0.0 );
 		float weightSum = 0.0;
 		vec3 fallbackSum = vec3( 0.0 );
 		float fallbackWeight = 0.0;
-		for ( int y = -1; y <= 1; y++ ) {
-			for ( int x = -1; x <= 1; x++ ) {
+		for ( int y = 0; y <= 1; y++ ) {
+			for ( int x = 0; x <= 1; x++ ) {
 				vec2 texel = clamp( base + vec2( float( x ), float( y ) ), vec2( 0.0 ), uSceneInfo.zw - 1.0 );
 				vec3 sampleScatter = textureLod( u_tex1, ( texel + 0.5 ) / uSceneInfo.zw, 0.0 ).rgb;
 				float sampleZ = ViewZ( clamp( ( texel * divisor + 0.5 ) / uSceneInfo.xy, vec2( 0.0 ), vec2( 1.0 ) ) );

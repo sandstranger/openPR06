@@ -88,6 +88,7 @@ extern idCVar r_shadowMapPolygonOffset;
 extern idCVar r_gles3Instancing;
 
 static const int GLES3_MAX_SHADOW_LIGHTS = 64;
+static const int GLES3_SHADOW_MAX_FILTER_TAPS = 5;	// PCF taps a receiver (projected and point), whatever the cvars ask
 static const int GLES3_MIN_POINT_FACE = 32;
 
 enum {
@@ -664,6 +665,8 @@ static void RB_GLES3_GatherShadowLights( void ) {
 			}
 			// the receivers' filter: classified once here, not for every surface's slot
 			light.filter = R_ShadowMapProjectedFilterSettings( vLight );
+			// a phone's budget: at most five PCF taps (each a hardware 2 x 2 compare; r_shadowMapFilterTaps asks 9 or 13)
+			light.filter.filterTaps = Min( light.filter.filterTaps, GLES3_SHADOW_MAX_FILTER_TAPS );
 			R_ShadowMapProjectedTexelDepthSteps( state, light.texelDepthSteps );
 		}
 		light.valid = true;
@@ -2418,7 +2421,8 @@ static float RB_GLES3_AtlasTexel( int atlas ) {
 // texel in face coordinates
 static void RB_GLES3_PointShadowFilter( int faceSize, float filter[4] ) {
 	filter[0] = static_cast<float>( idMath::ClampInt( 0, 1, r_shadowMapPointFilterMode.GetInteger() ) );
-	filter[1] = static_cast<float>( idMath::ClampInt( 1, 13, r_shadowMapPointFilterTaps.GetInteger() ) );
+	// a phone's budget: at most five taps (r_shadowMapPointFilterTaps asks 9 or 13)
+	filter[1] = static_cast<float>( idMath::ClampInt( 1, GLES3_SHADOW_MAX_FILTER_TAPS, r_shadowMapPointFilterTaps.GetInteger() ) );
 	filter[2] = Max( 0.0f, r_shadowMapPointFilterRadius.GetFloat() );
 	filter[3] = faceSize > 0 ? 2.0f / static_cast<float>( faceSize ) : 0.0f;
 }
