@@ -1515,7 +1515,7 @@ uniform vec4 rp_user2;			// xy invTexSize (one texel of the depth images), zw bl
 uniform vec4 rp_user3;			// halfInfo: xy the occlusion target's size, zw the view's
 uniform vec4 rp_user4;			// x ssaoRadius, y ssaoBias, z ssaoIntensity, w ssaoPower
 uniform vec4 rp_user5;			// x ssaoMaxDistance, y ssaoSampleCount, z ssaoDebugView, w 1 to multiply
-uniform vec4 rp_user6;			// aoInfo: x the method, y the pattern turn, z the multi-bounce albedo
+uniform vec4 rp_user6;			// aoInfo: x the method, y the pattern turn, z the multi-bounce albedo, w depthStep
 in vec2 v_texCoord;
 layout(location = 0) out vec4 fragColor;
 #define projectionInfo rp_user0
@@ -1534,6 +1534,8 @@ layout(location = 0) out vec4 fragColor;
 #define ssaoDebugView rp_user5.z
 #define ssaoMultiply rp_user5.w
 #define aoInfo rp_user6
+// view pixels per texel of the depth (2 for the half size depth of a half resolution occlusion target)
+#define depthStep max( aoInfo.w, 1.0 )
 const float kGoldenAngle = 2.39996323;
 const float kTwoPi = 6.28318531;
 const int kMaxSamples = 32;
@@ -1570,8 +1572,9 @@ vec3 PickBestDerivative( vec3 centerPos, vec3 negativePos, vec3 positivePos ) {
 // The surface normal, and in slope the change of view depth across one view
 // pixel to the right and one up, from the same differences.
 vec3 ReconstructNormal( vec2 uv, vec3 centerPos, out vec2 slope ) {
-	vec2 offsetX = vec2( invTexSize.x, 0.0 );
-	vec2 offsetY = vec2( 0.0, invTexSize.y );
+	// the neighbours one texel of the depth away (invTexSize is one view pixel)
+	vec2 offsetX = vec2( invTexSize.x * depthStep, 0.0 );
+	vec2 offsetY = vec2( 0.0, invTexSize.y * depthStep );
 
 	vec3 leftPos = ReconstructViewPosition( uv - offsetX, SampleDepth( uv - offsetX ) );
 	vec3 rightPos = ReconstructViewPosition( uv + offsetX, SampleDepth( uv + offsetX ) );
@@ -1581,7 +1584,7 @@ vec3 ReconstructNormal( vec2 uv, vec3 centerPos, out vec2 slope ) {
 	vec3 tangent = PickBestDerivative( centerPos, leftPos, rightPos );
 	vec3 bitangent = PickBestDerivative( centerPos, downPos, upPos );
 	vec3 normal = normalize( cross( tangent, bitangent ) );
-	slope = vec2( -tangent.z, -bitangent.z );
+	slope = vec2( -tangent.z, -bitangent.z ) / depthStep;
 
 	if ( dot( normal, centerPos ) > 0.0 ) {
 		normal = -normal;

@@ -885,6 +885,13 @@ void RB_GLES3_DrawIndexRanges( GLuint ibo, const GLsizei *counts, const void *co
 			gles3FrameStats.multiDrawCommands += numRanges;
 			glMultiDrawElementsIndirectEXT( GL_TRIANGLES, GL_INDEX_TYPE, reinterpret_cast<const void *>( static_cast<uintptr_t>( offset ) ),
 				numRanges, sizeof( gles3DrawCommand_t ) );
+			// ANGLE (ContextVk::multiDrawElementsIndirectHelper, 2.1.27953 to 2.1.29500 at least) binds the index buffer
+			// at offset 0 for the indirect draw but keeps the byte offset of the last direct draw: the next
+			// glDrawElements* of the same buffer, type and offset marks nothing dirty and reads its indexes from the
+			// start of the buffer (Doom 3 BFG's merged world went to garbage triangles on the Adreno 830, ae981de9).
+			// An element buffer change makes it forget that offset: the same buffer bound again through 0
+			glBindBuffer( GL_ELEMENT_ARRAY_BUFFER, 0 );
+			glBindBuffer( GL_ELEMENT_ARRAY_BUFFER, ibo );
 			return;
 		}
 	}

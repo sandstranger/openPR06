@@ -210,6 +210,11 @@ static const viewDef_t *	gles3CelWorldView = NULL;
 static int					gles3CelWorldFrame = -1;
 static gles3PostTarget_t	gles3SSAOOcclusion;
 static gles3PostTarget_t	gles3SSAOFilter;
+// the SSAO's own depth at the occlusion target's size when that is half the view's (as Doom 3 BFG's tile SSAO): a
+// quarter of the full size world depth pass's fragments and stores; the volumetric lighting keeps the full size one
+static gles3PostTarget_t	gles3SSAOHalfDepth;
+static GLuint				gles3SSAODepthTexture = 0;	// the depth the occlusion, its filter and the resolve read
+static float				gles3SSAODepthStep = 1.0f;	// view pixels per texel of that depth
 static const viewDef_t *	gles3SSAOView = NULL;	// the view the occlusion target holds
 static int					gles3SSAOFrame = -1;
 static float				gles3SSAOHalfInfo[4];
@@ -326,6 +331,8 @@ static void RB_GLES3_PostCheckContext( void ) {
 		memset( &gles3SSAODepth, 0, sizeof( gles3SSAODepth ) );
 		memset( &gles3SSAOOcclusion, 0, sizeof( gles3SSAOOcclusion ) );
 		memset( &gles3SSAOFilter, 0, sizeof( gles3SSAOFilter ) );
+		memset( &gles3SSAOHalfDepth, 0, sizeof( gles3SSAOHalfDepth ) );
+		gles3SSAODepthTexture = 0;
 		gles3SSAOView = NULL;
 		memset( gles3PostChain, 0, sizeof( gles3PostChain ) );
 		memset( gles3DofTargets, 0, sizeof( gles3DofTargets ) );
@@ -1606,8 +1613,11 @@ static int RB_GLES3_EnsureWorldDepth( const viewDef_t *view, int width, int heig
 static void RB_GLES3_SSAOReleaseTargets( void ) {
 	gles3WorldDepthView = NULL;
 	RB_GLES3_PostReleaseTarget( gles3SSAODepth );
+	RB_GLES3_PostReleaseTarget( gles3SSAOHalfDepth );
 	RB_GLES3_PostReleaseTarget( gles3SSAOOcclusion );
 	RB_GLES3_PostReleaseTarget( gles3SSAOFilter );
+	gles3SSAODepthTexture = 0;
+	gles3SSAODepthStep = 1.0f;
 	gles3SSAOView = NULL;
 }
 
@@ -1616,6 +1626,7 @@ static void RB_GLES3_SSAOParms( const viewDef_t *view, int width, int height, fl
 	const float *projection = view->projectionMatrix;
 	float aoInfo[4];
 	R_SSAOMethodInfo( view, aoInfo );
+	aoInfo[3] = gles3SSAODepthStep;		// the shader's depthStep: its neighbours one texel of the depth apart
 	R_GLES3_SetParm( RP_USER_0, 1.0f / projection[0], 1.0f / projection[5], projection[8], projection[9] );
 	R_GLES3_SetParm( RP_USER_1, projection[10], projection[14], 0.5f * static_cast<float>( height ) * idMath::Fabs( projection[5] ), mode );
 	R_GLES3_SetParm( RP_USER_2, 1.0f / width, 1.0f / height, axisX, axisY );
@@ -1628,7 +1639,7 @@ static void RB_GLES3_SSAOParms( const viewDef_t *view, int width, int height, fl
 }
 
 static void RB_GLES3_SSAOBindDepth( void ) {
-	RB_GLES3_PostBindTexture( 1, gles3SSAODepth.color );
+	RB_GLES3_PostBindTexture( 1, gles3SSAODepthTexture );
 	glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE );
 }
 
@@ -1663,17 +1674,30 @@ void RB_GLES3_PrepareSSAO( void ) {
 		return;
 	}
 
-	// the world's depth: its own pass, the depth stored for the passes below
-	const int count = RB_GLES3_EnsureWorldDepth( view, width, height );
+	// the world's depth: its own pass, the depth stored for the passes below. At the occlusion target's size when
+	// that is half the view's (the occlusion samples it in view pixels, its neighbours a texel apart): a quarter of the
+	// fragments and of the depth stored and read; at full resolution the world depth the volumetric lighting shares
+	const bool half = R_SSAOHalfResolution();
+	const int targetWidth = half ? ( width + 1 ) / 2 : width;
+	const int targetHeight = half ? ( height + 1 ) / 2 : height;
+	int count;
+	if ( half ) {
+		count = RB_GLES3_FilteredDepthPass( view, gles3SSAOHalfDepth, RB_GLES3_SSAOWorldSurf, targetWidth, targetHeight, "ssao depth" );
+		gles3SSAODepthTexture = gles3SSAOHalfDepth.color;
+		gles3SSAODepthStep = static_cast<float>( width ) / static_cast<float>( targetWidth );
+	} else {
+		count = RB_GLES3_EnsureWorldDepth( view, width, height );
+		gles3SSAODepthTexture = gles3SSAODepth.color;
+		gles3SSAODepthStep = 1.0f;
+	}
 	if ( count == 0 ) {
+		RB_GLES3_BindViewTarget();
+		RB_GLES3_SSAOReleaseTargets();
 		return;
 	}
 	bool ok = count > 0;
 
 	// the occlusion target and its filter, each pass overwriting its target whole
-	const bool half = R_SSAOHalfResolution();
-	const int targetWidth = half ? ( width + 1 ) / 2 : width;
-	const int targetHeight = half ? ( height + 1 ) / 2 : height;
 	gles3SSAOHalfInfo[0] = static_cast<float>( targetWidth );
 	gles3SSAOHalfInfo[1] = static_cast<float>( targetHeight );
 	gles3SSAOHalfInfo[2] = static_cast<float>( width );
