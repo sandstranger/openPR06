@@ -477,9 +477,23 @@ Step 3:
   positional sound, so HRTF is a choice now (default 1, off). An archived 0
   cannot be told from a deliberate Auto, so it moves to off once; Auto and On
   stay in the menu.
+
+Step 4 (OPENPR06, the com.mobilerpgpack.phone build only):
+- s_useEAXReverb defaulted to 0 there, and every performance preset forced it
+  off: with it OpenAL Soft took 28% of the CPU on a Dimensity 8200, which then
+  throttled. The app's OpenAL Soft now runs a reverb's four lines, and a
+  voice's direct and send filters (air absorption filters every one of them),
+  side by side in vector lanes, and vectorizes the rest of the reverb on ARMv7
+  too: the mixing the reverb adds is under a third of what it was (four slots,
+  sixteen voices). So the reverb is back on, once; the menu still turns it off
+  for good.
 ==================
 */
+#if defined( OPR06_APP_LAUNCHER )
+static const int OPENQ4_AUDIO_DEFAULTS_MIGRATION_STEPS = 4;
+#else
 static const int OPENQ4_AUDIO_DEFAULTS_MIGRATION_STEPS = 3;
+#endif
 
 static void Common_MigrateLegacyAudioDefaults( void ) {
 	const int applied = s_audioDefaultsMigrated.GetInteger();
@@ -492,8 +506,6 @@ static void Common_MigrateLegacyAudioDefaults( void ) {
 			cvarSystem->SetCVarInteger( "s_numberOfSpeakers", 0, CVAR_ARCHIVE );
 		}
 	}
-	// (not in the com.mobilerpgpack.phone build, where reverb is off by default: s_useEAXReverb)
-#if !defined( OPR06_APP_LAUNCHER )
 	if ( applied < 2 && !cvarSystem->GetCVarBool( "s_useEAXReverb" ) ) {
 		static const char * const reverblessPresets[] = { "minimum", "lowpower", "performance" };
 		for ( int i = 0; i < 3; i++ ) {
@@ -504,11 +516,16 @@ static void Common_MigrateLegacyAudioDefaults( void ) {
 			}
 		}
 	}
-#endif
 	if ( applied < 3 && cvarSystem->GetCVarInteger( "s_openALHRTF" ) == 0 ) {
 		common->Printf( "Migrating legacy audio config: s_openALHRTF 0 -> 1 (headphone HRTF is off unless chosen; seta s_openALHRTF 2 turns it on)\n" );
 		cvarSystem->SetCVarInteger( "s_openALHRTF", 1, CVAR_ARCHIVE );
 	}
+#if defined( OPR06_APP_LAUNCHER )
+	if ( applied < 4 && !cvarSystem->GetCVarBool( "s_useEAXReverb" ) ) {
+		common->Printf( "Migrating audio config: EAX reverb back on, OpenAL's reverb is cheap now (s_useEAXReverb 0 -> 1)\n" );
+		cvarSystem->SetCVarBool( "s_useEAXReverb", true, CVAR_ARCHIVE );
+	}
+#endif
 	s_audioDefaultsMigrated.SetInteger( OPENQ4_AUDIO_DEFAULTS_MIGRATION_STEPS );
 }
 
