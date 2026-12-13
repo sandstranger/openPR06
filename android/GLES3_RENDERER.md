@@ -153,6 +153,17 @@ Every step above is written; none was run on a device before it was committed (t
   atmosphere, liquid) do their colour and lighting math in mediump as the stock interaction (their ARB originals ran
   with ARB_precision_hint_fastest), the light and eye vectors normalized from the highp varyings, texture coordinates
   and the liquid's scroll highp.
+- No copy of the scene for the composite (2026-12-14, not yet run on a device): with bloom or tone mapping alone and
+  EXT_shader_framebuffer_fetch (coherent, or the non-coherent one with glFramebufferFetchBarrierEXT) on a target
+  without samples, the bloom and the exposure read the scene's own colour texture and the composite reads its pixel
+  on the tile (`GLES3_VAR_FRAMEBUFFER_FETCH`, `RB_GLES3_PostSceneInPlace`): the whole scene's copy (a read and a write
+  of 8 bytes a pixel in RGBA16F) and the composite's read of it are gone. MSAA, depth of field, motion blur, a view off
+  the target's corner and `r_gles3FramebufferFetch 0` keep the copy. The fetch variant checked on desktop ANGLE
+  (compiled, linked, an RGBA16F target's pixel read back as written).
+- Render targets left at the view's size on purpose: the frame and the scene (r_screenFraction sizes them), the RGBA16F
+  scene with its alpha (glass writes its alpha and reads it back, the alarm hologram reads it: R11F_G11F_B10F has
+  none), the SMAA edges and weights and the temporal history (both full size by design), the depth copies (a blit
+  keeps the source's format and size), the post chain under depth of field and motion blur (the final image).
 - Groups (`gles3_Passes.cpp`, `gles3_Geometry.cpp`, `gles3_WorldMerge.cpp`): in the depth pass (perforated too), the
   material stages, the interactions, fog and blend lights and the stencil volumes, the visible static world
   surfaces of a material are one draw over the world's vertexes, and the same model with the same material, the

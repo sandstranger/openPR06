@@ -1370,7 +1370,8 @@ void main() {
 	postComposite: bloom.fs over the view: the scene plus the weighted bloom
 	levels, then r_hdrToneMap's shoulder and the colour adjustments (the
 	perceptual scene path: no PBR linear scene here), or r_hdrDebugView.
-	u_tex0 the scene (_currentRender), u_tex1 the bloom (every level, weighted, upsampled into the first: postBlur)
+	u_tex0 the scene (_currentRender; FRAMEBUFFER_FETCH: none, the scene's pixel read on the tile as fragColor),
+	u_tex1 the bloom (every level, weighted, upsampled into the first: postBlur)
 	rp_user0: x the bloom's weight
 	rp_user1: y the bloom's intensity (0: none), z tone mapping, w the exposure
 	rp_user2: x white point, y lift, z post gamma, w gain
@@ -1378,7 +1379,9 @@ void main() {
 	rp_user4: x gamut compression, y the debug view, zw the scene texture coordinates' scale (the bloom's are 0..1)
 */
 static const char *const gles3PostCompositeFS = R"glsl(
+#if !defined( FRAMEBUFFER_FETCH )
 uniform highp sampler2D u_tex0;
+#endif
 uniform highp sampler2D u_tex1;
 uniform vec4 rp_user0;
 uniform vec4 rp_user1;
@@ -1386,7 +1389,13 @@ uniform vec4 rp_user2;
 uniform vec4 rp_user3;
 uniform vec4 rp_user4;
 in vec2 v_texCoord;
+#if defined( FETCH_NONCOHERENT )
+layout(location = 0, noncoherent) inout vec4 fragColor;	// the scene's pixel on the tile, then the result
+#elif defined( FRAMEBUFFER_FETCH )
+layout(location = 0) inout vec4 fragColor;	// the scene's pixel on the tile, then the result
+#else
 layout(location = 0) out vec4 fragColor;
+#endif
 vec3 SampleBloom( vec2 uv ) {
 	return max( texture( u_tex1, uv ).rgb, vec3( 0.0 ) ) * rp_user0.x;
 }
@@ -1451,7 +1460,11 @@ vec3 DebugHeatmap( float scenePeak ) {
 	return mix( c3, c4, ( mapped - 0.75 ) / 0.25 );
 }
 void main() {
+#if defined( FRAMEBUFFER_FETCH )
+	vec4 sceneSample = fragColor;
+#else
 	vec4 sceneSample = texture( u_tex0, v_texCoord );
+#endif
 	vec3 sceneColor = max( sceneSample.rgb, vec3( 0.0 ) );
 	vec3 color = sceneColor;
 	if ( rp_user1.y > 0.0001 ) {

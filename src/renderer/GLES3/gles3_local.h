@@ -242,6 +242,7 @@ enum {
 	GLES3_VAR_ALPHA_COVERAGE = 1 << 18,	// r_msaaAlphaToCoverage: a perforated depth fill's alpha as its samples' coverage
 	GLES3_VAR_ENHANCED = 1 << 19,		// r_enhancedMaterials: material_interaction.fs' enhanced normal and specular (rp_enhancedParms)
 	GLES3_VAR_SHADOW_DEBUG = 1 << 20,	// r_shadowMapDebugMode's views in the receivers (gles3_ShadowGLSL.h, rp_shadowDebug)
+	GLES3_VAR_FRAMEBUFFER_FETCH = 1 << 21,	// fragColor inout: the pixel under it read on the tile (R_GLES3_FramebufferFetchMode)
 };
 
 // the NORMAL_RG bit for the normal map an interaction or material program reads on unit 1
@@ -513,6 +514,10 @@ void			RB_GLES3_EndSceneTarget( void );
 bool			RB_GLES3_SceneTargetActive( void );
 // the colour format the view draws into, 0 without the frame target; a region of it into a texture at its corner
 GLenum			RB_GLES3_FrameColorFormat( void );
+// the colour texture the view draws into when it is the attachment itself (no samples): read in place, 0 otherwise
+GLuint			RB_GLES3_FrameColorInPlace( int &width, int &height );
+// EXT_shader_framebuffer_fetch: 1 coherent, 2 the non-coherent one (glFramebufferFetchBarrierEXT before a read), 0 none
+int				R_GLES3_FramebufferFetchMode( void );
 bool			RB_GLES3_CopyFrameToTexture( GLuint texture, int x, int y, int width, int height );
 void			RB_GLES3_CaptureCurrentDepth( void );
 // a colour over the viewport, the current GL_State's blend

@@ -17,7 +17,10 @@
 
 	Bloom and tone mapping (r_bloom, r_hdrToneMap, r_hdrDebugView):
 
-	- the view's region is copied once, in the scene's own format;
+	- the view's region is copied once, in the scene's own format; with the
+	  composite alone and EXT_shader_framebuffer_fetch on a target without
+	  samples, not at all: the bloom and the exposure read the scene's own
+	  texture and the composite its pixel on the tile (RB_GLES3_PostSceneInPlace);
 	- dual filtered for a phone (RB_GLES3_DrawBloomLevels): the bright part
 	  straight into a quarter of the view's size, r_bloomMipCount levels each
 	  half the one above, then back up, each the tent of the one below plus its
@@ -524,6 +527,39 @@ static bool RB_GLES3_PostCopyScene( const viewDef_t *view, int viewWidth, int vi
 	scene.textureHeight = scene.image->GetOpts().height;
 	scene.scaleS = static_cast<float>( viewWidth ) / scene.textureWidth;
 	scene.scaleT = static_cast<float>( viewHeight ) / scene.textureHeight;
+	return true;
+}
+
+/*
+====================
+RB_GLES3_PostSceneInPlace
+
+The scene with no copy: the view's own colour texture (the bloom's and the exposure's passes read it once the view's
+pass has ended), the composite reading its pixel on the tile through the framebuffer fetch. The copy cost a read and a
+write of the whole scene (8 bytes a pixel in RGBA16F) and the composite another read of it. Only a view at the corner
+of a target without samples (a fetch with samples runs the composite once a sample), and only for the composite
+alone: depth of field and motion blur read the neighbours of a pixel and write over the view.
+====================
+*/
+static bool RB_GLES3_PostSceneInPlace( const viewDef_t *view, int viewWidth, int viewHeight, gles3PostScene_t &scene ) {
+	memset( &scene, 0, sizeof( scene ) );
+	if ( R_GLES3_FramebufferFetchMode() == 0 || view->viewport.x1 != 0 || view->viewport.y1 != 0
+			|| RB_TileOffsetX() != 0 || RB_TileOffsetY() != 0 ) {
+		return false;
+	}
+	int width = 0;
+	int height = 0;
+	const GLuint texture = RB_GLES3_FrameColorInPlace( width, height );
+	if ( texture == 0 || width < viewWidth || height < viewHeight ) {
+		return false;
+	}
+	RB_GLES3_ClearPendingSurface();
+	scene.texture = texture;
+	scene.textureWidth = width;
+	scene.textureHeight = height;
+	scene.scaleS = static_cast<float>( viewWidth ) / static_cast<float>( width );
+	scene.scaleT = static_cast<float>( viewHeight ) / static_cast<float>( height );
+	scene.hdr = RB_GLES3_FrameColorFormat() == GL_RGBA16F;
 	return true;
 }
 
@@ -1863,9 +1899,19 @@ void RB_GLES3_ScenePostProcess( void ) {
 		RB_GLES3_CaptureCurrentDepth();
 	}
 
-	// the scene, once
+	// the scene, once: in place for the composite alone where the context fetches the framebuffer, else a copy
 	gles3PostScene_t scene;
-	if ( !RB_GLES3_PostCopyScene( view, viewWidth, viewHeight, scene ) ) {
+	gles3Program_t *fetchComposite = composite != NULL && !depthOfField && !motionBlur && R_GLES3_FramebufferFetchMode() != 0
+		? R_GLES3_Program( GLES3_PROG_POST_COMPOSITE, GLES3_VAR_FRAMEBUFFER_FETCH ) : NULL;
+	const bool inPlace = fetchComposite != NULL && RB_GLES3_PostSceneInPlace( view, viewWidth, viewHeight, scene );
+	if ( inPlace ) {
+		composite = fetchComposite;
+		static bool logged = false;
+		if ( !logged ) {
+			logged = true;
+			common->Printf( "GLES3: the scene's composite reads it in place (framebuffer fetch), no copy\n" );
+		}
+	} else if ( !RB_GLES3_PostCopyScene( view, viewWidth, viewHeight, scene ) ) {
 		if ( motionBlur ) {
 			RB_GLES3_UpdateMotionEntities( view );
 		}
@@ -1904,13 +1950,20 @@ void RB_GLES3_ScenePostProcess( void ) {
 	// over the view
 	RB_GLES3_PostBeginView( view, viewWidth, viewHeight );
 	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
-	// the bloom (every level in the first: RB_GLES3_DrawBloomLevels); none read with no weight: the scene will do
+	// the bloom (every level in the first: RB_GLES3_DrawBloomLevels); none read with no weight: the scene will do, or
+	// nothing when the scene is the target itself (no texture of it bound while it is drawn into)
 	if ( levels[0] != 0 ) {
 		RB_GLES3_PostBindTexture( 1, levels[0] );
+	} else if ( inPlace ) {
+		RB_GLES3_PostBindTexture( 1, 0 );
 	} else {
 		RB_GLES3_PostBindScene( scene, 1 );
 	}
-	RB_GLES3_PostBindScene( scene, 0 );
+	if ( inPlace ) {
+		RB_GLES3_PostBindTexture( 0, 0 );
+	} else {
+		RB_GLES3_PostBindScene( scene, 0 );
+	}
 	R_GLES3_SetParm( RP_TEXMATRIX_S, scene.scaleS, scene.scaleT, 0.0f, 0.0f );
 	R_GLES3_SetParm( RP_USER_0, weights[0], 0.0f, 0.0f, 0.0f );
 	R_GLES3_SetParm( RP_USER_1, 0.0f, bloom ? r_bloomIntensity.GetFloat() : 0.0f, toneMap ? 1.0f : 0.0f, exposure );
@@ -1919,6 +1972,9 @@ void RB_GLES3_ScenePostProcess( void ) {
 		r_hdrHighlightDesaturation.GetFloat() );
 	R_GLES3_SetParm( RP_USER_4, r_hdrGamutCompression.GetFloat(), static_cast<float>( debugView ), scene.scaleS, scene.scaleT );
 	R_GLES3_UseProgram( composite );
+	if ( inPlace && R_GLES3_FramebufferFetchMode() == 2 ) {
+		glFramebufferFetchBarrierEXT();		// the non-coherent fetch: what the view drew, visible to the read
+	}
 	RB_GLES3_DrawFullscreenTriangle();
 
 	RB_GLES3_PostBindTexture( 1, 0 );

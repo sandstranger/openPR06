@@ -61,6 +61,8 @@ idCVar r_gles3MsaaPath( "r_gles3MsaaPath", "0", CVAR_RENDERER | CVAR_INTEGER,
 	"MSAA of the frame target (r_multiSamples): 0 = EXT_multisampled_render_to_texture where the driver has it, else multisampled renderbuffers resolved by blits; 1 = only the extension; 2 = only renderbuffers", 0, 2 );
 idCVar r_gles3TargetAge( "r_gles3TargetAge", "10", CVAR_RENDERER | CVAR_INTEGER,
 	"frames a render target nobody holds stays cached before it is deleted", 1, 600 );
+idCVar r_gles3FramebufferFetch( "r_gles3FramebufferFetch", "1", CVAR_RENDERER | CVAR_BOOL,
+	"the scene's composite (bloom, tone mapping) reads its pixel on the tile (EXT_shader_framebuffer_fetch) instead of a copy of the whole scene; 0 = the copy" );
 idCVar r_gles3CaptureTargets( "r_gles3CaptureTargets", "1", CVAR_RENDERER | CVAR_BOOL,
 	"a subview copied into an image (remote cameras, render map portals and mirrors) draws into a target of its capture's size, its skybox and direct subviews with it, instead of a corner of the frame: the frame's pass is not broken by it; 0 = into the frame" );
 
@@ -417,6 +419,27 @@ static bool R_GLES3_ContextListsExtension( const char *name ) {
 	return false;
 }
 
+/*
+====================
+R_GLES3_FramebufferFetchMode
+
+EXT_shader_framebuffer_fetch (1) or its non-coherent form (2, a glFramebufferFetchBarrierEXT before a read of what
+the pass drew), 0 without either or with r_gles3FramebufferFetch 0. Asked once a context.
+====================
+*/
+static int	gles3FetchGeneration = -1;
+static int	gles3FetchMode = 0;
+
+int R_GLES3_FramebufferFetchMode( void ) {
+	if ( gles3FetchGeneration != tr.glContextGeneration ) {
+		gles3FetchGeneration = tr.glContextGeneration;
+		gles3FetchMode = R_GLES3_ContextListsExtension( "GL_EXT_shader_framebuffer_fetch" ) ? 1
+			: R_GLES3_ContextListsExtension( "GL_EXT_shader_framebuffer_fetch_non_coherent" ) && glFramebufferFetchBarrierEXT != NULL ? 2 : 0;
+		common->Printf( "GLES3: framebuffer fetch %s\n", gles3FetchMode == 1 ? "coherent" : gles3FetchMode == 2 ? "non-coherent" : "unavailable" );
+	}
+	return r_gles3FramebufferFetch.GetBool() ? gles3FetchMode : 0;
+}
+
 template<class T> static void R_GLES3_ResolveMissingEntryPoint( T &pointer, const char *name ) {
 	if ( pointer == NULL ) {
 		pointer = reinterpret_cast<T>( SDL_GL_GetProcAddress( name ) );
@@ -679,6 +702,17 @@ int RB_GLES3_FrameSamples( void ) {
 // the colour format the view draws into (GL_RGBA16F inside the HDR scene target), 0 without the frame target
 GLenum RB_GLES3_FrameColorFormat( void ) {
 	return gles3Frame.active ? gles3Frame.colorFormat : 0;
+}
+
+// the view's colour texture where it is the attachment itself (no samples: a framebuffer fetch reads the pixel, not a
+// sample of it), so the post process reads it without a copy; 0 for samples, a render texture of the game's, no frame
+GLuint RB_GLES3_FrameColorInPlace( int &width, int &height ) {
+	if ( !gles3Frame.active || backEnd.renderTexture != NULL || gles3Frame.mode != GLES3_MSAA_NONE || gles3Frame.samples > 1 ) {
+		return 0;
+	}
+	width = gles3Frame.width;
+	height = gles3Frame.height;
+	return gles3Frame.colorTexture;
 }
 
 GLuint RB_GLES3_FrameFramebuffer( void ) {

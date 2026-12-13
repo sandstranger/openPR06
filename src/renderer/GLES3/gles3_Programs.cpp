@@ -243,6 +243,12 @@ static int R_GLES3_ProgramIdByName( const char *name ) {
 // What every program starts with: the version, its variant's defines, precisions, the attribute locations.
 static idStr R_GLES3_ProgramPrelude( int variant, bool fragment ) {
 	idStr prelude = "#version 320 es\n";
+	if ( fragment && ( variant & GLES3_VAR_FRAMEBUFFER_FETCH ) != 0 ) {
+		// before any other token: the extension the context has (R_GLES3_FramebufferFetchMode)
+		prelude += R_GLES3_FramebufferFetchMode() == 2
+			? "#extension GL_EXT_shader_framebuffer_fetch_non_coherent : require\n#define FRAMEBUFFER_FETCH 1\n#define FETCH_NONCOHERENT 1\n"
+			: "#extension GL_EXT_shader_framebuffer_fetch : require\n#define FRAMEBUFFER_FETCH 1\n";
+	}
 	const int texgen = ( variant >> GLES3_VAR_TEXGEN_SHIFT ) & GLES3_VAR_TEXGEN_MASK;
 	if ( texgen != 0 ) {
 		prelude += va( "#define TEXGEN %d\n", texgen - 1 );
