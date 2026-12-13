@@ -136,28 +136,23 @@ Every step above is written; none was run on a device before it was committed (t
   vertex colour, alpha test, cube maps, decal colours, reflections as environment.vfp / bumpyEnvironment.vfp); fog
   and blend lights; post process stages; PREY's glow, small on the tile; 2D, cinematics, portal fades,
   r_screenFraction, the debug tools.
-- A phone's budget for every effect (2026-12-14, not yet run on a device; caps in the GLES3 code only, the cvars and
-  the desktop modules unchanged): SSAO always at half the view's size a side, R8 targets (was RGBA16F), at most 8
-  samples, its filter weighed by the half size world depth, the resolve one bilinear fetch; one half size world depth
-  pass shared by the SSAO and the volumetric lighting; bloom dual filtered (quarter size extract, at most 4 levels,
-  2 x levels - 1 passes instead of 3 a level from half size); auto exposure 4 x 4 a pass; depth of field gathered at a
-  quarter a side, at most 24 samples (the qualities asked 32 to 192); motion blur vectors at half size, at most 6
-  samples; temporal AA history R11F_G11F_B10F, SSR at most 8 steps, SSGI 4 taps; volumetric lighting at a quarter a
-  side, at most 8 steps and 8 lights, R11F_G11F_B10F targets, a 2 x 2 upsample; cel world depth at half size; SMAA
-  luma edges, threshold at least 0.12, at most 8 search steps; MSAA at most 4 samples; glow image 128 (view drawn at
-  256), its taps halved to the same reach; shadow PCF at most 5 taps, PCSS blocker search 4 taps.
-- The phone's costs cut further (2026-12-14, not yet run on a device; nothing turned off, every feature and cvar
-  stays, only what it costs): mipmapped textures bilinear within one mip and at most 2x anisotropic (OpenGL/gl_Image.cpp,
-  OPR06_GLES3); projected shadow maps at most 512, point cube faces at most 256, the projected and point atlases at
-  most 2048, the shadow cache at most 2048, the translucent moment targets at most 512; the render-to-image views
-  (remote cameras, portals, the render map captures of tr_subview.cpp) at half their size a side, at least 128; every
-  copy of the frame into an image (_currentRender for the heat haze, glass and water, the captures) at most
-  512 x 512, as g_lowresFullscreenFX; the SSAO / volumetric / cel world depth DEPTH_COMPONENT16 (was 24); the
-  interactions run one side of r_correctspecular and r_normalizebumpmap (uniform branches, they are 0 or 1) instead
-  of both mixed, the half angle and falloff varyings mediump; PREY's own lit programs (skin, masked, cloth, hair,
-  parallax, deform, exp, atmosphere, liquid) do their colour and lighting math in mediump as the stock interaction
-  (their ARB originals ran with ARB_precision_hint_fastest), the light and eye vectors normalized from the highp
-  varyings, texture coordinates and the liquid's scroll highp.
+- What every effect costs on a phone, cut (2026-12-14, not yet run on a device). Rule: the value a setting holds is
+  drawn as set, never capped in the code (sizes, samples, taps, steps, levels, MSAA, anisotropy, filtering all
+  follow their cvars and the menu); only how an effect does its work is cheaper. SSAO: R8 targets (were RGBA16F),
+  its filter weighed by the world depth, the resolve one bilinear fetch, the world depth DEPTH_COMPONENT16 at the
+  occlusion's size (r_ssaoResolution), shared with the volumetric lighting when the sizes match (half size depth
+  for a half size or smaller march); bloom dual filtered (quarter size extract, r_bloomMipCount levels,
+  2 x levels - 1 passes instead of 3 a level from half size); auto exposure 4 x 4 a pass; motion blur vectors at
+  half size (the temporal resolve keeps full); temporal AA history and the volumetric targets R11F_G11F_B10F; SSGI
+  4 taps over the eight's reach; a 2 x 2 volumetric upsample; cel world depth at half size (the ink keeps its width
+  in view pixels); glow image 128 (view drawn at 256) with r_glowSteps mapped to the same reach; PCSS blocker search
+  4 taps; MSAA sample limits asked once a context; render-to-image views (remote cameras, portals, the render map
+  captures of tr_subview.cpp, no setting of their own) at half their size a side, at least 128; the interactions run
+  one side of r_correctspecular and r_normalizebumpmap (uniform branches, they are 0 or 1) instead of both mixed, the
+  half angle and falloff varyings mediump; PREY's own lit programs (skin, masked, cloth, hair, parallax, deform, exp,
+  atmosphere, liquid) do their colour and lighting math in mediump as the stock interaction (their ARB originals ran
+  with ARB_precision_hint_fastest), the light and eye vectors normalized from the highp varyings, texture coordinates
+  and the liquid's scroll highp.
 - Groups (`gles3_Passes.cpp`, `gles3_Geometry.cpp`, `gles3_WorldMerge.cpp`): in the depth pass (perforated too), the
   material stages, the interactions, fog and blend lights and the stencil volumes, the visible static world
   surfaces of a material are one draw over the world's vertexes, and the same model with the same material, the

@@ -19,7 +19,7 @@
 
 	- the view's region is copied once, in the scene's own format;
 	- dual filtered for a phone (RB_GLES3_DrawBloomLevels): the bright part
-	  straight into a quarter of the view's size, at most four levels each
+	  straight into a quarter of the view's size, r_bloomMipCount levels each
 	  half the one above, then back up, each the tent of the one below plus its
 	  own weighted: 2 x levels - 1 passes at a sixteenth of the view or less,
 	  each into a small target of the pool it overwrites whole (nothing loaded
@@ -38,9 +38,10 @@
 	- before the view's pass, in passes of their own as the shadow maps (the
 	  view's pass then stays on its tiles): the world's depth (the GL
 	  module's filter: no view weapon, depth hacked model, translucent,
-	  sky, GUI or effect) into a depth texture of half the view's size a side
-	  (shared with the volumetric lighting), the occlusion target (R8, that
-	  size, at most 8 samples a pixel) from it and its separable filter, which
+	  sky, GUI or effect) into a DEPTH_COMPONENT16 texture of the occlusion's
+	  size (half the view's a side with r_ssaoResolution's half; shared with
+	  the volumetric lighting when it asks the same), the occlusion target (R8,
+	  r_ssaoSamples samples a pixel) from it and its separable filter, which
 	  weighs by that depth (as Doom 3 BFG's tile SSAO);
 	- after the fog, the resolve over the view: a DST_COLOR, ZERO blend on
 	  the view's own tiles, the fragment's depth the world's one unit nearer
@@ -211,10 +212,9 @@ static const viewDef_t *	gles3CelWorldView = NULL;
 static int					gles3CelWorldFrame = -1;
 static gles3PostTarget_t	gles3SSAOOcclusion;
 static gles3PostTarget_t	gles3SSAOFilter;
-// the world depth at half the view's size a side (as Doom 3 BFG's tile SSAO), one pass for the SSAO and the volumetric
-// lighting (RB_GLES3_EnsureWorldDepth): a quarter of a full size pass's fragments and stores
+// the world depth at the occlusion's size (half the view's a side with r_ssaoResolution's half, as Doom 3 BFG's tile
+// SSAO), one pass for the SSAO and the volumetric lighting when they ask the same size (RB_GLES3_EnsureWorldDepth)
 static GLuint				gles3SSAODepthTexture = 0;	// the depth the occlusion, its filter and the resolve read
-static const int			GLES3_SSAO_MAX_SAMPLES = 8;	// depth samples a pixel, whatever r_ssaoSamples asks
 static float				gles3SSAODepthStep = 1.0f;	// view pixels per texel of that depth
 static const viewDef_t *	gles3SSAOView = NULL;	// the view the occlusion target holds
 static int					gles3SSAOFrame = -1;
@@ -544,15 +544,13 @@ static bool RB_GLES3_BloomTarget( gles3PostTarget_t &target, int width, int heig
 RB_GLES3_DrawBloomLevels
 
 The view's bloom, dual filtered for a phone (Bandwidth-Efficient Rendering, Bjørge 2015): the scene's bright part
-straight into a quarter of the view's size (four bilinear taps over each 4 x 4 block), at most four levels each half
+straight into a quarter of the view's size (four bilinear taps over each 4 x 4 block), r_bloomMipCount levels each half
 the one above (one downsample pass each), then back up the levels, each the tent of the one below plus its own
 weighted (postBlur): 2 x levels - 1 passes, all at a sixteenth of the view or less. The GL module's chain started at
 half the view's size and blurred every level along each axis (three passes a level). levels[0] holds the bloom with
 every level in it, weights[0] its weight 1; false when a target could not be made (the composite then adds none).
 ====================
 */
-static const int GLES3_BLOOM_PHONE_LEVELS = 4;
-
 static bool RB_GLES3_DrawBloomLevels( const gles3PostScene_t &scene, int viewWidth, int viewHeight,
 		GLuint levels[GLES3_BLOOM_LEVELS], float weights[GLES3_BLOOM_LEVELS] ) {
 	gles3Program_t *extract = R_GLES3_Program( GLES3_PROG_POST_BLOOM_EXTRACT, 0 );
@@ -564,7 +562,7 @@ static bool RB_GLES3_DrawBloomLevels( const gles3PostScene_t &scene, int viewWid
 	// the levels hold colour alone, never negative: R11F_G11F_B10F, half the bytes of RGBA16F, where the context
 	// renders into it (a driver that refuses it gets RGBA16F from then on)
 	const GLenum format = !scene.hdr ? GL_RGBA8 : R_GLES3_PackedFloatTargetAvailable() ? GL_R11F_G11F_B10F : GL_RGBA16F;
-	const int count = idMath::ClampInt( 1, GLES3_BLOOM_PHONE_LEVELS, r_bloomMipCount.GetInteger() );
+	const int count = idMath::ClampInt( 1, GLES3_BLOOM_LEVELS, r_bloomMipCount.GetInteger() );
 	const float radius = Max( r_bloomRadius.GetFloat(), 0.1f );
 	float weightSum = 0.0f;
 	for ( int level = 0; level < count; level++ ) {
@@ -824,20 +822,6 @@ static bool RB_GLES3_DepthOfFieldWanted( const viewDef_t *view, int viewWidth, i
 		}
 		return false;
 	}
-	// a phone's budget: the gather at a quarter of the view's size a side (a quarter of the half size gather's pixels,
-	// r_dofQuality 3's full size never), at most GLES3_DOF_MAX_SAMPLES samples on the largest disc (the qualities ask
-	// 32 to 192); the tiles and the dilation follow the gather's size as DepthOfFieldCore_ResolveSettings makes them
-	static const int GLES3_DOF_MAX_SAMPLES = 24;
-	settings.fullResolution = false;
-	settings.gatherWidth = Max( 1, ( viewWidth + 3 ) / 4 );
-	settings.gatherHeight = Max( 1, ( viewHeight + 3 ) / 4 );
-	settings.gatherScale = static_cast<float>( settings.gatherWidth ) / static_cast<float>( viewWidth );
-	settings.samples = Min( settings.samples, GLES3_DOF_MAX_SAMPLES );
-	settings.minSamples = Min( settings.minSamples, settings.samples );
-	settings.tileWidth = ( settings.gatherWidth + DOF_TILE_SIZE - 1 ) / DOF_TILE_SIZE;
-	settings.tileHeight = ( settings.gatherHeight + DOF_TILE_SIZE - 1 ) / DOF_TILE_SIZE;
-	settings.dilateTiles = idMath::ClampInt( 1, DOF_MAX_DILATE_TILES,
-		static_cast<int>( ceilf( settings.maxRadius * settings.gatherScale / static_cast<float>( DOF_TILE_SIZE ) ) ) );
 	return true;
 }
 
@@ -1449,8 +1433,7 @@ static bool RB_GLES3_DrawMotionBlur( const viewDef_t *view, int viewWidth, int v
 	const float params[4] = {
 		idMath::ClampFloat( 0.0f, 2.0f, r_motionBlurStrength.GetFloat() ),
 		idMath::ClampFloat( 0.0f, 64.0f, r_motionBlurMaxPixels.GetFloat() ),
-		// a phone's budget: at most 6 samples along the motion (r_motionBlurSamples asks 8 to 16)
-		static_cast<float>( idMath::ClampInt( 1, 6, r_motionBlurSamples.GetInteger() ) ),
+		static_cast<float>( idMath::ClampInt( 1, 16, r_motionBlurSamples.GetInteger() ) ),
 		r_motionBlurDebug.GetBool() ? 1.0f : 0.0f
 	};
 	// uv over the view: the depth and the vectors are the view's size, the scene's samples scaled
@@ -1671,9 +1654,7 @@ static void RB_GLES3_SSAOParms( const viewDef_t *view, int width, int height, fl
 	R_GLES3_SetParm( RP_USER_2, 1.0f / width, 1.0f / height, axisX, axisY );
 	R_GLES3_SetParm( RP_USER_3, gles3SSAOHalfInfo[0], gles3SSAOHalfInfo[1], gles3SSAOHalfInfo[2], gles3SSAOHalfInfo[3] );
 	R_GLES3_SetParm( RP_USER_4, r_ssaoRadius.GetFloat(), r_ssaoBias.GetFloat(), r_ssaoIntensity.GetFloat(), r_ssaoPower.GetFloat() );
-	// a phone's budget (Doom 3 BFG's tile SSAO: 8 taps): at most GLES3_SSAO_MAX_SAMPLES depth samples a pixel
-	R_GLES3_SetParm( RP_USER_5, r_ssaoMaxDistance.GetFloat(),
-		static_cast<float>( idMath::ClampInt( 4, GLES3_SSAO_MAX_SAMPLES, r_ssaoSamples.GetInteger() ) ),
+	R_GLES3_SetParm( RP_USER_5, r_ssaoMaxDistance.GetFloat(), static_cast<float>( idMath::ClampInt( 4, 32, r_ssaoSamples.GetInteger() ) ),
 		r_ssaoDebug.GetBool() ? 1.0f : 0.0f, 1.0f );
 	R_GLES3_SetParm( RP_USER_6, aoInfo );
 	R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
@@ -1707,14 +1688,12 @@ void RB_GLES3_PrepareSSAO( void ) {
 		return;
 	}
 
-	// the world's depth: its own pass, the depth stored for the passes below. At the occlusion target's size when
-	// that is half the view's (the occlusion samples it in view pixels, its neighbours a texel apart): a quarter of the
-	// fragments and of the depth stored and read; at full resolution the world depth the volumetric lighting shares
-	// always half the view's size on a phone (r_ssaoResolution, the samples and the reference method notwithstanding),
-	// the depth too: the filter and the resolve read it texel for texel
-	const bool half = true;
-	const int targetWidth = ( width + 1 ) / 2;
-	const int targetHeight = ( height + 1 ) / 2;
+	// the world's depth: its own pass, the depth stored for the passes below, at the occlusion target's size (the
+	// filter and the resolve read it texel for texel): with r_ssaoResolution's half a quarter of the fragments and of
+	// the depth stored and read
+	const bool half = R_SSAOHalfResolution();
+	const int targetWidth = half ? ( width + 1 ) / 2 : width;
+	const int targetHeight = half ? ( height + 1 ) / 2 : height;
 	const int count = RB_GLES3_EnsureWorldDepth( view, targetWidth, targetHeight );
 	gles3SSAODepthTexture = gles3SSAODepth.color;
 	gles3SSAODepthStep = static_cast<float>( width ) / static_cast<float>( targetWidth );
@@ -2703,15 +2682,6 @@ void RB_GLES3_PrepareVolumetric( void ) {
 	state.view = view;
 	state.frame = backEnd.frameCount;
 	R_Volumetric_BuildViewSettings( view, decline, state.settings );
-	// a phone's budget: the march at a quarter of the view's size a side (r_volumetricResolution asks half or full), at
-	// most 8 steps along a ray (r_froxelVolumetricSlices asks 12) and 8 lights (r_volumetricMaxLights 32)
-	static const int GLES3_VOLUMETRIC_MAX_STEPS = 8;
-	static const int GLES3_VOLUMETRIC_MAX_LIGHTS = 8;
-	state.settings.resolutionDivisor = 4;
-	state.settings.steps = Min( state.settings.steps, GLES3_VOLUMETRIC_MAX_STEPS );
-	if ( state.settings.maxLights <= 0 || state.settings.maxLights > GLES3_VOLUMETRIC_MAX_LIGHTS ) {
-		state.settings.maxLights = GLES3_VOLUMETRIC_MAX_LIGHTS;
-	}
 	R_Volumetric_BeginViewStats( state.stats, state.settings, view );
 	if ( !state.settings.active ) {
 		if ( state.settings.requested ) {
@@ -2732,8 +2702,11 @@ void RB_GLES3_PrepareVolumetric( void ) {
 	state.fogCount = R_Volumetric_CollectFogVolumes( view, state.settings, state.fog, state.stats.fogVolumesDark );
 	state.stats.fogVolumes = state.fogCount;
 
-	// the view's world depth: the rays end there. Half the view's size a side, the SSAO's same pass
-	const int depth = RB_GLES3_EnsureWorldDepth( view, Max( 1, ( state.sceneWidth + 1 ) / 2 ), Max( 1, ( state.sceneHeight + 1 ) / 2 ) );
+	// the view's world depth: the rays end there. At half the view's size a side when the march is half size or less
+	// (r_volumetricResolution), the SSAO's same pass when it is half size too; at the view's size for a full size march
+	const bool halfDepth = state.settings.resolutionDivisor >= 2;
+	const int depth = RB_GLES3_EnsureWorldDepth( view, halfDepth ? Max( 1, ( state.sceneWidth + 1 ) / 2 ) : state.sceneWidth,
+		halfDepth ? Max( 1, ( state.sceneHeight + 1 ) / 2 ) : state.sceneHeight );
 	if ( depth <= 0 ) {
 		if ( depth < 0 ) {
 			RB_GLES3_BindViewTarget();
@@ -3203,11 +3176,6 @@ static void RB_GLES3_SMAAQuality( float quality[4] ) {
 		case 4:	quality[0] = 1.0f; quality[2] = 16.0f; break;			// colour edges
 		default: break;													// medium
 	}
-	// a phone's budget, whatever the mode: luma edges (colour edges read three times as much), a threshold of at least
-	// 0.12 (fewer edge pixels to weigh) and at most 8 search steps along an edge (SMAA's medium preset is 8, ultra 32)
-	quality[0] = 0.0f;
-	quality[1] = Max( quality[1], 0.12f );
-	quality[2] = Min( quality[2], 8.0f );
 }
 
 // the view's passes: view uv, and the source texture's coordinates of it (transform: xy scale, zw offset)

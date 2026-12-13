@@ -526,16 +526,9 @@ void idImage::SetTexParameters() {
 	switch( filter ) {
 		case TF_DEFAULT:
 			if ( hasMipChain && defaultFilter.usesMipmaps ) {
-#if defined( OPR06_GLES3 )
-				// a phone: bilinear within one mip (ARM's guide: 2x anisotropic bilinear looks better than trilinear and
-				// costs about as much; trilinear reads two mips a sample)
-				const bool mipLinear = false;
-#else
-				const bool mipLinear = defaultFilter.mipLinear;
-#endif
 				const int minFilter = defaultFilter.minLinear
-					? ( mipLinear ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR_MIPMAP_NEAREST )
-					: ( mipLinear ? GL_NEAREST_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST );
+					? ( defaultFilter.mipLinear ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR_MIPMAP_NEAREST )
+					: ( defaultFilter.mipLinear ? GL_NEAREST_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST );
 				glTexParameterf( target, GL_TEXTURE_MIN_FILTER, minFilter );
 			} else {
 				glTexParameterf( target, GL_TEXTURE_MIN_FILTER, defaultFilter.minLinear ? GL_LINEAR : GL_NEAREST );
@@ -557,12 +550,7 @@ void idImage::SetTexParameters() {
 	if ( glConfig.anisotropicAvailable ) {
 		// only do aniso filtering on mip mapped images
 		if ( filter == TF_DEFAULT && hasMipChain && defaultFilter.usesMipmaps && defaultFilter.minLinear ) {
-#if defined( OPR06_GLES3 )
-			// a phone: at most 2x (image_anisotropy asks up to 16x, every extra sample a texture read)
-			const float requestedAniso = static_cast<float>( idMath::ClampInt( 1, 2, image_anisotropy.GetInteger() ) );
-#else
 			const float requestedAniso = static_cast<float>( Max( 1, image_anisotropy.GetInteger() ) );
-#endif
 			const float aniso = Min( requestedAniso, Max( 1.0f, glConfig.maxTextureAnisotropy ) );
 			glTexParameterf( target, GL_TEXTURE_MAX_ANISOTROPY_EXT, aniso );
 		} else {

@@ -3272,13 +3272,12 @@ vec3 ApplyScreenSpaceReflection( vec3 baseColor, vec2 uv, float depth, vec3 posi
 	if ( !ScreenEffectEnabled( 2.0 ) || MotionParams.z < 0.5 || depth >= 0.99999 ) return baseColor;
 	vec3 incident = normalize( position );
 	vec3 rayDirection = normalize( reflect( incident, normal ) );
-	// a phone's budget: at most 8 steps along the ray (the setting asks up to 16), over the same length
-	float stepCount = clamp( floor( ScreenEffects1.z + 0.5 ), 4.0, 8.0 );
+	float stepCount = clamp( floor( ScreenEffects1.z + 0.5 ), 4.0, 16.0 );
 	float stepLength = ScreenEffects1.y / stepCount;
 	vec3 rayPosition = position + normal * max( 1.0, abs( position.z ) * 0.002 );
 	vec3 hitColor = baseColor;
 	float hitWeight = 0.0;
-	for ( int i = 0; i < 8; ++i ) {
+	for ( int i = 0; i < 16; ++i ) {
 		if ( float( i ) >= stepCount ) break;
 		rayPosition += rayDirection * stepLength;
 		if ( rayPosition.z >= -0.5 ) break;

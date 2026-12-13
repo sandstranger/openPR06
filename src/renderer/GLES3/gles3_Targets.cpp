@@ -480,11 +480,8 @@ static int R_GLES3_FrameSamples( gles3MsaaMode_t &mode ) {
 		mode = GLES3_MSAA_RENDERBUFFERS;
 		maxSamples = gles3MaxSamplesRenderbuffers;
 	}
-	// a phone's budget: 4 samples at most (ARM's guide: 4x on the tile is nearly free, 8x and 16x are not), whatever the
-	// setting and the driver offer
-	static const int GLES3_MAX_FRAME_SAMPLES = 4;
 	int samples = 1;
-	while ( samples * 2 <= requested && samples * 2 <= maxSamples && samples * 2 <= GLES3_MAX_FRAME_SAMPLES ) {
+	while ( samples * 2 <= requested && samples * 2 <= maxSamples ) {
 		samples *= 2;
 	}
 	if ( samples <= 1 ) {
@@ -494,8 +491,8 @@ static int R_GLES3_FrameSamples( gles3MsaaMode_t &mode ) {
 	// The setting says what is drawn: a count the driver does not take comes down to the most it takes (none
 	// without multisampling), so the menu shows the samples paid for, as R_NormalizeMultiSamplesValue does for steps.
 	if ( samples != requested ) {
-		common->Printf( "GLES3: r_multiSamples %d is more than the driver or a phone's budget takes (%d samples at most); using %d\n",
-			requested, static_cast<int>( Min( maxSamples, static_cast<GLint>( GLES3_MAX_FRAME_SAMPLES ) ) ), samples );
+		common->Printf( "GLES3: r_multiSamples %d is more than the driver takes (%d samples at most); using %d\n",
+			requested, static_cast<int>( maxSamples ), samples );
 		r_multiSamples.SetInteger( samples );
 		r_multiSamples.ClearModified();
 	}
@@ -1626,11 +1623,12 @@ bool RB_GLES3_CopyFrameToImage( idImage *image, int x, int y, int width, int hei
 		RB_GLES3_RebindDrawTarget();
 		return copied;
 	}
-	// a phone: every copy at most 512 x 512, as g_lowresFullscreenFX asked on the PC (the heat haze, glass and water
-	// stages and the render map captures sample it as the full size one; a blit reads the region once and writes the
-	// small image, a quarter or less of the bytes the stages read back)
-	const int imageWidth = Min( width, 512 );
-	const int imageHeight = Min( height, 512 );
+	int imageWidth = width;
+	int imageHeight = height;
+	if ( cvarSystem->GetCVarBool( "g_lowresFullscreenFX" ) ) {
+		imageWidth = Min( imageWidth, 512 );
+		imageHeight = Min( imageHeight, 512 );
+	}
 	const idImageOpts &opts = image->GetOpts();
 	if ( !image->IsLoaded() || opts.format != FMT_RGBA8 || opts.numLevels != 1 || opts.width != imageWidth
 			|| opts.height != imageHeight ) {
