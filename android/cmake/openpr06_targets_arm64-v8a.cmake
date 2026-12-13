@@ -538,7 +538,6 @@ set(OPR06_OPENQ4_IMAGETOOLS_SOURCES
     "${OPR06_ROOT}/src/imagetools/Color/ColorSpace.cpp"
     "${OPR06_ROOT}/src/imagetools/DXT/DXTDecoder.cpp"
     "${OPR06_ROOT}/src/imagetools/DXT/DXTEncoder.cpp"
-    "${OPR06_ROOT}/src/imagetools/ETC/ETCEncoder.cpp"
     "${OPR06_ROOT}/src/imagetools/PNG/Deflate.cpp"
     "${OPR06_ROOT}/src/imagetools/PNG/Inflate.cpp"
     "${OPR06_ROOT}/src/imagetools/PNG/PNGDecoder.cpp"

@@ -1084,7 +1084,7 @@ private:
 	// Only an entirely unused page, retired for four frames, can be recycled.
 	static constexpr int AtlasSize=512, AtlasPages=32;
 	static constexpr int AtlasGrid=4, AtlasGroup=AtlasGrid*AtlasGrid, AtlasImageSize=AtlasGrid*AtlasSize;
-	static_assert(AtlasSize%4==0,"pages are whole 4x4 blocks of an ETC2 atlas (UploadAtlas)");
+	static_assert(AtlasSize%4==0,"pages are whole 4x4 blocks of an ASTC 4x4 atlas (UploadAtlas)");
 	// A full atlas takes back the tiles of meshes not drawn for this many
 	// frames, the pages left behind, so that the page in front can use it.
 	static constexpr std::uint64_t RetireFrames=60;
@@ -1307,7 +1307,7 @@ private:
 		while (int(atlasPages.size())<pages) {
 			const size_t i=atlasPages.size();
 			if (i%AtlasGroup==0) {
-				// RGBA8, or ETC2 RGBA8 where the renderer keeps runtime atlases compressed (a phone short of memory)
+				// RGBA8, or ASTC 4x4 where the renderer keeps runtime atlases compressed (a phone short of memory)
 				idImageOpts options; options.width=options.height=AtlasImageSize; options.format=renderSystem->RuntimeAtlasFormat();
 				options.numLevels=1; options.isPersistant=true;
 				if (!renderSystem->CreateImage(va("_retainedAtlasImage%u",unsigned(i/AtlasGroup)),&options,TF_NEAREST)) return Placement::Failed;
@@ -1368,7 +1368,7 @@ private:
 	// live in its pixels, so it sends them as they stand.
 	void UploadAtlas(std::uint64_t frame) {
 		bool uploaded=false;
-		// An ETC2 atlas (RuntimeAtlasFormat) is written in whole 4x4 blocks: a page's rectangle widens to the
+		// An ASTC 4x4 atlas (RuntimeAtlasFormat) is written in whole 4x4 blocks: a page's rectangle widens to the
 		// blocks it touches, whose other texels the group's image here holds as well.
 		const bool blocks=renderSystem->RuntimeAtlasFormat()!=FMT_RGBA8;
 		for (size_t first=0;first<atlasPages.size();first+=AtlasGroup) {

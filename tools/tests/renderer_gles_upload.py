@@ -103,7 +103,7 @@ struct idImage {
     static const unsigned int TEXTURE_NOT_LOADED = 0xFFFFFFFF;
     GLuint texnum = 1;
     bool IsLoaded() const { return texnum != TEXTURE_NOT_LOADED; }
-    GLenum internalFormat = GL_COMPRESSED_RGB8_ETC2, dataFormat = GL_RGB, dataType = GL_UNSIGNED_SHORT_5_6_5;
+    GLenum internalFormat = 0x93B0 /* GL_COMPRESSED_RGBA_ASTC_4x4_KHR */, dataFormat = GL_RGB, dataType = GL_UNSIGNED_SHORT_5_6_5;
     bool IsCompressed() const { return opts.format != FMT_RGB565; }
     void SubImageUpload(int, int, int, int, int, int, const void *, int = 0) const;
 };
@@ -113,7 +113,7 @@ int main() {
     image.opts.width = image.opts.height = 8;
     image.opts.numLevels = 4;
     byte block[8] = {};
-    for (textureFormat_t format : {FMT_DXT1, FMT_ETC2_RGB8}) {
+    for (textureFormat_t format : {FMT_DXT1, FMT_ASTC_4x4}) {
         image.opts.format = format;
         image.opts.textureType = TT_CUBIC;
         for (int level : {2, 3}) {

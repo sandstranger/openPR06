@@ -142,7 +142,7 @@
   "image_reloadFrameMsec": "4",
   "image_reloadWorkers": "2",
   "image_useCompression": "0",
-  "image_useETC2": "0",
+  "image_useASTC": "0",
   "image_useHighRes": "1",
   "image_useNormalCompression": "0",
   "in_presentationView": "0",

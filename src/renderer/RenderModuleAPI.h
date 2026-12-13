@@ -134,7 +134,7 @@
 //      state, SDR white level and headroom of the window's display, for HDR
 //      display output (VK-08). Upstream openQ4 numbers this 40.
 // 42 - idRenderSystem appends RuntimeAtlasFormat: the format the retained
-//      interface's atlas takes (ETC2 RGBA8 on a phone short of memory, whose
+//      interface's atlas takes (ETC2 RGBA8 then, ASTC 4x4 since: on a phone short of memory, whose
 //      UploadImage and UploadImageRegion encode the RGBA8 rectangles they get).
 // 43 - idRenderWorld gains InitFromMapAppending and AppendedMapName at its
 //      end: a map loads with the deathwalk level PREY appends to it.

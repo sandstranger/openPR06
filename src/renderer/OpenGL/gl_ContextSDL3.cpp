@@ -66,8 +66,8 @@ PFNWGLSETPBUFFERATTRIBARBPROC wglSetPbufferAttribARB = NULL;
 #if defined(OPR06_ANDROID_RENDERER)
 #include "AngleShaderCache.h"
 #include "SwappyController.h"
-// android/etc2: what the GPU takes (DXT, ETC2), the driver's identity
-#include "opr06_etc2.h"
+// android/gpu: what the GPU takes (DXT, ASTC), the driver's identity
+#include "opr06_gpu.h"
 // android/glad_gles3: the GL thread guard (gl_RenderThread.cpp)
 #include "opr06_gl_guard.h"
 #endif
@@ -687,8 +687,8 @@ bool GLimp_Init(glimpParms_t parms) {
 #if defined(OPR06_ANDROID_RENDERER)
 				// ANGLE keeps its compiled programs on disk (does nothing without ANGLE)
 				angle_blobcache_install("openpr06");
-				// the GPU's own DXT and ETC2 support, for the log and glConfig's ETC2
-				common->Printf("%s\n", opr06etc2::DetectGpu());
+				// the GPU's own DXT and ASTC support, for the log and glConfig's ASTC
+				common->Printf("%s\n", opr06gpu::DetectGpu());
 #endif
 				SDL3_RecordGLContextCandidate(candidate);
 				selectedMultiSamples = candidateMultiSamples;

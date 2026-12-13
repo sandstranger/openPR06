@@ -655,7 +655,7 @@
 	"#endif\n"
 
 // a normal map texel in the RXGB layout every program reads (X in alpha and red, Y in green, Z in blue): an
-// EAC_RG11 map (NORMAL_RG: its swizzle gives X, Y and X) stores no Z, rebuilt here as sqrt( 1 - x^2 - y^2 )
+// ASTC X+Y map (FMT_ASTC_NORMAL, NORMAL_RG: its swizzle gives X, Y and X) stores no Z, rebuilt here as sqrt( 1 - x^2 - y^2 )
 #define GLES3_GLSL_BUMP \
 	"mediump vec4 BumpTexel( mediump vec4 t ) {\n" \
 	"#if defined( NORMAL_RG )\n" \

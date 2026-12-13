@@ -14,7 +14,7 @@
 #endif
 // The renderer module of the com.mobilerpgpack.phone app on Android: PREY's OpenGL ES 3.0 tile renderer
 // (OPR06_GLES3). It loads glad as soon as a context is current, keeps ANGLE's program cache, paces frames with
-// Swappy, picks DXT or ETC2 by the GPU (android/etc2) and clears / invalidates for tile GPUs. (Every renderer source
+// Swappy, compresses textures to ASTC (android/gpu, the app's astc-encoder) and clears / invalidates for tile GPUs. (Every renderer source
 // gets this first: idlib/precompiled.h includes qgl.h.)
 #if defined( OPR06_GLES3 )
 #define OPR06_ANDROID_RENDERER 1

@@ -122,18 +122,21 @@ target_link_libraries(openpr06 PRIVATE
     ${OPENAL_LIBRARY} ${SDL3_LIBRARY} android log dl m)
 target_link_options(openpr06 PRIVATE "LINKER:-z,relro" "LINKER:-z,now" "LINKER:-z,noexecstack")
 
-# --- android/etc2: what the GPU takes, etcpak (NEON on ARM), the shader cache; plain C++, no idlib ----------------
-if(NOT TARGET etcpak OR NOT DEFINED ETC_PAK_INCLUDE_DIR)
-    message(FATAL_ERROR "openPR06: the app's etcpak target and ETC_PAK_INCLUDE_DIR (app/src/main/jni/etcpaksources)")
+# --- android/gpu: what the GPU takes (DXT, ASTC), the driver's identity, the shader cache; plain C++, no idlib -------
+add_library(opr06_gpu STATIC "${OPR06_ANDROID}/gpu/opr06_gpu.cpp" "${OPR06_ANDROID}/gpu/opr06_texture_cache.cpp")
+target_include_directories(opr06_gpu PUBLIC "${OPR06_ANDROID}/gpu" PRIVATE "${SDL3_INCLUDE_DIR}")
+set_target_properties(opr06_gpu PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(opr06_gpu PRIVATE AndroidGraphicsLayer ${SDL3_LIBRARY} log dl)
+
+# --- ASTC LDR: the app's astctex target (app/src/main/jni/astcencsources, ARM's astc-encoder) -----------------------
+# idBinaryImage encodes the decoded textures (every texture of the app's build, the DDS files decoded too) with it,
+# BlockFootprintForFormat reads the launcher's footprint of it; the renderer module's atlases and GL formats too.
+if(NOT TARGET astctex)
+    message(FATAL_ERROR "openPR06: the app's astctex target (app/src/main/jni/astcencsources)")
 endif()
-add_library(opr06_etc2 STATIC "${OPR06_ANDROID}/etc2/opr06_etc2.cpp" "${OPR06_ANDROID}/etc2/opr06_etc2_encode.cpp"
-    "${OPR06_ANDROID}/etc2/opr06_texture_cache.cpp")
-target_include_directories(opr06_etc2 PUBLIC "${OPR06_ANDROID}/etc2" PRIVATE "${ETC_PAK_INCLUDE_DIR}" "${SDL3_INCLUDE_DIR}")
-set_target_properties(opr06_etc2 PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON POSITION_INDEPENDENT_CODE ON)
-target_link_libraries(opr06_etc2 PRIVATE etcpak AndroidGraphicsLayer ${SDL3_LIBRARY} log dl)
-# idBinaryImage encodes the decoded textures' ETC2 with it (opr06_etc2_encode.cpp: etcpak alone behind it, so the
-# client, which links imagetools too, pulls nothing else)
-target_link_libraries(opr06_imagetools PRIVATE opr06_etc2)
+# (opr06_gpu: the texture RAM cache of the generated images, opr06_texture_cache.h)
+target_link_libraries(opr06_imagetools PRIVATE astctex opr06_gpu)
+target_link_libraries(openpr06 PRIVATE astctex)
 
 # --- librenderer-gles_<arch>.so: PREY's own OpenGL ES 3.0 tile renderer (android/GLES3_RENDERER.md) --------------
 # The OpenGL module's sources (Meson's renderer-gl list) without its backend (the ARB2 and the modern draw passes,
@@ -165,7 +168,7 @@ target_include_directories(opr06_renderer_gles PRIVATE "${OPR06_ANDROID}/glad_gl
 set_target_properties(opr06_renderer_gles PROPERTIES OUTPUT_NAME "renderer-gles_${OPR06_MODULE_ARCH}")
 target_link_libraries(opr06_renderer_gles PRIVATE
     "$<LINK_GROUP:RESCAN,opr06_renderer_idlib,opr06_imagetools,opr06_render_geo>"
-    opr06_etc2 ${SDL3_LIBRARY} AndroidGraphicsLayer log dl m)
+    opr06_gpu astctex ${SDL3_LIBRARY} AndroidGraphicsLayer log dl m)
 target_link_options(opr06_renderer_gles PRIVATE "LINKER:-z,relro" "LINKER:-z,now" "LINKER:-z,noexecstack"
     "LINKER:--version-script=${OPR06_ROOT}/tools/build/linux_renderer_module.map")
 

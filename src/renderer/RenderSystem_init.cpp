@@ -39,8 +39,9 @@ If you have questions concerning this license or the applicable additional terms
 #include "RendererResourceSettings.h"
 #include "../imagetools/DXT/DXTCodec.h"
 #if defined( OPR06_ANDROID_RENDERER )
-// the com.mobilerpgpack.phone build: the GPU's own ETC2 support (android/etc2)
-#include "opr06_etc2.h"
+// the com.mobilerpgpack.phone build: the GPU's own ASTC and DXT support (android/gpu), the encoder's settings
+#include "opr06_gpu.h"
+#include "AstcTextures.h"
 #endif
 #include "CelShading.h"
 #include "RendererBootstrap.h"
@@ -1582,7 +1583,7 @@ void R_PublishCompressionCapsToImageTools( void ) {
 	imageToolsCompressionCaps_t compressionCaps;
 	compressionCaps.textureCompressionAvailable = glConfig.textureCompressionAvailable;
 	compressionCaps.bptcTextureCompressionAvailable = glConfig.bptcTextureCompressionAvailable;
-	compressionCaps.etc2TextureCompressionAvailable = glConfig.etc2TextureCompressionAvailable;
+	compressionCaps.astcTextureCompressionAvailable = glConfig.astcTextureCompressionAvailable;
 	ImageTools_SetCompressionCaps( compressionCaps );
 }
 
@@ -1736,31 +1737,26 @@ static bool R_CheckPortableExtensions( bool legacyPolicy, char *error, int error
 		bptcTextureCompressionAdvertised &&
 		r_useBPTC.GetBool();
 
-	// ETC2 and EAC are core in OpenGL ES 3.0 -- no extension string to check,
-	// and every device that can run this renderer has them. That is the whole
-	// point: on the Adreno 650 class, which advertises no S3TC at all, this is
-	// the only compressed format the driver will take, and without it every
-	// texture lands at FMT_RGBA8.
+	// ASTC LDR: the com.mobilerpgpack.phone build's texture compression (the app's astc-encoder, AstcTextures), core
+	// in OpenGL ES 3.2 - the tile renderer's context - and KHR_texture_compression_astc_ldr below it, as the GPU behind
+	// the context reports it (opr06gpu::DetectGpu, at the context's creation, of ANGLE's GLES library or the system's).
+	// Every texture goes to ASTC there, DXT in hardware or not: the engine is told of no DXT and no BPTC, so the DDS
+	// files are decoded as the TGA ones are and kept as ASTC in the generated image cache.
 	//
-	// Deliberately NOT enabled for desktop GL. Core since 4.3 there too, but
-	// desktop drivers commonly satisfy that by decompressing to RGBA in the
-	// driver, which is slower than uncompressed and no smaller. Desktop has
-	// S3TC and does not need this path.
+	// No other build has an encoder: desktop GL keeps S3TC and BPTC.
 #if defined( OPR06_ANDROID_RENDERER )
-	// The com.mobilerpgpack.phone build: ETC2 as the GPU behind the context reports it (opr06etc2::DetectGpu, at the
-	// context's creation, of ANGLE's GLES library or the system's).
-	glConfig.etc2TextureCompressionAvailable = opr06etc2::GpuHasEtc2() && textureCompressionEntryPointsAvailable;
-#else
-	glConfig.etc2TextureCompressionAvailable =
-		( glConfig.backendCaps.profile == RENDERER_CONTEXT_PROFILE_ES ) &&
-		glConfig.glVersion >= 3.0f &&
-		textureCompressionEntryPointsAvailable;
-#endif
-	if ( glConfig.etc2TextureCompressionAvailable ) {
-		common->Printf( "...using ETC2/EAC texture compression (core in ES 3.0)\n" );
+	glConfig.astcTextureCompressionAvailable = opr06gpu::GpuHasAstc() && textureCompressionEntryPointsAvailable;
+	if ( glConfig.astcTextureCompressionAvailable ) {
+		glConfig.textureCompressionAvailable = false;
+		glConfig.bptcTextureCompressionAvailable = false;
+		common->Printf( "...using ASTC LDR texture compression for every texture (DXT in hardware: %s, not used): %s\n",
+			opr06gpu::GpuHasDxt() ? "yes" : "no", astctex::Describe() );
 	} else {
-		common->Printf( "X..ETC2/EAC texture compression not used on this context\n" );
+		common->Printf( "X..ASTC LDR texture compression not available on this context\n" );
 	}
+#else
+	glConfig.astcTextureCompressionAvailable = false;
+#endif
 
 	// push the compression capabilities into the shared imagetools library,
 	// which gates precompressed-DDS selection without reading renderer globals

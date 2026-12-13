@@ -37,7 +37,7 @@ If you have questions concerning this license or the applicable additional terms
 #include <unistd.h>
 #include <vector>
 #include "../framework/DeviceMemoryClass.h"
-#include "opr06_etc2.h"
+#include "AstcTextures.h"
 #endif
 
 #include <chrono>
@@ -511,85 +511,50 @@ static void R_LoadImageProgramForDeclaredUsage( const char *name, byte **pic, in
 
 /*
 ========================
-R_ETC2FormatForUsage
+R_ASTCFormatForUsage
 
-The uncompressed default, unless this renderer has no S3TC at all and
-image_useETC2 has opted this usage in.
+The uncompressed default, unless the context decodes ASTC LDR and image_useASTC
+has opted this usage in. Only the com.mobilerpgpack.phone build has an encoder
+(AstcTextures, the app's astc-encoder): glConfig.astcTextureCompressionAvailable
+is false everywhere else. There every texture is ASTC, DXT in hardware or not --
+RenderSystem_init.cpp tells the engine of no DXT and no BPTC, so the DDS files
+are decoded as the TGA ones are and come through here too.
 
-The S3TC condition is the whole point of the gate. Where DXT is available the
-engine uploads Quake 4's shipped DXT blocks untouched, which is both smaller
-and better than anything re-encoded from them could be; ETC2 there would be a
-pure loss. It is the drivers with no DXT -- the Adreno 650 class -- that were
-carrying every texture at 32 bpp with nowhere to go.
-
-Bump maps are last, at level 3, because they are the only usage whose format
-change reaches the shaders: EAC_RG11 stores no Z, so the interaction shaders
-rebuild it. ETC2's RGB modes were never an option for them -- those fit a single
-colour line through all three channels, which models a photograph well and a
-normal badly.
+The footprint: the launcher's (FMT_ASTC, MOBILERPGPACK_ASTC_BLOCK) for the
+world's textures, 4x4 for the cube maps (the skies, LoadCubeFromMemory encodes
+their faces as ASTC 4x4) and, in DeriveOpts, for what is looked at 1:1. Bump
+maps go to FMT_ASTC_NORMAL, X and Y alone at 4x4 (astc-encoder's normal map
+mode): the tile renderer's programs rebuild Z (NORMAL_RG); the GL module's ARB
+programs do not, so there they wait for level 3.
 ========================
 */
-static ID_INLINE textureFormat_t R_ETC2FormatForUsage( textureUsage_t usage, bool isCubeMap ) {
-#if defined( OPR06_ANDROID_RENDERER )
-	// The com.mobilerpgpack.phone build: wherever the GPU takes ETC2, DXT in hardware or not. The GPU has no
-	// such thing as Quake 4's shipped DXT for a decoded image, and a phone's memory and bandwidth are a quarter
-	// to an eighth of the RGBA8's with it.
-	if ( !glConfig.etc2TextureCompressionAvailable ) {
-		return FMT_RGBA8;
-	}
-#else
-	if ( !glConfig.etc2TextureCompressionAvailable || glConfig.textureCompressionAvailable ) {
-		return FMT_RGBA8;
-	}
-#endif
-
-	// Cube maps are built by idBinaryImage::LoadCubeFromMemory, which has no
-	// ETC2 branch: the format would fall through to its uncompressed default and
-	// be stored as RGBA8. That is worse than merely not compressing, because
-	// DeriveOpts would ask for ETC2 again on the next load, mismatch the RGBA8
-	// header, and re-derive and rewrite the image on every single load forever.
-	// Measured as 12 such images looping on game/airdefense1 before this check.
-	if ( isCubeMap ) {
+static ID_INLINE textureFormat_t R_ASTCFormatForUsage( textureUsage_t usage, bool isCubeMap ) {
+	if ( !glConfig.astcTextureCompressionAvailable ) {
 		return FMT_RGBA8;
 	}
 
-	const int level = image_useETC2.GetInteger();
+	const int level = image_useASTC.GetInteger();
 	if ( level <= 0 ) {
 		return FMT_RGBA8;
 	}
 
+	if ( isCubeMap ) {
+		return ( usage == TD_DIFFUSE || usage == TD_DEFAULT ) && level >= 2 ? FMT_ASTC_4x4 : FMT_RGBA8;
+	}
+
 	switch ( usage ) {
 		case TD_SPECULAR:
-			// Greyscale-ish and low frequency: the least that block artefacts
-			// can cost, which is why this is the first usage switched over.
-			return FMT_ETC2_RGB8;
+			return FMT_ASTC;
 		case TD_DIFFUSE:
 		case TD_DEFAULT:
-			if ( level >= 2 ) {
-				// RGBA8 rather than RGB8 because a diffuse map may carry alpha
-				// and nothing here knows yet whether this one does. Costs 8 bpp
-				// instead of 4 -- still a quarter of uncompressed -- and the
-				// per-image alpha split is a later refinement.
-				return FMT_ETC2_RGBA8;
-			}
-			return FMT_RGBA8;
+			return level >= 2 ? FMT_ASTC : FMT_RGBA8;
 		case TD_BUMP:
 #if defined( OPR06_GLES3 )
-			// the tile renderer's programs rebuild Z (NORMAL_RG): bump maps go to EAC_RG11 with the diffuse ones.
-			// The config is shared with the GL module, whose ARB programs do not, so level 2 stays its own there.
 			if ( level >= 2 ) {
-				return FMT_EAC_RG11;
+				return FMT_ASTC_NORMAL;
 			}
 #endif
-			if ( level >= 3 ) {
-				// 8 bpp, same as ETC2_RGBA8, but spent on two channels with
-				// independent endpoints each rather than on three sharing one
-				// colour line plus an alpha. That is why normals survive it:
-				// measured 0.63 degrees RMS angular error on synthetic bump
-				// art, against 4.09 degrees at the worst block.
-				return FMT_EAC_RG11;
-			}
-			return FMT_RGBA8;
+			return level >= 3 ? FMT_ASTC_NORMAL : FMT_RGBA8;
 		default:
 			return FMT_RGBA8;
 	}
@@ -604,7 +569,7 @@ R_DecodedImageCompression
 
 The block format image_useCompression and image_useNormalCompression give a
 file-backed image whose pixels the engine decodes, or FMT_NONE to keep what
-DeriveOpts chose. Only called where DeriveOpts left FMT_RGBA8, so ETC2, light,
+DeriveOpts chose. Only called where DeriveOpts left FMT_RGBA8, so ASTC, light,
 lookup, PBR and high-quality images never reach it.
 
 Left alone: cube maps (sky faces show block edges against a smooth gradient),
@@ -685,10 +650,10 @@ bool idImage::ReductionInputsChanged() const {
 R_ImageOpaqueSplitFormat
 
 The half-size format an opaque image can take instead of the one its usage
-asked for: DXT1 for DXT5, ETC2 RGB8 for ETC2 RGBA8. Only colour data with the
-default layout splits, and only for the usages R_DecodedImageCompression and
-R_ETC2FormatForUsage give a four-channel format to. FMT_NONE when no split
-applies. The generated cache accepts either half of a split (see
+asked for: DXT1 for DXT5. (ASTC has none: an opaque block costs the same 16
+bytes, the encoder spends nothing on its alpha.) Only colour data with the
+default layout splits, and only for the usage R_DecodedImageCompression gives a
+four-channel format to. FMT_NONE when no split applies. The generated cache accepts either half of a split (see
 R_GeneratedImageHeaderMatchesDerivedOpts).
 ========================
 */
@@ -698,9 +663,6 @@ static textureFormat_t R_ImageOpaqueSplitFormat( textureFormat_t format, texture
 	}
 	if ( format == FMT_DXT5 ) {
 		return FMT_DXT1;
-	}
-	if ( format == FMT_ETC2_RGBA8 ) {
-		return FMT_ETC2_RGB8;
 	}
 	return FMT_NONE;
 }
@@ -783,64 +745,40 @@ R_RuntimeAtlasFormat
 
 What the atlases the engine fills at runtime take: the glyph atlases of the
 TrueType fonts (tr_fontTTF.cpp) and the retained interface's atlas
-(idRenderSystem::RuntimeAtlasFormat). ETC2 RGBA8 on a phone short of memory
-where ETC2 is in use, like the 2D images there -- a quarter of RGBA8; the
-glyphs' plain white colour is stored exactly and their coverage sits in the
-EAC alpha -- and RGBA8 elsewhere.
+(idRenderSystem::RuntimeAtlasFormat). ASTC 4x4 on a phone short of memory
+where ASTC is in use -- a quarter of RGBA8, the glyphs' plain white colour and
+their coverage alpha in its best footprint -- and RGBA8 elsewhere: an atlas is
+encoded again rectangle by rectangle while the game runs.
 ========================
 */
 textureFormat_t R_RuntimeAtlasFormat() {
-	return R_DeviceShortOfMemory() && R_ETC2FormatForUsage( TD_SPECULAR, false ) != FMT_RGBA8 ? FMT_ETC2_RGBA8 : FMT_RGBA8;
+	return R_DeviceShortOfMemory() && R_ASTCFormatForUsage( TD_SPECULAR, false ) != FMT_RGBA8 ? FMT_ASTC_4x4 : FMT_RGBA8;
 }
 
 /*
 ========================
-R_UploadEtc2Rectangle
+R_UploadAstcRectangle
 
-A rectangle of RGBA8 texels into an ETC2 RGBA8 atlas, encoded here. ETC2 is
-written in whole 4x4 blocks, so the rectangle must be made of them; the callers
-keep their own copy of the texels to widen a rectangle to the blocks it touches.
+A rectangle of RGBA8 texels into an ASTC 4x4 atlas, encoded here (AstcTextures).
+ASTC is written in whole blocks, so the rectangle must be made of them; the
+callers keep their own copy of the texels to widen a rectangle to the blocks it
+touches.
 ========================
 */
-bool R_UploadEtc2Rectangle( idImage *image, int x, int y, int width, int height, const byte *rgba, int rowPitch ) {
-	if ( image == NULL || rgba == NULL || image->GetOpts().format != FMT_ETC2_RGBA8 || width <= 0 || height <= 0 ||
+bool R_UploadAstcRectangle( idImage *image, int x, int y, int width, int height, const byte *rgba, int rowPitch ) {
+	if ( image == NULL || rgba == NULL || image->GetOpts().format != FMT_ASTC_4x4 || width <= 0 || height <= 0 ||
 			( ( x | y | width | height ) & 3 ) != 0 ) {
 		return false;
 	}
-	const int pitch = rowPitch != 0 ? rowPitch : width;
-	std::vector<byte> packed;
-	if ( pitch != width ) {
-		packed.resize( static_cast<size_t>( width ) * height * 4 );
-		for ( int row = 0; row < height; row++ ) {
-			memcpy( &packed[ static_cast<size_t>( row ) * width * 4 ], rgba + static_cast<size_t>( row ) * pitch * 4, static_cast<size_t>( width ) * 4 );
-		}
-		rgba = packed.data();
+	const size_t pitch = static_cast<size_t>( rowPitch != 0 ? rowPitch : width ) * 4;
+	const astctex::Footprint footprint{ 4, 4 };
+	std::vector<byte> blocks( astctex::LevelSize( width, height, footprint ) );
+	if ( !astctex::Encode( rgba, width, height, pitch, astctex::Order::RGBA, footprint, astctex::Content::Color,
+			astctex::IsOpaque( rgba, width, height, pitch ), blocks.data() ) ) {
+		return false;
 	}
-	std::vector<byte> blocks( static_cast<size_t>( width ) * height );
-	opr06etc2::EncodeEtc2( rgba, blocks.data(), width, height, opr06etc2::ETC2_RGBA8_EAC );
 	image->SubImageUpload( 0, x, y, 0, width, height, blocks.data() );
 	return true;
-}
-
-/*
-========================
-R_CopyBumpXToAlpha
-
-A bump map DeriveOpts stores as ETC2 RGBA8 carries X in its alpha as well as
-in red. The interaction paths take X from alpha, where the game's own RXGB maps
-keep it and where the upload's swizzle puts red for every other bump map; this
-one keeps the swizzle off (gl_Image.cpp) because the EAC alpha block holds X far
-better than the colour block's red, which shares one colour line with Y and Z.
-========================
-*/
-static void R_CopyBumpXToAlpha( byte *pic, int width, int height, textureUsage_t usage, const idImageOpts &opts ) {
-	if ( pic == NULL || usage != TD_BUMP || opts.format != FMT_ETC2_RGBA8 || opts.colorFormat != CFM_DEFAULT ) {
-		return;
-	}
-	const int64 texels = (int64)width * height;
-	for ( int64 i = 0; i < texels; i++ ) {
-		pic[ i * 4 + 3 ] = pic[ i * 4 + 0 ];
-	}
 }
 #endif
 
@@ -873,7 +811,9 @@ ID_INLINE void idImage::DeriveOpts() {
 		// CFM_GREEN_ALPHA survives the change: Load2DFromMemory applies that
 		// swizzle before it looks at the format, so the font shader still finds
 		// the coverage value in green either way.
-		opts.format = glConfig.textureCompressionAvailable ? FMT_DXT1 : FMT_RGBA8;
+		// (the com.mobilerpgpack.phone build: ASTC 4x4 where it takes ASTC, the coverage in green as with DXT1)
+		opts.format = glConfig.textureCompressionAvailable ? FMT_DXT1 :
+			( glConfig.astcTextureCompressionAvailable && image_useASTC.GetInteger() > 0 ? FMT_ASTC_4x4 : FMT_RGBA8 );
 		opts.colorFormat = CFM_GREEN_ALPHA;
 		opts.numLevels = 4; // Retail Quake 4's generated font-atlas path keeps four mip levels.
 		opts.gammaMips = true;
@@ -936,37 +876,37 @@ ID_INLINE void idImage::DeriveOpts() {
 			break;
 		default:
 				// TD_SPECULAR, TD_BUMP, TD_DIFFUSE and TD_DEFAULT all land here.
-				// R_ETC2FormatForUsage returns FMT_RGBA8 unless the renderer has
-				// no S3TC and image_useETC2 opts this usage in, so gammaMips and
-				// colorFormat stay exactly as they were.
+				// R_ASTCFormatForUsage returns FMT_RGBA8 unless the context
+				// decodes ASTC and image_useASTC opts this usage in, so gammaMips
+				// and colorFormat stay exactly as they were.
 				opts.gammaMips = false;
-				opts.format = R_ETC2FormatForUsage( usage, cubeFiles != CF_2D );
+				opts.format = R_ASTCFormatForUsage( usage, cubeFiles != CF_2D );
 				opts.colorFormat = CFM_DEFAULT;
 #if defined( OPR06_ANDROID_RENDERER )
 				if ( !IsFileBacked() ) {
 					// Engine images (generators, render targets, scratch images) keep their pixels: lookup tables
 					// such as _specularTable (256x1, read as a function by the interaction shaders) and the
-					// procedural images were coming out as lossy ETC2.
+					// procedural images would come out lossy.
 					opts.format = FMT_RGBA8;
 				} else if ( R_IsLegacyScopeDistortionMask( GetName() ) ) {
 					// the scope distortion masks, whose values the shader thresholds
 					opts.format = FMT_RGBA8;
-				} else if ( R_DeviceShortOfMemory() ) {
-					// A phone short of memory (DeviceMemoryClass.h: a 32-bit process, or 4 GiB or less) takes
-					// ETC2 for what the rule below keeps whole: the 2D/HUD/menu images and nopicmip materials
-					// (75 MB of RGBA8 at game/biolabsa, a quarter of it as ETC2 RGBA8 and an eighth where
-					// opaque), and the bump maps the engine decodes or builds (TGA, heightmap, addnormals) as ETC2
-					// RGBA8 with X in the alpha too (R_CopyBumpXToAlpha) -- the 8 bpp the game's own DXT5 bump
-					// maps transcode to. Engine images (generators, render targets) keep their formats.
-					if ( usage == TD_BUMP && cubeFiles == CF_2D && opts.format == FMT_RGBA8 &&
-							R_ETC2FormatForUsage( TD_SPECULAR, false ) != FMT_RGBA8 ) {
-						opts.format = FMT_ETC2_RGBA8;
+				} else {
+					if ( !allowDownSize && opts.format == FMT_ASTC ) {
+						// What is on screen at 1:1 - the 2D/HUD/menu images and nopicmip materials, which
+						// R_DecodedImageCompression leaves alone - takes ASTC's best footprint whatever the
+						// launcher's for the world: larger blocks smear the text and the lines. (75 MB of RGBA8 at
+						// game/biolabsa, a quarter of it so.)
+						opts.format = FMT_ASTC_4x4;
 					}
-				} else if ( !allowDownSize ) {
-					// What R_DecodedImageCompression leaves alone keeps its pixels here too where memory allows:
-					// the 2D/HUD/menu images and nopicmip materials, on screen at 1:1, where the block edges
-					// show on the text and the lines.
-					opts.format = FMT_RGBA8;
+					if ( R_DeviceShortOfMemory() && usage == TD_BUMP && cubeFiles == CF_2D && opts.format == FMT_RGBA8 &&
+							R_ASTCFormatForUsage( TD_SPECULAR, false ) != FMT_RGBA8 ) {
+						// A phone short of memory (DeviceMemoryClass.h: a 32-bit process, or 4 GiB or less) takes
+						// ASTC for the bump maps the engine decodes or builds (TGA, heightmap, addnormals) where
+						// image_useASTC leaves them out: X and Y at 4x4, the 8 bpp the game's own DXT5 bump maps
+						// had. Engine images (generators, render targets) keep their formats.
+						opts.format = FMT_ASTC_NORMAL;
+					}
 				}
 #endif
 				break;
@@ -1052,7 +992,7 @@ static void R_DeriveImageLevels( idImageOpts &opts, unsigned int flags, textureF
 			int	temp_width = opts.width;
 			int	temp_height = opts.height;
 			while ( temp_width > 1 || temp_height > 1 ) {
-				// A full chain for block formats too, as ETC2 and every DDS
+				// A full chain for block formats too, as ASTC and every DDS
 				// already have: Load2DFromMemory pads each small level to whole
 				// blocks. Stopping at the first level that was not a multiple of
 				// four left a 100x60 DXT image with no mips at all.
@@ -1069,7 +1009,7 @@ static ID_INLINE bool R_GeneratedImageHeaderMatchesDerivedOpts( const bimageFile
 		header.textureType != derivedOpts.textureType ) {
 		return false;
 	}
-	// an opaque image derived as DXT5 or ETC2 RGBA8 was stored at half the size
+	// an opaque image derived as DXT5 was stored at half the size (DXT1)
 	if ( header.format != derivedOpts.format &&
 		 header.format != R_ImageOpaqueSplitFormat( derivedOpts.format, derivedOpts.colorFormat, usage ) ) {
 		return false;
@@ -1090,8 +1030,7 @@ static ID_INLINE bool R_BinaryImageHeaderSupportedByRenderer( const bimageFile_t
 	if ( IsBPTCFormat( format ) && !glConfig.bptcTextureCompressionAvailable ) {
 		return false;
 	}
-	if ( ( format == FMT_ETC2_RGB8 || format == FMT_ETC2_RGBA8 || format == FMT_EAC_RG11 ) &&
-			!glConfig.etc2TextureCompressionAvailable ) {
+	if ( IsASTCFormat( format ) && !glConfig.astcTextureCompressionAvailable ) {
 		return false;
 	}
 	return true;
@@ -1448,9 +1387,6 @@ bool R_RunImageDecodeJob( imageDecodeJob_t &job ) {
 			if ( opaqueFormat != FMT_NONE && R_ImagePixelsOpaque( pic, width, height ) ) {
 				opts.format = opaqueFormat;
 			}
-#if defined( OPR06_ANDROID_RENDERER )
-			R_CopyBumpXToAlpha( pic, width, height, usage, opts );
-#endif
 			std::unique_ptr<idBinaryImage> image( new idBinaryImage( job.generatedName.c_str() ) );
 			if ( image->Load2DFromMemory( opts.width, opts.height, pic, opts.numLevels, opts.format, opts.colorFormat,
 					opts.gammaMips, ( job.flags & IMAGEFLAG_FILTER_NEUTRAL_ALPHA ) != 0 ) ) {
@@ -1914,7 +1850,7 @@ void idImage::ActuallyLoadImage( bool fromBackEnd ) {
 		// The opts check stays on in production mode. It costs nothing -- the header
 		// is already in memory -- and the generated file name does not encode the
 		// texture format, so it is the only thing that notices when a cvar such as
-		// image_useETC2 changes what DeriveOpts just asked for. Skipping it made a
+		// image_useASTC changes what DeriveOpts just asked for. Skipping it made a
 		// format change silently reuse cache entries written in the old format.
 		// Production mode is meant to skip source timestamp validation, nothing else.
 		if ( !R_GeneratedImageHeaderMatchesDerivedOpts( im.GetFileHeader(), opts, usage ) ) {
@@ -2168,14 +2104,11 @@ void idImage::ActuallyLoadImage( bool fromBackEnd ) {
 				DeriveOpts();
 				// Half the memory for an image with no alpha to keep. Decided on
 				// the pixels as decoded, so a texture pack's opaque diffuse takes
-				// DXT1 (or ETC2 RGB8) and an alpha-tested one keeps its alpha.
+				// DXT1 and an alpha-tested one keeps its alpha.
 				const textureFormat_t opaqueFormat = R_ImageOpaqueSplitFormat( opts.format, opts.colorFormat, usage );
 				if ( opaqueFormat != FMT_NONE && R_ImagePixelsOpaque( pic, width, height ) ) {
 					opts.format = opaqueFormat;
 				}
-#if defined( OPR06_ANDROID_RENDERER )
-				R_CopyBumpXToAlpha( pic, width, height, usage, opts );
-#endif
 				if (!im.Load2DFromMemory( opts.width, opts.height, pic, opts.numLevels, opts.format, opts.colorFormat, opts.gammaMips, ( flags & IMAGEFLAG_FILTER_NEUTRAL_ALPHA ) != 0 )) return;
 				}
 
@@ -3545,7 +3478,8 @@ int64 idImage::StorageSize() const {
 	for ( int level = 0; level < levels; level++ ) {
 		int64 sliceSize;
 		if ( bytesPerBlock > 0 ) {
-			sliceSize = ( ( (int64)levelWidth + 3 ) >> 2 ) * ( ( (int64)levelHeight + 3 ) >> 2 ) * bytesPerBlock;
+			// (whole blocks of the format's footprint: 4x4, or the ASTC one)
+			sliceSize = CompressedLevelSize( opts.format, levelWidth, levelHeight );
 		} else {
 			sliceSize = ( (int64)levelWidth * levelHeight * bitsPerTexel + 7 ) / 8;
 		}
@@ -3604,14 +3538,12 @@ void idImage::Print() const {
 
 	common->Printf( "%4i %4i ",	opts.width, opts.height );
 
-#if defined( OPR06_ANDROID_RENDERER )
-	// a DXT image the GPU holds as ETC2 (gl_Image.cpp, GPUs without S3TC): the stored format, then the source's
-	if ( ( opts.format == FMT_DXT1 || opts.format == FMT_DXT5 ) &&
-		( internalFormat == opr06etc2::ETC2_RGB8 || internalFormat == opr06etc2::ETC2_RGBA8_EAC ) ) {
-		common->Printf( "%s<%s ", internalFormat == opr06etc2::ETC2_RGB8 ? "ETC2_RGB8" : "ETC2_RGBA8",
-			opts.format == FMT_DXT1 ? "DXT1" : "DXT5" );
+	if ( opts.format == FMT_ASTC ) {
+		// (the launcher's footprint: ASTC6x6 and the like)
+		int blockWidth, blockHeight;
+		BlockFootprintForFormat( opts.format, blockWidth, blockHeight );
+		common->Printf( "%-6s ", va( "ASTC%dx%d", blockWidth, blockHeight ) );
 	} else
-#endif
 	switch ( opts.format ) {
 #define NAME_FORMAT( x ) case FMT_##x: common->Printf( "%-6s ", #x ); break;
 		NAME_FORMAT( NONE );
@@ -3627,9 +3559,8 @@ void idImage::Print() const {
 		NAME_FORMAT( BC7 );
 		NAME_FORMAT( BC6H_UF16 );
 		NAME_FORMAT( BC6H_SF16 );
-		NAME_FORMAT( ETC2_RGB8 );
-		NAME_FORMAT( ETC2_RGBA8 );
-		NAME_FORMAT( EAC_RG11 );
+		NAME_FORMAT( ASTC_4x4 );
+		NAME_FORMAT( ASTC_NORMAL );
 		NAME_FORMAT( DEPTH );
 		NAME_FORMAT( DEPTH_STENCIL );
 		NAME_FORMAT( X16 );

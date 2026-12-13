@@ -177,26 +177,25 @@ idCVar image_ignoreHighQuality(
 	"0",
 	CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"ignore material highquality / uncompressed image usage hints" );
-// Only does anything where the renderer reports no S3TC, which in practice
-// means an OpenGL ES driver that never exposed it -- everywhere else the DXT
-// data Quake 4 ships is already being uploaded as-is and is both smaller and
-// better than anything re-encoded from it would be.
+// Only does anything where the renderer decodes ASTC LDR and has an encoder:
+// the com.mobilerpgpack.phone build (AstcTextures, the app's astc-encoder),
+// where every texture goes this way, the DDS files decoded too -- DXT in
+// hardware or not (RenderSystem_init.cpp).
 //
 // Rising by usage rather than all at once because each step has a different
-// risk: specular is the least visually sensitive, diffuse needs the alpha split
-// decided against real materials, and bump wants EAC_RG11 plus a shader change
-// that does not exist yet.
-idCVar image_useETC2(
-	"image_useETC2",
+// risk: specular is the least visually sensitive, then diffuse, and bump wants
+// the two channel X+Y format whose Z the tile renderer's programs rebuild.
+idCVar image_useASTC(
+	"image_useASTC",
 #if defined( OPR06_ANDROID_RENDERER )
-	// the com.mobilerpgpack.phone build: specular and diffuse wherever the GPU takes ETC2 (R_ETC2FormatForUsage);
-	// bump keeps RGBA8, the ARB interaction programs do not rebuild the Z EAC_RG11 leaves out
+	// the com.mobilerpgpack.phone build: specular, diffuse and (in the tile renderer, whose programs rebuild Z) bump
+	// wherever the GPU takes ASTC (R_ASTCFormatForUsage), the DDS files decoded too
 	"2",
 #else
 	"0",
 #endif
 	CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
-	"compress textures to ETC2 when the driver exposes no S3TC:\n 0: off, keep uncompressed RGBA8\n 1: specular only\n 2: specular and diffuse\n 3: specular, diffuse and bump (bump as EAC_RG11)",
+	"compress textures to ASTC LDR (the Android build's encoder):\n 0: off, keep uncompressed RGBA8\n 1: specular only\n 2: specular and diffuse (and bump in the GLES3 renderer)\n 3: specular, diffuse and bump (bump as X+Y, Z rebuilt)",
 	0,
 	3 );
 // Quake 4's own names and meanings. Retail compressed every colour texture

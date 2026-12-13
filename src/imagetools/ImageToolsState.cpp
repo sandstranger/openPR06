@@ -3,6 +3,9 @@
 
 #include "ImageTools.h"
 #include "../renderer/Image.h"		// textureFormat_t for BitsForFormat
+#if defined( OPR06_APP_LAUNCHER )
+#include "AstcTextures.h"				// the launcher's ASTC footprint (FMT_ASTC)
+#endif
 
 /*
 ===============================================================================
@@ -103,9 +106,15 @@ int BitsForFormat( textureFormat_t format ) {
 		case FMT_BC7:		return 8;
 		case FMT_BC6H_UF16:	return 8;
 		case FMT_BC6H_SF16:	return 8;
-		case FMT_ETC2_RGB8:	return 4;
-		case FMT_ETC2_RGBA8:	return 8;
-		case FMT_EAC_RG11:	return 8;
+		case FMT_ASTC: {
+			// 128 bits a block, rounded up to whole bits a texel: 8 for 4x4, 4 for 6x6, 2 for 8x8, 1 for 12x12
+			int blockWidth, blockHeight;
+			BlockFootprintForFormat( format, blockWidth, blockHeight );
+			const int texels = blockWidth * blockHeight;
+			return ( 128 + texels - 1 ) / texels;
+		}
+		case FMT_ASTC_4x4:	return 8;
+		case FMT_ASTC_NORMAL:	return 8;
 		case FMT_DEPTH:		return 32;
 		case FMT_DEPTH_STENCIL:	return 32;
 		case FMT_X16:		return 16;
@@ -120,10 +129,11 @@ int BitsForFormat( textureFormat_t format ) {
 ================
 BytesPerBlockForFormat
 
-Every block-compressed format the engine handles uses 4x4 blocks; only the
-bytes per block differ. Shared so the cache-file validator and the GL and
-Vulkan upload paths cannot disagree about how big a compressed level is --
-they each used to carry their own copy of this table.
+The bytes per block of the block-compressed formats: DXT and BPTC in 4x4
+blocks, ASTC in blocks of its footprint (BlockFootprintForFormat), 16 bytes
+each. Shared so the cache-file validator and the GL and Vulkan upload paths
+cannot disagree about how big a compressed level is -- they each used to carry
+their own copy of this table; CompressedLevelSize is the one size of a level.
 
 Returns 0 for uncompressed formats, which is the caller's cue to use
 BitsForFormat instead.
@@ -132,13 +142,44 @@ BitsForFormat instead.
 int BytesPerBlockForFormat( textureFormat_t format ) {
 	switch ( format ) {
 		case FMT_DXT1:			return 8;
-		case FMT_ETC2_RGB8:		return 8;
 		case FMT_DXT5:			return 16;
 		case FMT_BC7:			return 16;
 		case FMT_BC6H_UF16:		return 16;
 		case FMT_BC6H_SF16:		return 16;
-		case FMT_ETC2_RGBA8:	return 16;
-		case FMT_EAC_RG11:		return 16;
+		case FMT_ASTC:			return 16;
+		case FMT_ASTC_4x4:		return 16;
+		case FMT_ASTC_NORMAL:	return 16;
 		default:				return 0;
 	}
+}
+
+/*
+================
+BlockFootprintForFormat / CompressedLevelSize
+================
+*/
+void BlockFootprintForFormat( textureFormat_t format, int &blockWidth, int &blockHeight ) {
+	blockWidth = 4;
+	blockHeight = 4;
+#if defined( OPR06_APP_LAUNCHER )
+	if ( format == FMT_ASTC ) {
+		const astctex::Footprint footprint = astctex::WorldFootprint();
+		blockWidth = footprint.x;
+		blockHeight = footprint.y;
+	}
+#else
+	(void)format;
+#endif
+}
+
+long long CompressedLevelSize( textureFormat_t format, int width, int height ) {
+	const int bytesPerBlock = BytesPerBlockForFormat( format );
+	if ( bytesPerBlock <= 0 || width <= 0 || height <= 0 ) {
+		return 0;
+	}
+	int blockWidth, blockHeight;
+	BlockFootprintForFormat( format, blockWidth, blockHeight );
+	const int64 blocksWide = Max( (int64)1, ( (int64)width + blockWidth - 1 ) / blockWidth );
+	const int64 blocksHigh = Max( (int64)1, ( (int64)height + blockHeight - 1 ) / blockHeight );
+	return blocksWide * blocksHigh * bytesPerBlock;
 }

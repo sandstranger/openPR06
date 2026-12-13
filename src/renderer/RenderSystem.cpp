@@ -2732,10 +2732,10 @@ bool idRenderSystemLocal::UploadImage( const char *imageName, const byte *data, 
 	// texture. Preserve the target's allocation and sampler for all rectangles.
 	const idImageOpts& options = image->GetOpts();
 #if defined( OPR06_ANDROID_RENDERER )
-	if ( image->IsScratchImage() && options.textureType == TT_2D && options.format == FMT_ETC2_RGBA8 &&
+	if ( image->IsScratchImage() && options.textureType == TT_2D && options.format == FMT_ASTC_4x4 &&
 		options.numLevels == 1 && options.width == width && options.height == height ) {
 		// an atlas made as RuntimeAtlasFormat asked
-		return R_UploadEtc2Rectangle( image, 0, 0, width, height, data, 0 );
+		return R_UploadAstcRectangle( image, 0, 0, width, height, data, 0 );
 	}
 #endif
 	if ( image->IsScratchImage() && options.textureType == TT_2D && options.format == FMT_RGBA8 &&
@@ -2769,13 +2769,13 @@ bool idRenderSystemLocal::UploadImageRegion( const char *imageName, const byte *
 	// shaped (UploadScratch's lookup image). Any other image is uploaded whole.
 	const idImageOpts &opts = image->GetOpts();
 #if defined( OPR06_ANDROID_RENDERER )
-	if ( opts.textureType == TT_2D && opts.format == FMT_ETC2_RGBA8 && opts.numLevels == 1 && image->IsScratchImage() ) {
+	if ( opts.textureType == TT_2D && opts.format == FMT_ASTC_4x4 && opts.numLevels == 1 && image->IsScratchImage() ) {
 		// an atlas made as RuntimeAtlasFormat asked: whole 4x4 blocks inside it, or the caller uploads it whole
 		if ( x < 0 || y < 0 || width <= 0 || height <= 0 || width > opts.width - x || height > opts.height - y ||
 				rowPitch < 0 || ( rowPitch != 0 && rowPitch < width ) ) {
 			return false;
 		}
-		return R_UploadEtc2Rectangle( image, x, y, width, height, data, rowPitch );
+		return R_UploadAstcRectangle( image, x, y, width, height, data, rowPitch );
 	}
 #endif
 	if ( opts.textureType != TT_2D || opts.format != FMT_RGBA8 || opts.numLevels != 1 ||

@@ -209,16 +209,9 @@ bool idImage::ReadLevelBytes( int level, idList<byte> &bytes, bool decodeRGBA8 )
 #define GL_COMPRESSED_RGB_BPTC_UNSIGNED_FLOAT 0x8E8F
 #endif
 
-// core in ES 3.0 and in desktop GL 4.3, but the desktop GL headers this file
-// sees are older than either
-#ifndef GL_COMPRESSED_RGB8_ETC2
-#define GL_COMPRESSED_RGB8_ETC2 0x9274
-#endif
-#ifndef GL_COMPRESSED_RGBA8_ETC2_EAC
-#define GL_COMPRESSED_RGBA8_ETC2_EAC 0x9278
-#endif
-#ifndef GL_COMPRESSED_RG11_EAC
-#define GL_COMPRESSED_RG11_EAC 0x9272
+#if defined( OPR06_ANDROID_RENDERER )
+// the ASTC formats' GL names and footprints (the app's AstcTextures)
+#include "AstcTextures.h"
 #endif
 
 static int R_CompressedTextureSizeInBytes( textureFormat_t format, int width, int height ) {
@@ -227,15 +220,14 @@ static int R_CompressedTextureSizeInBytes( textureFormat_t format, int width, in
 	}
 
 	// shared with the cache-file validator in BinaryImage.cpp, so the two cannot
-	// drift about how large a compressed level is
+	// drift about how large a compressed level is (whole blocks of the format's
+	// footprint: 4x4, or the ASTC one)
 	const int bytesPerBlock = BytesPerBlockForFormat( format );
 	if ( bytesPerBlock <= 0 ) {
 		idLib::Error( "Invalid compressed texture format %d", format );
 	}
 
-	const int64 blocksWide = Max( (int64)1, ( (int64)width + 3 ) >> 2 );
-	const int64 blocksHigh = Max( (int64)1, ( (int64)height + 3 ) >> 2 );
-	const int64 compressedSize = blocksWide * blocksHigh * (int64)bytesPerBlock;
+	const int64 compressedSize = CompressedLevelSize( format, width, height );
 	if ( compressedSize <= 0 || compressedSize > 0x7fffffff ) {
 		idLib::Error( "Compressed texture %dx%d format %d is too large", width, height, format );
 	}
@@ -431,13 +423,6 @@ void idImage::SetTexParameters() {
 	// Quake 4 normal maps are typically sampled from RGB, but some legacy ARB programs
 	// read Nx from alpha. Keep alpha in sync for TD_BUMP without altering RGB channels.
 	bool duplicateBumpXToAlpha = ( usage == TD_BUMP && opts.colorFormat != CFM_NORMAL_DXT5 );
-#if defined( OPR06_ANDROID_RENDERER )
-	if ( opts.format == FMT_ETC2_RGBA8 ) {
-		// stored with X in the alpha as well (R_CopyBumpXToAlpha), from the EAC block, which keeps it far better
-		// than the colour block's red
-		duplicateBumpXToAlpha = false;
-	}
-#endif
 
 	// ALPHA, LUMINANCE, LUMINANCE_ALPHA, and INTENSITY have been removed
 	// in OpenGL 3.2. In order to mimic those modes, we use the swizzle operators
@@ -450,13 +435,25 @@ void idImage::SetTexParameters() {
 		GLCapabilityProbe_HasExtension( "GL_ARB_texture_swizzle" ) ||
 		GLCapabilityProbe_HasExtension( "GL_EXT_texture_swizzle" ) ) {
 #if defined( OPR06_GLES3 )
-	if ( opts.format == FMT_EAC_RG11 ) {
-		// a two channel normal map read as RXGB: X in red and in alpha, Y in green; the tile renderer's programs
-		// rebuild Z in blue (NORMAL_RG, GLES3/gles3_Shaders.cpp)
+	if ( opts.format == FMT_ASTC_NORMAL ) {
+		// a two channel normal map (ASTC luminance X + alpha Y) read as RXGB: X in red and in alpha, Y in green; the
+		// tile renderer's programs rebuild Z in blue (NORMAL_RG, GLES3/gles3_Shaders.cpp)
 		glTexParameteri( target, GL_TEXTURE_SWIZZLE_R, GL_RED );
-		glTexParameteri( target, GL_TEXTURE_SWIZZLE_G, GL_GREEN );
+		glTexParameteri( target, GL_TEXTURE_SWIZZLE_G, GL_ALPHA );
 		glTexParameteri( target, GL_TEXTURE_SWIZZLE_B, GL_ONE );
 		glTexParameteri( target, GL_TEXTURE_SWIZZLE_A, GL_RED );
+	} else if ( IsASTCFormat( opts.format ) ) {
+		// the texture object may have had another image's swizzle before
+		glTexParameteri( target, GL_TEXTURE_SWIZZLE_R, GL_RED );
+		glTexParameteri( target, GL_TEXTURE_SWIZZLE_G, GL_GREEN );
+		glTexParameteri( target, GL_TEXTURE_SWIZZLE_B, GL_BLUE );
+		glTexParameteri( target, GL_TEXTURE_SWIZZLE_A, opts.colorFormat == CFM_GREEN_ALPHA ? GL_GREEN : GL_ALPHA );
+		if ( opts.colorFormat == CFM_GREEN_ALPHA ) {
+			// the fonts' coverage is in green, white colour (as R_GLUseSwizzledLegacyFormats below does)
+			glTexParameteri( target, GL_TEXTURE_SWIZZLE_R, GL_ONE );
+			glTexParameteri( target, GL_TEXTURE_SWIZZLE_G, GL_ONE );
+			glTexParameteri( target, GL_TEXTURE_SWIZZLE_B, GL_ONE );
+		}
 	} else
 #endif
 	if ( R_GLUseSwizzledLegacyFormats() ) {
@@ -769,24 +766,28 @@ void idImage::AllocImage() {
 		dataFormat = GL_RGB;
 		dataType = GL_HALF_FLOAT;
 		break;
-	case FMT_ETC2_RGB8:
-	case FMT_ETC2_RGBA8:
-	case FMT_EAC_RG11:
-		if ( !glConfig.etc2TextureCompressionAvailable ) {
-			R_ImagePolicyObserveError( "Requested GL ETC2/EAC image format is unsupported" );
-			common->Warning( "%s holds ETC2/EAC data but this renderer does not expose ETC2; skipping allocation", GetName() );
+	case FMT_ASTC:
+	case FMT_ASTC_4x4:
+	case FMT_ASTC_NORMAL: {
+#if defined( OPR06_ANDROID_RENDERER )
+		if ( !glConfig.astcTextureCompressionAvailable ) {
+			R_ImagePolicyObserveError( "Requested GL ASTC image format is unsupported" );
+			common->Warning( "%s holds ASTC data but this renderer does not expose ASTC; skipping allocation", GetName() );
 			return;
 		}
-		if ( opts.format == FMT_ETC2_RGB8 ) {
-			internalFormat = GL_COMPRESSED_RGB8_ETC2;
-		} else if ( opts.format == FMT_ETC2_RGBA8 ) {
-			internalFormat = GL_COMPRESSED_RGBA8_ETC2_EAC;
-		} else {
-			internalFormat = GL_COMPRESSED_RG11_EAC;
-		}
+		// linear: the engine's shaders take the texels as they are, as from RGBA8
+		int blockWidth, blockHeight;
+		BlockFootprintForFormat( opts.format, blockWidth, blockHeight );
+		internalFormat = astctex::GLFormat( astctex::Footprint{ blockWidth, blockHeight }, false );
 		dataFormat = GL_RGBA;
 		dataType = GL_UNSIGNED_BYTE;
 		break;
+#else
+		R_ImagePolicyObserveError( "Requested GL ASTC image format is unsupported" );
+		common->Warning( "%s holds ASTC data, which only the Android build encodes and uploads; skipping allocation", GetName() );
+		return;
+#endif
+	}
 	case FMT_DEPTH:
 #if defined( OPENQ4_RENDERER_GLES_MODULE )
 		// ES rejects UNSIGNED_BYTE depth uploads, including storage-only NULL

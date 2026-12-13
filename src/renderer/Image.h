@@ -142,13 +142,13 @@ const DeviceRendererLimits &R_RendererMemoryLimits();
 void R_ApplyRendererMemoryLimits();
 #if defined( OPR06_ANDROID_RENDERER )
 class idImage;
-// FMT_ETC2_RGBA8 or FMT_RGBA8 for the atlases the engine fills at runtime: the
+// FMT_ASTC_4x4 or FMT_RGBA8 for the atlases the engine fills at runtime: the
 // TrueType glyph atlases and the retained interface's atlas (Image_load.cpp)
 textureFormat_t R_RuntimeAtlasFormat();
 // Encodes width x height RGBA8 texels (rows rowPitch texels apart, 0 when
-// packed) into an ETC2 RGBA8 image at x, y. All four must be multiples of 4:
-// false, with nothing uploaded, otherwise.
-bool R_UploadEtc2Rectangle( idImage *image, int x, int y, int width, int height, const byte *rgba, int rowPitch );
+// packed) into an ASTC 4x4 image at x, y. All four must be multiples of 4 (whole
+// blocks): false, with nothing uploaded, otherwise.
+bool R_UploadAstcRectangle( idImage *image, int x, int y, int width, int height, const byte *rgba, int rowPitch );
 #endif
 
 // Number of whole mip levels between the source size and the policy result, for
@@ -354,10 +354,10 @@ public:
 	void		RespecifyColorCopyTarget( int width, int height );
 
 	// every block-compressed format: gates the compressed upload path, the
-	// 4-pixel alignment asserts and the block-size arithmetic
+	// block alignment asserts and the block-size arithmetic (CompressedLevelSize)
 	bool		IsCompressed() const {
 		return ( opts.format == FMT_DXT1 || opts.format == FMT_DXT5 || IsBPTCFormat( opts.format ) ||
-				 opts.format == FMT_ETC2_RGB8 || opts.format == FMT_ETC2_RGBA8 || opts.format == FMT_EAC_RG11 );
+				 IsASTCFormat( opts.format ) );
 	}
 
 	void		SetTexParameters();	// update aniso and trilinear

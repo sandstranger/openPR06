@@ -121,21 +121,21 @@ enum textureFormat_t {
 	FMT_BC7,			// 8 bpp
 
 	//------------------------
-	// ETC2 / EAC, core in OpenGL ES 3.0.
+	// ASTC LDR (2D), core in OpenGL ES 3.2, KHR_texture_compression_astc_ldr
+	// elsewhere: the com.mobilerpgpack.phone build's textures, encoded by the
+	// app's astc-encoder (AstcTextures, app/src/main/jni/astcencsources). Blocks
+	// of 16 bytes; the footprint is the format's (BlockFootprintForFormat).
 	//
-	// These exist because half the Android fleet exposes no S3TC at all, which
-	// left every texture on those devices at FMT_RGBA8 -- eight times the size
-	// of the DXT1 data Quake 4 actually ships. Unlike the DXT and BPTC formats
-	// above, no extension gates these: an ES 3.0 context always has them.
-	//
-	// Append only. The generated/ image cache stores this enum by value and
-	// BinaryImage.cpp range-checks it, so inserting in the middle silently
-	// reinterprets every cached file.
+	// The values are those the ETC2 / EAC formats had: the generated/ image
+	// cache stores this enum by value and BinaryImage.cpp range-checks it, so
+	// inserting in the middle silently reinterprets every cached file. The files
+	// that hold these carry a magic of their own (R_BinaryImageAstcMagic), so the
+	// ETC2 ones of older builds are made again.
 	//------------------------
 
-	FMT_ETC2_RGB8,		// 4 bpp, opaque
-	FMT_ETC2_RGBA8,		// 8 bpp, ETC2 RGB + EAC alpha
-	FMT_EAC_RG11,		// 8 bpp, two channels; normal maps reconstruct Z
+	FMT_ASTC,			// the launcher's footprint (MOBILERPGPACK_ASTC_BLOCK): the world's textures
+	FMT_ASTC_4x4,		// 8 bpp: what is looked at 1:1 - the 2D/HUD/menu images, the atlases, cube maps
+	FMT_ASTC_NORMAL,	// 8 bpp, 4x4: normal maps, X as luminance and Y as alpha; the programs rebuild Z
 	FMT_SRGBA8 = 19,	// 32 bpp, sRGB colour with linear alpha
 
 	//------------------------
@@ -165,8 +165,18 @@ ID_INLINE bool IsBC6HFormat( textureFormat_t format ) {
 }
 
 int BitsForFormat( textureFormat_t format );
-// 4x4 block size in bytes for the block-compressed formats; 0 for the rest
+// block size in bytes for the block-compressed formats; 0 for the rest
 int BytesPerBlockForFormat( textureFormat_t format );
+// the block footprint of a block-compressed format in texels: 4x4 for DXT, BPTC and ASTC 4x4, the launcher's for
+// FMT_ASTC
+void BlockFootprintForFormat( textureFormat_t format, int &blockWidth, int &blockHeight );
+// the bytes of a width x height level of a block-compressed format (whole blocks); 0 for the rest
+// (long long: this header is read by tools that know no int64)
+long long CompressedLevelSize( textureFormat_t format, int width, int height );
+// the ASTC formats
+ID_INLINE bool IsASTCFormat( textureFormat_t format ) {
+	return format == FMT_ASTC || format == FMT_ASTC_4x4 || format == FMT_ASTC_NORMAL;
+}
 
 /*
 ================================================

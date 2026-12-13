@@ -54,7 +54,7 @@ It is the app's only PREY renderer: the OpenGL module, gl4es for PREY and the AR
 | async PBO readback (HDR exposure) | 12999f24 |
 | alpha-tested variants only where a draw alpha tests (no `discard` elsewhere) | fd2227cf, df18ee1c |
 | texture LOD bias in the shaders | 4e48a70d |
-| ETC2 by source, the texture cache | already here (`android/etc2`) |
+| ETC2 by source, the texture cache | the generated image cache, ASTC since (`android/gpu`, `AstcTextures`) |
 
 ## Mali lessons from the BFG port (binding)
 
@@ -82,7 +82,7 @@ reads them (the rings).
 ## Order of the work
 
 1. Foundation: the module and its build, the context without gl4es, glad, the GL state cache, the program manager
-   and its binary cache, the rings, images (immutable storage, ETC2 / ASTC / DXT as the GPU takes them), the render
+   and its binary cache, the rings, images (immutable storage, ASTC for every texture the engine compresses), the render
    target pool, 2D (menus, HUD, loading screens) and cinematics.
 2. The world: depth pre-pass, material stages (every texgen, texture matrices, vertex colour, alpha test), sky and
    portal sky, fog and blend lights, subviews (mirrors, cameras, PREY's portals).
@@ -139,7 +139,8 @@ Every step above is written; none was run on a device before it was committed (t
 - Lights (`gles3_LightBatch.cpp`): those without stencil shadows four light stages a draw (`r_gles3ShowLightBatches`).
 - Texture units 8 and up (shadow atlases, the slots' falloffs) are bound through the state cache's record: a texture
   a unit holds already costs no call.
-- Textures: ETC2 where the GPU takes it, bump maps as EAC_RG11 (Z rebuilt by the programs), immutable storage.
+- Textures: ASTC LDR (the app's astc-encoder), DXT in hardware or not; bump maps as ASTC X+Y (Z rebuilt by the
+  programs), immutable storage.
 - The GL thread guard (`android/glad_gles3/opr06_gl_guard.c`, generated from glad.h by `gen_gl_guard.py`): a GL call
   on a thread without the context takes it over (r_glRenderThread 2 by default).
 - The snapshot the render thread draws (`renderer/FrameSnapshot.cpp`) copies a view's records (draw surfaces,

@@ -453,7 +453,7 @@ static idList<q4TTFAtlasImage *> ttfAtlasImages;
 R_TTFUploadGlyphTexels
 
 Uploads white texels with the glyph coverage in alpha (what GUI blending
-expects) into a glyph atlas at x, y. An ETC2 atlas (R_RuntimeAtlasFormat) takes
+expects) into a glyph atlas at x, y. An ASTC 4x4 atlas (R_RuntimeAtlasFormat) takes
 whole 4x4 blocks, so x, y, width and height must be multiples of four there;
 the caller widens its rectangle to them from a coverage copy of its own.
 ================
@@ -468,8 +468,8 @@ static void R_TTFUploadGlyphTexels( idImage *image, int x, int y, int width, int
 		}
 	}
 #if defined( OPR06_ANDROID_RENDERER )
-	if ( image->GetOpts().format == FMT_ETC2_RGBA8 ) {
-		R_UploadEtc2Rectangle( image, x, y, width, height, rgba.data(), 0 );
+	if ( image->GetOpts().format == FMT_ASTC_4x4 ) {
+		R_UploadAstcRectangle( image, x, y, width, height, rgba.data(), 0 );
 		return;
 	}
 #endif
@@ -1809,7 +1809,7 @@ public:
 	bool Upload(unsigned page, int x, int y, int width, int height, const unsigned char* rgba) override {
 		if (!images[page] || !images[page]->IsLoaded()) return false;
 #if defined( OPR06_ANDROID_RENDERER )
-		if (images[page]->GetOpts().format == FMT_ETC2_RGBA8) {
+		if (images[page]->GetOpts().format == FMT_ASTC_4x4) {
 			// Glyphs sit next to each other, so a glyph's 4x4 blocks hold its neighbours' edges too: the page keeps
 			// its coverage here and the blocks the glyph touches are encoded again from it.
 			const int dimension = openq4::fonts::Cache::PageSize;

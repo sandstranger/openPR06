@@ -16,8 +16,8 @@
 
 #include "gles3_local.h"
 
-#include "opr06_etc2.h"				// android/etc2: DriverIdentity, what a binary is good for
-#include "opr06_texture_cache.h"	// android/etc2: the app's shader cache
+#include "opr06_gpu.h"				// android/gpu: DriverIdentity, what a binary is good for
+#include "opr06_texture_cache.h"	// android/gpu: the app's shader cache
 
 #include <SDL3/SDL_system.h>
 
@@ -388,7 +388,7 @@ static const int GLES3_CACHE_KIND_BINARY = 16;
 static const int GLES3_CACHE_VERSION = 1;	// bump when a program is made differently from the same sources
 
 static uint64 R_GLES3_BinaryKey( const idStr &vs, const idStr &fs ) {
-	const char *driver = opr06etc2::DriverIdentity();
+	const char *driver = opr06gpu::DriverIdentity();
 	uint64 key = opr06Hash64( vs.c_str(), vs.Length(), 0x4F50523036455333ull );
 	key = opr06Hash64( fs.c_str(), fs.Length(), key );
 	return opr06Hash64( driver, strlen( driver ), key );
@@ -459,7 +459,7 @@ static void R_GLES3_StartWarmupReader( const char *root ) {
 		R_GLES3_SaveKnownPrograms();
 	}
 	std::vector<uint64> keys;
-	if ( r_gles3ProgramBinaries.GetBool() && opr06etc2::DriverIdentity()[0] != '\0' && opr06BlobCache::Shaders().IsInitialized() ) {
+	if ( r_gles3ProgramBinaries.GetBool() && opr06gpu::DriverIdentity()[0] != '\0' && opr06BlobCache::Shaders().IsInitialized() ) {
 		for ( const uint64 program : warmup.known ) {
 			idStr vs, fs;
 			if ( R_GLES3_ProgramSources( static_cast<gles3ProgramId_t>( program >> 32 ), static_cast<int>( program & 0xffffffffu ), vs, fs ) ) {
@@ -606,7 +606,7 @@ static bool R_GLES3_BuildProgram( gles3Program_t &prog ) {
 	}
 
 	prog.program = glCreateProgram();
-	const bool binaries = r_gles3ProgramBinaries.GetBool() && opr06etc2::DriverIdentity()[0] != '\0';
+	const bool binaries = r_gles3ProgramBinaries.GetBool() && opr06gpu::DriverIdentity()[0] != '\0';
 	uint64 key = 0;
 	if ( binaries ) {
 		R_GLES3_StartCache();

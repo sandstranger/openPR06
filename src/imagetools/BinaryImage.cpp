@@ -39,12 +39,12 @@ If you have questions concerning this license or the applicable additional terms
 #include "../renderer/Image.h"
 #include "../idlib/CryptoHash.h"
 #if defined( OPR06_APP_LAUNCHER )
-// the com.mobilerpgpack.phone build: ETC2 encoded with the app's etcpak (NEON), android/etc2
-#include "opr06_etc2.h"
+// the com.mobilerpgpack.phone build: ASTC encoded with the app's astc-encoder (AstcTextures,
+// app/src/main/jni/astcencsources)
+#include "AstcTextures.h"
 #include "opr06_texture_cache.h"
 #endif
 #include "DXT/DXTCodec.h"
-#include "ETC/ETCCodec.h"
 #include "Color/ColorSpace.h"
 
 #include <thread>
@@ -147,10 +147,8 @@ static int R_BinaryImageMinimumDataSize( textureFormat_t format, int width, int 
 
 	int64 dataSize = 0;
 	if ( R_BinaryImageFormatIsBlockCompressed( format ) ) {
-		const int64 blocksWide = Max( (int64)1, ( (int64)width + 3 ) >> 2 );
-		const int64 blocksHigh = Max( (int64)1, ( (int64)height + 3 ) >> 2 );
-		const int64 bytesPerBlock = BytesPerBlockForFormat( format );
-		dataSize = blocksWide * blocksHigh * bytesPerBlock;
+		// (whole blocks of the format's footprint: 4x4, or the ASTC one)
+		dataSize = CompressedLevelSize( format, width, height );
 	} else {
 		dataSize = ( (int64)width * height * bitsForFormat + 7 ) / 8;
 	}
@@ -200,8 +198,8 @@ enough to repay starting them. Every encoder Load2DFromMemory uses works one
 bands write exactly the bytes a single pass would: the generated cache stays
 byte-identical whatever the core count.
 
-The encode is the dominant cost of a first visit that decodes: ETC2 on an
-S3TC-less phone, image_useCompression on a texture pack, the RXGB rebuild of
+The encode is the dominant cost of a first visit that decodes: DXT on
+image_useCompression, a texture pack, the RXGB rebuild of
 a replaced bump map. A 2048x2048 DXT5 level is ~260,000 blocks.
 
 A thread that cannot be started leaves its band to the calling thread, so a
@@ -335,15 +333,13 @@ bool idBinaryImage::Load2DFromMemory( int width, int height, const byte * pic_co
 			uploadPic = filtered;
 		}
 
-		// Images that are going to be block compressed and aren't multiples of 4
-		// need to be padded out before compressing. ETC2 and EAC use the same
-		// 4x4 blocks as DXT, so they take the same padding.
+		// Images that are going to be DXT compressed and aren't multiples of 4
+		// need to be padded out before compressing. (ASTC is not: the encoder pads
+		// its edge blocks itself, whatever the footprint.)
 		const byte * dxtPic = uploadPic;
 		int	dxtWidth = 0;
 		int	dxtHeight = 0;
-		if ( textureFormat == FMT_DXT5 || textureFormat == FMT_DXT1 ||
-			 textureFormat == FMT_ETC2_RGB8 || textureFormat == FMT_ETC2_RGBA8 ||
-			 textureFormat == FMT_EAC_RG11 ) {
+		if ( textureFormat == FMT_DXT5 || textureFormat == FMT_DXT1 ) {
 			if ( ( scaledWidth & 3 ) || ( scaledHeight & 3 ) ) {
 				dxtWidth = ( scaledWidth + 3 ) & ~3;
 				dxtHeight = ( scaledHeight + 3 ) & ~3;
@@ -407,41 +403,27 @@ bool idBinaryImage::Load2DFromMemory( int width, int height, const byte * pic_co
 					}
 				} );
 			}
-		} else if ( textureFormat == FMT_ETC2_RGB8 ) {
-			img.Alloc( dxtWidth * dxtHeight / 2 );
-            if (!img.data) return false;
-			R_EncodeBlockLevel( dxtPic, img.data, dxtWidth, dxtHeight, 8, []( const byte *s, byte *d, int w, int h ) {
+		} else if ( IsASTCFormat( textureFormat ) ) {
 #if defined( OPR06_APP_LAUNCHER )
-				opr06etc2::EncodeEtc2( s, d, w, h, opr06etc2::ETC2_RGB8 );
-#else
-				idEtcEncoder etc;
-				etc.CompressImageETC2_RGB8( s, d, w, h );
-#endif
-			} );
-		} else if ( textureFormat == FMT_ETC2_RGBA8 ) {
-			img.Alloc( dxtWidth * dxtHeight );
+			// The whole level at once: the encoder spreads its blocks over every core itself (and its blocks are
+			// not the 4-row bands R_EncodeBlockLevel cuts). FMT_ASTC_NORMAL: normal maps only, X in red and Y in
+			// green (idDxtDecoder::DecompressNormalMapDXT5 writes the decoded RXGB that way, R_HeightmapToNormalMap
+			// builds it that way; DeriveOpts pairs the format with CFM_DEFAULT only, so the CFM_NORMAL_DXT5
+			// pre-swizzle above does not run), stored as X luminance + Y alpha.
+			int blockWidth, blockHeight;
+			BlockFootprintForFormat( textureFormat, blockWidth, blockHeight );
+			const astctex::Footprint footprint{ blockWidth, blockHeight };
+			const bool normal = textureFormat == FMT_ASTC_NORMAL;
+			img.Alloc( (int)astctex::LevelSize( scaledWidth, scaledHeight, footprint ) );
             if (!img.data) return false;
-			R_EncodeBlockLevel( dxtPic, img.data, dxtWidth, dxtHeight, 16, []( const byte *s, byte *d, int w, int h ) {
-#if defined( OPR06_APP_LAUNCHER )
-				opr06etc2::EncodeEtc2( s, d, w, h, opr06etc2::ETC2_RGBA8_EAC );
+			const bool opaque = !normal && astctex::IsOpaque( uploadPic, scaledWidth, scaledHeight, 0 );
+			if ( !astctex::Encode( uploadPic, scaledWidth, scaledHeight, 0, astctex::Order::RGBA, footprint,
+					normal ? astctex::Content::NormalXY : astctex::Content::Color, opaque, img.data ) ) {
+				return false;	// (out of memory: the image is not cached, the caller keeps it uncompressed)
+			}
 #else
-				idEtcEncoder etc;
-				etc.CompressImageETC2_RGBA8( s, d, w, h );
+			return false;	// (no ASTC encoder in this build: DeriveOpts never asks for it here)
 #endif
-			} );
-		} else if ( textureFormat == FMT_EAC_RG11 ) {
-			// Normal maps only, and they reach here with X already in red and Y
-			// in green: idDxtDecoder::DecompressNormalMapDXT5 writes the decoded
-			// RXGB that way, and R_HeightmapToNormalMap builds it that way. The
-			// CFM_NORMAL_DXT5 pre-swizzle above would move X into alpha, but
-			// DeriveOpts only ever pairs this format with CFM_DEFAULT, so it
-			// does not run.
-			img.Alloc( dxtWidth * dxtHeight );
-            if (!img.data) return false;
-			R_EncodeBlockLevel( dxtPic, img.data, dxtWidth, dxtHeight, 16, []( const byte *s, byte *d, int w, int h ) {
-				idEtcEncoder etc;
-				etc.CompressImageEAC_RG11( s, d, w, h );
-			} );
 		} else if ( textureFormat == FMT_LUM8 || textureFormat == FMT_INT8 ) {
 			// LUM8 and INT8 just read the red channel
 			img.Alloc( scaledWidth * scaledHeight );
@@ -696,6 +678,17 @@ bool idBinaryImage::LoadCubeFromMemory( int width, const byte * pics[6], int num
                 if (!img.data) return false;
 				idDxtEncoder dxt;
 				dxt.CompressImageDXT5Fast( padSrc, img.data, padSize, padSize );
+#if defined( OPR06_APP_LAUNCHER )
+			} else if ( textureFormat == FMT_ASTC_4x4 ) {
+				// a face of a cube map (the skies): ASTC 4x4, the encoder pads the edge blocks itself
+				const astctex::Footprint footprint{ 4, 4 };
+				img.Alloc( (int)astctex::LevelSize( scaledWidth, scaledWidth, footprint ) );
+                if (!img.data) return false;
+				if ( !astctex::Encode( pic, scaledWidth, scaledWidth, 0, astctex::Order::RGBA, footprint, astctex::Content::Color,
+						astctex::IsOpaque( pic, scaledWidth, scaledWidth, 0 ), img.data ) ) {
+					return false;
+				}
+#endif
 			} else {
 				if ( textureFormat != FMT_SRGBA8 ) { textureFormat = FMT_RGBA8; }
 				fileData.format = textureFormat;
@@ -730,19 +723,37 @@ bool idBinaryImage::LoadCubeFromMemory( int width, const byte * pics[6], int num
     return true;
 }
 
+#if defined( OPR06_APP_LAUNCHER )
+/*
+========================
+R_BinaryImageAstcMagic
+
+'B', 'I', 'A' and a byte of BIMAGE_ASTC_REVISION (2 bits), the launcher's world footprint (4 bits: astctex's index of
+it, 0 for 4x4 .. 13 for 12x12) and its quality (2 bits): see BinaryImageData.h.
+========================
+*/
+unsigned int R_BinaryImageAstcMagic() {
+	const int footprint = Max( 0, astctex::FootprintIndex( astctex::WorldFootprint() ) );
+	const unsigned int settings = ( ( BIMAGE_ASTC_REVISION & 3u ) << 6 ) | ( ( (unsigned int)footprint & 15u ) << 2 ) |
+		( (unsigned int)astctex::QualityLevel() & 3u );
+	return (unsigned int)( ( 'B' << 0 ) | ( 'I' << 8 ) | ( 'A' << 16 ) | ( settings << 24 ) );
+}
+#endif
+
 /*
 ========================
 R_BinaryImageMagic
 
 The magic a generated file of this format is written with and must be read with: BIMAGE_MAGIC, or in the
-com.mobilerpgpack.phone build BIMAGE_MAGIC_ETC2 for the ETC2 RGB8 / RGBA8 its etcpak encodes (see
-BinaryImageData.h), so the files an older encoder made are made again.
+com.mobilerpgpack.phone build R_BinaryImageAstcMagic for the ASTC formats its astc-encoder encodes (see
+BinaryImageData.h), so the files of another encoder or other settings - and the ETC2 ones of the builds before - are
+made again.
 ========================
 */
 static unsigned int R_BinaryImageMagic( int format ) {
 #if defined( OPR06_APP_LAUNCHER )
-	if ( format == FMT_ETC2_RGB8 || format == FMT_ETC2_RGBA8 ) {
-		return BIMAGE_MAGIC_ETC2;
+	if ( IsASTCFormat( (textureFormat_t)format ) ) {
+		return R_BinaryImageAstcMagic();
 	}
 #else
 	(void)format;
@@ -975,7 +986,7 @@ ID_TIME_T idBinaryImage::LoadFromCompactGeneratedFileUnchecked() {
 idBinaryImage::LoadGeneratedFileFromPath
 
 The app's build keeps the generated image files in its texture RAM cache (opr06BlobCache::Textures, the RAM cache
-of the BFG port's idTextureCache): the cache of ETC2 on a GPU without DXT, where every texture of a level is one of
+of the BFG port's idTextureCache): the cache of the ASTC textures (the app's build decodes every DDS too), where every texture of a level is one of
 these files. A file read from the disk or written is kept with its timestamp under a key of its path; a renderer
 restart or another load of the image in the level reads it from RAM. idImageManager::BeginLevelLoad empties the
 cache between levels, a low memory notice and the app going to the background too.

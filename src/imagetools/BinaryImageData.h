@@ -44,12 +44,12 @@ This is where the Binary image headers go that are also included by external too
 #define BIMAGE_VERSION 11
 #define BIMAGE_MAGIC (unsigned int)( ('B'<<0)|('I'<<8)|('M'<<16)|(BIMAGE_VERSION<<24) )
 #if defined( OPR06_APP_LAUNCHER )
-// The com.mobilerpgpack.phone build's ETC2 RGB8 / RGBA8 files (etcpak, android/etc2/opr06_etc2_encode.cpp) carry a
-// magic of their own with the encoder's revision, so a change of the encoder regenerates them and nothing else.
-// 2: each pixel's colour index chosen again against the decoder's clamped colours (pure black and white kept exact);
-// 3: the same in the app's etcpak (app/src/main/jni/etcpaksources/Etc2ExactIndices.cpp), the EAC alpha's indices too.
-#define BIMAGE_ETC2_ENCODER_REVISION 3
-#define BIMAGE_MAGIC_ETC2 (unsigned int)( ('B'<<0)|('I'<<8)|('E'<<16)|(BIMAGE_ETC2_ENCODER_REVISION<<24) )
+// The com.mobilerpgpack.phone build's files that hold ASTC (FMT_ASTC, FMT_ASTC_4x4, FMT_ASTC_NORMAL: the app's
+// astc-encoder, AstcTextures) carry a magic of their own: 'B', 'I', 'A' and a byte of BIMAGE_ASTC_REVISION, the
+// launcher's world footprint (FMT_ASTC's blocks) and its quality (R_BinaryImageAstcMagic, BinaryImage.cpp). A change of
+// any makes those files again, and nothing else. Bump the revision (0-3) when the encoding of the same pixels changes.
+#define BIMAGE_ASTC_REVISION 1
+unsigned int R_BinaryImageAstcMagic();
 #endif
 
 struct bimageImage_t {

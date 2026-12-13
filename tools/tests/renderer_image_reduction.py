@@ -35,7 +35,7 @@ void* Mem_Alloc(size_t bytes){if(++allocCalls==failAt){if(throwAllocation)throw 
 void Mem_Free(void*p){if(!p)return;TEST(allocations.erase(p)==1);std::free(p);}
 void* R_StaticAlloc(size_t n){return Mem_Alloc(n);}void R_StaticFree(void*p){Mem_Free(p);}
 struct idMath {static float Pow(float a,float b){return std::pow(a,b);}static byte Ftob(float x){return byte(std::clamp(x,0.f,255.f));}};
-enum textureFormat_t{FMT_NONE,FMT_DXT1,FMT_DXT5,FMT_BC7,FMT_BC6H_UF16,FMT_BC6H_SF16,FMT_RGBA8,FMT_SRGBA8,FMT_OTHER,FMT_ETC2_RGB8,FMT_ETC2_RGBA8,FMT_EAC_RG11,FMT_LUM8,FMT_INT8,FMT_ALPHA,FMT_L8A8,FMT_RGB565};
+enum textureFormat_t{FMT_NONE,FMT_DXT1,FMT_DXT5,FMT_BC7,FMT_BC6H_UF16,FMT_BC6H_SF16,FMT_RGBA8,FMT_SRGBA8,FMT_OTHER,FMT_ASTC,FMT_ASTC_4x4,FMT_ASTC_NORMAL,FMT_LUM8,FMT_INT8,FMT_ALPHA,FMT_L8A8,FMT_RGB565};
 enum textureColor_t{CFM_DEFAULT,CFM_NORMAL_DXT5,CFM_YCOCG_DXT5,CFM_GREEN_ALPHA};enum {TT_2D=1,TT_CUBIC=2};
 using textureUsage_t=int;enum {TD_DEFAULT,TD_BUMP,TD_FONT,TD_LIGHT,TD_PBR_COLOR};
 const int MAX_BINARY_IMAGE_DIMENSION=32768,MAX_BINARY_IMAGE_LEVELS=32,MAX_BINARY_IMAGE_DATA_SIZE=1<<30;
@@ -89,7 +89,8 @@ struct FakeCvar{bool value=false;bool GetBool()const{return value;}}image_highQu
 static bool R_BC7LevelsAreRXGBNormalMap(const byte*,int,const idList<int>&,const idList<int>&,int,int){return false;}
 static bool failConversion=false;
 struct idColorSpace{static void ConvertRGBToCoCg_Y(byte*,byte*,int,int){if(failConversion)throw std::runtime_error("conversion failure");}};
-struct idEtcEncoder{void CompressImageETC2_RGB8(const byte*s,byte*d,int w,int h){idDxtEncoder{}.Fill(s,d,w,h,2);}void CompressImageETC2_RGBA8(const byte*s,byte*d,int w,int h){idDxtEncoder{}.Fill(s,d,w,h,1);}void CompressImageEAC_RG11(const byte*s,byte*d,int w,int h){idDxtEncoder{}.Fill(s,d,w,h,1);}};
+// the ASTC formats (encoded by the Android build alone: Load2DFromMemory refuses them here)
+inline bool IsASTCFormat(textureFormat_t f){return f==FMT_ASTC||f==FMT_ASTC_4x4||f==FMT_ASTC_NORMAL;}
 '''
 MAIN=r'''
 static std::vector<byte> Pixels(int w,int h,int seed=1){std::vector<byte>p(size_t(w)*h*4);for(size_t i=0;i<p.size();++i)p[i]=byte(i*37+seed);return p;}
@@ -165,7 +166,7 @@ static void Assembly(){
 }
 
 static void Assembly2D(){
- for(auto format:{FMT_DXT1,FMT_DXT5,FMT_SRGBA8,FMT_ETC2_RGB8,FMT_ETC2_RGBA8,FMT_EAC_RG11,FMT_LUM8,FMT_INT8,FMT_ALPHA,FMT_L8A8,FMT_RGB565,FMT_OTHER})for(auto color:{CFM_DEFAULT,CFM_NORMAL_DXT5,CFM_YCOCG_DXT5,CFM_GREEN_ALPHA}){
+ for(auto format:{FMT_DXT1,FMT_DXT5,FMT_SRGBA8,FMT_LUM8,FMT_INT8,FMT_ALPHA,FMT_L8A8,FMT_RGB565,FMT_OTHER})for(auto color:{CFM_DEFAULT,CFM_NORMAL_DXT5,CFM_YCOCG_DXT5,CFM_GREEN_ALPHA}){
   int width=7,height=5,levels=3;std::vector<byte>src(size_t(width)*height*4,77);const auto saved=src;idBinaryImage im;auto f=format;auto c=color;image_highQualityCompression.value=color==CFM_DEFAULT;
   int before=allocCalls;TEST(im.Load2DFromMemory(width,height,src.data(),levels,f,c,false,true));int count=allocCalls-before;TEST(im.images.Num()==3&&im.fileData.width==7&&im.fileData.height==5);
   for(const auto&v:im.images)TEST(v.destZ==0&&v.width==Max(1,width>>v.level)&&v.height==Max(1,height>>v.level)&&v.data&&v.dataSize>0);im.Clear();TEST(allocations.empty());

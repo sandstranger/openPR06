@@ -236,7 +236,7 @@ enum {
 	GLES3_VAR_PROGRAM_B = 1 << 12,
 	GLES3_VAR_PROGRAM_C = 1 << 13,
 	GLES3_VAR_PROGRAM_D = 1 << 14,
-	GLES3_VAR_NORMAL_RG = 1 << 15,		// the normal map on unit 1 is EAC_RG11: Z rebuilt (BumpTexel)
+	GLES3_VAR_NORMAL_RG = 1 << 15,		// the normal map on unit 1 is ASTC X+Y (FMT_ASTC_NORMAL): Z rebuilt (BumpTexel)
 	GLES3_VAR_CEL = 1 << 16,			// r_celShading's bands in the stock interactions (CelShading.cpp, rp_celParams)
 	GLES3_VAR_SOFT_PARTICLE = 1 << 17,	// r_softParticles: the stage faded against the scene's depth (u_tex1)
 	GLES3_VAR_ALPHA_COVERAGE = 1 << 18,	// r_msaaAlphaToCoverage: a perforated depth fill's alpha as its samples' coverage
@@ -246,7 +246,7 @@ enum {
 
 // the NORMAL_RG bit for the normal map an interaction or material program reads on unit 1
 ID_INLINE int R_GLES3_NormalMapVariant( const idImage *image ) {
-	return image != NULL && image->GetOpts().format == FMT_EAC_RG11 ? GLES3_VAR_NORMAL_RG : 0;
+	return image != NULL && image->GetOpts().format == FMT_ASTC_NORMAL ? GLES3_VAR_NORMAL_RG : 0;
 }
 
 struct gles3Program_t;

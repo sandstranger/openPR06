@@ -426,7 +426,7 @@ def validate_ttf_persistent_atlas_contract(ttf_source: str) -> None:
     generate = function_body(ttf_source, "static void R_TTFGenerateAtlasImage", "TrueType atlas regeneration")
     require(generate, "opts.isPersistant = true;", "TrueType atlas residency")
     # The pixels go up through the one uploader the retained glyph pages share
-    # (RGBA8, or ETC2 on a phone short of memory).
+    # (RGBA8, or ASTC 4x4 on a phone short of memory).
     require(generate, "R_TTFUploadGlyphTexels( image,", "TrueType atlas pixel restoration")
     texels = function_body(ttf_source, "static void R_TTFUploadGlyphTexels", "TrueType atlas pixel upload")
     require(texels, "image->SubImageUpload(", "TrueType atlas pixel restoration")

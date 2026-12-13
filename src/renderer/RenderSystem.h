@@ -69,7 +69,7 @@ typedef struct glconfig_s {
 	bool				sharedTexturePaletteAvailable;
 	bool				textureCompressionAvailable;
 	bool				bptcTextureCompressionAvailable;
-	bool				etc2TextureCompressionAvailable;
+	bool				astcTextureCompressionAvailable;	// ASTC LDR 2D (the com.mobilerpgpack.phone build's textures)
 // RAVEN BEGIN
 // dluetscher: added
 	bool				drawRangeElementsAvailable;
@@ -1010,10 +1010,10 @@ public:
 
 	// Appended slot, render API 42. The format to ask CreateImage for when an
 	// RGBA8 atlas is filled rectangle by rectangle at runtime (the retained
-	// interface's): FMT_ETC2_RGBA8 where the renderer keeps such atlases
+	// interface's): FMT_ASTC_4x4 where the renderer keeps such atlases
 	// compressed (the com.mobilerpgpack.phone build on a phone short of memory),
 	// FMT_RGBA8 elsewhere. UploadImage and UploadImageRegion take RGBA8 texels
-	// either way and encode them; a region of an ETC2 atlas must then cover
+	// either way and encode them; a region of an ASTC 4x4 atlas must then cover
 	// whole 4x4 blocks, or it is refused and the caller uploads the image whole.
 	virtual textureFormat_t RuntimeAtlasFormat() { return FMT_RGBA8; }
 };
