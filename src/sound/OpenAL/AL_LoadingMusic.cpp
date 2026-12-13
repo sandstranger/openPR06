@@ -7,6 +7,8 @@
 #include <vorbis/vorbisfile.h>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 
 extern idCVar s_debugHardware;
@@ -15,11 +17,13 @@ namespace
 {
 
 // Four buffers of 8192 frames: 1.5 s queued at 22 kHz, 0.74 s at 44.1 kHz. The
-// thread tops them up every few milliseconds, so the depth only has to ride out
-// scheduling delays while job workers saturate the CPU during a load.
+// thread tops them up every quarter of a buffer (46 ms at 44.1 kHz), so at least
+// three and a quarter buffers stay queued, which rides out scheduling delays while
+// job workers saturate the CPU during a load. It used to wake every 5 ms, 200
+// times a second, to find nothing played out.
 const int LOADING_MUSIC_BUFFERS = 4;
 const int LOADING_MUSIC_BUFFER_FRAMES = 8192;
-const int LOADING_MUSIC_SERVICE_MSEC = 5;
+const int LOADING_MUSIC_MIN_SERVICE_MSEC = 5;
 // A source that stops with audio queued has lost its output (a source that ran
 // dry is refilled first). Retry at this pace rather than decoding ahead of a
 // source that will not play.
@@ -112,6 +116,9 @@ private:
 	bool				looping = false;
 	bool				finished = false;
 	std::atomic<bool>	stopRequested{ false };
+	// The thread waits on this between services; Stop wakes it at once.
+	std::mutex			stopMutex;
+	std::condition_variable stopWake;
 	// Counted here, reported by Stop on the main thread (s_debugHardware).
 	std::atomic<int>	underruns{ 0 };
 	int					startMsec = 0;
@@ -217,6 +224,8 @@ void idLoadingMusicStream::Service()
 
 void idLoadingMusicStream::Run()
 {
+	// A quarter of one buffer's playing time; rate is set before the thread starts.
+	const int serviceMsec = Max( LOADING_MUSIC_MIN_SERVICE_MSEC, LOADING_MUSIC_BUFFER_FRAMES * 1000 / ( Max( 1, rate ) * 4 ) );
 	while( !stopRequested.load( std::memory_order_acquire ) )
 	{
 		Service();
@@ -232,7 +241,8 @@ void idLoadingMusicStream::Run()
 				break;
 			}
 		}
-		std::this_thread::sleep_for( std::chrono::milliseconds( LOADING_MUSIC_SERVICE_MSEC ) );
+		std::unique_lock<std::mutex> lock( stopMutex );
+		stopWake.wait_for( lock, std::chrono::milliseconds( serviceMsec ), [this] { return stopRequested.load( std::memory_order_acquire ); } );
 	}
 }
 
@@ -347,7 +357,12 @@ bool idLoadingMusicStream::Start( const char* oggName, float gain, bool loop, fl
 
 void idLoadingMusicStream::Stop()
 {
-	stopRequested.store( true, std::memory_order_release );
+	{
+		// Set under the lock, so the thread cannot check it and then miss the wake.
+		std::lock_guard<std::mutex> lock( stopMutex );
+		stopRequested.store( true, std::memory_order_release );
+	}
+	stopWake.notify_all();
 	if( thread.joinable() )
 	{
 		thread.join();
