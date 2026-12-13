@@ -109,6 +109,13 @@
 #endif
 // RAVEN END
 
+// openPR06: community master server (net_masterCustom). The idnet master in
+// net_master0 does not serve Prey; the community master lists servers by
+// protocol and game, so Prey and Quake 4 servers share one address.
+#ifndef OPENPR06_MASTER_HOST
+	#define OPENPR06_MASTER_HOST		"master.akacross.com"
+#endif
+
 // default idnet master port
 #ifndef IDNET_MASTER_PORT
 	#define IDNET_MASTER_PORT			"27650"

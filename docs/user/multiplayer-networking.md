@@ -31,7 +31,9 @@ for them.
 LAN discovery probes ports `28004` through `28011`. Use a direct connection
 for a server on another port. Internet results depend on a reachable master
 server: the built-in `net_master0` still names the Quake 4 master address
-inherited from openQ4, and `net_master1` to `net_master4` can add others.
+inherited from openQ4, which does not list Prey servers. `net_masterCustom` names
+the community master (`master.akacross.com:27650` by default), and `net_master1` to
+`net_master4` can add others.
 Direct connections always work.
 Over IPv6 the scan reaches servers on the same network link, including
 IPv6-only servers on Windows. A server that listens only on the IPv6 loopback

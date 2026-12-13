@@ -15,8 +15,11 @@ on it while it serves the other players. **Server Type** decides who can join.
 **Internet** advertises the server to the master servers and accepts players
 from anywhere; **LAN** keeps it off the master servers and accepts only players
 on your local network. The built-in master address (`net_master0`) is still the
-Quake 4 one inherited from openQ4, so players may need to join an Internet
-server by address with `connect`.
+Quake 4 one inherited from openQ4, which does not list Prey servers, so the
+community master in `net_masterCustom` (`master.akacross.com:27650` by default) carries the
+Internet list. It lists servers by protocol and game, so Prey and Quake 4
+servers share it. Set `net_masterCustom ""` to leave it out, or add
+your own master with `net_master1`. Direct `connect` always works.
 
 Set **Dedicated** to **Yes** to host without playing, as in the original game.
 When you start the server, the game window closes and the openPR06 console window
