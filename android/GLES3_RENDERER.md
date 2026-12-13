@@ -146,6 +146,15 @@ Every step above is written; none was run on a device before it was committed (t
   side, at most 8 steps and 8 lights, R11F_G11F_B10F targets, a 2 x 2 upsample; cel world depth at half size; SMAA
   luma edges, threshold at least 0.12, at most 8 search steps; MSAA at most 4 samples; glow image 128 (view drawn at
   256), its taps halved to the same reach; shadow PCF at most 5 taps, PCSS blocker search 4 taps.
+- The phone's costs cut further (2026-12-14, not yet run on a device; nothing turned off, every feature and cvar
+  stays, only what it costs): mipmapped textures bilinear within one mip and at most 2x anisotropic (OpenGL/gl_Image.cpp,
+  OPR06_GLES3); projected shadow maps at most 512, point cube faces at most 256, the projected and point atlases at
+  most 2048, the shadow cache at most 2048, the translucent moment targets at most 512; the render-to-image views
+  (remote cameras, portals, the render map captures of tr_subview.cpp) at half their size a side, at least 128; every
+  copy of the frame into an image (_currentRender for the heat haze, glass and water, the captures) at most
+  512 x 512, as g_lowresFullscreenFX; the SSAO / volumetric / cel world depth DEPTH_COMPONENT16 (was 24); the
+  interactions run one side of r_correctspecular and r_normalizebumpmap (uniform branches, they are 0 or 1) instead
+  of both mixed, the half angle and falloff varyings mediump.
 - Groups (`gles3_Passes.cpp`, `gles3_Geometry.cpp`, `gles3_WorldMerge.cpp`): in the depth pass (perforated too), the
   material stages, the interactions, fog and blend lights and the stencil volumes, the visible static world
   surfaces of a material are one draw over the world's vertexes, and the same model with the same material, the

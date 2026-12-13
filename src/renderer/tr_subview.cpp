@@ -479,6 +479,22 @@ static viewDef_t *R_XrayViewBySurface( drawSurf_t *drawSurf ) {
 R_RemoteRender
 ===============
 */
+/*
+================
+R_SubviewCaptureSize
+
+A phone: the views copied into an image (remote cameras, the render map mirrors, portals, reflections and the
+skybox's) drawn at half their size a side, a whole scene each; at least 128.
+================
+*/
+static int R_SubviewCaptureSize( int size ) {
+#if defined( OPR06_GLES3 )
+	return size > 128 ? Max( 128, size / 2 ) : size;
+#else
+	return size;
+#endif
+}
+
 static void R_RemoteRender( drawSurf_t *surf, textureStage_t *stage ) {
 	viewDef_t		*parms;
 
@@ -510,7 +526,7 @@ static void R_RemoteRender( drawSurf_t *surf, textureStage_t *stage ) {
 	R_ResetSubviewTemporalState( parms );
 	parms->initialViewAreaOrigin = parms->renderView.vieworg;
 
-	tr.CropRenderSize( stage->width, stage->height, true );
+	tr.CropRenderSize( R_SubviewCaptureSize( stage->width ), R_SubviewCaptureSize( stage->height ), true );
 
 	parms->renderView.x = 0;
 	parms->renderView.y = 0;
@@ -550,7 +566,7 @@ static void R_PortalRender( drawSurf_t *surf, textureStage_t *stage ) {
 		return;
 	}
 
-	tr.CropRenderSize( stage->width, stage->height, true );
+	tr.CropRenderSize( R_SubviewCaptureSize( stage->width ), R_SubviewCaptureSize( stage->height ), true );
 	parms->renderView.x = 0;
 	parms->renderView.y = 0;
 	parms->renderView.width = SCREEN_WIDTH;
@@ -581,7 +597,7 @@ static void R_SkyboxRender( drawSurf_t *surf, textureStage_t *stage ) {
 		return;
 	}
 
-	tr.CropRenderSize( stage->width, stage->height, true );
+	tr.CropRenderSize( R_SubviewCaptureSize( stage->width ), R_SubviewCaptureSize( stage->height ), true );
 	parms->renderView.x = 0;
 	parms->renderView.y = 0;
 	parms->renderView.width = SCREEN_WIDTH;
@@ -623,7 +639,7 @@ void R_MirrorRender( drawSurf_t *surf, textureStage_t *stage, idScreenRect sciss
 		return;
 	}
 
-	tr.CropRenderSize( stage->width, stage->height, true );
+	tr.CropRenderSize( R_SubviewCaptureSize( stage->width ), R_SubviewCaptureSize( stage->height ), true );
 
 	parms->renderView.x = 0;
 	parms->renderView.y = 0;
@@ -674,7 +690,7 @@ void R_ReflectionRender( drawSurf_t *surf, textureStage_t *stage, idScreenRect s
 		return;
 	}
 
-	tr.CropRenderSize( stage->width, stage->height, true );
+	tr.CropRenderSize( R_SubviewCaptureSize( stage->width ), R_SubviewCaptureSize( stage->height ), true );
 
 	parms->renderView.x = 0;
 	parms->renderView.y = 0;
@@ -727,7 +743,7 @@ static void R_RefractionRender( drawSurf_t *surf, textureStage_t *stage, idScree
 	R_ResetSubviewTemporalState( parms );
 	parms->initialViewAreaOrigin = parms->renderView.vieworg;
 
-	tr.CropRenderSize( stage->width, stage->height, true );
+	tr.CropRenderSize( R_SubviewCaptureSize( stage->width ), R_SubviewCaptureSize( stage->height ), true );
 
 	parms->renderView.x = 0;
 	parms->renderView.y = 0;
@@ -774,7 +790,7 @@ void R_XrayRender( drawSurf_t *surf, textureStage_t *stage, idScreenRect scissor
 		return;
 	}
 
-	tr.CropRenderSize( stage->width, stage->height, true );
+	tr.CropRenderSize( R_SubviewCaptureSize( stage->width ), R_SubviewCaptureSize( stage->height ), true );
 
 	parms->renderView.x = 0;
 	parms->renderView.y = 0;

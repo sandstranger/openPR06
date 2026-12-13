@@ -1567,7 +1567,9 @@ static bool RB_GLES3_DepthOnlyTarget( gles3PostTarget_t &target, int width, int 
 		glGenFramebuffers( 1, &target.fbo );
 		created = true;
 	}
-	const gles3TargetDesc_t depth = { false, width, height, GL_DEPTH_COMPONENT24, 0, false, false };
+	// 16 bits: half the bytes of DEPTH_COMPONENT24 (stored as 32 bits). r_znear 3 to r_ssaoMaxDistance 220 a step is at
+	// most 0.25 units, under r_ssaoBias's 2; the volumetric and the cel outline read it as coarsely as their half size
+	const gles3TargetDesc_t depth = { false, width, height, GL_DEPTH_COMPONENT16, 0, false, false };
 	if ( target.color == 0 || !RB_GLES3_PostSameDesc( depth, target.desc ) ) {
 		R_GLES3_ReleaseTarget( target.color, false );
 		target.color = R_GLES3_AcquireTarget( depth, owner );

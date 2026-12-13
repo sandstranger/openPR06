@@ -381,12 +381,12 @@ uniform vec4 rp_specularMatrixT;
 uniform mediump vec4 rp_vertexColorModulate;
 uniform mediump vec4 rp_vertexColorAdd;
 out vec3 v_lightVector;
-out vec3 v_halfAngle;
+out mediump vec3 v_halfAngle;	// two unit vectors' sum: mediump, half the varying's bytes
 out vec3 v_viewVector;
 out vec4 v_bumpDiffuse;			// xy bump, zw diffuse
 out vec2 v_specular;
 out vec3 v_lightProjection;		// s, t, q
-out vec2 v_lightFalloff;
+out mediump vec2 v_lightFalloff;	// 0..1 into the falloff image
 out mediump vec4 v_color;
 void main() {
 	gl_Position = TRANSFORM_POSITION( a_position );
@@ -436,12 +436,12 @@ uniform mediump vec4 rp_specularColor;
 uniform mediump vec4 rp_specularParms;	// x exponent, y brightness, z corrected specular, w renormalise the bump
 uniform mediump vec4 rp_alphaTest;		// x: the diffuse alpha below which the fragment is cut
 in vec3 v_lightVector;
-in vec3 v_halfAngle;
+in mediump vec3 v_halfAngle;
 in vec3 v_viewVector;
 in vec4 v_bumpDiffuse;
 in vec2 v_specular;
 in vec3 v_lightProjection;
-in vec2 v_lightFalloff;
+in mediump vec2 v_lightFalloff;
 in mediump vec4 v_color;
 layout(location = 0) out mediump vec4 fragColor;
 void main() {
@@ -459,7 +459,10 @@ void main() {
 	mediump vec3 n = EnhancedNormal( bump );
 #else
 	mediump vec3 n = vec3( bump.a, bump.g, bump.b ) * 2.0 - 1.0;
-	n = mix( n, n * inversesqrt( max( dot( n, n ), 0.00000001 ) ), rp_specularParms.w );
+	// r_normalizebumpmap and r_correctspecular are 0 or 1 for every draw: a uniform branch runs one side only
+	if ( rp_specularParms.w > 0.5 ) {
+		n *= inversesqrt( max( dot( n, n ), 0.00000001 ) );
+	}
 #endif
 	vec3 l = normalize( v_lightVector );
 
@@ -470,15 +473,18 @@ void main() {
 	light = CelQuantizeLight( light );
 #endif
 
-	mediump float nh = clamp( dot( normalize( v_halfAngle ), n ), 0.0, 1.0 );
-	mediump vec3 specularTable = texture( u_tex6, vec2( nh, nh ) ).rgb;
-	vec3 h = normalize( normalize( v_viewVector ) + l );
-	mediump float corrected = pow( max( clamp( dot( h, n ), 0.0, 1.0 ), 0.000001 ), rp_specularParms.x ) * rp_specularParms.y;
 	mediump vec3 specularMap = MaterialTexture( u_tex5, v_specular ).rgb;
 #if defined( ENHANCED )
 	mediump vec3 specularTerm = vec3( EnhancedSpecular( normalize( v_halfAngle ), normalize( v_viewVector ), n, specularMap ) );
 #else
-	mediump vec3 specularTerm = mix( specularTable, vec3( corrected ), rp_specularParms.z );
+	mediump vec3 specularTerm;
+	if ( rp_specularParms.z > 0.5 ) {
+		vec3 h = normalize( normalize( v_viewVector ) + l );
+		specularTerm = vec3( pow( max( clamp( dot( h, n ), 0.0, 1.0 ), 0.000001 ), rp_specularParms.x ) * rp_specularParms.y );
+	} else {
+		mediump float nh = clamp( dot( normalize( v_halfAngle ), n ), 0.0, 1.0 );
+		specularTerm = texture( u_tex6, vec2( nh, nh ) ).rgb;
+	}
 #endif
 #if defined( CEL )
 	specularTerm = CelSpecularTerm( specularTerm );
@@ -816,12 +822,13 @@ mediump vec3 SlotLight( int base, sampler2D lightImage, sampler2D lightFalloff, 
 	vec3 l = normalize( vec3( dot( v_tangent0, toLight ), dot( v_tangent1, toLight ), dot( v_normal, toLight ) ) );
 	vec3 h = normalize( view + l );
 	mediump float nh = clamp( dot( h, n ), 0.0, 1.0 );
-	mediump vec3 specularTable = texture( u_tex3, vec2( nh, nh ) ).rgb;
-	mediump float corrected = pow( max( nh, 0.000001 ), rp_specularParms.x ) * rp_specularParms.y;
 #if defined( ENHANCED )
 	mediump vec3 specularTerm = vec3( EnhancedSpecular( h, view, n, specularMap ) );
 #else
-	mediump vec3 specularTerm = mix( specularTable, vec3( corrected ), rp_specularParms.z );
+	// r_correctspecular is 0 or 1: one side of the uniform branch
+	mediump vec3 specularTerm = rp_specularParms.z > 0.5
+		? vec3( pow( max( nh, 0.000001 ), rp_specularParms.x ) * rp_specularParms.y )
+		: texture( u_tex3, vec2( nh, nh ) ).rgb;
 #endif
 	mediump vec3 light = lightTex * dot( l, n );
 #if defined( CEL )
@@ -864,7 +871,9 @@ void main() {
 	mediump vec3 n = EnhancedNormal( bump );
 #else
 	mediump vec3 n = vec3( bump.a, bump.g, bump.b ) * 2.0 - 1.0;
-	n = mix( n, n * inversesqrt( max( dot( n, n ), 0.00000001 ) ), rp_specularParms.w );
+	if ( rp_specularParms.w > 0.5 ) {
+		n *= inversesqrt( max( dot( n, n ), 0.00000001 ) );
+	}
 #endif
 	mediump vec3 specularMap = MaterialTexture( u_tex2, v_specular ).rgb;
 	vec3 view = normalize( v_viewVector );

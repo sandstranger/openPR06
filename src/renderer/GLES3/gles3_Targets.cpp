@@ -1626,12 +1626,11 @@ bool RB_GLES3_CopyFrameToImage( idImage *image, int x, int y, int width, int hei
 		RB_GLES3_RebindDrawTarget();
 		return copied;
 	}
-	int imageWidth = width;
-	int imageHeight = height;
-	if ( cvarSystem->GetCVarBool( "g_lowresFullscreenFX" ) ) {
-		imageWidth = Min( imageWidth, 512 );
-		imageHeight = Min( imageHeight, 512 );
-	}
+	// a phone: every copy at most 512 x 512, as g_lowresFullscreenFX asked on the PC (the heat haze, glass and water
+	// stages and the render map captures sample it as the full size one; a blit reads the region once and writes the
+	// small image, a quarter or less of the bytes the stages read back)
+	const int imageWidth = Min( width, 512 );
+	const int imageHeight = Min( height, 512 );
 	const idImageOpts &opts = image->GetOpts();
 	if ( !image->IsLoaded() || opts.format != FMT_RGBA8 || opts.numLevels != 1 || opts.width != imageWidth
 			|| opts.height != imageHeight ) {

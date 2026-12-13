@@ -626,8 +626,12 @@ int R_ShadowMapProjectedTileSize( const viewLight_t *vLight, int atlasDiv, int m
 	if ( maxTileSize < 128 ) {
 		return 0;
 	}
-	const int wanted = ( vLight != NULL && vLight->shadowMapTileSize > 0 )
+	int wanted = ( vLight != NULL && vLight->shadowMapTileSize > 0 )
 		? vLight->shadowMapTileSize : r_shadowMapSize.GetInteger();
+#if defined( OPR06_GLES3 )
+	// a phone: a projected map is at most 512 (r_shadowMapSize 1024 and the lights' own sizes ask more)
+	wanted = Min( wanted, 512 );
+#endif
 	return idMath::ClampInt( 128, maxTileSize, wanted );
 }
 

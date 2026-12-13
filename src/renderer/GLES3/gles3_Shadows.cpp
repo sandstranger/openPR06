@@ -283,7 +283,8 @@ static bool R_GLES3_EnsureShadowAtlas( int atlas, int size ) {
 
 // the front end's atlas edge (tr_light.cpp's R_ShadowMapAtlasSizeValue): its tile fit is made for it
 static int R_GLES3_ProjectedAtlasSize( void ) {
-	const int size = Min( idMath::ClampInt( 2048, 16384, r_shadowMapAtlasSize.GetInteger() ),
+	// a phone: the projected atlas's root at most 2048 (r_shadowMapAtlasSize asks 4096 and up)
+	const int size = Min( Min( idMath::ClampInt( 2048, 16384, r_shadowMapAtlasSize.GetInteger() ), 2048 ),
 		glConfig.maxTextureSize > 0 ? glConfig.maxTextureSize : 4096 );
 	return R_ShadowMapAtlasRootEdge( size );
 }
@@ -291,14 +292,17 @@ static int R_GLES3_ProjectedAtlasSize( void ) {
 static int R_GLES3_PointAtlasLimit( void ) {
 	// the device's renderer budget (DeviceMemoryClass.h) caps it as r_shadowMapAtlasSize
 	const int budgetLimit = R_RendererMemoryLimits().shadowAtlasSize;
-	const int wanted = budgetLimit > 0 ? Min( r_gles3PointShadowAtlasSize.GetInteger(), budgetLimit ) : r_gles3PointShadowAtlasSize.GetInteger();
+	// a phone: at most 2048 (r_gles3PointShadowAtlasSize asks 4096)
+	const int asked = Min( r_gles3PointShadowAtlasSize.GetInteger(), 2048 );
+	const int wanted = budgetLimit > 0 ? Min( asked, budgetLimit ) : asked;
 	return Min( R_ShadowMapAtlasRootEdge( wanted ), glConfig.maxTextureSize > 0 ? glConfig.maxTextureSize : 4096 );
 }
 
 // the point faces' edge the cache keeps: r_shadowMapPointSize, a power of two
 static int R_GLES3_PointFaceSize( void ) {
+	// a phone: a cube face at most 256 (r_shadowMapPointSize asks 512: six faces a light)
 	int faceSize = 1;
-	while ( faceSize * 2 <= idMath::ClampInt( GLES3_MIN_POINT_FACE, 4096, r_shadowMapPointSize.GetInteger() ) ) {
+	while ( faceSize * 2 <= idMath::ClampInt( GLES3_MIN_POINT_FACE, 256, r_shadowMapPointSize.GetInteger() ) ) {
 		faceSize *= 2;
 	}
 	return faceSize;
@@ -2153,8 +2157,9 @@ static void RB_GLES3_PlanMoments( void ) {
 	if ( !RB_GLES3_MomentsWanted() ) {
 		return;
 	}
+	// a phone: the three RGBA16F moment targets at most 512 a side
 	int size = 256;
-	while ( size * 2 <= r_gles3TranslucentShadowAtlasSize.GetInteger() ) {
+	while ( size * 2 <= Min( r_gles3TranslucentShadowAtlasSize.GetInteger(), 512 ) ) {
 		size *= 2;
 	}
 	int x = 0, y = 0, rowHeight = 0;
@@ -2288,7 +2293,8 @@ void RB_GLES3_ShadowAtlasPass( void ) {
 	// the cache: its size, the entries the view reads and those drawn again
 	int cacheSize = 0;
 	if ( r_gles3ShadowCache.GetBool() && R_GLES3_Program( GLES3_PROG_SHADOW_CACHE_COPY, 0 ) != NULL ) {
-		int wanted = Min( r_gles3ShadowCacheSize.GetInteger(), glConfig.maxTextureSize > 0 ? glConfig.maxTextureSize : 4096 );
+		// a phone: the cache at most 2048 a side (r_gles3ShadowCacheSize asks 4096: 32 MB of depth)
+		int wanted = Min( Min( r_gles3ShadowCacheSize.GetInteger(), 2048 ), glConfig.maxTextureSize > 0 ? glConfig.maxTextureSize : 4096 );
 		// the device's renderer budget (DeviceMemoryClass.h) caps the cache as the frame atlases
 		const int budgetLimit = R_RendererMemoryLimits().shadowAtlasSize;
 		if ( budgetLimit > 0 ) {
