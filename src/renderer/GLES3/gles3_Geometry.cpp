@@ -371,8 +371,9 @@ void R_GLES3_Geometry_Init( void ) {
 	for ( int i = 0; i < GLES3_NUM_ATTRIBS; i++ ) {
 		glDisableVertexAttribArray( i );
 	}
-	// the instances' model rows: their formats, binding and divisor are the array object's for good
-	for ( int i = 0; i < 3; i++ ) {
+	// the instances' rows (the model's three, and what a program reads past them: the point shadow casters' light and
+	// tile): their formats, binding and divisor are the array object's for good
+	for ( int i = 0; i < GLES3_INSTANCE_VEC4S; i++ ) {
 		glVertexAttribFormat( GLES3_ATTRIB_INSTANCE0 + i, 4, GL_FLOAT, GL_FALSE, static_cast<GLuint>( i * 4 * sizeof( float ) ) );
 		glVertexAttribBinding( GLES3_ATTRIB_INSTANCE0 + i, GLES3_BINDING_INSTANCE );
 	}
@@ -812,26 +813,28 @@ bool RB_GLES3_DrawArraysInstanced( int vertices, const float *rows, int instance
 ====================
 RB_GLES3_DrawElementsInstanced
 
-The triangles once for every instance: rows holds three vec4 rows of each
-instance's model matrix (INSTANCED programs read them as attributes 7..9, from
-the instance binding: divisor 1, set up once). The geometry must be in a vertex
-buffer of the cache: the rows go through the backend's stream, which a full one
-orphans. One glDrawElementsInstancedBaseVertex. False: nothing drawn.
+The triangles once for every instance: rows holds vec4s vec4 rows of each
+instance, its model matrix's three first (INSTANCED programs read them as
+attributes 7..9, from the instance binding: divisor 1, set up once), what the
+program reads past them after. The geometry must be in a vertex buffer of the
+cache: the rows go through the backend's stream, which a full one orphans. One
+glDrawElementsInstancedBaseVertex. False: nothing drawn.
 ====================
 */
-bool RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *rows, int instances, int numIndexes ) {
+bool RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *rows, int instances, int numIndexes, int vec4s ) {
 	if ( numIndexes < 0 ) {
 		numIndexes = tri->numIndexes;
 	}
-	if ( instances <= 0 || numIndexes <= 0 ) {
+	if ( instances <= 0 || numIndexes <= 0 || vec4s < 3 || vec4s > GLES3_INSTANCE_VEC4S ) {
 		return false;
 	}
-	const int offset = R_GLES3_Stream( gles3Streams[0], rows, instances * GLES3_INSTANCE_STRIDE );
+	const GLsizei stride = static_cast<GLsizei>( vec4s * 4 * sizeof( float ) );
+	const int offset = R_GLES3_Stream( gles3Streams[0], rows, instances * stride );
 	if ( offset < 0 ) {
 		return false;
 	}
-	glBindVertexBuffer( GLES3_BINDING_INSTANCE, gles3Streams[0].buffer, static_cast<GLintptr>( offset ), GLES3_INSTANCE_STRIDE );
-	for ( int i = 0; i < 3; i++ ) {
+	glBindVertexBuffer( GLES3_BINDING_INSTANCE, gles3Streams[0].buffer, static_cast<GLintptr>( offset ), stride );
+	for ( int i = 0; i < vec4s; i++ ) {
 		glEnableVertexAttribArray( GLES3_ATTRIB_INSTANCE0 + i );
 	}
 	backEnd.pc.c_drawElements++;
@@ -858,8 +861,8 @@ bool RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *row
 			drawn = true;
 		}
 	}
-	// (the next non-instanced program declares nothing at 7..9: off, so no draw reads rows of a stream since reused)
-	for ( int i = 0; i < 3; i++ ) {
+	// (the next non-instanced program declares nothing at 7..: off, so no draw reads rows of a stream since reused)
+	for ( int i = 0; i < vec4s; i++ ) {
 		glDisableVertexAttribArray( GLES3_ATTRIB_INSTANCE0 + i );
 	}
 	return drawn;

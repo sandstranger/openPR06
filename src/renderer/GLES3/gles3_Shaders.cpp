@@ -924,18 +924,14 @@ out vec2 v_texCoord;
 out vec3 v_hashCoord;
 #endif
 #if defined( SHADOW_FACES ) && defined( PROGRAM_B )
-// The caster once for every face it reaches (gles3_Shadows.cpp's RB_GLES3_DrawFaceInstancedCasters): instance i is
-// slot i modulo the slots' count, the slot names its face. The face's clip position is the one RB_GLES3_DrawPointFace
-// draws (its S, T and F planes through the light: gles3PointFace*), mapped into the face's tile of the viewport and
-// clipped to the face's pyramid, so nothing of it reaches a neighbouring tile.
-uniform vec4 rp_shadowFaceTile0;
-uniform vec4 rp_shadowFaceTile1;
-uniform vec4 rp_shadowFaceTile2;
-uniform vec4 rp_shadowFaceTile3;
-uniform vec4 rp_shadowFaceTile4;
-uniform vec4 rp_shadowFaceTile5;
-uniform vec4 rp_shadowFaceSlots;
-uniform vec4 rp_shadowFaceSlots2;
+// Every point light caster of the frame atlas pass of one geometry in one draw (gles3_Shadows.cpp's
+// RB_GLES3_DrawPointCastersInstanced): an instance a caster, light and face. Past its model rows the instance holds its
+// light (xyz the origin, w 1 / far) and its tile (x the tile's share of the atlas, yz its centre in the atlas' clip
+// space, w the face). The face's clip position is the one RB_GLES3_DrawPointFace draws (its S, T and F planes through
+// the light: gles3PointFace*), mapped into the tile and clipped to the face's pyramid: nothing reaches another tile.
+ATTR_INSTANCE3 vec4 a_instanceLight;
+ATTR_INSTANCE4 vec4 a_instanceTile;
+flat out float v_invFar;
 const vec3 kFaceF[6] = vec3[6]( vec3( 1.0, 0.0, 0.0 ), vec3( -1.0, 0.0, 0.0 ), vec3( 0.0, 1.0, 0.0 ), vec3( 0.0, -1.0, 0.0 ),
 	vec3( 0.0, 0.0, 1.0 ), vec3( 0.0, 0.0, -1.0 ) );
 const vec3 kFaceS[6] = vec3[6]( vec3( 0.0, 0.0, 1.0 ), vec3( 0.0, 0.0, -1.0 ), vec3( 1.0, 0.0, 0.0 ), vec3( 1.0, 0.0, 0.0 ),
@@ -945,28 +941,24 @@ const vec3 kFaceT[6] = vec3[6]( vec3( 0.0, 1.0, 0.0 ), vec3( 0.0, 1.0, 0.0 ), ve
 #endif
 void main() {
 #if defined( SHADOW_FACES ) && defined( PROGRAM_B )
-	vec3 lightVector = WORLD_POSITION( a_position ).xyz - rp_shadowLightOrigin.xyz;
-	int slots = max( int( rp_shadowFaceSlots2.z + 0.5 ), 1 );
-	int slot = gl_InstanceID - ( gl_InstanceID / slots ) * slots;
-	float faceOfSlot[6] = float[6]( rp_shadowFaceSlots.x, rp_shadowFaceSlots.y, rp_shadowFaceSlots.z, rp_shadowFaceSlots.w,
-		rp_shadowFaceSlots2.x, rp_shadowFaceSlots2.y );
-	int face = clamp( int( faceOfSlot[slot] + 0.5 ), 0, 5 );
-	vec4 tiles[6] = vec4[6]( rp_shadowFaceTile0, rp_shadowFaceTile1, rp_shadowFaceTile2, rp_shadowFaceTile3,
-		rp_shadowFaceTile4, rp_shadowFaceTile5 );
-	vec4 tile = tiles[face];
+	vec3 lightVector = WORLD_POSITION( a_position ).xyz - a_instanceLight.xyz;
+	int face = clamp( int( a_instanceTile.w + 0.5 ), 0, 5 );
 	vec4 faceClip = vec4( dot( kFaceS[face], lightVector ), dot( kFaceT[face], lightVector ), 0.0, dot( kFaceF[face], lightVector ) );
 	gl_ClipDistance[0] = faceClip.w + faceClip.x;
 	gl_ClipDistance[1] = faceClip.w - faceClip.x;
 	gl_ClipDistance[2] = faceClip.w + faceClip.y;
 	gl_ClipDistance[3] = faceClip.w - faceClip.y;
-	gl_Position = vec4( faceClip.xy * tile.xy + tile.zw * faceClip.w, 0.0, faceClip.w );
+	gl_Position = vec4( faceClip.xy * a_instanceTile.x + a_instanceTile.yz * faceClip.w, 0.0, faceClip.w );
+	v_invFar = a_instanceLight.w;
 #else
 	gl_Position = TRANSFORM_POSITION( a_position );
 #endif
 #if defined( ALPHA_TEST )
 	v_hashCoord = vec3( dot( a_position, MODEL_X ), dot( a_position, MODEL_Y ), dot( a_position, MODEL_Z ) );
 #endif
-#if defined( PROGRAM_B )
+#if defined( PROGRAM_B ) && defined( SHADOW_FACES )
+	v_lightVector = lightVector;
+#elif defined( PROGRAM_B )
 	v_lightVector = vec3( dot( a_position, MODEL_X ), dot( a_position, MODEL_Y ), dot( a_position, MODEL_Z ) )
 		- rp_shadowLightOrigin.xyz;
 #else
@@ -1039,6 +1031,9 @@ uniform vec4 rp_shadowCasterOffset;
 #if defined( PROGRAM_B )
 uniform vec4 rp_shadowPoint;
 in vec3 v_lightVector;
+#if defined( SHADOW_FACES )
+flat in float v_invFar;
+#endif
 #else
 in float v_depth;
 #endif
@@ -1078,7 +1073,9 @@ void main() {
 		discard;
 	}
 #endif
-#if defined( PROGRAM_B )
+#if defined( PROGRAM_B ) && defined( SHADOW_FACES )
+	float depth = length( v_lightVector ) * v_invFar;	// the instance's light (RB_GLES3_DrawPointCastersInstanced)
+#elif defined( PROGRAM_B )
 	float depth = length( v_lightVector ) * rp_shadowPoint.x;
 #else
 	float depth = v_depth;

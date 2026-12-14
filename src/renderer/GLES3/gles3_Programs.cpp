@@ -85,8 +85,6 @@ static const char *const rp_names[RP_COUNT] = {
 	"rp_shadowDepthRow",
 	"rp_shadowCasterOffset",
 	"rp_shadowLightOrigin",
-	"rp_shadowFaceTile0", "rp_shadowFaceTile1", "rp_shadowFaceTile2", "rp_shadowFaceTile3", "rp_shadowFaceTile4",
-	"rp_shadowFaceTile5", "rp_shadowFaceSlots", "rp_shadowFaceSlots2",
 	"rp_shadowFilter", "rp_shadowFilter2", "rp_shadowScalarBias", "rp_shadowBiasScale", "rp_shadowStep", "rp_shadowSun",
 	"rp_shadowMoment", "rp_shadowMoment2", "rp_shadowMomentRect0", "rp_shadowMomentRect1", "rp_shadowMomentRect2",
 	"rp_shadowMomentRect3", "rp_shadowMomentRect4", "rp_shadowMomentRect5", "rp_shadowDebug",
@@ -249,6 +247,9 @@ static idStr R_GLES3_ProgramPrelude( int variant, bool fragment ) {
 		// before any other token: the context lists it (RB_GLES3_ShadowFacesAvailable)
 		prelude += "#extension GL_EXT_clip_cull_distance : require\n#define SHADOW_FACES 1\n";
 	}
+	if ( fragment && ( variant & GLES3_VAR_SHADOW_FACES ) != 0 ) {
+		prelude += "#define SHADOW_FACES 1\n";
+	}
 	if ( fragment && ( variant & GLES3_VAR_FRAMEBUFFER_FETCH ) != 0 ) {
 		// before any other token: the extension the context has (R_GLES3_FramebufferFetchMode)
 		prelude += R_GLES3_FramebufferFetchMode() == 2
@@ -375,10 +376,10 @@ static idStr R_GLES3_ProgramPrelude( int variant, bool fragment ) {
 			"#define ATTR_TANGENT1 layout(location = %d) in\n#define ATTR_COLOR layout(location = %d) in\n"
 			"#define ATTR_COLOR2 layout(location = %d) in\n#define ATTR_INSTANCE0 layout(location = %d) in\n"
 			"#define ATTR_INSTANCE1 layout(location = %d) in\n#define ATTR_INSTANCE2 layout(location = %d) in\n"
-			"#define ATTR_INSTANCE3 layout(location = %d) in\n",
+			"#define ATTR_INSTANCE3 layout(location = %d) in\n#define ATTR_INSTANCE4 layout(location = %d) in\n",
 			GLES3_ATTRIB_POSITION, GLES3_ATTRIB_TEXCOORD, GLES3_ATTRIB_NORMAL, GLES3_ATTRIB_TANGENT0,
 			GLES3_ATTRIB_TANGENT1, GLES3_ATTRIB_COLOR, GLES3_ATTRIB_COLOR2, GLES3_ATTRIB_INSTANCE0,
-			GLES3_ATTRIB_INSTANCE0 + 1, GLES3_ATTRIB_INSTANCE0 + 2, GLES3_ATTRIB_INSTANCE0 + 3 );
+			GLES3_ATTRIB_INSTANCE0 + 1, GLES3_ATTRIB_INSTANCE0 + 2, GLES3_ATTRIB_INSTANCE0 + 3, GLES3_ATTRIB_INSTANCE0 + 4 );
 	}
 	return prelude;
 }

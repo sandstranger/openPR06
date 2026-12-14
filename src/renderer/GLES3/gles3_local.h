@@ -113,11 +113,6 @@ enum gles3RenderParm_t {
 	RP_SHADOW_DEPTH_ROW,		// a projected caster's falloff plane, localized
 	RP_SHADOW_CASTER_OFFSET,	// x the slope factor, y one depth step
 	RP_SHADOW_LIGHT_ORIGIN,		// a point caster's light, in world space
-	// a point light's casters drawn once, an instance for each face they reach (SHADOW_FACES, gles3_Shadows.cpp)
-	RP_SHADOW_FACE_TILE_0, RP_SHADOW_FACE_TILE_1, RP_SHADOW_FACE_TILE_2,	// each face's tile in the viewport's clip
-	RP_SHADOW_FACE_TILE_3, RP_SHADOW_FACE_TILE_4, RP_SHADOW_FACE_TILE_5,	// space: xy scale, zw offset (times w)
-	RP_SHADOW_FACE_SLOTS,		// the faces of the instances: x..w those of the first four slots
-	RP_SHADOW_FACE_SLOTS2,		// x, y those of the last two slots, z how many slots
 	// the receivers' filters (gles3_ShadowGLSL.h): the GL module's r_shadowMapFilter*, r_shadowMapPCSS*, r_shadowMapPoint*
 	RP_SHADOW_FILTER,			// projected: x mode, y taps, z radius in texels, w PCSS light radius; point: w one face texel
 	RP_SHADOW_FILTER2,			// x PCSS max radius, y the cascades' blend band, z receiver plane bias, w the whole light cascade + 1
@@ -248,8 +243,8 @@ enum {
 	GLES3_VAR_ENHANCED = 1 << 19,		// r_enhancedMaterials: material_interaction.fs' enhanced normal and specular (rp_enhancedParms)
 	GLES3_VAR_SHADOW_DEBUG = 1 << 20,	// r_shadowMapDebugMode's views in the receivers (gles3_ShadowGLSL.h, rp_shadowDebug)
 	GLES3_VAR_FRAMEBUFFER_FETCH = 1 << 21,	// fragColor inout: the pixel under it read on the tile (R_GLES3_FramebufferFetchMode)
-	GLES3_VAR_SHADOW_FACES = 1 << 22,	// a point caster's instances are its faces: each mapped into its tile, clipped to it
-										// (gl_ClipDistance, EXT_clip_cull_distance; RP_SHADOW_FACE_*)
+	GLES3_VAR_SHADOW_FACES = 1 << 22,	// INSTANCED point casters: an instance a caster, light and face, each mapped into
+										// its tile of the atlas and clipped to it (gl_ClipDistance, EXT_clip_cull_distance)
 };
 
 // the NORMAL_RG bit for the normal map an interaction or material program reads on unit 1
@@ -301,7 +296,8 @@ bool			RB_GLES3_BindShadowVerts( const srfTriangles_t *tri );
 void			RB_GLES3_DrawElements( const srfTriangles_t *tri, int numIndexes = -1 );
 void			RB_GLES3_DrawShadowElements( const drawSurf_t *surf, int numIndexes );
 // instances of the triangles, three model rows each (attributes 7..9, INSTANCED programs)
-bool			RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *rows, int instances, int numIndexes = -1 );
+bool			RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *rows, int instances, int numIndexes = -1,
+					int vec4s = 3 );
 bool			RB_GLES3_GeometryInstanceable( const srfTriangles_t *tri );
 // vertices without a vertex array, once for every instance, each instance's three vec4 rows read as INSTANCED programs
 // read their model rows (attributes 7..9); false: nothing drawn
