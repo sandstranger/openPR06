@@ -1502,6 +1502,14 @@ bool idGameLocal::InitFromSaveGame( const char *mapName, idRenderWorld *renderWo
 	// load the map needed for this savegame
 	LoadMap( mapName, 0 );
 
+#if DEATHWALK_AUTOLOAD
+	// OPENPR06: LoadMap has appended the deathwalk level's collision. A new map
+	// frees the level's map file in SpawnAppendedMapEntities, which a save load
+	// never runs: the entities come from the save instead.
+	delete additionalMapFile;
+	additionalMapFile = NULL;
+#endif
+
 	Restore( &savegame ); // HUMANHEAD Added to allow hhGameLocal to restore it's data -mdl
 
 //	savegame.ReadInt( i );		// HUMANHEAD pdm: not used
@@ -1635,13 +1643,25 @@ bool idGameLocal::InitFromSaveGame( const char *mapName, idRenderWorld *renderWo
 
 	savegame.ReadInt( num );
 	if ( num ) {
-		if ( num != gameRenderWorld->NumAreas() ) {
+		// OPENPR06: a save made while the map had no deathwalk level appended
+		// (DeathwalkMapLoaded false: g_deathwalk 0, or the append failed) has
+		// one area fewer than a world that has it. That last area is the
+		// level's, and has no location. Saves from other builds never get here:
+		// the savegame source snapshot refuses them first.
+		const int numAreas = gameRenderWorld->NumAreas();
+		const char *appendedMap = gameRenderWorld->AppendedMapName();
+		const bool savedWithoutAppendedArea = !DeathwalkMapLoaded() && num == numAreas - 1
+			&& appendedMap != NULL && appendedMap[0] != '\0';
+		if ( num != numAreas && !savedWithoutAppendedArea ) {
 			savegame.Error( "idGameLocal::InitFromSaveGame: number of areas in map differs from save game." );
 		}
 
-		locationEntities = new idLocationEntity *[ num ];
+		locationEntities = new idLocationEntity *[ numAreas ];
 		for( i = 0; i < num; i++ ) {
 			savegame.ReadObject( reinterpret_cast<idClass *&>( locationEntities[ i ] ) );
+		}
+		for( ; i < numAreas; i++ ) {
+			locationEntities[ i ] = NULL;
 		}
 	}
 
