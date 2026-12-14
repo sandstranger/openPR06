@@ -1296,6 +1296,140 @@ static void RB_GLES3_MotionPreviousProjection( const viewDef_t *view, const floa
 
 /*
 ====================
+The rigid surfaces of one geometry as instances (r_gles3Instancing): their model
+rows and previous model view projections, a draw. Each writes only where it is the
+view's visible surface, so those of a run of surfaces in the depth buffer go in any
+order; they are drawn before any surface out of it (a translucent, effect or GUI
+surface's reactive mark stays over them, as in the list's order).
+====================
+*/
+struct gles3MotionInstance_t {
+	const drawSurf_t *	surf;
+	int					order;
+	float				previous[16];	// its previous model view projection
+};
+
+// grown, never freed
+static gles3MotionInstance_t *	gles3MotionInstances = NULL;
+static int						gles3MotionInstanceCapacity = 0;
+static int						gles3NumMotionInstances = 0;
+static float *					gles3MotionRows = NULL;
+static int						gles3MotionRowCapacity = 0;
+static const int				GLES3_MOTION_INSTANCE_VEC4S = 7;	// model rows, previous model view projection rows
+
+extern idCVar r_gles3Instancing;
+
+static bool RB_GLES3_MotionInstanceable( const drawSurf_t *surf ) {
+	return r_gles3Instancing.GetBool() && surf->geo != NULL && surf->geo->indexes != NULL
+		&& RB_GLES3_GeometryInstanceable( surf->geo ) && surf->space->modelDepthHack == 0.0f;
+}
+
+// a surface the depth buffer has whole: its marks only where it is the visible one (a perforated one's reactive mark
+// also falls through its holes, over what is behind)
+static bool RB_GLES3_MotionInDepth( const drawSurf_t *surf ) {
+	const idMaterial *material = surf->material;
+	return material->Coverage() == MC_OPAQUE && material->GetSort() < SS_POST_PROCESS
+		&& ( surf->dsFlags & ( DSF_BSE_EFFECT | DSF_IN_WORLD_GUI ) ) == 0 && surf->space->modelDepthHack == 0.0f;
+}
+
+// the same triangles drawn alike: the instances' key
+static int RB_GLES3_MotionKey( const gles3MotionInstance_t &a, const gles3MotionInstance_t &b ) {
+	const srfTriangles_t *ta = a.surf->geo;
+	const srfTriangles_t *tb = b.surf->geo;
+	const void *const pa[3] = { ta->ambientCache, ta->indexCache, ta->indexCache != NULL ? NULL : ta->indexes };
+	const void *const pb[3] = { tb->ambientCache, tb->indexCache, tb->indexCache != NULL ? NULL : tb->indexes };
+	for ( int i = 0; i < 3; i++ ) {
+		if ( pa[i] != pb[i] ) {
+			return reinterpret_cast<uintptr_t>( pa[i] ) < reinterpret_cast<uintptr_t>( pb[i] ) ? -1 : 1;
+		}
+	}
+	if ( ta->numIndexes != tb->numIndexes ) {
+		return ta->numIndexes < tb->numIndexes ? -1 : 1;
+	}
+	const int ca = a.surf->material->GetCullType();
+	const int cb = b.surf->material->GetCullType();
+	if ( ca != cb ) {
+		return ca < cb ? -1 : 1;
+	}
+	const bool ra = R_SpaceWindsReflected( a.surf->space );
+	const bool rb = R_SpaceWindsReflected( b.surf->space );
+	return ra == rb ? 0 : ( ra ? 1 : -1 );
+}
+
+static int RB_GLES3_CompareMotionInstances( const void *x, const void *y ) {
+	const gles3MotionInstance_t &a = *static_cast<const gles3MotionInstance_t *>( x );
+	const gles3MotionInstance_t &b = *static_cast<const gles3MotionInstance_t *>( y );
+	const int c = RB_GLES3_MotionKey( a, b );
+	return c != 0 ? c : a.order - b.order;
+}
+
+static void RB_GLES3_DrawMotionSurface( const drawSurf_t *surf, const float previous[16], gles3Program_t *program ) {
+	if ( !RB_GLES3_BindDrawVerts( surf->geo, false ) ) {
+		return;
+	}
+	RB_GLES3_SetSurfaceSpace( surf );
+	GL_Cull( surf->material->GetCullType() );
+	R_GLES3_SetMatrixRows( RP_POST_0, previous );
+	R_GLES3_SetParm( RP_POST_4, 0.0f, 0.0f, 0.0f, 0.0f );
+	R_GLES3_UseProgram( program );
+	RB_GLES3_DrawElements( surf->geo );
+}
+
+// the deferred rigid surfaces: a draw a geometry (one alone as before)
+static void RB_GLES3_FlushMotionInstances( gles3Program_t *program ) {
+	const int count = gles3NumMotionInstances;
+	gles3NumMotionInstances = 0;
+	if ( count == 0 ) {
+		return;
+	}
+	qsort( gles3MotionInstances, count, sizeof( gles3MotionInstance_t ), RB_GLES3_CompareMotionInstances );
+	gles3Program_t *instanced = R_GLES3_Program( GLES3_PROG_POST_MOTION_VECTORS, GLES3_VAR_INSTANCED );
+	for ( int first = 0; first < count; ) {
+		int last = first + 1;
+		while ( last < count && RB_GLES3_MotionKey( gles3MotionInstances[first], gles3MotionInstances[last] ) == 0 ) {
+			last++;
+		}
+		const int members = last - first;
+		const drawSurf_t *head = gles3MotionInstances[first].surf;
+		if ( members < 2 || instanced == NULL || !RB_GLES3_BindDrawVerts( head->geo, false ) ) {
+			for ( int k = first; k < last; k++ ) {
+				RB_GLES3_DrawMotionSurface( gles3MotionInstances[k].surf, gles3MotionInstances[k].previous, program );
+			}
+			first = last;
+			continue;
+		}
+		const int floats = members * GLES3_MOTION_INSTANCE_VEC4S * 4;
+		if ( gles3MotionRowCapacity < floats ) {
+			if ( gles3MotionRows != NULL ) {
+				Mem_Free( gles3MotionRows );
+			}
+			gles3MotionRowCapacity = Max( floats, Max( 4096, gles3MotionRowCapacity * 2 ) );
+			gles3MotionRows = static_cast<float *>( Mem_Alloc( gles3MotionRowCapacity * sizeof( float ), MA_RENDER ) );
+		}
+		for ( int k = 0; k < members; k++ ) {
+			const gles3MotionInstance_t &instance = gles3MotionInstances[ first + k ];
+			float *rows = &gles3MotionRows[ k * GLES3_MOTION_INSTANCE_VEC4S * 4 ];
+			R_GLES3_InstanceRows( instance.surf->space->modelMatrix, rows );
+			for ( int row = 0; row < 4; row++ ) {
+				rows[ 12 + row * 4 + 0 ] = instance.previous[ 0 * 4 + row ];
+				rows[ 12 + row * 4 + 1 ] = instance.previous[ 1 * 4 + row ];
+				rows[ 12 + row * 4 + 2 ] = instance.previous[ 2 * 4 + row ];
+				rows[ 12 + row * 4 + 3 ] = instance.previous[ 3 * 4 + row ];
+			}
+		}
+		RB_SetSurfaceWinding( head->space );
+		backEnd.currentSpace = NULL;
+		GL_Cull( head->material->GetCullType() );
+		R_GLES3_SetParm( RP_POST_4, 0.0f, 0.0f, 0.0f, 0.0f );
+		R_GLES3_UseProgram( instanced );
+		RB_GLES3_DrawElementsInstanced( head->geo, gles3MotionRows, members, -1, GLES3_MOTION_INSTANCE_VEC4S );
+		first = last;
+	}
+	R_GLES3_UseProgram( program );
+}
+
+/*
+====================
 RB_GLES3_DrawMotionVectors
 
 draw_common.cpp's RB_RenderMotionVectorBuffer: every moving entity's surface into the vector target (the scene's
@@ -1336,11 +1470,15 @@ static bool RB_GLES3_DrawMotionVectors( const viewDef_t *view, int viewWidth, in
 	R_GLES3_SetParm( RP_POST_5, static_cast<float>( viewWidth ), static_cast<float>( viewHeight ), 0.0f, 0.0f );
 	R_GLES3_UseProgram( program );
 	bool drew = false;
+	gles3NumMotionInstances = 0;
 	for ( int i = 0; i < view->numDrawSurfs; i++ ) {
 		const drawSurf_t *surf = view->drawSurfs[i];
 		temporalSurfaceMotion_t motion = R_ScenePackets_TemporalSurfaceMotion( surf );
 		if ( motion == TEMPORAL_SURFACE_MOTION_NONE ) {
 			continue;
+		}
+		if ( gles3NumMotionInstances > 0 && !RB_GLES3_MotionInDepth( surf ) ) {
+			RB_GLES3_FlushMotionInstances( program );	// its reactive mark over them, as in the list's order
 		}
 		const bool weaponDepthHack = surf->space->weaponDepthHack;
 		float previousModelMatrix[16];
@@ -1419,6 +1557,26 @@ static bool RB_GLES3_DrawMotionVectors( const viewDef_t *view, int viewWidth, in
 			myGlMultMatrix( previousModelMatrix, previous.worldModelViewMatrix, previousModelView );
 			myGlMultMatrix( previousModelView, previousProjection, previousModelViewProjection );
 		}
+		if ( !previousPositions && !weaponDepthHack && RB_GLES3_MotionInstanceable( surf ) ) {
+			// a rigid surface: with the others of its geometry, a draw
+			if ( gles3NumMotionInstances == gles3MotionInstanceCapacity ) {
+				const int capacity = Max( 256, gles3MotionInstanceCapacity * 2 );
+				gles3MotionInstance_t *grown = static_cast<gles3MotionInstance_t *>( Mem_Alloc( capacity * sizeof( gles3MotionInstance_t ), MA_RENDER ) );
+				if ( gles3MotionInstances != NULL ) {
+					memcpy( grown, gles3MotionInstances, gles3NumMotionInstances * sizeof( gles3MotionInstance_t ) );
+					Mem_Free( gles3MotionInstances );
+				}
+				gles3MotionInstances = grown;
+				gles3MotionInstanceCapacity = capacity;
+			}
+			gles3MotionInstance_t &instance = gles3MotionInstances[ gles3NumMotionInstances++ ];
+			instance.surf = surf;
+			instance.order = i;
+			memcpy( instance.previous, previousModelViewProjection, sizeof( instance.previous ) );
+			RB_GLES3_LeaveDepthHack( surf->space );
+			drew = true;
+			continue;
+		}
 		R_GLES3_SetMatrixRows( RP_POST_0, previousModelViewProjection );
 		R_GLES3_SetParm( RP_POST_4, previousPositions ? 1.0f : 0.0f, 0.0f, 0.0f, 0.0f );
 		if ( previousPositions ) {
@@ -1431,6 +1589,7 @@ static bool RB_GLES3_DrawMotionVectors( const viewDef_t *view, int viewWidth, in
 		RB_GLES3_LeaveDepthHack( surf->space );
 		drew = true;
 	}
+	RB_GLES3_FlushMotionInstances( program );
 	GL_Cull( CT_TWO_SIDED );
 	glDepthRangef( 0.0f, 1.0f );
 	RB_GLES3_EndOffscreenView();

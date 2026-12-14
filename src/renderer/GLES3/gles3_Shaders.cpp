@@ -2575,7 +2575,24 @@ void main() {
 static const char *const gles3PostMotionVectorsVS = GLES3_GLSL_TRANSFORM R"glsl(
 ATTR_POSITION vec4 a_position;
 ATTR_TEXCOORD vec4 a_texCoord;		// the previous model space positions (xyz), with motionMode.x 1
+#if defined( INSTANCED )
+// the rigid surfaces of one geometry (gles3_Post.cpp's RB_GLES3_FlushMotionInstances): each one's previous model view
+// projection past its model rows
+ATTR_INSTANCE3 vec4 a_instancePrevious0;
+ATTR_INSTANCE4 vec4 a_instancePrevious1;
+ATTR_INSTANCE5 vec4 a_instancePrevious2;
+ATTR_INSTANCE6 vec4 a_instancePrevious3;
+#define PREVIOUS_0 a_instancePrevious0
+#define PREVIOUS_1 a_instancePrevious1
+#define PREVIOUS_2 a_instancePrevious2
+#define PREVIOUS_3 a_instancePrevious3
+#else
 uniform vec4 rp_post0, rp_post1, rp_post2, rp_post3;		// previousModelViewProjection's rows
+#define PREVIOUS_0 rp_post0
+#define PREVIOUS_1 rp_post1
+#define PREVIOUS_2 rp_post2
+#define PREVIOUS_3 rp_post3
+#endif
 uniform vec4 rp_post4;		// motionMode
 out highp vec4 v_currentClip;
 out highp vec4 v_previousClip;
@@ -2585,8 +2602,8 @@ void main() {
 		previousPosition = vec4( a_texCoord.xyz, 1.0 );
 	}
 	v_currentClip = TRANSFORM_POSITION( a_position );
-	v_previousClip = vec4( dot( previousPosition, rp_post0 ), dot( previousPosition, rp_post1 ),
-		dot( previousPosition, rp_post2 ), dot( previousPosition, rp_post3 ) );
+	v_previousClip = vec4( dot( previousPosition, PREVIOUS_0 ), dot( previousPosition, PREVIOUS_1 ),
+		dot( previousPosition, PREVIOUS_2 ), dot( previousPosition, PREVIOUS_3 ) );
 	gl_Position = v_currentClip;
 }
 )glsl";
