@@ -85,6 +85,8 @@ static const char *const rp_names[RP_COUNT] = {
 	"rp_shadowDepthRow",
 	"rp_shadowCasterOffset",
 	"rp_shadowLightOrigin",
+	"rp_shadowFaceTile0", "rp_shadowFaceTile1", "rp_shadowFaceTile2", "rp_shadowFaceTile3", "rp_shadowFaceTile4",
+	"rp_shadowFaceTile5", "rp_shadowFaceSlots", "rp_shadowFaceSlots2",
 	"rp_shadowFilter", "rp_shadowFilter2", "rp_shadowScalarBias", "rp_shadowBiasScale", "rp_shadowStep", "rp_shadowSun",
 	"rp_shadowMoment", "rp_shadowMoment2", "rp_shadowMomentRect0", "rp_shadowMomentRect1", "rp_shadowMomentRect2",
 	"rp_shadowMomentRect3", "rp_shadowMomentRect4", "rp_shadowMomentRect5", "rp_shadowDebug",
@@ -243,6 +245,10 @@ static int R_GLES3_ProgramIdByName( const char *name ) {
 // What every program starts with: the version, its variant's defines, precisions, the attribute locations.
 static idStr R_GLES3_ProgramPrelude( int variant, bool fragment ) {
 	idStr prelude = "#version 320 es\n";
+	if ( !fragment && ( variant & GLES3_VAR_SHADOW_FACES ) != 0 ) {
+		// before any other token: the context lists it (RB_GLES3_ShadowFacesAvailable)
+		prelude += "#extension GL_EXT_clip_cull_distance : require\n#define SHADOW_FACES 1\n";
+	}
 	if ( fragment && ( variant & GLES3_VAR_FRAMEBUFFER_FETCH ) != 0 ) {
 		// before any other token: the extension the context has (R_GLES3_FramebufferFetchMode)
 		prelude += R_GLES3_FramebufferFetchMode() == 2

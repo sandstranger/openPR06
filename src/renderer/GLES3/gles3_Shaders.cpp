@@ -923,8 +923,46 @@ out vec2 v_texCoord;
 #if defined( ALPHA_TEST )
 out vec3 v_hashCoord;
 #endif
+#if defined( SHADOW_FACES ) && defined( PROGRAM_B )
+// The caster once for every face it reaches (gles3_Shadows.cpp's RB_GLES3_DrawFaceInstancedCasters): instance i is
+// slot i modulo the slots' count, the slot names its face. The face's clip position is the one RB_GLES3_DrawPointFace
+// draws (its S, T and F planes through the light: gles3PointFace*), mapped into the face's tile of the viewport and
+// clipped to the face's pyramid, so nothing of it reaches a neighbouring tile.
+uniform vec4 rp_shadowFaceTile0;
+uniform vec4 rp_shadowFaceTile1;
+uniform vec4 rp_shadowFaceTile2;
+uniform vec4 rp_shadowFaceTile3;
+uniform vec4 rp_shadowFaceTile4;
+uniform vec4 rp_shadowFaceTile5;
+uniform vec4 rp_shadowFaceSlots;
+uniform vec4 rp_shadowFaceSlots2;
+const vec3 kFaceF[6] = vec3[6]( vec3( 1.0, 0.0, 0.0 ), vec3( -1.0, 0.0, 0.0 ), vec3( 0.0, 1.0, 0.0 ), vec3( 0.0, -1.0, 0.0 ),
+	vec3( 0.0, 0.0, 1.0 ), vec3( 0.0, 0.0, -1.0 ) );
+const vec3 kFaceS[6] = vec3[6]( vec3( 0.0, 0.0, 1.0 ), vec3( 0.0, 0.0, -1.0 ), vec3( 1.0, 0.0, 0.0 ), vec3( 1.0, 0.0, 0.0 ),
+	vec3( -1.0, 0.0, 0.0 ), vec3( 1.0, 0.0, 0.0 ) );
+const vec3 kFaceT[6] = vec3[6]( vec3( 0.0, 1.0, 0.0 ), vec3( 0.0, 1.0, 0.0 ), vec3( 0.0, 0.0, 1.0 ), vec3( 0.0, 0.0, -1.0 ),
+	vec3( 0.0, 1.0, 0.0 ), vec3( 0.0, 1.0, 0.0 ) );
+#endif
 void main() {
+#if defined( SHADOW_FACES ) && defined( PROGRAM_B )
+	vec3 lightVector = WORLD_POSITION( a_position ).xyz - rp_shadowLightOrigin.xyz;
+	int slots = max( int( rp_shadowFaceSlots2.z + 0.5 ), 1 );
+	int slot = gl_InstanceID - ( gl_InstanceID / slots ) * slots;
+	float faceOfSlot[6] = float[6]( rp_shadowFaceSlots.x, rp_shadowFaceSlots.y, rp_shadowFaceSlots.z, rp_shadowFaceSlots.w,
+		rp_shadowFaceSlots2.x, rp_shadowFaceSlots2.y );
+	int face = clamp( int( faceOfSlot[slot] + 0.5 ), 0, 5 );
+	vec4 tiles[6] = vec4[6]( rp_shadowFaceTile0, rp_shadowFaceTile1, rp_shadowFaceTile2, rp_shadowFaceTile3,
+		rp_shadowFaceTile4, rp_shadowFaceTile5 );
+	vec4 tile = tiles[face];
+	vec4 faceClip = vec4( dot( kFaceS[face], lightVector ), dot( kFaceT[face], lightVector ), 0.0, dot( kFaceF[face], lightVector ) );
+	gl_ClipDistance[0] = faceClip.w + faceClip.x;
+	gl_ClipDistance[1] = faceClip.w - faceClip.x;
+	gl_ClipDistance[2] = faceClip.w + faceClip.y;
+	gl_ClipDistance[3] = faceClip.w - faceClip.y;
+	gl_Position = vec4( faceClip.xy * tile.xy + tile.zw * faceClip.w, 0.0, faceClip.w );
+#else
 	gl_Position = TRANSFORM_POSITION( a_position );
+#endif
 #if defined( ALPHA_TEST )
 	v_hashCoord = vec3( dot( a_position, MODEL_X ), dot( a_position, MODEL_Y ), dot( a_position, MODEL_Z ) );
 #endif
@@ -953,16 +991,44 @@ void main() {
 	over it). The cache is bound with a sampler object that turns its compare
 	mode off, so texelFetch reads the depth.
 	rp_user0: xy the cache texel of the tile's first, less the frame's
+	INSTANCED: every tile of the frame atlas pass in one draw, a quad an
+	instance (RB_GLES3_DrawFrameCopies): the instance's first row its tile in
+	the viewport's clip space (x0, y0, x1, y1), its second row rp_user0's.
 
 ===============================================================================
 */
+static const char *const gles3ShadowCacheCopyVS = R"glsl(
+#if defined( INSTANCED )
+ATTR_INSTANCE0 vec4 a_instanceX;
+ATTR_INSTANCE1 vec4 a_instanceY;
+flat out highp vec4 v_copy;
+const vec2 kCorners[6] = vec2[6]( vec2( 0.0, 0.0 ), vec2( 1.0, 0.0 ), vec2( 0.0, 1.0 ), vec2( 0.0, 1.0 ), vec2( 1.0, 0.0 ),
+	vec2( 1.0, 1.0 ) );
+void main() {
+	gl_Position = vec4( mix( a_instanceX.xy, a_instanceX.zw, kCorners[ gl_VertexID ] ), 0.0, 1.0 );
+	v_copy = a_instanceY;
+}
+#else
+void main() {
+	vec2 p = vec2( float( ( gl_VertexID << 1 ) & 2 ), float( gl_VertexID & 2 ) );
+	gl_Position = vec4( p * 2.0 - 1.0, 0.0, 1.0 );
+}
+#endif
+)glsl";
+
 static const char *const gles3ShadowCacheCopyFS = R"glsl(
 uniform highp sampler2D u_tex0;
+#if defined( INSTANCED )
+flat in highp vec4 v_copy;
+#define COPY_PARMS v_copy
+#else
 uniform highp vec4 rp_user0;	// xy the cache block's corner less the frame tile's times z, z the cache texels per tile texel
+#define COPY_PARMS rp_user0
+#endif
 void main() {
 	// a tile smaller than the block (point faces shrunk to fit the frame atlas) takes the texel of the block at its own
 	// texel's centre: the face's projection does not depend on its size, the depth is the one drawn at that point
-	gl_FragDepth = texelFetch( u_tex0, ivec2( gl_FragCoord.xy * rp_user0.z + rp_user0.xy ), 0 ).r;
+	gl_FragDepth = texelFetch( u_tex0, ivec2( gl_FragCoord.xy * COPY_PARMS.z + COPY_PARMS.xy ), 0 ).r;
 }
 )glsl";
 
@@ -4321,7 +4387,7 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_GLOW_BLUR:		return fragment ? gles3GlowBlurFS : gles3BlitVS;
 		case GLES3_PROG_SHADOW_CASTER:	return fragment ? gles3ShadowCasterFS : gles3ShadowCasterVS;
 		case GLES3_PROG_INTERACTION_MULTI:	return fragment ? gles3InteractionMultiFS : gles3InteractionMultiVS;
-		case GLES3_PROG_SHADOW_CACHE_COPY:	return fragment ? gles3ShadowCacheCopyFS : gles3BlitVS;
+		case GLES3_PROG_SHADOW_CACHE_COPY:	return fragment ? gles3ShadowCacheCopyFS : gles3ShadowCacheCopyVS;
 		case GLES3_PROG_POST_BLOOM_EXTRACT:	return fragment ? gles3PostBloomExtractFS : gles3BlitVS;
 		case GLES3_PROG_POST_DOWNSAMPLE:	return fragment ? gles3PostDownsampleFS : gles3BlitVS;
 		case GLES3_PROG_POST_BLUR:			return fragment ? gles3PostBlurFS : gles3BlitVS;
