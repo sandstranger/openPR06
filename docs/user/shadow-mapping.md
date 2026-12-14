@@ -435,10 +435,12 @@ Recommended default user setup:
 
 Only enable `r_shadowMapTranslucentMoments 1` if you specifically want experimental blended transparency shadows and accept the extra cost and current material-support limits.
 
-Authored `noShadows` and `DECAL_MACRO` materials remain non-casting under both
-the translucent stencil option and translucent moment maps. `forceShadows`
+Authored `noShadows` and `DECAL_MACRO` materials, and translucent materials
+marked `twoSided` or `backSided`, remain non-casting under both the
+translucent stencil option and translucent moment maps. `forceShadows`
 retains precedence when a material explicitly requests it. This prevents lit
-slime and other decals from becoming solid shadow blockers.
+slime and other decals from becoming solid shadow blockers, and keeps
+two-sided glass and membranes from casting, as in PREY.exe.
 
 The inherited openQ4 stock-map shadow regression runner, `tools/tests/renderer_shadow_mapping_maps.py`,
 captures mapped, stencil, and disabled shadows in isolated windowed SP/MP runs. Its scenarios and
