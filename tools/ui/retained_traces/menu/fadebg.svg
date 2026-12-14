@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="linear-gradient-1" x1="0" y1="0" x2="0" y2="72" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#222a31" stop-opacity="0.902"/>
+      <stop offset="0.0556" stop-color="#222a31" stop-opacity="0.89"/>
+      <stop offset="0.1111" stop-color="#222a31" stop-opacity="0.808"/>
+      <stop offset="0.1667" stop-color="#222a31" stop-opacity="0.725"/>
+      <stop offset="0.2222" stop-color="#222a31" stop-opacity="0.639"/>
+      <stop offset="0.2778" stop-color="#222a31" stop-opacity="0.553"/>
+      <stop offset="0.3333" stop-color="#222a31" stop-opacity="0.459"/>
+      <stop offset="0.3889" stop-color="#222a31" stop-opacity="0.365"/>
+      <stop offset="0.4444" stop-color="#222a31" stop-opacity="0.278"/>
+      <stop offset="0.5" stop-color="#222a31" stop-opacity="0.204"/>
+      <stop offset="0.5556" stop-color="#222a31" stop-opacity="0.141"/>
+      <stop offset="0.6111" stop-color="#222a31" stop-opacity="0.094"/>
+      <stop offset="0.6667" stop-color="#222a31" stop-opacity="0.059"/>
+      <stop offset="0.7222" stop-color="#222a31" stop-opacity="0.035"/>
+      <stop offset="0.7778" stop-color="#222a31" stop-opacity="0.016"/>
+      <stop offset="0.8333" stop-color="#222a31" stop-opacity="0.008"/>
+      <stop offset="0.8889" stop-color="#222a31" stop-opacity="0.004"/>
+      <stop offset="0.9444" stop-color="#222a31" stop-opacity="0"/>
+      <stop offset="1" stop-color="#222a31" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="linear-gradient-2" x1="0" y1="0" x2="72" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#222a31" stop-opacity="0.91"/>
+      <stop offset="0.0556" stop-color="#222a31" stop-opacity="0.898"/>
+      <stop offset="0.1111" stop-color="#222a31" stop-opacity="0.816"/>
+      <stop offset="0.1667" stop-color="#222a31" stop-opacity="0.741"/>
+      <stop offset="0.2222" stop-color="#222a31" stop-opacity="0.659"/>
+      <stop offset="0.2778" stop-color="#222a31" stop-opacity="0.569"/>
+      <stop offset="0.3333" stop-color="#222a31" stop-opacity="0.478"/>
+      <stop offset="0.3889" stop-color="#222a31" stop-opacity="0.384"/>
+      <stop offset="0.4444" stop-color="#222a31" stop-opacity="0.298"/>
+      <stop offset="0.5" stop-color="#222a31" stop-opacity="0.22"/>
+      <stop offset="0.5556" stop-color="#222a31" stop-opacity="0.157"/>
+      <stop offset="0.6111" stop-color="#222a31" stop-opacity="0.106"/>
+      <stop offset="0.6667" stop-color="#222a31" stop-opacity="0.063"/>
+      <stop offset="0.7222" stop-color="#222a31" stop-opacity="0.039"/>
+      <stop offset="0.7778" stop-color="#222a31" stop-opacity="0.024"/>
+      <stop offset="0.8333" stop-color="#222a31" stop-opacity="0.012"/>
+      <stop offset="0.8889" stop-color="#222a31" stop-opacity="0.004"/>
+      <stop offset="0.9444" stop-color="#222a31" stop-opacity="0"/>
+      <stop offset="1" stop-color="#222a31" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <title>fadebg</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <rect id="top" x="0" y="0" width="256" height="72" fill="url(#linear-gradient-1)"/>
+    <rect id="left" x="0" y="0" width="72" height="256" fill="url(#linear-gradient-2)"/>
+  </g>
+</svg>

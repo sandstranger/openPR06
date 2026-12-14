@@ -2017,7 +2017,15 @@ The furniture is the stock menu art, placed at the stock rects and composed
 as `src/ui/Window.cpp` composes them. `pak1` ships traces of 39 of its
 textures at four times the retail size under `guis/assets/retained/`, at each
 stock texture's path below it, and the retained menus draw those; the stock
-GUIs keep the retail art. The others (`tabedge`, `tabstrip` and their active
+GUIs keep the retail art. Each trace's source is an SVG at the retail image's
+size in `tools/ui/retained_traces/`, drawn by hand over the retail image;
+`tools/ui/build_retained_traces.py` rasterises them at four times that size
+(`--check`, the `openpr06-retained-traces` Meson test, says whether the
+shipped textures are current). A menu shrinks the traces about 3x at 1080p
+and 4.5x at 720p, so their material keeps mipmaps where every other retained
+image samples one level, and the rasteriser gives each transparent texel the
+colour of the drawn texels beside it, since the engine filters and shrinks
+straight alpha and a black one would darken the edge. The others (`tabedge`, `tabstrip` and their active
 forms, `scrollbarv`, `scrollbar_thumb`, the lock icon) are drawn as the stock
 draws them. A 3-slice draws its
 start piece, stretches its middle and mirrors the start piece for a missing

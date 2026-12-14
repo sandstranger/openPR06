@@ -302,6 +302,10 @@ static idList<idMaterial *>	r_shaderLevelMaterials;
 static idList<int>			r_shaderLevelMaterialKeys;
 static int					r_shaderLevelCheckedKey = -1;
 
+#ifdef OPENQ4_RENDERER_VK_MODULE
+int VK_Exec_ARBTranslationMode( void );
+#endif
+
 /*
 =============
 R_EffectiveShaderLevel
@@ -309,9 +313,16 @@ R_EffectiveShaderLevel
 The stages a shader level adds are mostly Prey's custom ARB interaction
 programs (skin, cloth, masked interactions). Both renderers run them: OpenGL
 directly, Vulkan through its ARB translation (VK_DrawPreyInteractionProgramStage).
+With that translation off (r_vkARBTranslation 0) Vulkan cannot draw them, so
+it parses at level 0 and draws the fallback stages instead.
 =============
 */
 static int R_EffectiveShaderLevel( void ) {
+#ifdef OPENQ4_RENDERER_VK_MODULE
+	if ( VK_Exec_ARBTranslationMode() == 0 ) {
+		return 0;
+	}
+#endif
 	return idMath::ClampInt( 0, 3, r_shaderLevel.GetInteger() );
 }
 
@@ -5984,8 +5995,17 @@ bool idMaterial::SetDefaultText( void ) {
 			if ( !( (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
 				*p == '_' || *p == '-' || *p == '/' || *p == '.' ) ) return false;
 		}
-		idStr generated = va( "material %s { sort gui twoSided { blend %s vertexColor nopicmip linear %s map \"%s\" } }", GetName(),
-			retainedAdditive ? "add" : retainedGlow ? "gl_src_alpha, gl_one maskAlpha" : "blend", repeat ? "" : "clamp", imageName );
+		// The retained menus' traced stock art (guis/assets/retained/) is four
+		// times the stock size, so a menu shrinks it about 3x at 1080p and 4.5x
+		// at 720p. Sampled from one level its thin rims would skip texels and
+		// shimmer as a page moves; it keeps mipmaps (the default filter), and
+		// its transparent texels carry their neighbours' colour so the levels
+		// do not darken its edges (tools/ui/build_retained_traces.py). Other
+		// retained images are drawn near their own size and keep one level.
+		const bool mipmapped = idStr::Icmpn( imageName, "guis/assets/retained/", 21 ) == 0;
+		idStr generated = va( "material %s { sort gui twoSided { blend %s vertexColor nopicmip %s %s map \"%s\" } }", GetName(),
+			retainedAdditive ? "add" : retainedGlow ? "gl_src_alpha, gl_one maskAlpha" : "blend", mipmapped ? "" : "linear",
+			repeat ? "" : "clamp", imageName );
 		SetText( generated.c_str() );
 		return true;
 	}

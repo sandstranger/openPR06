@@ -181,7 +181,9 @@ used with two targets, `ARB_fog_*` and NV options.
 
 Programs without a reviewed native family are translated automatically, as
 are pairs mixing families or naming an authored program on either side.
-`r_vkARBTranslation 0` restores the old skip; `2` also translates the stock
+`r_vkARBTranslation 0` restores the old skip, and materials then parse at
+shader level 0 so the `shaderFallbackN` stages draw instead of nothing
+(`R_EffectiveShaderLevel`); `2` also translates the stock
 families, as a diagnostic comparison against their native implementations.
 `reportShaderPrograms` lists each registered program as native, translated or
 unsupported.
@@ -237,14 +239,32 @@ interaction version of a pair is cached apart from its material version, and
 `VK_DrawPreyInteractionProgramStage` draws the stage where the stock walk meets
 it, after submitting the interaction the earlier stages built, exactly as
 `tr_render.cpp` does. It keeps the pass's depth, cull, bias and stencil state.
-These programs cannot sample a shadow map, so `VK_MaterialPrograms_NeedsStencil`
-sends their surfaces to the stencil-filtered walk of a mapped light, the path
-authored GLSL lighting takes, and the front end keeps that light's volumes.
-OpenGL instead writes the map's visibility into destination alpha for them
-(`r_shadowMapProgramReceivers`); Vulkan has no such pass yet, so under shadow
-maps these surfaces get hard stencil edges, as in retail. Changing Shader
-Detail reparses the affected materials at once and invalidates the cached
-stencil verdicts (`VK_MaterialPrograms_InvalidateStencilVerdicts`).
+These programs cannot sample a shadow map. On a mapped light the surface is
+first drawn through the shadow-receiving interaction shaders in their
+visibility mode (`VK_DrawProgramReceiverVisibility`, push `c.z < 0`): they
+write the map's opaque and translucent visibility to destination alpha and
+nothing else. The stage then draws with its additive blend's source factor
+turned to destination alpha, so its light is scaled exactly as a stock
+receiver's is. This is OpenGL's `r_shadowMapProgramReceivers` pass
+(`RB_ShadowMapDrawVisibilityMaskedReceivers`). Both draws test depth for
+equality with the surface, so the alpha a stage reads is its own.
+
+`VK_MaterialPrograms_NeedsStencil` still sends a surface to the
+stencil-filtered walk of a mapped light, the path authored GLSL lighting
+takes, when the pass cannot cover it: `r_shadowMapProgramReceivers 0`, a
+per-light stage that does not add (`ONE, ONE`), and ray-traced shadows, which
+have no visibility mode. Every `blend shader` stage in the retail materials
+adds. Changing Shader Detail reparses the affected materials at once and
+invalidates the cached stencil verdicts
+(`VK_MaterialPrograms_InvalidateStencilVerdicts`); a change of
+`r_shadowMapProgramReceivers` starts a new verdict generation.
+
+Checked in Feeding Tower C with time stopped, each renderer shooting the same
+frame with `r_shadowMapProgramReceivers` 1 and then 0. Vulkan changes 422
+pixels by more than 24 levels and OpenGL 422, on the same surfaces: the
+creature by the door and the floor grate's edges. With 0, Vulkan's
+`r_shadowMapReport 2` lists 22 stencil walks for program receivers across the
+view's lights; with 1 it lists none.
 
 Checked from saves at 2560x1012, time stopped, against OpenGL at the same
 level, counting pixels that differ by more than 24 levels:

@@ -1795,8 +1795,12 @@ instantiates the model:
   any vertex more than half the depth behind the front (the largest x) moves
   toward the front by that factor.
 So a viewer at the portal sees the dish at its full depth, and from 14.4 units
-outside its bounds the back half is a tenth as deep. Retail leaves the
-surface's bounds as they were.
+outside its bounds the back half is a tenth as deep. The deform leaves the
+surface's bounds alone, as retail's does. Retail's static path bounds each
+copy again after the deform (R_BoundTriSurf in
+idRenderModelStatic::HH_InstantiateDynamicModel, Mac build 0x326b96), and
+idRenderModelStatic::InstantiateDynamicModel does the same. Its md5 path
+keeps the bounds it had, as idMD5Mesh::UpdateSurface does.
 =====================
 */
 void R_PreyDeformPortal( const viewDef_t *view, const renderEntity_t *ent, srfTriangles_t *tri ) {

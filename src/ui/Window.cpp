@@ -2300,7 +2300,10 @@ const char *idWindow::HandleEvent(const sysEvent_t *event, bool *updateVisuals) 
 						return childRet;
 					}
 				}
-				if ( ( flags & WIN_WANTENTER ) || ( scripts[ ON_ACTION ] != NULL && !WindowHasNativeEnterHandling( this ) ) ) {
+				// a window that takes focus for onActionRelease alone (see Parse) acts
+				// on Enter, and so on a controller's confirm, as one with onAction does
+				if ( ( flags & WIN_WANTENTER ) || ( ( scripts[ ON_ACTION ] != NULL || scripts[ ON_ACTIONRELEASE ] != NULL )
+						&& !WindowHasNativeEnterHandling( this ) ) ) {
 					if ( event->evValue2 ) {
 						RunScript( ON_ACTION );
 					} else {

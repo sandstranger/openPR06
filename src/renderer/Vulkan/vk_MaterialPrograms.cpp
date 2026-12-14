@@ -17,6 +17,8 @@
 #include <unordered_map>
 #include <vector>
 
+extern idCVar r_shadowMapProgramReceivers;
+
 // Developer drill for the descriptor-refusal path on a real driver: frame
 // slots create one real pool sized for this many authored draws and never
 // chain another, so later draws in the frame reach the driver's own
@@ -567,11 +569,31 @@ bool VK_MaterialPrograms_Validate( const newShaderStage_t *stage ) {
     return program != NULL && program->valid;
 }
 
+// r_shadowMapProgramReceivers, as RB_SurfaceShadowMapMaskableProgramReceiver
+// has it on OpenGL: when every active per-light program stage of a material
+// adds (ONE, ONE), a mapped light reaches them through the visibility it
+// writes to destination alpha (VK_DrawProgramReceiverVisibility). Every
+// "blend shader" stage in the retail materials adds.
+bool VK_MaterialPrograms_ProgramReceiverMaskable( const idMaterial *material, const float *registers ) {
+    if ( material == NULL || !r_shadowMapProgramReceivers.GetBool() ) { return false; }
+    for ( int i = 0; i < material->GetNumStages(); ++i ) {
+        const shaderStage_t *stage = material->GetStage( i );
+        if ( stage->lighting != SL_INTERACTION
+            || ( registers != NULL && registers[stage->conditionRegister] == 0.0f ) ) { continue; }
+        if ( ( stage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) != ( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE ) ) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool VK_MaterialPrograms_NeedsStencil( const idMaterial *material, const float *registers ) {
     if ( material == NULL ) { return false; }
     // Prey's per-light ARB programs (VK_DrawPreyInteractionProgramStage)
-    // cannot sample a shadow map either.
-    if ( material->HasActiveInteractionProgramStage( registers ) ) { return true; }
+    // cannot sample a shadow map either; only those the light's visibility
+    // can scale take it.
+    if ( material->HasActiveInteractionProgramStage( registers )
+        && !VK_MaterialPrograms_ProgramReceiverMaskable( material, registers ) ) { return true; }
     if ( !material->HasActiveCustomGLSLLighting( registers ) ) { return false; }
     for ( int i = 0; i < material->GetNumStages(); ++i ) {
         const shaderStage_t *stage = material->GetStage( i );
@@ -584,9 +606,11 @@ bool VK_MaterialPrograms_NeedsStencil( const idMaterial *material, const float *
     return false;
 }
 
+// r_shadowMapProgramReceivers decides verdicts too, so a change of it is a
+// new generation.
 int VK_MaterialPrograms_NeedsStencilGeneration() {
     std::lock_guard<std::mutex> lock( nativeFamilyMutex );
-    return nativeFamilyGeneration;
+    return nativeFamilyGeneration * 2 + ( r_shadowMapProgramReceivers.GetBool() ? 1 : 0 );
 }
 
 // R_CheckShaderLevelCvars: a reparsed material may have gained or lost

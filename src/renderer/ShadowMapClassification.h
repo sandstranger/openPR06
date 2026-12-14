@@ -164,6 +164,16 @@ enum shadowMapCasterFaces_t {
 // keeps it for these too: its receivers have almost none of the bias that
 // a near shell needs.
 //
+// deformedSurface covers more than characters. md5 props placed in a level
+// are skinned bodies too and rest on surfaces the same way, so they take
+// both sides on purpose. Liquids (idRenderModelLiquid) also set it, but no
+// retail map spawns one. Overlays set it, but they use decal materials,
+// which cast nothing (idRenderModelOverlay::HasShadowCastingMaterial), and
+// any that did would lie on the body's own surface. Storing both sides
+// adds no vertices: the caster's back faces are rasterized into the map as
+// well. The near shell's depth then sits in the map under the lit side,
+// which the receiver bias already covers.
+//
 // Which face the rasterizer reports for a triangle depends on more than the
 // triangle. A mirrored model transform swaps the faces, and so does a
 // mirrored projection (windingMirrored, from

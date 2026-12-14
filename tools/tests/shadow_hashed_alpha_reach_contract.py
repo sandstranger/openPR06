@@ -107,9 +107,11 @@ def main() -> int:
     size = function_body(arb2, "static void RB_ShadowMapSetAlphaMapSize( const GLint location, const textureStage_t *texture )")
     require(size, r"texture->cinematic == NULL && texture->dynamic == DI_STATIC",
             "no size for a video frame or a render target")
-    require(size, r"GetFilter\(\) == TF_DEFAULT && image->GetOpts\(\)\.numLevels != 1",
+    require(size, r"RB_ShadowMapSetAlphaMapSizeForImage\( location, image \);", "the stage size taken from its image")
+    image_size = function_body(arb2, "static void RB_ShadowMapSetAlphaMapSizeForImage( const GLint location, const idImage *image )")
+    require(image_size, r"GetFilter\(\) == TF_DEFAULT && image->GetOpts\(\)\.numLevels != 1",
             "a size only for a mipmapped image")
-    require(size, r"glUniform2fARB\( location, width, height \);", "the size written every stage")
+    require(image_size, r"glUniform2fARB\( location, width, height \);", "the size written every stage")
 
     projected = function_body(arb2, "static void RB_ShadowMapDrawPerforatedCasterProgram(")
     point = function_body(arb2, "static bool RB_PointShadowMapPrepareAlphaTestStage(")
@@ -118,6 +120,16 @@ def main() -> int:
         call = body.find(f"RB_ShadowMapSetAlphaMapSize( {program}.alphaMapSize, &pStage->texture );")
         bind = body.find("RB_BindVariableStageImage( &pStage->texture, regs );")
         if call < 0 or not call < bind:
+            raise AssertionError(f"the {label} caster must set uAlphaMapSize for each stage before it binds the image")
+
+    # r_rendererSharedWorldInteraction 1 draws casters through its own prepared stages
+    shared_projected = function_body(arb2, "static void RB_SharedWorldInteractionGLDrawProjectedMapCaster(")
+    shared_point = function_body(arb2, "static void RB_SharedWorldInteractionGLDrawPointMapCaster(")
+    for label, body, program in (("shared projected", shared_projected, "g_shadowMapCasterProgram"),
+                                 ("shared point", shared_point, "g_pointShadowCasterProgram")):
+        call = re.search(re.escape(f"RB_ShadowMapSetAlphaMapSizeForImage( {program}.alphaMapSize,") + r"\s*preparedStage\.image \);", body)
+        bind = body.find("preparedStage.image->Bind();")
+        if call is None or not call.start() < bind:
             raise AssertionError(f"the {label} caster must set uAlphaMapSize for each stage before it binds the image")
 
     print("shadow_hashed_alpha_reach_contract: ok")

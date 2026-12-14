@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="16" viewBox="0 0 128 16">
+  <defs>
+    <linearGradient id="linear-gradient-1" x1="2" y1="0" x2="128" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5a6e80"/>
+      <stop offset="0.0476" stop-color="#5a6e80"/>
+      <stop offset="0.1111" stop-color="#586b7d"/>
+      <stop offset="0.1746" stop-color="#546777"/>
+      <stop offset="0.2381" stop-color="#4f6272"/>
+      <stop offset="0.3016" stop-color="#4b5c6b"/>
+      <stop offset="0.3651" stop-color="#465563"/>
+      <stop offset="0.4286" stop-color="#414f5b"/>
+      <stop offset="0.4921" stop-color="#3b4754"/>
+      <stop offset="0.5556" stop-color="#35414c"/>
+      <stop offset="0.619" stop-color="#303b44"/>
+      <stop offset="0.6825" stop-color="#2b353e"/>
+      <stop offset="0.746" stop-color="#263038"/>
+      <stop offset="0.8095" stop-color="#242c33"/>
+      <stop offset="0.873" stop-color="#222a31"/>
+      <stop offset="0.9365" stop-color="#222a31"/>
+      <stop offset="1" stop-color="#222a31"/>
+    </linearGradient>
+  </defs>
+  <title>tabhstripactive</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <rect id="tab" x="0" y="0" width="128" height="16" fill="url(#linear-gradient-1)"/>
+    <rect id="edge" x="0" y="0" width="2" height="16" fill="#a7bfd7"/>
+  </g>
+</svg>

@@ -165,6 +165,7 @@ VkPipeline VK_Exec_ProbeEnvironmentPipeline( bool transparent );
 VkPipelineLayout VK_Exec_ProbeEnvironmentPipelineLayout();
 VkPipeline VK_Exec_ShadowInteractionPipeline( void );
 VkPipeline VK_Exec_PointShadowInteractionPipeline( void );
+VkPipeline VK_Exec_ShadowVisibilityPipeline( bool pointLight );
 VkPipelineLayout VK_Exec_ShadowInteractionPipelineLayout( void );
 VkPipeline VK_Exec_PBRBlendInteractionPipeline( int shadowMode );
 VkPipelineLayout VK_Exec_PBRBlendInteractionPipelineLayout( bool shadowed );
@@ -374,6 +375,7 @@ typedef struct vkInterPass_s {
 	VkDescriptorSet		shadowSet;			// active light's set-7 set (atlas or cube)
 	int					shadowMode;			// 0 = unshadowed, 1 = projected, 2 = point
 	bool				shadowActive;		// a shadow pipeline is bound
+	bool				programVisibility;	// VK_DrawProgramReceiverVisibility is drawing
 	const vkShadowLightState_t *shadowState;	// current light's shadow state (shadowActive only)
 	const vkShadowPassState_t *shadowPassState;	// active LOCAL/GLOBAL resource state
 	vkPointShadowBlock_t cachedPointShadowBlock;	// light-constant point shadow params cached per light pass
@@ -3814,6 +3816,10 @@ static void VK_DrawSingleInteractionMode( const drawInteraction_t *din,
 	} else if ( enhanced ) {
 		push.c[ 3 ] = 1.0f;	// enhanced_material.glsl
 	}
+	if ( interPass.programVisibility ) {
+		// the shadow shaders' visibility mode (VK_DrawProgramReceiverVisibility)
+		push.c[ 2 ] = -1.0f;
+	}
 	// Diagnostics and emission have one ambient/coverage owner. A light must
 	// never add its own copy, including when multiple lights touch the surface.
 	// A classic draw carries the r_enhancedMaterials tunables in d.yzw, the
@@ -4081,6 +4087,45 @@ static void VK_DrawCustomLightingStage( const shaderStage_t *surfaceStage,
 
 /*
 ====================
+VK_DrawProgramReceiverVisibility
+
+r_shadowMapProgramReceivers on Vulkan, as RB_ShadowMapDrawVisibilityMaskedReceivers
+does it on OpenGL. A Prey per-light program cannot sample the light's shadow
+map, so before such a stage draws on a mapped light, the surface is drawn
+once more through the shadow-receiving interaction shaders in their
+visibility mode: they write the map's visibility (opaque and translucent) to
+destination alpha and nothing else. The stage then draws with its additive
+blend's source factor turned to destination alpha, so its light is scaled
+exactly as a stock receiver's is. Both draws test depth for equality with the
+surface, so the alpha the stage reads is its own. False when nothing was
+drawn: the stock receivers draw nothing without their shadow slice either.
+====================
+*/
+static bool VK_DrawProgramReceiverVisibility( const drawInteraction_t *lightInter ) {
+	if ( !interPass.shadowActive || ( interPass.shadowMode != 1 && interPass.shadowMode != 2 ) ) {
+		return false;
+	}
+	const VkPipeline pipeline = VK_Exec_ShadowVisibilityPipeline( interPass.shadowMode == 2 );
+	if ( pipeline == VK_NULL_HANDLE ) {
+		return false;
+	}
+	// The shaders return before they read the surface's own images.
+	drawInteraction_t din = *lightInter;
+	din.bumpImage = globalImages->flatNormalMap;
+	din.diffuseImage = globalImages->blackImage;
+	din.specularImage = globalImages->blackImage;
+	vkCmdBindPipeline( interPass.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline );
+	const int drawsBefore = interPass.drawCount;
+	interPass.programVisibility = true;
+	VK_DrawSingleInteractionMode( &din, false, 0.0f, 0.0f, false );
+	interPass.programVisibility = false;
+	vkCmdBindPipeline( interPass.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+		interPass.shadowMode == 2 ? interPass.pipelinePointShadowed : interPass.pipelineShadowed );
+	return interPass.drawCount > drawsBefore;
+}
+
+/*
+====================
 VK_DrawPreyInteractionProgramStage
 
 A Prey per-light stage ("blend shader": the retail skin, cloth, hair,
@@ -4088,12 +4133,15 @@ parallax, masked and other glprogs programs that shaderLevelN stages name).
 RB_ARB2_DrawShaderInteraction runs the stage's ARB program pair with the
 interaction's environment; here the same pair is translated to GLSL and
 drawn with the stage's additive blend. These programs cannot sample a shadow
-map, so a mapped light draws such surfaces in its stencil pass instead
-(VK_MaterialPrograms_NeedsStencil), as for authored GLSL lighting.
+map: on a mapped light the stage draws after VK_DrawProgramReceiverVisibility
+with its source factor turned to destination alpha (modulate), and a stage
+that does not add keeps the light's stencil volumes
+(VK_MaterialPrograms_NeedsStencil), as authored GLSL lighting does.
 ====================
 */
 static void VK_DrawPreyInteractionProgramStage( const drawInteraction_t *din,
-		const shaderStage_t *surfaceStage, const float *surfaceRegs, const float lightColor[ 4 ] ) {
+		const shaderStage_t *surfaceStage, const float *surfaceRegs, const float lightColor[ 4 ],
+		const bool modulate ) {
 	const newShaderStage_t *newStage = surfaceStage != NULL ? surfaceStage->newStage : NULL;
 	if ( din == NULL || din->surf == NULL || din->surf->geo == NULL || newStage == NULL
 			|| !newStage->interactionProgram || newStage->fragmentProgram == 0 ) {
@@ -4111,11 +4159,15 @@ static void VK_DrawPreyInteractionProgramStage( const drawInteraction_t *din,
 	}
 	// The authored pipeline keeps the pass's depth, culling, bias and
 	// stencil state and changes only the program and its descriptors.
+	int stateBits = surfaceStage->drawStateBits;
+	if ( modulate ) {
+		stateBits = ( stateBits & ~GLS_SRCBLEND_BITS ) | GLS_SRCBLEND_DST_ALPHA;
+	}
 	oq4material::UniformBlock uniforms = {};
 	if ( !VK_Exec_BuildInteractionARBUniforms( interPass.viewDef, din, surfaceStage, surfaceRegs,
 			lightColor, *parameters, uniforms )
 			|| !VK_MaterialPrograms_BindInteractionARB( vertexFile, fragmentFile, newStage, din, uniforms,
-				surfaceStage->drawStateBits | GLS_DEPTHMASK ) ) {
+				stateBits | GLS_DEPTHMASK ) ) {
 		return;
 	}
 	const srfTriangles_t *geo = din->surf->geo;
@@ -5403,7 +5455,14 @@ static void VK_CreateSingleDrawInteractions( const drawSurf_t *surf ) {
 					inter.flatDiffuseParams.Zero();
 					R_ResetInteractionSpecular( &inter );
 					if ( !preparing ) {
-						VK_DrawPreyInteractionProgramStage( &inter, surfaceStage, surfaceRegs, lightColor );
+						// A mapped light reaches the stage through its visibility
+						// (VK_DrawProgramReceiverVisibility); without it the stage
+						// draws nothing, as the stock receivers do.
+						const bool modulate = interPass.shadowActive;
+						if ( modulate && !VK_DrawProgramReceiverVisibility( &inter ) ) {
+							break;
+						}
+						VK_DrawPreyInteractionProgramStage( &inter, surfaceStage, surfaceRegs, lightColor, modulate );
 					}
 					break;
 				}
@@ -5491,7 +5550,11 @@ static void VK_DrawInteractionChain( const drawSurf_t *surf, bool authoredOnly =
 		}
 	}
 	for ( ; surf ; surf = surf->nextOnLight ) {
-		const bool authored = VK_MaterialPrograms_NeedsStencil( surf->material, surf->shaderRegisters );
+		// The ray-traced receivers have no visibility pass, so a Prey per-light
+		// program keeps its stencil chain under them (VK_DrawProgramReceiverVisibility).
+		const bool authored = VK_MaterialPrograms_NeedsStencil( surf->material, surf->shaderRegisters )
+			|| ( interPass.rtShadowsActive && surf->material != NULL
+				&& surf->material->HasActiveInteractionProgramStage( surf->shaderRegisters ) );
 		if ( authoredOnly && !authored ) { continue; }
 		if ( !authoredOnly && interPass.shadowActive && authored ) {
 			// Only these receivers need a second, stencil-filtered walk. Keep

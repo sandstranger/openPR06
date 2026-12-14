@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="64" viewBox="0 0 256 64">
+  <title>rollover_strip</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <rect id="fill" x="0" y="6.94" width="256" height="51.12" fill="#6f86a1" fill-opacity="0.298"/>
+    <rect id="top" x="0" y="4" width="256" height="2.94" fill="#6f86a1"/>
+    <rect id="bottom" x="0" y="58.06" width="256" height="2.94" fill="#6f86a1"/>
+  </g>
+</svg>

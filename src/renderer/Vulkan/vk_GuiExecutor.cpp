@@ -296,6 +296,10 @@ enum vkSpecialPipelineKind_t {
 	VK_SPECIAL_BAKED_PROBE_ENVIRONMENT,
 	VK_SPECIAL_SHADOW_INTERACTION,
 	VK_SPECIAL_POINT_SHADOW_INTERACTION,
+	// The shadow-receiving interactions' visibility pass for Prey's per-light
+	// programs: destination alpha only (VK_Exec_ShadowVisibilityPipeline).
+	VK_SPECIAL_SHADOW_VISIBILITY,
+	VK_SPECIAL_POINT_SHADOW_VISIBILITY,
 	// Two-layer vertex-color PBR terrain blend pipelines (set 0 carries
 	// screen AO + Layer 2 albedo/normal/data samplers).
 	VK_SPECIAL_PBR_BLEND_INTERACTION,
@@ -3573,6 +3577,44 @@ VkPipeline VK_Exec_PointShadowInteractionPipeline( void ) {
 			VK_Exec_CreatePipeline( vkExec.interactionShadowPointVertModule,
 				fragment,
 				&vertexInput, GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE,
+				vkExec.shadowInteractionPipelineLayout, false, false, target ) );
+}
+
+/*
+====================
+VK_Exec_ShadowVisibilityPipeline
+
+The shadow-receiving interaction pipelines with RGB writes masked and the
+blend replacing: in visibility mode (push c.z < 0) their shaders write the
+light's map visibility to destination alpha, which Prey's per-light program
+stages then take as the source factor of their additive blend. OpenGL draws
+the same pass with GLS_COLORMASK (RB_ShadowMapDrawVisibilityMaskedReceivers).
+====================
+*/
+VkPipeline VK_Exec_ShadowVisibilityPipeline( bool pointLight ) {
+	const vkPipelineTarget_t target = VK_Exec_CurrentPipelineTarget();
+	const vkSpecialPipelineKind_t kind = pointLight ? VK_SPECIAL_POINT_SHADOW_VISIBILITY : VK_SPECIAL_SHADOW_VISIBILITY;
+	VkPipeline cached = VK_Exec_FindSpecialPipeline( kind, target );
+	if ( cached == VK_NULL_HANDLE && VK_Exec_SpecialPipelineSetFull() ) { return VK_NULL_HANDLE; }
+	if ( cached != VK_NULL_HANDLE ) {
+		return cached;
+	}
+	const VkShaderModule vertex = pointLight ? vkExec.interactionShadowPointVertModule : vkExec.interactionShadowVertModule;
+	if ( vertex == VK_NULL_HANDLE || vkExec.shadowInteractionPipelineLayout == VK_NULL_HANDLE ) {
+		return VK_NULL_HANDLE;
+	}
+	const VkShaderModule fragment = target.hdrAccumulation
+		? VK_HDRScene_Shader( pointLight ? VK_HDR_POINT_INTERACTION : VK_HDR_SHADOW_INTERACTION )
+		: pointLight ? vkExec.interactionShadowPointFragModule : vkExec.interactionShadowFragModule;
+	if ( fragment == VK_NULL_HANDLE ) { return VK_NULL_HANDLE; }
+
+	VkVertexInputBindingDescription binding;
+	VkVertexInputAttributeDescription attrs[ 6 ];
+	VkPipelineVertexInputStateCreateInfo vertexInput;
+	VK_Exec_InteractionVertexInput( binding, attrs, vertexInput );
+	return VK_Exec_StoreSpecialPipeline( kind, target,
+			VK_Exec_CreatePipeline( vertex, fragment, &vertexInput,
+				GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_COLORMASK,
 				vkExec.shadowInteractionPipelineLayout, false, false, target ) );
 }
 
@@ -15140,8 +15182,15 @@ void VK_GuiExecutor_DrawResolvedSpecialEffects(
 }
 
 static idCVar r_vkARBTranslation( "r_vkARBTranslation", "1", CVAR_RENDERER | CVAR_INTEGER,
-	"authored ARB material programs: 0 = skip programs without a native implementation, "
-	"1 = translate them to GLSL, 2 = translate the stock families too (diagnostic comparison)", 0, 2 );
+	"authored ARB material programs: 0 = skip programs without a native implementation "
+	"(materials then parse at shader level 0), 1 = translate them to GLSL, "
+	"2 = translate the stock families too (diagnostic comparison)", 0, 2 );
+
+// R_EffectiveShaderLevel: Prey's per-light programs exist on Vulkan only
+// through the translation.
+int VK_Exec_ARBTranslationMode( void ) {
+	return r_vkARBTranslation.GetInteger();
+}
 
 /*
 ====================
@@ -15735,7 +15784,7 @@ static int					vkGuiLastCinematicSerial = 0;
 static unsigned long long	vkGuiLastCinematicStorageGeneration = 0;
 
 /*
-==================
+===========/*
 VK_Exec_StageReadsDestinationAlpha
 
 True when a stage's blend weights by the destination alpha.
@@ -15793,10 +15842,7 @@ static void VK_Exec_ClampDestinationAlpha( VkCommandBuffer cmd, const srfTriangl
 	}
 }
 
-static void VK_Exec_DrawAmbientStagesClamped( const viewDef_t *viewDef, const drawSurf_t *drawSurf,
-		const srfTriangles_t *tri, const float mvp[ 16 ], bool worldDepthState );
-
-/*
+=======
 ====================
 VK_Exec_DrawAmbientStages
 
@@ -15809,19 +15855,14 @@ was cut into hard-edged pieces. The stages of such a view draw with depth
 clamp, as RB_STD_DrawShaderPasses does on OpenGL: what lies on the camera side
 of the plane gets the nearest depth instead of being clipped. An opaque stage
 tests EQUAL against a depth fill that stayed clipped, so it still draws
-nothing there.
+nothing there. The function has no early return, so the flag set at its top
+is restored at its bottom.
 ====================
 */
 static void VK_Exec_DrawAmbientStages( const viewDef_t *viewDef, const drawSurf_t *drawSurf,
 		const srfTriangles_t *tri, const float mvp[ 16 ], bool worldDepthState ) {
 	const bool previousClamp = vkExec.stageDepthClamp;
 	vkExec.stageDepthClamp = viewDef != NULL && viewDef->obliqueNearPlane && vkCtx.depthClampSupported;
-	VK_Exec_DrawAmbientStagesClamped( viewDef, drawSurf, tri, mvp, worldDepthState );
-	vkExec.stageDepthClamp = previousClamp;
-}
-
-static void VK_Exec_DrawAmbientStagesClamped( const viewDef_t *viewDef, const drawSurf_t *drawSurf,
-		const srfTriangles_t *tri, const float mvp[ 16 ], bool worldDepthState ) {
 	VkCommandBuffer cmd = vkExec.cmd;
 	const idMaterial *shader = drawSurf->material;
 	const float *regs = drawSurf->shaderRegisters;
@@ -15906,9 +15947,13 @@ static void VK_Exec_DrawAmbientStagesClamped( const viewDef_t *viewDef, const dr
 						r_offsetUnits.GetFloat() * pStage->privatePolygonOffset,
 						0.0f, r_offsetFactor.GetFloat() );
 			}
-			// the float scene target lets destination alpha pass one
+			// the float scene target lets destination alpha pass one. Depth
+			// compare and write are dynamic state, so the clamp takes the
+			// stage's own, not the one the previous stage left.
 			if ( VK_Exec_StageReadsDestinationAlpha( pStage->drawStateBits ) ) {
-				VK_Exec_ClampDestinationAlpha( cmd, tri, mvp, -1 );
+				VK_Exec_SetProgramStageDepthState( cmd, pStage, worldDepthState );
+				VK_Exec_ClampDestinationAlpha( cmd, tri, mvp, worldDepthState
+						? ( ( pStage->drawStateBits & GLS_DEPTHMASK ) == 0 ? 1 : 0 ) : -1 );
 			}
 			VK_Exec_DrawProgramStage( viewDef, drawSurf, tri, mvp,
 					worldDepthState, pStage, stageNum );
@@ -16385,6 +16430,7 @@ static void VK_Exec_DrawAmbientStagesClamped( const viewDef_t *viewDef, const dr
 			}
 		}
 	}
+	vkExec.stageDepthClamp = previousClamp;
 }
 
 /*

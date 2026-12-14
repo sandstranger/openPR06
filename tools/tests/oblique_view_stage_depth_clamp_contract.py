@@ -87,9 +87,17 @@ def main() -> None:
     stages = function_body(vk, "static void VK_Exec_DrawAmbientStages( const viewDef_t *viewDef")
     require("viewDef->obliqueNearPlane && vkCtx.depthClampSupported" in stages,
             "VK_Exec_DrawAmbientStages must clamp only an oblique view, when the device can")
-    require(stages.index("vkExec.stageDepthClamp = viewDef") < stages.index("VK_Exec_DrawAmbientStagesClamped(")
-            < stages.index("vkExec.stageDepthClamp = previousClamp;"),
+    # one function: the flag is set before the stage walk and restored after it,
+    # and nothing returns in between
+    set_at = stages.find("vkExec.stageDepthClamp = viewDef")
+    walk_at = stages.find("for ( int stageNum = 0; stageNum < shader->GetNumStages(); stageNum++ )")
+    restore_at = stages.find("vkExec.stageDepthClamp = previousClamp;")
+    require(0 <= set_at < walk_at < restore_at,
             "VK_Exec_DrawAmbientStages must restore the clamp after the stage walk")
+    require(stages[restore_at:].strip() == "vkExec.stageDepthClamp = previousClamp;\n}".strip(),
+            "VK_Exec_DrawAmbientStages must restore the clamp as its last statement")
+    require(re.search(r"\breturn\b", stages) is None,
+            "VK_Exec_DrawAmbientStages must not return before it restores the clamp")
 
     print("oblique view stage depth clamp contract: PASS")
 

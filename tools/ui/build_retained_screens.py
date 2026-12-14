@@ -284,6 +284,24 @@ def vector(ident: str, props: dict, paths: list | None = None, *, symbol: str | 
     node.update(extra)
     return node
 
+
+def poly(ident: str, points: list, *, fill=None, stroke=None, closed: bool = True) -> dict:
+    """A straight-edged path. Each coordinate is in dp, or a
+    {"fraction", "dp"} pair measured on the node's box, so the shape follows
+    a node that changes size. The menus no longer draw one, but the weapon
+    wheel's and the initializing screen's generators build on it."""
+    commands = [{"id": f"p{index}", "op": "move" if index == 0 else "line", "points": [[x, y]]}
+                for index, (x, y) in enumerate(points)]
+    if closed:
+        commands.append({"id": "close", "op": "close"})
+    result = {"id": ident, "commands": commands}
+    if fill is not None:
+        result["fill"] = fill
+    if stroke is not None:
+        result["stroke"] = stroke
+    return result
+
+
 def picture(ident: str, source: str, props: dict, fit: str = "fill") -> dict:
     return {"id": ident, "type": "image", "properties": {"image": image(source), "image-fit": keyword(fit), **props}}
 

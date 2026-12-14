@@ -138,7 +138,7 @@ Upstream OpenQ4 (abb9a688..d41186e4, 575 commits) evolved these paths as follows
 ### [corelibs-22-cm-appendmap-stubs] AppendMap / WillUseAlreadyLoadedCollisionMap interface stubs for Prey deathwalk maps
 - category: prey-feature | disposition: **reapply-clean** | effort: S | risk: low
 - files: src/cm/CollisionModel.h
-- desc: Adds two default-no-op virtuals to idCollisionModelManager: AppendMap(mapFile) and WillUseAlreadyLoadedCollisionMap(mapFile) (returns false), called from src/game/Game_local.cpp for Prey's deathwalk additional-map loading. Currently stubs — collision for the appended map is not actually merged.
+- desc: Adds two default-no-op virtuals to idCollisionModelManager: AppendMap(mapFile) and WillUseAlreadyLoadedCollisionMap(mapFile) (returns false), called from src/game/Game_local.cpp for Prey's deathwalk additional-map loading. AppendMap is now implemented (the deathwalk append in `docs/dev/releases/unreleased.md`): it loads the appended level's `.cm` under its own name, and the map's `dw_` model names find its models. WillUseAlreadyLoadedCollisionMap still returns false.
 - reason: No upstream equivalent exists (grep confirms). As inline default-bodied virtuals they re-add to the current interface trivially. However, a real implementation must eventually target upstream's reworked load pipeline (per-map model tables, binary CM cache, LexerFactory — commits 40d49258/6a08ab1a/9adb69a3), which upstream's mapName-keyed manager actually makes easier than the fork-era code.
 
 ### [corelibs-23-aas-107-robustness] AAS 1.07 acceptance, CRC warning demotion, node-count guards

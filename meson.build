@@ -329,6 +329,10 @@ if get_option('build_native_tests')
   # The weapon wheel's document (guis/hud/weapon_wheel.rui), and its slow-motion channel.
   test('openpr06-weapon-wheel', py,
     args: [files('tools/ui/build_retained_weapon_wheel.py'), '--check'], timeout: 30)
+  # The retained menus' traced stock art (guis/assets/retained/), rasterised
+  # from its SVG sources in tools/ui/retained_traces: about half a minute.
+  test('openpr06-retained-traces', py,
+    args: [files('tools/ui/build_retained_traces.py'), '--check'], timeout: 300)
   test('openpr06-weapon-wheel-time-scale', py,
     args: [files('tools/tests/weapon_wheel_time_scale.py')], timeout: 30)
   # The multiplayer obituary feed's icons and their materials, from their construction.

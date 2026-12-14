@@ -706,6 +706,16 @@ void main() {
     receiverNormal *= inversesqrt(max(dot(receiverNormal, receiverNormal), 1.0e-20));
     gPointReceiverPlane = vec4(receiverNormal, dot(receiverNormal, vPointShadowVector) / max(shadow.lightOriginFar.w, 1.0));
     PBRParallaxBegin(pc.d.x > 0.5);
+    // The program-receiver visibility pass (c.z < 0,
+    // VK_DrawProgramReceiverVisibility): Prey's per-light ARB programs cannot
+    // sample a shadow map, so, as shadow_interaction.fs does on OpenGL with
+    // uShadowVisibilityMask, this writes the light's visibility to
+    // destination alpha and their additive blend takes it as its source factor.
+    if (pc.c.z < -0.5) {
+        outColor = vec4(0.0, 0.0, 0.0,
+            SampleShadowFactor() * dot(SamplePointTranslucentShadow(), vec3(1.0 / 3.0)));
+        return;
+    }
     if (pc.d.x > 2.5) {
         // Emission is drawn once per surface in the ambient walk. An ordered
         // transparent draw still owes the frame its coverage, so it composites

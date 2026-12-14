@@ -3290,15 +3290,20 @@ idRenderModel *R_EntityDefDynamicModel( idRenderEntityLocal *def, bool collision
 	// that is gone; animation LOD reads its distance and coverage.
 	model->SetViewEntity( def->viewCount == tr.viewCount ? def->viewEntity : NULL );
 
-	// Retail instantiates a static model, every frame, for an entity with a
-	// deform (PREY.exe 1.4 0x4ddb40), so the deform follows the view. This
-	// renderer runs the portal deform on static models.
-	const bool preyDeformedStatic = model->IsDynamicModel() == DM_STATIC
-		&& R_PreyEntityDeformType( &def->parms ) == DEFORMTYPE_PORTAL;
+	// Retail instantiates a static model for an entity with a deform as it does
+	// an md5 one (PREY.exe 1.4 0x4ddb40), and builds both again when the
+	// entity's callback reports a change: a portal's SixtyHertzCallback does
+	// every 16 ms of game time. The portal deform follows the eye, so here a
+	// portal's model, static or md5, is built again every frame, between tics
+	// too, whether or not its entity updates.
+	const int preyDeformType = R_PreyEntityDeformType( &def->parms );
+	const bool preyDeformedStatic = model->IsDynamicModel() == DM_STATIC && preyDeformType == DEFORMTYPE_PORTAL;
 	if ( preyDeformedStatic && collisionOnly ) {
 		return model;	// traces use the model as it is
 	}
-	const dynamicModel_t dynamicType = preyDeformedStatic ? DM_CONTINUOUS : model->IsDynamicModel();
+	const bool preyDeformFollowsView = !collisionOnly && preyDeformType == DEFORMTYPE_PORTAL
+		&& ( model->IsDynamicModel() == DM_STATIC || model->IsDynamicModel() == DM_CACHED );
+	const dynamicModel_t dynamicType = preyDeformFollowsView ? DM_CONTINUOUS : model->IsDynamicModel();
 
 	if ( dynamicType == DM_STATIC ) {
 		def->dynamicModel = NULL;

@@ -125,14 +125,19 @@ def check_vulkan() -> None:
     require(clamp, "vkCmdDrawIndexed(", "the Vulkan clamp draw")
 
     stages = function_body(text, "static void VK_Exec_DrawAmbientStages(")
-    calls = [m.start() for m in re.finditer(
+    matches = list(re.finditer(
         r"if \( VK_Exec_StageReadsDestinationAlpha\( pStage->drawStateBits \) \) \{\s*"
-        r"VK_Exec_ClampDestinationAlpha\( cmd, tri, mvp,", stages)]
+        r"(VK_Exec_SetProgramStageDepthState\( cmd, pStage, worldDepthState \);\s*)?"
+        r"VK_Exec_ClampDestinationAlpha\( cmd, tri, mvp,", stages))
+    calls = [m.start() for m in matches]
     if len(calls) != 2:
         raise AssertionError(f"VK_Exec_DrawAmbientStages clamps on {len(calls)} stage paths, not 2")
     program = stages.find("VK_Exec_DrawProgramStage( viewDef, drawSurf, tri, mvp,")
     if program < 0 or not calls[0] < program:
         raise AssertionError("the program stage path must clamp before VK_Exec_DrawProgramStage")
+    # depth compare and write are dynamic: the program stage's clamp must use the stage's own
+    if matches[0].group(1) is None:
+        raise AssertionError("the program stage path clamps before it sets the stage's depth state")
     bind = stages.find("vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline );")
     if bind < 0 or not calls[1] < bind:
         raise AssertionError("the classic stage path must clamp before it binds the stage pipeline")

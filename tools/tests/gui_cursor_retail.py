@@ -14,6 +14,9 @@ one shows:
   onAction, so 37 stock buttons that have only onActionRelease (the message
   box's, the multiplayer menu's, the shuttle console's and some of the stock
   menus') could not take focus, and the shuttle console's showed the arrow.
+  Enter, and a controller's confirm, which the menus translate to Enter, act
+  on those buttons too, so focus never lands on a button that can't be
+  pressed.
 
 The window under the pointer then sets its own cursor (RouteMouseCoords),
 which this check also pins, with the three cursor images' slots. A menu is
@@ -97,6 +100,13 @@ def main() -> int:
             if not re.search(r"scripts\[\s*ON_ACTION\s*\]", cond) or not re.search(r"scripts\[\s*ON_ACTIONRELEASE\s*\]", cond):
                 failures.append("idWindow::SetupFromState gives the hand on '" + cond.strip()
                                 + "'; retail gives it on onAction or onActionRelease")
+
+    handle = body(window, "const char *idWindow::HandleEvent(")
+    enter = re.search(r"if\s*\(\s*\(\s*flags\s*&\s*WIN_WANTENTER\s*\)\s*\|\|(.*?)\)\s*\{\s*if\s*\(\s*event->evValue2\s*\)", handle or "", re.S)
+    if enter is None:
+        failures.append("idWindow::HandleEvent no longer runs a window's action on Enter")
+    elif not re.search(r"scripts\[\s*ON_ACTIONRELEASE\s*\]", enter.group(1)):
+        failures.append("Enter does not act on a window with only onActionRelease, though it takes focus")
 
     route = body(window, "const char *idWindow::RouteMouseCoords(")
     if route is None:

@@ -8155,19 +8155,24 @@ static void RB_TranslucentShadowMapSetCoverageTexCoordMatrix( const float *regs,
 // has mips, else zero. The caster derives the sample's mip level from it and
 // lets the hashed threshold reach only minified texels (AlphaHashReach in
 // shadow_proj_caster.fs and shadow_point_caster.fs). A video frame or a
-// render target has no mips.
-static void RB_ShadowMapSetAlphaMapSize( const GLint location, const textureStage_t *texture ) {
+// render target has no mips. The shared world-interaction path passes the
+// image it resolved for the stage.
+static void RB_ShadowMapSetAlphaMapSizeForImage( const GLint location, const idImage *image ) {
 	if ( location < 0 ) {
 		return;
 	}
 	float width = 0.0f;
 	float height = 0.0f;
-	const idImage *image = texture != NULL && texture->cinematic == NULL && texture->dynamic == DI_STATIC ? texture->image : NULL;
 	if ( image != NULL && image->GetFilter() == TF_DEFAULT && image->GetOpts().numLevels != 1 ) {
 		width = static_cast<float>( image->GetUploadWidth() );
 		height = static_cast<float>( image->GetUploadHeight() );
 	}
 	glUniform2fARB( location, width, height );
+}
+
+static void RB_ShadowMapSetAlphaMapSize( const GLint location, const textureStage_t *texture ) {
+	const idImage *image = texture != NULL && texture->cinematic == NULL && texture->dynamic == DI_STATIC ? texture->image : NULL;
+	RB_ShadowMapSetAlphaMapSizeForImage( location, image );
 }
 
 static void RB_ShadowMapDrawPerforatedCasterProgram( const drawSurf_t *surf, const srfTriangles_t *casterGeo, idDrawVert *ac, const int cascadeIndex, const bool useHashedAlpha ) {
@@ -15742,6 +15747,8 @@ static void RB_SharedWorldInteractionGLDrawProjectedMapCaster(
 			glUniform4fvARB( g_shadowMapCasterProgram.alphaTexCoordT, 1,
 				stage.textureMatrix[1] );
 		}
+		RB_ShadowMapSetAlphaMapSizeForImage( g_shadowMapCasterProgram.alphaMapSize,
+			preparedStage.image );
 		GL_SelectTexture( 0 );
 		preparedStage.image->Bind();
 		RB_SharedWorldInteractionGLSubmitMapCaster( preparedCaster );
@@ -15823,6 +15830,8 @@ static void RB_SharedWorldInteractionGLDrawPointMapCaster(
 			glUniform4fvARB( g_pointShadowCasterProgram.alphaTexCoordT, 1,
 				stage.textureMatrix[1] );
 		}
+		RB_ShadowMapSetAlphaMapSizeForImage( g_pointShadowCasterProgram.alphaMapSize,
+			preparedStage.image );
 		GL_SelectTexture( 0 );
 		preparedStage.image->Bind();
 		RB_SharedWorldInteractionGLSubmitMapCaster( preparedCaster );
