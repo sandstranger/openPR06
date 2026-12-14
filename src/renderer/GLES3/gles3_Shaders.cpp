@@ -1226,18 +1226,29 @@ void main() {
 	colorMapping: the frame into the window (gles3_Targets.cpp), r_brightness
 	and r_gamma as the GL module's program (draw_common.cpp) applies them:
 	pow( clamp( c * brightness ), 1 / gamma ); rp_color: x brightness, y 1 /
-	gamma; PROGRAM_A: both neutral. The window's alpha is written 1 (an alpha
+	gamma; PROGRAM_A: both neutral; FRAMEBUFFER_FETCH: a frame drawn straight
+	into the window, mapped in place at the end of its pass. The window's alpha is written 1 (an alpha
 	the compositor would honour is the frame's business, not the window's).
 
 ===============================================================================
 */
 static const char *const gles3ColorMappingFS = R"glsl(
-uniform sampler2D u_tex0;
 uniform mediump vec4 rp_color;
 in vec2 v_texCoord;
+#if defined( FETCH_NONCOHERENT )
+layout(location = 0, noncoherent) inout mediump vec4 fragColor;	// a frame drawn straight into the window: its pixel
+#elif defined( FRAMEBUFFER_FETCH )
+layout(location = 0) inout mediump vec4 fragColor;	// a frame drawn straight into the window: its pixel on the tile
+#else
+uniform sampler2D u_tex0;
 layout(location = 0) out mediump vec4 fragColor;
+#endif
 void main() {
+#if defined( FRAMEBUFFER_FETCH )
+	mediump vec4 c = fragColor;
+#else
 	mediump vec4 c = texture( u_tex0, v_texCoord );
+#endif
 #if defined( PROGRAM_A )
 	// neutral: the frame as it is
 	fragColor = vec4( c.rgb, 1.0 );

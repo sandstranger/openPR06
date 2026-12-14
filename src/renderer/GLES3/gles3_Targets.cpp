@@ -63,6 +63,8 @@ idCVar r_gles3TargetAge( "r_gles3TargetAge", "10", CVAR_RENDERER | CVAR_INTEGER,
 	"frames a render target nobody holds stays cached before it is deleted", 1, 600 );
 idCVar r_gles3FramebufferFetch( "r_gles3FramebufferFetch", "1", CVAR_RENDERER | CVAR_BOOL,
 	"the scene's composite (bloom, tone mapping) reads its pixel on the tile (EXT_shader_framebuffer_fetch) instead of a copy of the whole scene; 0 = the copy" );
+idCVar r_gles3WindowFrames( "r_gles3WindowFrames", "1", CVAR_RENDERER | CVAR_BOOL,
+	"a frame that needs nothing of the frame target (no MSAA, HDR scene, SMAA, temporal AA, depth of field, motion blur, CRT, resolution scale, captures, depth copies or screenshot) draws straight into the window, its brightness and gamma applied at the end of that pass (framebuffer fetch): no frame target stored and drawn into the window again; 0 = every frame through the frame target" );
 idCVar r_gles3CaptureTargets( "r_gles3CaptureTargets", "1", CVAR_RENDERER | CVAR_BOOL,
 	"a subview copied into an image (remote cameras, render map portals and mirrors) draws into a target of its capture's size, its skybox and direct subviews with it, instead of a corner of the frame: the frame's pass is not broken by it; 0 = into the frame" );
 
@@ -346,6 +348,15 @@ GLuint						gles3PendingClearFbo = 0;
 static void R_GLES3_NotePendingClear( void ) {
 	gles3PendingClearFbo = gles3Frame.clearPending ? gles3Frame.fbo : 0;
 }
+
+// A frame drawn straight into the window (RB_GLES3_BeginFrame: nothing of it needs the frame target): its clear waits
+// for the window's first pass as the frame target's does (the shadow, glow and SSAO passes come first: a clear made at
+// once was a pass of its own, stored, and the window read back in for the view), its brightness and gamma are applied
+// at the end of that pass (RB_GLES3_ColorMapWindowInPlace)
+static bool		gles3WindowFrame = false;
+bool			gles3WindowClearPending = false;
+static float	gles3WindowClearColor[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
+static bool		gles3WindowOpaque = false;		// the colour mapping wrote the window's alpha 1
 // The main 3D view's HDR scene target (r_hdrSceneTarget): while the view draws into it, its attachments are
 // gles3Frame's and the frame's are here, so every read of "the frame" during the view (the post process stages'
 // copies, subview captures, the resolution scale) reads the scene.
@@ -770,14 +781,12 @@ static void RB_GLES3_ClearSurfaceAtPassStart( void ) {
 // the same clear inside a draw that reached the surface first (RB_GLES3_CountDraw), which none of the paths above
 // leaves to it: that draw's masks, scissor test, clear values and draw framebuffer are asked for and put back. Said
 // once, as a path that should have cleared it was missed.
-static void RB_GLES3_ClearSurfaceNow( void ) {
+static void RB_GLES3_ClearSurfaceNow( GLuint surfaceFbo, const float surfaceClearColor[4] ) {
 	static bool reported = false;
 	if ( !reported ) {
 		reported = true;
 		common->Printf( "GLES3: a draw reached the frame before its pass began (its clear made inside the draw)\n" );
 	}
-	gles3Frame.clearPending = false;
-	R_GLES3_NotePendingClear();
 	GLboolean colorMask[4] = { GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE };
 	GLboolean depthMask = GL_TRUE;
 	GLint stencilMask = 0xff;
@@ -795,12 +804,12 @@ static void RB_GLES3_ClearSurfaceNow( void ) {
 	const GLboolean scissor = glIsEnabled( GL_SCISSOR_TEST );
 	const GLuint drawFbo = R_GLES3_BoundDrawFramebuffer();
 
-	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, gles3Frame.fbo );
+	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, surfaceFbo );
 	glDisable( GL_SCISSOR_TEST );
 	glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
 	glDepthMask( GL_TRUE );
 	glStencilMask( 0xff );
-	glClearColor( gles3Frame.clearColor[0], gles3Frame.clearColor[1], gles3Frame.clearColor[2], gles3Frame.clearColor[3] );
+	glClearColor( surfaceClearColor[0], surfaceClearColor[1], surfaceClearColor[2], surfaceClearColor[3] );
 	glClearDepthf( 1.0f );
 	glClearStencil( R_GLES3_StencilClearValue() );
 	glClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT );
@@ -820,9 +829,27 @@ static void RB_GLES3_ClearSurfaceNow( void ) {
 
 // the current surface's first pass begins (a view's start, a read of it, the composite, the present): its clear
 // first, if it still waits
+// the window's clear where its pass begins (a frame drawn straight into it), as RB_GLES3_ClearSurfaceAtPassStart's
+static void RB_GLES3_ClearWindowAtPassStart( void ) {
+	gles3WindowClearPending = false;
+	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, 0 );
+	glDisable( GL_SCISSOR_TEST );
+	glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+	glDepthMask( GL_TRUE );
+	glStencilMask( 0xff );
+	glClearColor( gles3WindowClearColor[0], gles3WindowClearColor[1], gles3WindowClearColor[2], gles3WindowClearColor[3] );
+	glClearDepthf( 1.0f );
+	glClearStencil( R_GLES3_StencilClearValue() );
+	glClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT );
+	glEnable( GL_SCISSOR_TEST );
+	backEnd.glState.forceGlState = true;
+}
+
 void RB_GLES3_ClearPendingSurface( void ) {
 	if ( gles3Frame.clearPending && gles3Frame.fbo != 0 ) {
 		RB_GLES3_ClearSurfaceAtPassStart();
+	} else if ( gles3WindowClearPending ) {
+		RB_GLES3_ClearWindowAtPassStart();
 	}
 }
 
@@ -831,6 +858,8 @@ void RB_GLES3_ClearPendingSurface( void ) {
 void RB_GLES3_ClearPendingForPass( void ) {
 	if ( gles3PendingClearFbo != 0 && R_GLES3_BoundDrawFramebuffer() == gles3PendingClearFbo ) {
 		RB_GLES3_ClearPendingSurface();
+	} else if ( gles3WindowClearPending && R_GLES3_BoundDrawFramebuffer() == 0 ) {
+		RB_GLES3_ClearWindowAtPassStart();
 	}
 }
 
@@ -838,7 +867,12 @@ void RB_GLES3_ClearPendingForPass( void ) {
 void RB_GLES3_ClearPendingForDraw( void ) {
 	if ( gles3PendingClearFbo != 0 && R_GLES3_BoundDrawFramebuffer() == gles3PendingClearFbo
 			&& gles3Frame.clearPending && gles3Frame.fbo != 0 ) {
-		RB_GLES3_ClearSurfaceNow();
+		gles3Frame.clearPending = false;
+		R_GLES3_NotePendingClear();
+		RB_GLES3_ClearSurfaceNow( gles3Frame.fbo, gles3Frame.clearColor );
+	} else if ( gles3WindowClearPending && R_GLES3_BoundDrawFramebuffer() == 0 ) {
+		gles3WindowClearPending = false;
+		RB_GLES3_ClearSurfaceNow( 0, gles3WindowClearColor );
 	}
 }
 
@@ -1181,7 +1215,89 @@ static void R_GLES3_AgeSceneTarget( void ) {
 	R_GLES3_SwapSurfaces();
 }
 
-bool RB_GLES3_BeginFrame( GLenum drawBuffer ) {
+/*
+====================
+RB_GLES3_FrameTargetNeeded
+
+Whether the frame whose commands follow needs the frame target: its samples (MSAA on the tile), the HDR scene target
+and what reads it (bloom, tone mapping, SMAA, temporal AA, depth of field, motion blur: gles3_Post.cpp), the CRT, a
+scene drawn below the screen's size (the resolution scale's copy), the subviews copied into images (the capture
+targets stand in for the frame), the depth copies (soft particles, the heat haze's test: a blit out of the frame),
+a screenshot, or brightness and gamma where the context fetches no framebuffer. Without any, the frame draws straight
+into the window: no frame target stored, and no present reading it back and writing the window.
+====================
+*/
+static bool RB_GLES3_FrameTargetNeeded( const emptyCommand_t *cmds ) {
+	gles3MsaaMode_t mode;
+	if ( R_GLES3_FrameSamples( mode ) > 0 || tr.takingScreenshot || RB_GLES3_PostNeedsFrameTarget()
+			|| R_SoftParticlesEnabled() || R_HeatHazeDepthRejectCaptures() ) {
+		return true;
+	}
+	const float brightness = idMath::ClampFloat( 0.0f, 16.0f, r_brightness.GetFloat() );
+	const float gamma = Max( r_gamma.GetFloat(), 0.001f );
+	const bool neutral = idMath::Fabs( brightness - 1.0f ) <= 0.0001f && idMath::Fabs( gamma - 1.0f ) <= 0.0001f;
+	if ( !neutral && R_GLES3_FramebufferFetchMode() == 0 ) {
+		return true;
+	}
+	int scanned = 0;
+	for ( const emptyCommand_t *cmd = cmds; cmd != NULL; cmd = R_GLES3_NextCommand( cmd ) ) {
+		if ( ++scanned > 4096 || cmd->commandId == RC_COPY_RENDER ) {
+			return true;
+		}
+		if ( cmd->commandId == RC_DRAW_VIEW ) {
+			const viewDef_t *view = reinterpret_cast<const drawSurfsCommand_t *>( cmd )->viewDef;
+			if ( view != NULL && ( view->sceneResolutionScaled || RB_GLES3_PostViewNeedsFrameTarget( view ) ) ) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+bool RB_GLES3_WindowFrameActive( void ) {
+	return gles3WindowFrame;
+}
+
+/*
+====================
+RB_GLES3_ColorMapWindowInPlace
+
+r_brightness and r_gamma over a frame drawn straight into the window: one draw at the end of the window's pass reads
+each pixel on the tile (framebuffer fetch) and writes it mapped, its alpha 1. False when it drew nothing (no window
+frame, both neutral, no program): the caller's path then.
+====================
+*/
+bool RB_GLES3_ColorMapWindowInPlace( float brightness, float gamma ) {
+	if ( !gles3WindowFrame || R_GLES3_FramebufferFetchMode() == 0 || glConfig.vidWidth <= 0 || glConfig.vidHeight <= 0 ) {
+		return false;
+	}
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_COLOR_MAPPING, GLES3_VAR_FRAMEBUFFER_FETCH );
+	if ( program == NULL ) {
+		return false;
+	}
+	RB_GLES3_ClearPendingSurface();		// (a frame that drew nothing: its clear colour mapped)
+	idRenderTexture::BindNull();
+	backEnd.renderTexture = NULL;
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, 0 );
+	glViewport( 0, 0, glConfig.vidWidth, glConfig.vidHeight );
+	glDisable( GL_SCISSOR_TEST );
+	glDisable( GL_STENCIL_TEST );
+	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK );
+	GL_Cull( CT_TWO_SIDED );
+	R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
+	R_GLES3_SetParm( RP_COLOR, brightness, 1.0f / gamma, 0.0f, 0.0f );
+	R_GLES3_UseProgram( program );
+	if ( R_GLES3_FramebufferFetchMode() == 2 ) {
+		glFramebufferFetchBarrierEXT();		// the non-coherent fetch: what the frame drew, visible to the read
+	}
+	RB_GLES3_DrawFullscreenTriangle();
+	GL_Cull( CT_FRONT_SIDED );
+	glEnable( GL_SCISSOR_TEST );
+	gles3WindowOpaque = true;
+	return true;
+}
+
+bool RB_GLES3_BeginFrame( GLenum drawBuffer, const emptyCommand_t *frameCommands ) {
 	// a capture an earlier backend run left open (its commands cut short)
 	RB_GLES3_PopAllCaptures();
 	R_GLES3_TargetPoolBeginFrame();
@@ -1193,10 +1309,37 @@ bool RB_GLES3_BeginFrame( GLenum drawBuffer ) {
 	gles3Frame.presented = false;
 	gles3Frame.clearPending = false;
 	R_GLES3_NotePendingClear();
+	gles3WindowFrame = false;
+	gles3WindowClearPending = false;
+	gles3WindowOpaque = false;
 	R_SetDefaultFramebufferStandIn( 0 );
 	if ( drawBuffer != GL_BACK || r_frontBuffer.GetBool() || !r_gles3FrameTarget.GetBool()
 			|| glConfig.vidWidth <= 0 || glConfig.vidHeight <= 0 ) {
 		return false;
+	}
+	if ( r_gles3WindowFrames.GetBool() && !RB_GLES3_FrameTargetNeeded( frameCommands ) ) {
+		// straight into the window: its clear waits for its first pass (RB_GLES3_ClearPendingForPass / ForDraw)
+		gles3WindowFrame = true;
+		idRenderTexture::BindNull();
+		RB_GLES3_InvalidateGeometryState();
+		gles3WindowClearColor[0] = gles3WindowClearColor[1] = gles3WindowClearColor[2] = 0.0f;
+		gles3WindowClearColor[3] = 1.0f;
+		( void )RB_FrameClearColor( gles3WindowClearColor );
+		gles3WindowClearPending = true;
+		glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
+		glDepthMask( GL_TRUE );
+		glStencilMask( 0xff );
+		glClearColor( gles3WindowClearColor[0], gles3WindowClearColor[1], gles3WindowClearColor[2], gles3WindowClearColor[3] );
+		glClearDepthf( 1.0f );
+		glClearStencil( R_GLES3_StencilClearValue() );
+		glEnable( GL_SCISSOR_TEST );
+		backEnd.glState.forceGlState = true;
+		static bool logged = false;
+		if ( !logged ) {
+			logged = true;
+			common->Printf( "GLES3: a frame drawn straight into the window (no frame target, its colour mapping in the same pass)\n" );
+		}
+		return true;
 	}
 	if ( !R_GLES3_EnsureFrameTarget( glConfig.vidWidth, glConfig.vidHeight, false, false ) ) {
 		return false;
@@ -1927,7 +2070,7 @@ bool RB_GLES3_PresentFrame( void ) {
 
 // RB_ForceOpaquePresentAlpha's question: the present already wrote an alpha of 1
 bool RB_GLES3_FramePresentedOpaque( void ) {
-	return gles3Frame.presented;
+	return gles3Frame.presented || gles3WindowOpaque;
 }
 
 /*

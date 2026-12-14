@@ -412,6 +412,9 @@ struct gles3FrameStats_t {
 	int		shadowCacheDirect;
 	int		shadowCacheCopies;
 	int		shadowCacheRebuilds;
+	// the maps the cache did not take, by why (RB_GLES3_PlanCache): no cache, a moving light, a parallel or cascaded
+	// one, no static caster counted, none gathered, the cache full, an entry another view of the frame reads
+	int		shadowCacheSkips[7];
 	int		shadowFaceCulls;
 	int		stencilLights;
 };
@@ -425,10 +428,11 @@ ID_INLINE int	RB_GLES3_DrawCategory( int category ) {
 // gles3_Targets.cpp: the surface whose clear waits for its first pass, and that clear made if the bound draw
 // framebuffer is it
 extern GLuint	gles3PendingClearFbo;
+extern bool		gles3WindowClearPending;	// a frame drawn straight into the window: its clear waits too
 void			RB_GLES3_ClearPendingForDraw( void );
 // before every draw (gles3_Geometry.cpp)
 ID_INLINE void	RB_GLES3_CountDraw( int numIndexes ) {
-	if ( gles3PendingClearFbo != 0 ) {
+	if ( gles3PendingClearFbo != 0 || gles3WindowClearPending ) {
 		RB_GLES3_ClearPendingForDraw();
 	}
 	gles3FrameStats.draws[ gles3FrameStats.category ]++;
@@ -552,8 +556,13 @@ void			R_GLES3_Targets_Init( void );
 void			R_GLES3_Targets_PurgeGL( void );
 void			R_GLES3_Targets_Shutdown( void );
 
-// the frame target that stands in for the window
-bool			RB_GLES3_BeginFrame( GLenum drawBuffer );
+// the frame target that stands in for the window, or the window itself when the frame needs nothing of it
+bool			RB_GLES3_BeginFrame( GLenum drawBuffer, const emptyCommand_t *frameCommands );
+bool			RB_GLES3_WindowFrameActive( void );
+bool			RB_GLES3_ColorMapWindowInPlace( float brightness, float gamma );
+// gles3_Post.cpp: what of the post process needs the frame target, for every view / for this one
+bool			RB_GLES3_PostNeedsFrameTarget( void );
+bool			RB_GLES3_PostViewNeedsFrameTarget( const viewDef_t *view );
 bool			RB_GLES3_PresentFrame( void );
 bool			RB_GLES3_FramePresentedOpaque( void );
 bool			RB_GLES3_FrameTargetActive( void );

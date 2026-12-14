@@ -162,6 +162,21 @@ Every step above is written; none was run on a device before it was committed (t
   of 8 bytes a pixel in RGBA16F) and the composite's read of it are gone. MSAA, depth of field, motion blur, a view off
   the target's corner and `r_gles3FramebufferFetch 0` keep the copy. The fetch variant checked on desktop ANGLE
   (compiled, linked, an RGBA16F target's pixel read back as written).
+- Fewer render passes a frame (2026-12-14, not yet run on a device; the roadhouse frame bound 9 framebuffers):
+  - a frame that needs nothing of the frame target (no MSAA, HDR scene, SMAA, temporal AA, depth of field, motion blur,
+    CRT, resolution scale, RC_COPY_RENDER captures, depth copies, screenshot; brightness / gamma need a framebuffer
+    fetch) draws straight into the window (`r_gles3WindowFrames`, `RB_GLES3_FrameTargetNeeded` over the frame's
+    commands): its clear waits for the window's first pass (`gles3WindowClearPending`), r_brightness / r_gamma are
+    applied by one fetch draw at the end of that pass (`RB_GLES3_ColorMapWindowInPlace`, alpha 1), the depth and
+    stencil discarded before the swap: no frame target stored and no present reading it back (a read and a write of
+    the whole screen a frame). The fetch colour mapping checked on desktop ANGLE (values as expected, alpha 1);
+  - the glow's horizontal blur reads the glow view itself (its taps on the corners of 2 x 2 texels are the reduction's
+    box filter): 3 passes instead of 4;
+  - the frame's point faces go into the projected shadow atlas (one Morton order of falling edges) when the merged
+    square holds no more texels than the two atlases, one pass then; otherwise two atlases as before (a larger square
+    would store more depth than the pass saves). `RB_GLES3_ShadowAtlasTexture( 1 )` points at the projected atlas then;
+  - `r_gles3ShowStats` names why the shadow cache took no map ("not cached: no cache, moving, parallel or cascaded, no
+    static caster, no contents, cache full, shared"): the roadhouse read none of its 11 maps from the cache.
 - Render targets left at the view's size on purpose: the frame and the scene (r_screenFraction sizes them), the RGBA16F
   scene with its alpha (glass writes its alpha and reads it back, the alarm hologram reads it: R11F_G11F_B10F has
   none), the SMAA edges and weights and the temporal history (both full size by design), the depth copies (a blit

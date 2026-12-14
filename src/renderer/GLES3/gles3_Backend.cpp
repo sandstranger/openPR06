@@ -103,9 +103,11 @@ void RB_GLES3_EndFrameStats( void ) {
 			" | %d ranges in multi draws indirect\n",
 			s.lights, s.stencilLights, s.batchedLights, s.batchModelDraws, s.batchPairs, s.multiDrawCommands );
 		common->Printf( "  shadow maps: %d lights, %d maps, %d caster draws, %d point faces culled | cache: %d read directly, "
-			"%d copied under dynamic casters, %d drawn again\n",
+			"%d copied under dynamic casters, %d drawn again | not cached: %d no cache, %d moving, %d parallel or cascaded, "
+			"%d no static caster, %d no contents, %d cache full, %d shared\n",
 			s.shadowLights, s.shadowMaps, s.shadowCasterDraws, s.shadowFaceCulls, s.shadowCacheDirect, s.shadowCacheCopies,
-			s.shadowCacheRebuilds );
+			s.shadowCacheRebuilds, s.shadowCacheSkips[0], s.shadowCacheSkips[1], s.shadowCacheSkips[2], s.shadowCacheSkips[3],
+			s.shadowCacheSkips[4], s.shadowCacheSkips[5], s.shadowCacheSkips[6] );
 	}
 	memset( &gles3FrameStats, 0, sizeof( gles3FrameStats ) );
 	gles3FrameStats.category = GLES3_DRAW_POST;	// between the views: copies, the present
@@ -744,8 +746,10 @@ RB_ApplyColorMappingsToBackBuffer
 
 The present of the frame target, r_brightness and r_gamma with it (ES has no
 gamma ramps). A frame drawn straight into the window (r_gles3FrameTarget 0)
-is copied and drawn back through the colour mapping program, as the GL module
-does.
+is mapped in place at the end of its pass (framebuffer fetch: RB_GLES3_BeginFrame
+draws a frame straight into the window only where the context has it), or with
+r_gles3FrameTarget 0 copied and drawn back through the colour mapping program,
+as the GL module does.
 ====================
 */
 void RB_ApplyColorMappingsToBackBuffer( void ) {
@@ -753,9 +757,17 @@ void RB_ApplyColorMappingsToBackBuffer( void ) {
 	if ( RB_GLES3_PresentFrame() ) {
 		return;
 	}
+	// a frame drawn straight into the window that drew nothing into it: its clear, or the swap shows what was there
+	if ( RB_GLES3_WindowFrameActive() ) {
+		RB_GLES3_ClearPendingSurface();
+	}
 	const float brightness = idMath::ClampFloat( 0.0f, 16.0f, r_brightness.GetFloat() );
 	const float gamma = Max( r_gamma.GetFloat(), 0.001f );
 	if ( idMath::Fabs( brightness - 1.0f ) <= 0.0001f && idMath::Fabs( gamma - 1.0f ) <= 0.0001f ) {
+		return;
+	}
+	// a frame drawn straight into the window: mapped at the end of the window's pass, each pixel read on the tile
+	if ( RB_GLES3_ColorMapWindowInPlace( brightness, gamma ) ) {
 		return;
 	}
 	const int width = glConfig.vidWidth;

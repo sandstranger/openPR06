@@ -13,8 +13,9 @@
 	On a tile GPU every step is a render pass of its own into a small target
 	of the pool, each fully overwritten (nothing loaded from memory) and the
 	glow view's depth never stored: the glow view is drawn at twice the glow
-	image's size at most, not at the view's, and reduced in one 2 x 2 box
-	filtered pass; the view itself is never copied out and back (the GL
+	image's size at most, not at the view's, and the horizontal blur reads it
+	straight (its taps on the corners of 2 x 2 texels: the box filter of the
+	reduction, without that pass); three passes in all; the view itself is never copied out and back (the GL
 	module draws the glow view into the frame, so it saves the frame first and
 	puts it back after).
 
@@ -281,12 +282,9 @@ void RB_GLES3_GlowPrepare( void ) {
 	const int glowHeight = idMath::ClampInt( 1, GLES3_GLOW_IMAGE_SIZE, viewHeight );
 	const int renderWidth = idMath::ClampInt( 1, GLES3_GLOW_IMAGE_SIZE * 2, viewWidth );
 	const int renderHeight = idMath::ClampInt( 1, GLES3_GLOW_IMAGE_SIZE * 2, viewHeight );
-	const bool reduce = renderWidth != glowWidth || renderHeight != glowHeight;
-
-	gles3Program_t *blit = R_GLES3_Program( GLES3_PROG_BLIT, 0 );
 	gles3Program_t *blur = R_GLES3_Program( GLES3_PROG_GLOW_BLUR, 0 );
 	gles3Program_t *composite = R_GLES3_Program( GLES3_PROG_BLIT, GLES3_VAR_PROGRAM_A );
-	if ( blit == NULL || blur == NULL || composite == NULL ) {
+	if ( blur == NULL || composite == NULL ) {
 		return;
 	}
 
@@ -324,18 +322,11 @@ void RB_GLES3_GlowPrepare( void ) {
 	glDisable( GL_STENCIL_TEST );
 	GL_Cull( CT_TWO_SIDED );
 	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+	// the horizontal blur reads the glow view itself: drawn at twice the glow image's size, every tap of the blur (at a
+	// glow image texel's centre, a whole texel apart) falls on a corner of four of its texels, and the linear sample
+	// there is the 2 x 2 box the reduction pass made (one pass less, its target never written)
 	GLuint source = gles3GlowColor[GLES3_GLOW_VIEW];
 	bool ok = true;
-	if ( reduce ) {
-		// one 2 x 2 box filtered step: a linear sample between four texels of the view
-		ok = RB_GLES3_GlowTarget( GLES3_GLOW_A, glowWidth, glowHeight, false );
-		if ( ok ) {
-			RB_GLES3_GlowBeginPass( glowWidth, glowHeight );
-			R_GLES3_UseProgram( blit );
-			RB_GLES3_GlowDrawTexture( source );
-			source = gles3GlowColor[GLES3_GLOW_A];
-		}
-	}
 	// retail's taps are texels of its 256 image: one texel of the 128 one is two of them, so half the taps reach as far,
 	// each with the pair's weight (a tap adds its colour times a squared: glow_blur's s * s.a), the alpha change
 	// squared a tap

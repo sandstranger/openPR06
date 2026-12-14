@@ -532,6 +532,34 @@ static bool RB_GLES3_PostCopyScene( const viewDef_t *view, int viewWidth, int vi
 
 /*
 ====================
+RB_GLES3_PostNeedsFrameTarget / RB_GLES3_PostViewNeedsFrameTarget
+
+What of the post process needs the frame target (RB_GLES3_BeginFrame draws a frame without it straight into the
+window): the HDR scene target (bloom, tone mapping), SMAA, temporal AA, motion blur and the CRT, as their settings ask;
+depth of field as a view asks for it (the game's soft focus too).
+====================
+*/
+bool RB_GLES3_PostNeedsFrameTarget( void ) {
+	if ( r_skipPostProcess.GetBool() ) {
+		return false;
+	}
+	const int postAA = r_postAA.GetInteger();
+	return RB_GLES3_SceneHDRWanted() || ( postAA >= 1 && postAA <= 4 ) || R_TemporalPresentation_TemporalAARequested()
+		|| r_motionBlur.GetBool() || ( r_crt.GetBool() && r_crtAmount.GetFloat() > 0.001f );
+}
+
+bool RB_GLES3_PostViewNeedsFrameTarget( const viewDef_t *view ) {
+	if ( r_skipPostProcess.GetBool() || !RB_GLES3_PostSceneView( view ) ) {
+		return false;
+	}
+	depthOfFieldSettings_t settings;
+	const int width = view->viewport.x2 - view->viewport.x1 + 1;
+	const int height = view->viewport.y2 - view->viewport.y1 + 1;
+	return width > 0 && height > 0 && R_DepthOfField_ResolveView( view, width, height, settings );
+}
+
+/*
+====================
 RB_GLES3_PostSceneInPlace
 
 The scene with no copy: the view's own colour texture (the bloom's and the exposure's passes read it once the view's

@@ -1142,9 +1142,10 @@ static void	RB_SetBuffer( const void *data ) {
 	backEnd.frameCount = cmd->frameCount;
 
 #if defined( OPR06_GLES3 )
-	// the frame draws into the tile renderer's frame target, which starts cleared (GLES3/gles3_Targets.cpp)
-	extern bool RB_GLES3_BeginFrame( GLenum drawBuffer );
-	if ( RB_GLES3_BeginFrame( (GLenum)cmd->buffer ) ) {
+	// the frame draws into the tile renderer's frame target, or straight into the window when nothing of the frame needs
+	// the target; either starts cleared at its first pass (GLES3/gles3_Targets.cpp). The frame's commands follow this one
+	extern bool RB_GLES3_BeginFrame( GLenum drawBuffer, const emptyCommand_t *frameCommands );
+	if ( RB_GLES3_BeginFrame( (GLenum)cmd->buffer, reinterpret_cast<const emptyCommand_t *>( cmd->next ) ) ) {
 		return;
 	}
 #endif
