@@ -181,7 +181,9 @@ used with two targets, `ARB_fog_*` and NV options.
 
 Programs without a reviewed native family are translated automatically, as
 are pairs mixing families or naming an authored program on either side.
-`r_vkARBTranslation 0` restores the old skip; `2` also translates the stock
+`r_vkARBTranslation 0` restores the old skip, and materials then parse at
+shader level 0 so the `shaderFallbackN` stages draw instead of nothing
+(`R_EffectiveShaderLevel`); `2` also translates the stock
 families, as a diagnostic comparison against their native implementations.
 `reportShaderPrograms` lists each registered program as native, translated or
 unsupported.
@@ -189,13 +191,95 @@ unsupported.
 The native `openq4-arb-translator` test translates and compiles original
 fixtures covering every instruction, the fixed-function counterparts and 28
 rejection cases, and with `--arb-dir` the installed game's own `.vfp` files
-(their material programs translate; the interaction programs are correctly
-refused). `tools/tests/renderer_vulkan_arb_programs.py` draws eight original
+(their material programs translate; the per-light programs translate as
+interaction stages, below). `tools/tests/renderer_vulkan_arb_programs.py` draws eight original
 programs in the PBR laboratory on both backends: every one of its 15 controls,
 including image and shader reload and partial and full restart, matches
 OpenGL's native ARB execution within one display level. The retail
 `heatHazeWithMask.vfp` translated with `r_vkARBTranslation 2` also draws
 validation-clean on `game/airdefense1`.
+
+## Prey per-light programs (10 December 2026)
+
+PREY's `shaderLevelN` stages use `blend shader` and name a per-light ARB
+program pair: `skin`, `cloth`, `hair`, `interactionMasked`, `parallax`,
+`vertexscale.vp` with `parallaxExp` or `deformInteraction`, `interactionexp`,
+`interactionLiquid`, `atmosphere` and `membrane`. The material parser marks
+such a stage `SL_INTERACTION`. OpenGL runs the pair once per light in
+`RB_ARB2_DrawShaderInteraction`. Vulkan could not, so `R_EffectiveShaderLevel`
+parsed every material at level 0 there and drew the `shaderFallbackN` stages
+instead. Those are the stock bump, diffuse and specular interaction, with a
+broad stock highlight where the program has its own: the Feeding Tower walls'
+`parallaxExp` uses exponent 300, its own specular map and parallax. Shader
+Detail was greyed on Vulkan for that reason.
+
+Vulkan now parses at `r_shaderLevel` too and runs these stages through the
+ARB translator. `ARBTranslateRequest::interaction` translates a pair against
+the interaction environment instead of the material one:
+
+| Program input | Value (`VK_Exec_BuildInteractionARBUniforms`) |
+| --- | --- |
+| vertex env 4, 5 | local light origin, local view origin |
+| vertex env 6-9 | light projection S, T, Q, falloff S |
+| vertex env 10-15 | bump, diffuse and specular texture matrices |
+| vertex env 16, 17 | packed vertex color modulate/add (`ICM_PACKED`), zero |
+| fragment env 0, 1 | stage color times light color |
+| locals | `vertexParm` to the vertex program, `fragmentParm` to the fragment program, no fallback between them |
+| `vertex.attrib[11]` | the normal (9 and 10 are the tangents, as for material stages) |
+
+Units are bound as OpenGL binds them: 0 the normalization cube (the ambient
+one for ambient lights), 1 `fragmentMap 1` or a flat normal, 2 the light
+falloff, 3 the light image, 4, 5 and 7 black and 6 the specular table, with
+`fragmentMap 4` and up replacing any of those. A stage without its own vertex
+program runs the stock `interaction.vfp`, as `VPROG_INTERACTION` does. The
+interaction version of a pair is cached apart from its material version, and
+`reportShaderPrograms` lists both programs as `per-light` and the pair as
+`<name> (interaction)`.
+
+`VK_DrawPreyInteractionProgramStage` draws the stage where the stock walk meets
+it, after submitting the interaction the earlier stages built, exactly as
+`tr_render.cpp` does. It keeps the pass's depth, cull, bias and stencil state.
+These programs cannot sample a shadow map. On a mapped light the surface is
+first drawn through the shadow-receiving interaction shaders in their
+visibility mode (`VK_DrawProgramReceiverVisibility`, push `c.z < 0`): they
+write the map's opaque and translucent visibility to destination alpha and
+nothing else. The stage then draws with its additive blend's source factor
+turned to destination alpha, so its light is scaled exactly as a stock
+receiver's is. This is OpenGL's `r_shadowMapProgramReceivers` pass
+(`RB_ShadowMapDrawVisibilityMaskedReceivers`). Both draws test depth for
+equality with the surface, so the alpha a stage reads is its own.
+
+`VK_MaterialPrograms_NeedsStencil` still sends a surface to the
+stencil-filtered walk of a mapped light, the path authored GLSL lighting
+takes, when the pass cannot cover it: `r_shadowMapProgramReceivers 0`, a
+per-light stage that does not add (`ONE, ONE`), and ray-traced shadows, which
+have no visibility mode. Every `blend shader` stage in the retail materials
+adds. Changing Shader Detail reparses the affected materials at once and
+invalidates the cached stencil verdicts
+(`VK_MaterialPrograms_InvalidateStencilVerdicts`); a change of
+`r_shadowMapProgramReceivers` starts a new verdict generation.
+
+Checked in Feeding Tower C with time stopped, each renderer shooting the same
+frame with `r_shadowMapProgramReceivers` 1 and then 0. Vulkan changes 422
+pixels by more than 24 levels and OpenGL 422, on the same surfaces: the
+creature by the door and the floor grate's edges. With 0, Vulkan's
+`r_shadowMapReport 2` lists 22 stencil walks for program receivers across the
+view's lights; with 1 it lists none.
+
+Checked from saves at 2560x1012, time stopped, against OpenGL at the same
+level, counting pixels that differ by more than 24 levels:
+
+| View | Pixels | Note |
+| --- | --- | --- |
+| Feeding Tower A wall by the alarm hologram, right wall | 2 of 579,120 | was the level-0 fallback before |
+| same, left wall | 33 of 640,800 | |
+| Feeding Tower B, a creature and the corridor | 468 of 2,590,720 | |
+| Feeding Tower C, stencil shadows on both | 148 of 2,590,720 | |
+| Feeding Tower C, shadow maps on both, frame by frame | 65 of 647,680 | 20-frame bursts at 1280x506: the light on the round wall changes brightness over time, so single shots can catch different moments |
+
+The native `openq4-arb-translator` test covers the interaction environment, the
+normal attribute and the rejections either way, and with `--arb-dir` compiles
+the twelve retail programs that need it as interaction stages.
 
 ## Validation and remaining work
 
