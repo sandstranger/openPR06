@@ -1213,7 +1213,9 @@ RB_GLES3_DrawCacheCopy
 
 The cached depth of one block into the frame tile, before its dynamic casters
 (the BFG port's DrawShadowCacheCopy): gl_FragDepth from a plain fetch of the
-cache, its compare mode overridden by a sampler object.
+cache, its compare mode overridden by a sampler object. A tile smaller than the
+block (point faces shrunk for the frame atlas, a power of two) reads every
+cacheEdge / size'th texel.
 ====================
 */
 // a depth atlas read as plain depth: the compare off, nearest (the cache copy, PCSS's blocker search on unit 15)
@@ -1229,7 +1231,7 @@ static GLuint RB_GLES3_ShadowRawSampler( void ) {
 	return gles3ShadowCopySampler;
 }
 
-static void RB_GLES3_DrawCacheCopy( int cacheX, int cacheY, int frameX, int frameY, int size ) {
+static void RB_GLES3_DrawCacheCopy( int cacheX, int cacheY, int cacheEdge, int frameX, int frameY, int size ) {
 	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_SHADOW_CACHE_COPY, 0 );
 	if ( program == NULL ) {
 		return;
@@ -1242,7 +1244,9 @@ static void RB_GLES3_DrawCacheCopy( int cacheX, int cacheY, int frameX, int fram
 	GL_SelectTexture( 0 );
 	R_BindTextureForDirectAccess( GL_TEXTURE_2D, gles3ShadowAtlas[GLES3_ATLAS_CACHE] );
 	glBindSampler( 0, gles3ShadowCopySampler );
-	R_GLES3_SetParm( RP_USER_0, static_cast<float>( cacheX - frameX ), static_cast<float>( cacheY - frameY ), 0.0f, 0.0f );
+	const int scale = Max( 1, cacheEdge / Max( 1, size ) );
+	R_GLES3_SetParm( RP_USER_0, static_cast<float>( cacheX - frameX * scale ), static_cast<float>( cacheY - frameY * scale ),
+		static_cast<float>( scale ), 0.0f );
 	R_GLES3_UseProgram( program );
 	RB_GLES3_DrawFullscreenTriangle();
 	glBindSampler( 0, 0 );
@@ -1575,10 +1579,9 @@ static int RB_GLES3_PackPoint( int cacheFaceSize ) {
 				smap.frameX[face] = ( slot % perRow ) * faceSize;
 				smap.frameY[face] = ( slot / perRow ) * faceSize;
 			}
+			// faces smaller than the entry's still copy it (RB_GLES3_DrawCacheCopy reads every n-th texel): drawing
+			// all its casters again made the cache worthless once the frame atlas had to shrink the faces
 			smap.inFrame = true;
-			if ( faceSize != cacheFaceSize ) {
-				smap.cacheCopy = false;		// its faces are smaller than the entry's: all its casters
-			}
 		}
 	}
 	return edge;
@@ -1887,13 +1890,14 @@ static void RB_GLES3_DrawFrameMaps( bool point, bool beginPass ) {
 			if ( point ) {
 				for ( int face = 0; face < 6; face++ ) {
 					if ( entry != NULL ) {
-						RB_GLES3_DrawCacheCopy( entry->blockX[face], entry->blockY[face], smap.frameX[face], smap.frameY[face], gles3PointFaceSize );
+						RB_GLES3_DrawCacheCopy( entry->blockX[face], entry->blockY[face], entry->edge, smap.frameX[face], smap.frameY[face],
+							gles3PointFaceSize );
 					}
 					RB_GLES3_DrawPointFace( light, face, smap.frameX[face], smap.frameY[face], gles3PointFaceSize );
 				}
 			} else {
 				if ( entry != NULL ) {
-					RB_GLES3_DrawCacheCopy( entry->blockX[0], entry->blockY[0], smap.frameX[0], smap.frameY[0], light.blockEdge );
+					RB_GLES3_DrawCacheCopy( entry->blockX[0], entry->blockY[0], entry->edge, smap.frameX[0], smap.frameY[0], light.blockEdge );
 				}
 				RB_GLES3_DrawProjectedTiles( i, smap.frameX[0], smap.frameY[0] );
 			}

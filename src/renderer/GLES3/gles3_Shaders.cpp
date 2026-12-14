@@ -958,9 +958,11 @@ void main() {
 */
 static const char *const gles3ShadowCacheCopyFS = R"glsl(
 uniform highp sampler2D u_tex0;
-uniform vec4 rp_user0;
+uniform highp vec4 rp_user0;	// xy the cache block's corner less the frame tile's times z, z the cache texels per tile texel
 void main() {
-	gl_FragDepth = texelFetch( u_tex0, ivec2( gl_FragCoord.xy + rp_user0.xy ), 0 ).r;
+	// a tile smaller than the block (point faces shrunk to fit the frame atlas) takes the texel of the block at its own
+	// texel's centre: the face's projection does not depend on its size, the depth is the one drawn at that point
+	gl_FragDepth = texelFetch( u_tex0, ivec2( gl_FragCoord.xy * rp_user0.z + rp_user0.xy ), 0 ).r;
 }
 )glsl";
 
