@@ -388,16 +388,58 @@ out vec2 v_specular;
 out vec3 v_lightProjection;		// s, t, q
 out mediump vec2 v_lightFalloff;	// 0..1 into the falloff image
 out mediump vec4 v_color;
+#if defined( LIGHT_INSTANCES )
+// The interactions of the lights without shadows, every light and model of one surface state in one draw
+// (gles3_Passes.cpp's RB_GLES3_DrawLightInstances): an instance a light stage and space. Past its model rows the
+// instance holds the interaction's diffuse and specular colours, its scissor rectangle in clip space (x0, y0, x1, y1;
+// the clip distances keep it in, as the per light draw's glScissor) and its light stage's slot in u_slots: five vec4,
+// the light's origin and its S, T, Q and falloff planes, the world's (the light stage's texture matrix baked in).
+// TRIANGLE_MASK: the draw's triangles are those of every instance; a triangle's mask (u_tex7, from rp_user0.x on)
+// holds the instances that light it, and the others leave it.
+ATTR_INSTANCE3 vec4 a_instanceDiffuse;
+ATTR_INSTANCE4 vec4 a_instanceSpecular;
+ATTR_INSTANCE5 vec4 a_instanceScissor;
+ATTR_INSTANCE6 vec4 a_instanceSlot;
+uniform vec4 u_slots[160];
+flat out mediump vec4 v_diffuseColor;
+flat out mediump vec4 v_specularColor;
+#if defined( TRIANGLE_MASK )
+flat out highp int v_instance;
+#endif
+#endif
 void main() {
 	gl_Position = TRANSFORM_POSITION( a_position );
+#if defined( LIGHT_INSTANCES )
+	int slot = int( a_instanceSlot.x + 0.5 ) * 5;
+	vec4 lightOrigin = u_slots[ slot ];
+	vec4 lightProjectS = u_slots[ slot + 1 ];
+	vec4 lightProjectT = u_slots[ slot + 2 ];
+	vec4 lightProjectQ = u_slots[ slot + 3 ];
+	vec4 lightFalloffS = u_slots[ slot + 4 ];
+	gl_ClipDistance[0] = gl_Position.x - a_instanceScissor.x * gl_Position.w;
+	gl_ClipDistance[1] = a_instanceScissor.z * gl_Position.w - gl_Position.x;
+	gl_ClipDistance[2] = gl_Position.y - a_instanceScissor.y * gl_Position.w;
+	gl_ClipDistance[3] = a_instanceScissor.w * gl_Position.w - gl_Position.y;
+	v_diffuseColor = a_instanceDiffuse;
+	v_specularColor = a_instanceSpecular;
+#if defined( TRIANGLE_MASK )
+	v_instance = gl_InstanceID;
+#endif
+#else
+	vec4 lightOrigin = rp_localLightOrigin;
+	vec4 lightProjectS = rp_lightProjectS;
+	vec4 lightProjectT = rp_lightProjectT;
+	vec4 lightProjectQ = rp_lightProjectQ;
+	vec4 lightFalloffS = rp_lightFalloffS;
+#endif
 
 #if defined( INSTANCED )
 	vec4 position = WORLD_POSITION( a_position );
-	vec3 toLight = LOCAL_VECTOR( rp_localLightOrigin.xyz - position.xyz );
+	vec3 toLight = LOCAL_VECTOR( lightOrigin.xyz - position.xyz );
 	vec3 toView = LOCAL_VECTOR( rp_localViewOrigin.xyz - position.xyz );
 #else
 	vec4 position = a_position;
-	vec3 toLight = rp_localLightOrigin.xyz - a_position.xyz;
+	vec3 toLight = lightOrigin.xyz - a_position.xyz;
 	vec3 toView = rp_localViewOrigin.xyz - a_position.xyz;
 #endif
 	v_lightVector = vec3( dot( a_tangent0, toLight ), dot( a_tangent1, toLight ), dot( a_normal, toLight ) );
@@ -410,9 +452,9 @@ void main() {
 		dot( st, rp_diffuseMatrixS ), dot( st, rp_diffuseMatrixT ) );
 	v_specular = vec2( dot( st, rp_specularMatrixS ), dot( st, rp_specularMatrixT ) );
 
-	v_lightProjection = vec3( dot( position, rp_lightProjectS ), dot( position, rp_lightProjectT ),
-		dot( position, rp_lightProjectQ ) );
-	v_lightFalloff = vec2( dot( position, rp_lightFalloffS ), 0.5 );
+	v_lightProjection = vec3( dot( position, lightProjectS ), dot( position, lightProjectT ),
+		dot( position, lightProjectQ ) );
+	v_lightFalloff = vec2( dot( position, lightFalloffS ), 0.5 );
 
 	v_color = a_color * rp_vertexColorModulate + rp_vertexColorAdd;
 #if defined( INSTANCED )
@@ -431,8 +473,20 @@ uniform sampler2D u_tex3;		// light projection
 uniform sampler2D u_tex4;		// diffuse
 uniform sampler2D u_tex5;		// specular
 uniform sampler2D u_tex6;		// specular table
+#if defined( LIGHT_INSTANCES )
+flat in mediump vec4 v_diffuseColor;	// the instance's (RB_GLES3_DrawLightInstances)
+flat in mediump vec4 v_specularColor;
+#define rp_diffuseColor v_diffuseColor
+#define rp_specularColor v_specularColor
+#if defined( TRIANGLE_MASK )
+uniform highp usamplerBuffer u_tex7;	// a uint a triangle of the draws: the instances that light it
+uniform vec4 rp_user0;					// x the draw's first triangle in it
+flat in highp int v_instance;
+#endif
+#else
 uniform mediump vec4 rp_diffuseColor;
 uniform mediump vec4 rp_specularColor;
+#endif
 uniform mediump vec4 rp_specularParms;	// x exponent, y brightness, z corrected specular, w renormalise the bump
 uniform mediump vec4 rp_alphaTest;		// x: the diffuse alpha below which the fragment is cut
 in vec3 v_lightVector;
@@ -445,6 +499,12 @@ in mediump vec2 v_lightFalloff;
 in mediump vec4 v_color;
 layout(location = 0) out mediump vec4 fragColor;
 void main() {
+#if defined( LIGHT_INSTANCES ) && defined( TRIANGLE_MASK )
+	// a triangle of another instance's light (gl_PrimitiveID counts the triangles of each instance from 0)
+	if ( ( texelFetch( u_tex7, int( rp_user0.x ) + gl_PrimitiveID ).r & ( 1u << uint( v_instance ) ) ) == 0u ) {
+		discard;
+	}
+#endif
 #if defined( ALPHA_TEST )
 	// unbiased where it is cut: the cut-out is the depth pass's
 	mediump vec4 diffuseMap = texture( u_tex4, v_bumpDiffuse.zw );

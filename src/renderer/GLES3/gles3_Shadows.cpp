@@ -686,33 +686,36 @@ static void RB_GLES3_GatherShadowLights( void ) {
 ===============================================================================
 */
 
-// Whether a point light's casters can be drawn once for all their faces (r_gles3ShadowFaceInstancing): the context
-// lists EXT_clip_cull_distance with four clip distances or more. Asked once a context.
-static int		gles3ShadowFacesGeneration = -1;
-static bool		gles3ShadowFacesListed = false;
+// Whether the context lists EXT_clip_cull_distance with four clip distances or more: the instanced shadow casters (an
+// instance a tile) and the light instances (an instance clipped to its light's scissor) need it. Asked once a context.
+static int		gles3ClipDistancesGeneration = -1;
+static bool		gles3ClipDistancesListed = false;
 
-static bool RB_GLES3_ShadowFacesAvailable( void ) {
-	if ( !r_gles3ShadowFaceInstancing.GetBool() ) {
-		return false;
-	}
-	if ( gles3ShadowFacesGeneration != tr.glContextGeneration ) {
-		gles3ShadowFacesGeneration = tr.glContextGeneration;
-		gles3ShadowFacesListed = false;
+bool R_GLES3_ClipDistancesAvailable( void ) {
+	if ( gles3ClipDistancesGeneration != tr.glContextGeneration ) {
+		gles3ClipDistancesGeneration = tr.glContextGeneration;
+		gles3ClipDistancesListed = false;
 		GLint count = 0;
 		glGetIntegerv( GL_NUM_EXTENSIONS, &count );
-		for ( GLint i = 0; i < count && !gles3ShadowFacesListed; i++ ) {
+		for ( GLint i = 0; i < count && !gles3ClipDistancesListed; i++ ) {
 			const char *extension = reinterpret_cast<const char *>( glGetStringi( GL_EXTENSIONS, static_cast<GLuint>( i ) ) );
-			gles3ShadowFacesListed = extension != NULL && idStr::Cmp( extension, "GL_EXT_clip_cull_distance" ) == 0;
+			gles3ClipDistancesListed = extension != NULL && idStr::Cmp( extension, "GL_EXT_clip_cull_distance" ) == 0;
 		}
-		if ( gles3ShadowFacesListed ) {
+		if ( gles3ClipDistancesListed ) {
 			GLint distances = 0;
 			glGetIntegerv( GL_MAX_CLIP_DISTANCES_EXT, &distances );
-			gles3ShadowFacesListed = distances >= 4;
+			gles3ClipDistancesListed = distances >= 4;
 		}
-		common->Printf( "GLES3: a point light's shadow casters drawn %s\n", gles3ShadowFacesListed
-			? "once for all the faces they reach (EXT_clip_cull_distance)" : "face by face (no EXT_clip_cull_distance)" );
+		common->Printf( "GLES3: %s\n", gles3ClipDistancesListed
+			? "EXT_clip_cull_distance: shadow casters drawn once for all the tiles they reach, the lights without shadows as instances"
+			: "no EXT_clip_cull_distance: shadow casters drawn tile by tile, the lights without shadows one by one" );
 	}
-	return gles3ShadowFacesListed;
+	return gles3ClipDistancesListed;
+}
+
+// whether the casters can be drawn once for all the tiles they reach (r_gles3ShadowFaceInstancing)
+static bool RB_GLES3_ShadowFacesAvailable( void ) {
+	return r_gles3ShadowFaceInstancing.GetBool() && R_GLES3_ClipDistancesAvailable();
 }
 
 // the point faces' axes (gles3_ShadowGLSL.h): the face looks along F, S and T its texture axes

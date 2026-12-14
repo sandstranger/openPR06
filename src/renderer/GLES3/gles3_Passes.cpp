@@ -20,6 +20,7 @@
 #pragma hdrstop
 
 #include "gles3_local.h"
+#include "../CelShading.h"
 
 /*
 ===============================================================================
@@ -1637,27 +1638,17 @@ their own (SL_INTERACTION) draw through their GLSL rewrites
 (gles3_MaterialPrograms.cpp).
 ====================
 */
-void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void ( *DrawInteraction )( const drawInteraction_t * ) ) {
+// the light stage of the interaction RB_GLES3_DecomposeInteractions gives its callback
+static const shaderStage_t *gles3DecomposedLightStage = NULL;
+
+// RB_CreateSingleDrawInteractions' decomposition, no GL call of its own (but an interaction stage's own program's draw)
+static void RB_GLES3_DecomposeInteractions( const drawSurf_t *surf, const viewLight_t *vLight,
+		void ( *DrawInteraction )( const drawInteraction_t * ) ) {
 	const idMaterial *surfaceShader = surf->material;
 	const float *surfaceRegs = surf->shaderRegisters;
-	const viewLight_t *vLight = backEnd.vLight;
 	const idMaterial *lightShader = vLight->lightShader;
 	const float *lightRegs = vLight->shaderRegisters;
 	drawInteraction_t inter;
-
-	if ( r_skipInteractions.GetBool() || surf->geo == NULL ) {
-		return;
-	}
-	if ( !RB_GLES3_BindDrawVerts( surf->geo, true ) ) {
-		return;
-	}
-	RB_GLES3_SetSurfaceSpace( surf );
-	RB_GLES3_SetScissor( surf->scissorRect );
-	if ( surfaceShader->TestMaterialFlag( MF_POLYGONOFFSET ) ) {
-		glEnable( GL_POLYGON_OFFSET_FILL );
-		glPolygonOffset( r_offsetFactor.GetFloat(), r_offsetUnits.GetFloat() * surfaceShader->GetPolygonOffset() );
-	}
-	RB_GLES3_EnterDepthHack( surf->space );
 
 	memset( &inter, 0, sizeof( inter ) );
 	inter.surf = surf;
@@ -1681,6 +1672,7 @@ void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void ( *DrawIntera
 		if ( !lightRegs[ lightStage->conditionRegister ] ) {
 			continue;
 		}
+		gles3DecomposedLightStage = lightStage;
 		inter.lightImage = lightStage->texture.image;
 		memcpy( inter.lightProjection, lightProject, sizeof( inter.lightProjection ) );
 		if ( lightStage->texture.hasMatrix ) {
@@ -1776,7 +1768,24 @@ void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void ( *DrawIntera
 		// the last one
 		RB_GLES3_SubmitInteraction( &inter, DrawInteraction );
 	}
+}
 
+void RB_CreateSingleDrawInteractions( const drawSurf_t *surf, void ( *DrawInteraction )( const drawInteraction_t * ) ) {
+	if ( r_skipInteractions.GetBool() || surf->geo == NULL ) {
+		return;
+	}
+	if ( !RB_GLES3_BindDrawVerts( surf->geo, true ) ) {
+		return;
+	}
+	const idMaterial *surfaceShader = surf->material;
+	RB_GLES3_SetSurfaceSpace( surf );
+	RB_GLES3_SetScissor( surf->scissorRect );
+	if ( surfaceShader->TestMaterialFlag( MF_POLYGONOFFSET ) ) {
+		glEnable( GL_POLYGON_OFFSET_FILL );
+		glPolygonOffset( r_offsetFactor.GetFloat(), r_offsetUnits.GetFloat() * surfaceShader->GetPolygonOffset() );
+	}
+	RB_GLES3_EnterDepthHack( surf->space );
+	RB_GLES3_DecomposeInteractions( surf, backEnd.vLight, DrawInteraction );
 	if ( surfaceShader->TestMaterialFlag( MF_POLYGONOFFSET ) ) {
 		glDisable( GL_POLYGON_OFFSET_FILL );
 	}
@@ -1899,6 +1908,833 @@ static void RB_GLES3_DrawInteraction( const drawInteraction_t *din ) {
 	RB_GLES3_DrawElements( din->surf->geo );
 }
 
+/*
+===============================================================================
+
+	Light instances: the lights without shadows, a draw a surface state for
+	all of them
+
+	A light without shadows (no shadow map, no stencil volume) draws its
+	surfaces one draw after the other (a model surface, the instances of one
+	geometry, a merged world material): a model lit by five such lights is
+	five draws. Here every interaction of those lights is recorded first
+	(RB_GLES3_DecomposeInteractions, the per light draws' own), and those of
+	one surface state -- the vertices (a model surface's, or the merged
+	world's), the winding, the images, matrices, specular and vertex colour,
+	the light's images -- are one draw, an instance a light stage and space
+	(32 at most): its model rows, its colours, its scissor (clip distances,
+	EXT_clip_cull_distance, where the per light draw had glScissor) and its
+	light stage's slot of u_slots (its origin and planes, the world's).
+
+	A light lights only its own triangles of a surface (R_CreateLightTris
+	leaves out those facing away from it and those out of its volume, and
+	keeps the others in the surface's order): a draw's triangles are those of
+	all its instances, and when an instance lacks some of them, each
+	triangle's mask (a uint of a texture buffer, read with gl_PrimitiveID:
+	both core in ES 3.2) holds the instances that light it, and the others
+	discard it. Every pixel gets the light it got one light at a time, added
+	in another order. A draw that cannot be made draws its interactions one
+	at a time, as the per light draws would have.
+
+	One light at a time as before: lights with shadows, fog and blend
+	lights, lights of an invisible ink spectrum, the multi light draws'
+	lights, translucent surfaces, surfaces with interaction programs of
+	their own, cel shaded ones, and those with a depth hack, polygon offset,
+	a deform, decal colours or coordinates of their own.
+
+===============================================================================
+*/
+static idCVar r_gles3LightInstancing( "r_gles3LightInstancing", "1", CVAR_RENDERER | CVAR_BOOL,
+	"OpenGL ES 3.2 renderer: the interactions of the lights without shadows drawn a draw a surface state for all of "
+	"them, an instance a light stage and space (EXT_clip_cull_distance)" );
+
+static const int GLES3_LIGHT_SLOTS = 32;			// u_slots: five vec4 a light stage
+static const int GLES3_LIGHT_SLOT_FLOATS = 20;
+static const int GLES3_LIGHT_INSTANCE_VEC4S = 7;	// model rows, diffuse, specular, scissor, slot
+static const int GLES3_LIGHT_DRAW_INSTANCES = 32;	// a bit of a triangle's mask an instance
+static const int GLES3_LIGHT_MASK_TEXELS = 65536;	// GL_MAX_TEXTURE_BUFFER_SIZE's floor in ES 3.2: a draw's triangles at most
+
+struct gles3LightPair_t {
+	const drawSurf_t *		surf;		// NULL: left to the per light draws
+	const viewLight_t *		vLight;
+	const srfTriangles_t *	source;		// what its triangles' indexes index: its model surface, or its world surface
+	int						worldBase;	// a world surface's first vertex in the world's vertexes; -1: a model surface
+	int						firstId;	// its source's first triangle among its group's: the world's index buffer's
+	int						firstTri;	// its triangles' positions in source's (gles3LightPairTris); -1: all of them
+	int						numTris;
+};
+
+struct gles3LightRecord_t {
+	drawInteraction_t		din;		// as RB_GLES3_DrawInteraction would draw it
+	int						pair;
+	int						slot;
+};
+
+struct gles3LightSlot_t {
+	const viewLight_t *		vLight;
+	const shaderStage_t *	stage;
+};
+
+// a triangle of the draw being built: its id (its place in its source), its indexes, its source's first vertex
+struct gles3LightTri_t {
+	int						id;
+	const glIndex_t *		indexes;
+	int						base;
+};
+
+// grown, never freed: nothing here may run a destructor at exit()
+template<typename T>
+static void R_GLES3_GrowArray( T *&array, int &capacity, int used, int needed ) {
+	if ( needed <= capacity ) {
+		return;
+	}
+	const int grown = Max( needed, Max( 1024, capacity * 2 ) );
+	T *fresh = static_cast<T *>( Mem_Alloc( grown * sizeof( T ), MA_RENDER ) );
+	if ( array != NULL ) {
+		if ( used > 0 ) {
+			memcpy( fresh, array, used * sizeof( T ) );
+		}
+		Mem_Free( array );
+	}
+	array = fresh;
+	capacity = grown;
+}
+
+static gles3LightPair_t *	gles3LightPairs = NULL;
+static int					gles3LightPairCapacity = 0;
+static int					gles3NumLightPairs = 0;
+static int *				gles3LightPairTris = NULL;
+static int					gles3LightPairTriCapacity = 0;
+static int					gles3NumLightPairTris = 0;
+static gles3LightRecord_t *	gles3LightRecords = NULL;
+static int					gles3LightRecordCapacity = 0;
+static int					gles3NumLightRecords = 0;
+static int *				gles3LightOrder = NULL;
+static int					gles3LightOrderCapacity = 0;
+static gles3LightSlot_t		gles3LightSlots[GLES3_LIGHT_SLOTS];
+static float				gles3LightSlotData[GLES3_LIGHT_SLOTS * GLES3_LIGHT_SLOT_FLOATS];
+static int					gles3NumLightSlots = 0;
+static int					gles3LightMaxId = 0;		// past the page's triangle ids
+// the view's pairs' surfaces, sorted: RB_GLES3_CreateDrawInteractions leaves them
+static const drawSurf_t **	gles3LightDrawn = NULL;
+static int					gles3LightDrawnCapacity = 0;
+static int					gles3NumLightDrawn = 0;
+static const viewDef_t *	gles3LightDrawnView = NULL;
+// the draw being built: the masks by triangle id (0 but for its triangles), its triangles, records and instances
+static unsigned int *		gles3LightTriMasks = NULL;
+static int					gles3LightTriMaskCapacity = 0;
+static gles3LightTri_t *	gles3LightTris = NULL;
+static int					gles3LightTriCapacity = 0;
+static int					gles3NumLightTris = 0;
+static int *				gles3LightDrawRecords = NULL;
+static int					gles3LightDrawRecordCapacity = 0;
+static int					gles3NumLightDrawRecords = 0;
+static int					gles3LightInstanceRecord[GLES3_LIGHT_DRAW_INSTANCES];	// each instance's first record
+static int					gles3NumLightInstances = 0;
+static float				gles3LightInstanceRows[GLES3_LIGHT_DRAW_INSTANCES * GLES3_LIGHT_INSTANCE_VEC4S * 4];
+static glIndex_t *			gles3LightIndexes = NULL;
+static int					gles3LightIndexCapacity = 0;
+static unsigned int *		gles3LightMasks = NULL;
+static int					gles3LightMaskCapacity = 0;
+static bool					gles3LightClipping = false;		// the clip distances enabled
+
+static int R_GLES3_CompareInts( int a, int b ) {
+	return a < b ? -1 : ( a > b ? 1 : 0 );
+}
+
+static int R_GLES3_CompareFloats( float a, float b ) {
+	return a < b ? -1 : ( a > b ? 1 : 0 );
+}
+
+/*
+====================
+The masks: a texture buffer of GLES3_LIGHT_MASK_TEXELS uints on unit 7, written
+past the last draw's (unsynchronized; Mali's rule, no write where the GPU may
+be reading) and orphaned when full, as the backend's stream
+====================
+*/
+static GLuint	gles3LightMaskBuffer = 0;
+static GLuint	gles3LightMaskTexture = 0;
+static int		gles3LightMaskUsed = 0;
+static int		gles3LightMaskGeneration = -1;
+
+// the masks in the texture buffer, bound on unit 7: their first texel; -1 if they do not fit
+static int RB_GLES3_StreamLightMasks( const unsigned int *masks, int count ) {
+	if ( count <= 0 || count > GLES3_LIGHT_MASK_TEXELS ) {
+		return -1;
+	}
+	if ( gles3LightMaskGeneration != tr.glContextGeneration ) {
+		// a new context: the old one's names went with it
+		gles3LightMaskGeneration = tr.glContextGeneration;
+		gles3LightMaskBuffer = 0;
+		gles3LightMaskTexture = 0;
+	}
+	const GLsizeiptr bytes = GLES3_LIGHT_MASK_TEXELS * sizeof( unsigned int );
+	GL_SelectTexture( 7 );
+	if ( gles3LightMaskBuffer == 0 ) {
+		glGenBuffers( 1, &gles3LightMaskBuffer );
+		glGenTextures( 1, &gles3LightMaskTexture );
+		glBindBuffer( GL_TEXTURE_BUFFER, gles3LightMaskBuffer );
+		glBufferData( GL_TEXTURE_BUFFER, bytes, NULL, GL_STREAM_DRAW );
+		glBindTexture( GL_TEXTURE_BUFFER, gles3LightMaskTexture );
+		glTexBuffer( GL_TEXTURE_BUFFER, GL_R32UI, gles3LightMaskBuffer );
+		gles3LightMaskUsed = 0;
+	} else {
+		glBindBuffer( GL_TEXTURE_BUFFER, gles3LightMaskBuffer );
+		glBindTexture( GL_TEXTURE_BUFFER, gles3LightMaskTexture );
+	}
+	if ( gles3LightMaskUsed + count > GLES3_LIGHT_MASK_TEXELS ) {
+		// fresh storage: the draws of the old one keep it until they are done
+		glBufferData( GL_TEXTURE_BUFFER, bytes, NULL, GL_STREAM_DRAW );
+		glTexBuffer( GL_TEXTURE_BUFFER, GL_R32UI, gles3LightMaskBuffer );
+		gles3LightMaskUsed = 0;
+	}
+	const int first = gles3LightMaskUsed;
+	const GLintptr offset = static_cast<GLintptr>( first ) * static_cast<GLintptr>( sizeof( unsigned int ) );
+	const GLsizeiptr size = static_cast<GLsizeiptr>( count ) * static_cast<GLsizeiptr>( sizeof( unsigned int ) );
+	void *mapped = glMapBufferRange( GL_TEXTURE_BUFFER, offset, size, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT );
+	if ( mapped == NULL ) {
+		glBufferSubData( GL_TEXTURE_BUFFER, offset, size, masks );
+	} else {
+		memcpy( mapped, masks, size );
+		glUnmapBuffer( GL_TEXTURE_BUFFER );
+	}
+	gles3LightMaskUsed += count;
+	return first;
+}
+
+/*
+====================
+Which lights, which surfaces
+====================
+*/
+static bool RB_GLES3_LightInstanceable( const viewLight_t *vLight ) {
+	const idMaterial *lightShader = vLight->lightShader;
+	if ( lightShader == NULL || lightShader->IsFogLight() || lightShader->IsBlendLight() || lightShader->Spectrum() != 0 ) {
+		return false;
+	}
+	if ( vLight->localInteractions == NULL && vLight->globalInteractions == NULL ) {
+		return false;
+	}
+	if ( RB_GLES3_LightIsBatched( vLight ) || RB_GLES3_LightShadowMapped( vLight ) ) {
+		return false;
+	}
+	return !r_shadows.GetBool() || ( vLight->globalShadows == NULL && vLight->localShadows == NULL );
+}
+
+// the light's stages that light now: a slot each
+static int RB_GLES3_LightStagesOn( const viewLight_t *vLight ) {
+	const idMaterial *lightShader = vLight->lightShader;
+	int count = 0;
+	for ( int i = 0; i < lightShader->GetNumStages(); i++ ) {
+		if ( vLight->shaderRegisters[ lightShader->GetStage( i )->conditionRegister ] ) {
+			count++;
+		}
+	}
+	return count;
+}
+
+// the slot of a light stage: its origin and its S, T, Q and falloff planes, the world's, its texture matrix baked in
+static void RB_GLES3_AddLightSlot( const viewLight_t *vLight, const shaderStage_t *stage ) {
+	gles3LightSlot_t &slot = gles3LightSlots[ gles3NumLightSlots ];
+	slot.vLight = vLight;
+	slot.stage = stage;
+	idPlane planes[4];
+	for ( int i = 0; i < 4; i++ ) {
+		planes[i] = vLight->lightProject[i];
+	}
+	if ( stage->texture.hasMatrix ) {
+		float matrix[16];
+		RB_GetShaderTextureMatrix( vLight->shaderRegisters, &stage->texture, matrix );
+		RB_GLES3_BakeTextureMatrixIntoTexgen( planes, matrix );
+	}
+	float *data = &gles3LightSlotData[ gles3NumLightSlots * GLES3_LIGHT_SLOT_FLOATS ];
+	data[0] = vLight->globalLightOrigin.x;
+	data[1] = vLight->globalLightOrigin.y;
+	data[2] = vLight->globalLightOrigin.z;
+	data[3] = 0.0f;
+	for ( int i = 0; i < 4; i++ ) {
+		memcpy( &data[ 4 + i * 4 ], planes[i].ToFloatPtr(), 4 * sizeof( float ) );
+	}
+	gles3NumLightSlots++;
+}
+
+// The positions in source's triangles of geo's: R_CreateLightTris keeps a light's triangles in the surface's order,
+// so one walk finds them. False if they are not source's.
+static bool RB_GLES3_PairTriangles( const srfTriangles_t *geo, gles3LightPair_t &pair ) {
+	const srfTriangles_t *source = pair.source;
+	const int sourceTris = source->numIndexes / 3;
+	const int geoTris = geo->numIndexes / 3;
+	pair.firstTri = -1;
+	pair.numTris = sourceTris;
+	if ( geo == source || ( geo->indexes == source->indexes && geo->numIndexes == source->numIndexes ) ) {
+		return sourceTris > 0;
+	}
+	if ( geoTris <= 0 || geoTris > sourceTris || geo->indexes == NULL || source->indexes == NULL ) {
+		return false;
+	}
+	R_GLES3_GrowArray( gles3LightPairTris, gles3LightPairTriCapacity, gles3NumLightPairTris, gles3NumLightPairTris + geoTris );
+	int *out = gles3LightPairTris + gles3NumLightPairTris;
+	const glIndex_t *s = source->indexes;
+	int t = 0;
+	for ( int k = 0; k < geoTris; k++ ) {
+		const glIndex_t *g = geo->indexes + k * 3;
+		while ( t < sourceTris && ( s[ t * 3 ] != g[0] || s[ t * 3 + 1 ] != g[1] || s[ t * 3 + 2 ] != g[2] ) ) {
+			t++;
+		}
+		if ( t == sourceTris ) {
+			return false;
+		}
+		out[k] = t++;
+	}
+	if ( geoTris < sourceTris ) {
+		pair.firstTri = gles3NumLightPairTris;
+		pair.numTris = geoTris;
+		gles3NumLightPairTris += geoTris;
+	}
+	return true;
+}
+
+// the light / surface pair, if a light instance can draw it: its vertices in the merged world's buffer or in a
+// vertex buffer of the cache, its triangles its source's
+static bool RB_GLES3_AddLightPair( const drawSurf_t *surf, const viewLight_t *vLight, bool worldMerge ) {
+	if ( !RB_GLES3_GroupableSurf( surf ) || surf->geo->indexes == NULL
+			|| RB_GLES3_MaterialHasInteractionPrograms( surf->material ) || R_CelShadingSurfaceActive( surf ) ) {
+		return false;
+	}
+	const srfTriangles_t *geo = surf->geo;
+	gles3LightPair_t pair;
+	pair.surf = surf;
+	pair.vLight = vLight;
+	pair.worldBase = -1;
+	pair.firstId = 0;
+	const srfTriangles_t *worldTri = NULL;
+	int base = 0;
+	int firstIndex = 0;
+	if ( worldMerge && RB_GLES3_WorldSurfPlace( geo, worldTri, base, firstIndex ) && worldTri->indexes != NULL ) {
+		pair.source = worldTri;
+		pair.worldBase = base;
+		pair.firstId = firstIndex / 3;
+	} else if ( RB_GLES3_GeometryInstanceable( geo ) ) {
+		const srfTriangles_t *ambient = geo->ambientSurface;
+		pair.source = ambient != NULL && ambient != geo && ambient->numVerts == geo->numVerts
+			&& ambient->ambientCache == geo->ambientCache && ambient->indexes != NULL ? ambient : geo;
+	} else {
+		return false;
+	}
+	const int pairTris = gles3NumLightPairTris;
+	if ( !RB_GLES3_PairTriangles( geo, pair ) ) {
+		gles3NumLightPairTris = pairTris;
+		return false;
+	}
+	R_GLES3_GrowArray( gles3LightPairs, gles3LightPairCapacity, gles3NumLightPairs, gles3NumLightPairs + 1 );
+	gles3LightPairs[ gles3NumLightPairs++ ] = pair;
+	gles3LightMaxId = Max( gles3LightMaxId, pair.firstId + pair.source->numIndexes / 3 );
+	return true;
+}
+
+/*
+====================
+The records
+====================
+*/
+static int	gles3LightRecordingPair = -1;
+static bool	gles3LightRecordingFailed = false;
+
+static void RB_GLES3_RecordLightInteraction( const drawInteraction_t *din ) {
+	const gles3LightPair_t &pair = gles3LightPairs[ gles3LightRecordingPair ];
+	int slot = -1;
+	for ( int i = 0; i < gles3NumLightSlots; i++ ) {
+		if ( gles3LightSlots[i].vLight == pair.vLight && gles3LightSlots[i].stage == gles3DecomposedLightStage ) {
+			slot = i;
+			break;
+		}
+	}
+	if ( slot < 0 ) {
+		gles3LightRecordingFailed = true;
+		return;
+	}
+	R_GLES3_GrowArray( gles3LightRecords, gles3LightRecordCapacity, gles3NumLightRecords, gles3NumLightRecords + 1 );
+	gles3LightRecord_t &record = gles3LightRecords[ gles3NumLightRecords++ ];
+	record.din = *din;
+	record.pair = gles3LightRecordingPair;
+	record.slot = slot;
+}
+
+// what a draw draws with: the vertices, the winding, the interaction's images, matrices, specular and vertex colour
+static int RB_GLES3_LightDrawKey( const gles3LightRecord_t &a, const gles3LightRecord_t &b ) {
+	const gles3LightPair_t &pa = gles3LightPairs[ a.pair ];
+	const gles3LightPair_t &pb = gles3LightPairs[ b.pair ];
+	int c = R_GLES3_CompareInts( pa.worldBase >= 0 ? 0 : 1, pb.worldBase >= 0 ? 0 : 1 );
+	if ( c == 0 && pa.worldBase < 0 ) {
+		// a model surface (the render thread's copies of it known by what they copy)
+		c = RB_GLES3_ComparePointers( pa.source->ambientCache, pb.source->ambientCache );
+		if ( c == 0 ) {
+			c = RB_GLES3_ComparePointers( R_GLES3_SourceTri( pa.source ), R_GLES3_SourceTri( pb.source ) );
+		}
+		if ( c == 0 ) {
+			c = R_GLES3_CompareInts( pa.source->numIndexes, pb.source->numIndexes );
+		}
+	}
+	if ( c == 0 ) {
+		const bool ra = R_SpaceWindsReflected( pa.surf->space );
+		const bool rb = R_SpaceWindsReflected( pb.surf->space );
+		c = ra == rb ? 0 : ( ra ? 1 : -1 );
+	}
+	const drawInteraction_t &da = a.din;
+	const drawInteraction_t &db = b.din;
+	const void *const ia[5] = { da.bumpImage, da.lightFalloffImage, da.lightImage, da.diffuseImage, da.specularImage };
+	const void *const ib[5] = { db.bumpImage, db.lightFalloffImage, db.lightImage, db.diffuseImage, db.specularImage };
+	for ( int i = 0; i < 5 && c == 0; i++ ) {
+		c = RB_GLES3_ComparePointers( ia[i], ib[i] );
+	}
+	if ( c == 0 ) {
+		c = memcmp( da.bumpMatrix, db.bumpMatrix, sizeof( da.bumpMatrix ) );
+	}
+	if ( c == 0 ) {
+		c = memcmp( da.diffuseMatrix, db.diffuseMatrix, sizeof( da.diffuseMatrix ) );
+	}
+	if ( c == 0 ) {
+		c = memcmp( da.specularMatrix, db.specularMatrix, sizeof( da.specularMatrix ) );
+	}
+	if ( c == 0 ) {
+		c = R_GLES3_CompareInts( da.vertexColor, db.vertexColor );
+	}
+	if ( c == 0 ) {
+		c = R_GLES3_CompareFloats( da.specularExponent, db.specularExponent );
+	}
+	if ( c == 0 ) {
+		c = R_GLES3_CompareFloats( da.specularBrightness, db.specularBrightness );
+	}
+	if ( c == 0 ) {
+		c = R_GLES3_CompareFloats( da.alphaTestThreshold, db.alphaTestThreshold );
+	}
+	return c;
+}
+
+// an instance: the light stage, the space, the colours, the scissor
+static int RB_GLES3_LightInstanceKey( const gles3LightRecord_t &a, const gles3LightRecord_t &b ) {
+	const drawSurf_t *sa = gles3LightPairs[ a.pair ].surf;
+	const drawSurf_t *sb = gles3LightPairs[ b.pair ].surf;
+	int c = R_GLES3_CompareInts( a.slot, b.slot );
+	if ( c == 0 && sa->space != sb->space ) {
+		c = memcmp( sa->space->modelMatrix, sb->space->modelMatrix, sizeof( sa->space->modelMatrix ) );
+	}
+	if ( c == 0 ) {
+		c = memcmp( a.din.diffuseColor.ToFloatPtr(), b.din.diffuseColor.ToFloatPtr(), 4 * sizeof( float ) );
+	}
+	if ( c == 0 ) {
+		c = memcmp( a.din.specularColor.ToFloatPtr(), b.din.specularColor.ToFloatPtr(), 4 * sizeof( float ) );
+	}
+	if ( c == 0 ) {
+		const int ra[4] = { sa->scissorRect.x1, sa->scissorRect.y1, sa->scissorRect.x2, sa->scissorRect.y2 };
+		const int rb[4] = { sb->scissorRect.x1, sb->scissorRect.y1, sb->scissorRect.x2, sb->scissorRect.y2 };
+		for ( int k = 0; k < 4 && c == 0; k++ ) {
+			c = R_GLES3_CompareInts( ra[k], rb[k] );
+		}
+	}
+	return c;
+}
+
+static int RB_GLES3_CompareLightRecords( const void *x, const void *y ) {
+	const int ia = *static_cast<const int *>( x );
+	const int ib = *static_cast<const int *>( y );
+	int c = RB_GLES3_LightDrawKey( gles3LightRecords[ia], gles3LightRecords[ib] );
+	if ( c == 0 ) {
+		c = RB_GLES3_LightInstanceKey( gles3LightRecords[ia], gles3LightRecords[ib] );
+	}
+	return c != 0 ? c : ia - ib;
+}
+
+/*
+====================
+A draw
+====================
+*/
+
+// the pair's k-th triangle's id: its place in its source, past the source's first
+static ID_INLINE int RB_GLES3_LightTriId( const gles3LightPair_t &pair, int k ) {
+	return pair.firstId + ( pair.firstTri < 0 ? k : gles3LightPairTris[ pair.firstTri + k ] );
+}
+
+// whether the instance has a triangle of the record already (a stage set drawn twice: an instance of its own)
+static bool RB_GLES3_LightRecordOverlaps( int record, int instance ) {
+	const gles3LightPair_t &pair = gles3LightPairs[ gles3LightRecords[record].pair ];
+	const unsigned int bit = 1u << instance;
+	for ( int k = 0; k < pair.numTris; k++ ) {
+		if ( gles3LightTriMasks[ RB_GLES3_LightTriId( pair, k ) ] & bit ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void RB_GLES3_AddLightRecordTriangles( int record, int instance ) {
+	const gles3LightPair_t &pair = gles3LightPairs[ gles3LightRecords[record].pair ];
+	const unsigned int bit = 1u << instance;
+	R_GLES3_GrowArray( gles3LightTris, gles3LightTriCapacity, gles3NumLightTris, gles3NumLightTris + pair.numTris );
+	const int base = Max( pair.worldBase, 0 );
+	for ( int k = 0; k < pair.numTris; k++ ) {
+		const int t = pair.firstTri < 0 ? k : gles3LightPairTris[ pair.firstTri + k ];
+		const int id = pair.firstId + t;
+		if ( gles3LightTriMasks[id] == 0 ) {
+			gles3LightTri_t &tri = gles3LightTris[ gles3NumLightTris++ ];
+			tri.id = id;
+			tri.indexes = pair.source->indexes + t * 3;
+			tri.base = base;
+		}
+		gles3LightTriMasks[id] |= bit;
+	}
+}
+
+// the surface's scissor as a clip space rectangle of the view's viewport (pixel edges: the pixels whose centres
+// glScissor kept); none where no scissor is (an offscreen view, r_useScissor 0)
+static void RB_GLES3_LightScissorRect( const idScreenRect &rect, float out[4] ) {
+	if ( gles3OffscreenView || !r_useScissor.GetBool() ) {
+		out[0] = out[1] = -2.0f;
+		out[2] = out[3] = 2.0f;
+		return;
+	}
+	const idScreenRect &viewport = backEnd.viewDef->viewport;
+	const float width = static_cast<float>( viewport.x2 + 1 - viewport.x1 );
+	const float height = static_cast<float>( viewport.y2 + 1 - viewport.y1 );
+	out[0] = 2.0f * static_cast<float>( rect.x1 ) / width - 1.0f;
+	out[1] = 2.0f * static_cast<float>( rect.y1 ) / height - 1.0f;
+	out[2] = 2.0f * static_cast<float>( rect.x2 + 1 ) / width - 1.0f;
+	out[3] = 2.0f * static_cast<float>( rect.y2 + 1 ) / height - 1.0f;
+}
+
+static void RB_GLES3_SetLightClipping( bool on ) {
+	if ( gles3LightClipping == on ) {
+		return;
+	}
+	for ( int i = 0; i < 4; i++ ) {
+		if ( on ) {
+			glEnable( GL_CLIP_DISTANCE0_EXT + i );
+		} else {
+			glDisable( GL_CLIP_DISTANCE0_EXT + i );
+		}
+	}
+	gles3LightClipping = on;
+}
+
+static int RB_GLES3_LightTriOrder( const void *x, const void *y ) {
+	return R_GLES3_CompareInts( static_cast<const gles3LightTri_t *>( x )->id, static_cast<const gles3LightTri_t *>( y )->id );
+}
+
+// the draw's records one at a time, as the per light draws would have drawn them
+static void RB_GLES3_DrawLightRecordsAlone( void ) {
+	RB_GLES3_SetLightClipping( false );
+	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | backEnd.depthFunc );
+	for ( int i = 0; i < gles3NumLightDrawRecords; i++ ) {
+		const gles3LightRecord_t &record = gles3LightRecords[ gles3LightDrawRecords[i] ];
+		const gles3LightPair_t &pair = gles3LightPairs[ record.pair ];
+		if ( !RB_GLES3_BindDrawVerts( pair.surf->geo, true ) ) {
+			continue;
+		}
+		backEnd.vLight = const_cast<viewLight_t *>( pair.vLight );
+		RB_GLES3_SetSurfaceSpace( pair.surf );
+		RB_GLES3_SetScissor( pair.surf->scissorRect );
+		RB_GLES3_DrawInteraction( &record.din );
+	}
+	RB_GLES3_SetScissor( backEnd.viewDef->scissor );
+}
+
+// the instances of the draw being built in one draw (their triangles, the masks where an instance lacks some);
+// false: nothing drawn
+static bool RB_GLES3_DrawLightInstanceSet( void ) {
+	const int instances = gles3NumLightInstances;
+	const gles3LightRecord_t &head = gles3LightRecords[ gles3LightInstanceRecord[0] ];
+	const gles3LightPair_t &headPair = gles3LightPairs[ head.pair ];
+	const drawInteraction_t &din = head.din;
+	const unsigned int full = instances >= 32 ? 0xffffffffu : ( 1u << instances ) - 1u;
+	bool masked = false;
+	for ( int i = 0; i < gles3NumLightTris && !masked; i++ ) {
+		masked = gles3LightTriMasks[ gles3LightTris[i].id ] != full;
+	}
+	const bool world = headPair.worldBase >= 0;
+	const bool alphaTest = din.alphaTestThreshold > 0.0f;
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_INTERACTION, GLES3_VAR_INSTANCED | GLES3_VAR_LIGHT_INSTANCES
+		| ( masked ? GLES3_VAR_TRIANGLE_MASK : 0 ) | ( alphaTest ? GLES3_VAR_ALPHA_TEST : 0 )
+		| R_GLES3_NormalMapVariant( din.bumpImage ) | RB_GLES3_EnhancedVariant() );
+	if ( program == NULL ) {
+		return false;
+	}
+	if ( world ? !RB_GLES3_BindWorldVerts() : !RB_GLES3_BindDrawVerts( headPair.source, true ) ) {
+		return false;
+	}
+
+	// every instance: its model rows, its colours (the specular doubled, as RB_GLES3_DrawInteraction has it), its
+	// scissor, its light stage's slot
+	for ( int i = 0; i < instances; i++ ) {
+		const gles3LightRecord_t &record = gles3LightRecords[ gles3LightInstanceRecord[i] ];
+		const drawSurf_t *surf = gles3LightPairs[ record.pair ].surf;
+		float *row = &gles3LightInstanceRows[ i * GLES3_LIGHT_INSTANCE_VEC4S * 4 ];
+		R_GLES3_InstanceRows( surf->space->modelMatrix, row );
+		memcpy( &row[12], record.din.diffuseColor.ToFloatPtr(), 4 * sizeof( float ) );
+		for ( int k = 0; k < 4; k++ ) {
+			row[ 16 + k ] = record.din.specularColor[k] * 2.0f;
+		}
+		RB_GLES3_LightScissorRect( surf->scissorRect, &row[20] );
+		row[24] = static_cast<float>( record.slot );
+		row[25] = row[26] = row[27] = 0.0f;
+	}
+
+	// the world's space, the interaction's parms and images
+	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | backEnd.depthFunc );
+	RB_SetSurfaceWinding( headPair.surf->space );
+	RB_GLES3_SetInstancesSpace();
+	backEnd.currentSpace = NULL;
+	const idVec3 &viewOrigin = backEnd.viewDef->renderView.vieworg;
+	R_GLES3_SetParm( RP_LOCAL_VIEW_ORIGIN, viewOrigin.x, viewOrigin.y, viewOrigin.z, 1.0f );
+	R_GLES3_SetParm( RP_BUMP_MATRIX_S, din.bumpMatrix[0].ToFloatPtr() );
+	R_GLES3_SetParm( RP_BUMP_MATRIX_T, din.bumpMatrix[1].ToFloatPtr() );
+	R_GLES3_SetParm( RP_DIFFUSE_MATRIX_S, din.diffuseMatrix[0].ToFloatPtr() );
+	R_GLES3_SetParm( RP_DIFFUSE_MATRIX_T, din.diffuseMatrix[1].ToFloatPtr() );
+	R_GLES3_SetParm( RP_SPECULAR_MATRIX_S, din.specularMatrix[0].ToFloatPtr() );
+	R_GLES3_SetParm( RP_SPECULAR_MATRIX_T, din.specularMatrix[1].ToFloatPtr() );
+	float specularParms[4];
+	R_InteractionSpecularParms( din.specularExponent, din.specularBrightness, specularParms );
+	R_GLES3_SetParm( RP_SPECULAR_PARMS, specularParms );
+	R_GLES3_SetParm( RP_ALPHA_TEST, din.alphaTestThreshold, 0.0f, 0.0f, 0.0f );
+	switch ( din.vertexColor ) {
+		case SVC_MODULATE:
+			R_GLES3_SetParm( RP_VERTEX_COLOR_MODULATE, 1.0f, 1.0f, 1.0f, 1.0f );
+			R_GLES3_SetParm( RP_VERTEX_COLOR_ADD, 0.0f, 0.0f, 0.0f, 0.0f );
+			break;
+		case SVC_INVERSE_MODULATE:
+			R_GLES3_SetParm( RP_VERTEX_COLOR_MODULATE, -1.0f, -1.0f, -1.0f, -1.0f );
+			R_GLES3_SetParm( RP_VERTEX_COLOR_ADD, 1.0f, 1.0f, 1.0f, 1.0f );
+			break;
+		default:
+			R_GLES3_SetParm( RP_VERTEX_COLOR_MODULATE, 0.0f, 0.0f, 0.0f, 0.0f );
+			R_GLES3_SetParm( RP_VERTEX_COLOR_ADD, 1.0f, 1.0f, 1.0f, 1.0f );
+			break;
+	}
+	RB_GLES3_BindInteractionImage( 1, din.bumpImage );
+	RB_GLES3_BindInteractionImage( 2, din.lightFalloffImage );
+	RB_GLES3_BindInteractionImage( 3, din.lightImage );
+	RB_GLES3_BindInteractionImage( 4, din.diffuseImage );
+	RB_GLES3_BindInteractionImage( 5, din.specularImage );
+	RB_GLES3_BindInteractionImage( 6, globalImages->specularTableImage );
+	R_GLES3_UseProgram( program );
+	R_GLES3_UploadSlots( program, gles3LightSlotData, gles3NumLightSlots * ( GLES3_LIGHT_SLOT_FLOATS / 4 ) );
+	RB_GLES3_SetLightClipping( true );
+
+	// a model surface every instance lights whole: its own indexes
+	const int sourceTris = headPair.source->numIndexes / 3;
+	if ( !world && !masked && gles3NumLightTris == sourceTris ) {
+		RB_GLES3_DrawElementsInstanced( headPair.source, gles3LightInstanceRows, instances, -1, GLES3_LIGHT_INSTANCE_VEC4S );
+		gles3FrameStats.lightInstanceDraws++;
+		return true;
+	}
+	// the triangles in their source's order (a model surface's, or the world's index buffer's), in draws of at most
+	// GLES3_LIGHT_MASK_TEXELS (gl_PrimitiveID counts each draw's from 0)
+	qsort( gles3LightTris, gles3NumLightTris, sizeof( gles3LightTri_t ), RB_GLES3_LightTriOrder );
+	for ( int first = 0; first < gles3NumLightTris; first += GLES3_LIGHT_MASK_TEXELS ) {
+		const int count = Min( GLES3_LIGHT_MASK_TEXELS, gles3NumLightTris - first );
+		R_GLES3_GrowArray( gles3LightIndexes, gles3LightIndexCapacity, 0, count * 3 );
+		for ( int i = 0; i < count; i++ ) {
+			const gles3LightTri_t &tri = gles3LightTris[ first + i ];
+			const glIndex_t base = static_cast<glIndex_t>( tri.base );
+			gles3LightIndexes[ i * 3 + 0 ] = tri.indexes[0] + base;
+			gles3LightIndexes[ i * 3 + 1 ] = tri.indexes[1] + base;
+			gles3LightIndexes[ i * 3 + 2 ] = tri.indexes[2] + base;
+		}
+		if ( masked ) {
+			R_GLES3_GrowArray( gles3LightMasks, gles3LightMaskCapacity, 0, count );
+			for ( int i = 0; i < count; i++ ) {
+				gles3LightMasks[i] = gles3LightTriMasks[ gles3LightTris[ first + i ].id ];
+			}
+			const int texel = RB_GLES3_StreamLightMasks( gles3LightMasks, count );
+			if ( texel < 0 ) {
+				continue;	// (cannot be: count is at most the buffer)
+			}
+			R_GLES3_SetParm( RP_USER_0, static_cast<float>( texel ), 0.0f, 0.0f, 0.0f );
+			gles3FrameStats.lightInstanceMasked++;
+		}
+		RB_GLES3_DrawIndexesInstanced( gles3LightIndexes, count * 3, gles3LightInstanceRows, instances, GLES3_LIGHT_INSTANCE_VEC4S );
+		gles3FrameStats.lightInstanceDraws++;
+	}
+	return true;
+}
+
+// the draw being built: drawn, then emptied
+static void RB_GLES3_FlushLightInstanceSet( void ) {
+	if ( gles3NumLightInstances > 0 && !RB_GLES3_DrawLightInstanceSet() ) {
+		RB_GLES3_DrawLightRecordsAlone();
+	}
+	for ( int i = 0; i < gles3NumLightTris; i++ ) {
+		gles3LightTriMasks[ gles3LightTris[i].id ] = 0;
+	}
+	gles3NumLightTris = 0;
+	gles3NumLightDrawRecords = 0;
+	gles3NumLightInstances = 0;
+}
+
+// the records order[first, last) of one draw key: their instances, 32 a draw
+static void RB_GLES3_DrawLightGroup( int first, int last ) {
+	for ( int i = first; i < last; i++ ) {
+		const int record = gles3LightOrder[i];
+		// the instance of the record before, unless the record's own differs or that one has triangles of it
+		const bool joins = i > first && gles3NumLightInstances > 0
+			&& RB_GLES3_LightInstanceKey( gles3LightRecords[ gles3LightOrder[ i - 1 ] ], gles3LightRecords[record] ) == 0
+			&& !RB_GLES3_LightRecordOverlaps( record, gles3NumLightInstances - 1 );
+		if ( !joins ) {
+			if ( gles3NumLightInstances == GLES3_LIGHT_DRAW_INSTANCES ) {
+				RB_GLES3_FlushLightInstanceSet();
+			}
+			gles3LightInstanceRecord[ gles3NumLightInstances++ ] = record;
+		}
+		RB_GLES3_AddLightRecordTriangles( record, gles3NumLightInstances - 1 );
+		R_GLES3_GrowArray( gles3LightDrawRecords, gles3LightDrawRecordCapacity, gles3NumLightDrawRecords, gles3NumLightDrawRecords + 1 );
+		gles3LightDrawRecords[ gles3NumLightDrawRecords++ ] = record;
+	}
+	RB_GLES3_FlushLightInstanceSet();
+}
+
+// a page of lights (their stages' slots fit u_slots): their pairs recorded, sorted and drawn
+static void RB_GLES3_DrawLightPage( int firstPair ) {
+	gles3NumLightRecords = 0;
+	for ( int p = firstPair; p < gles3NumLightPairs; p++ ) {
+		const int records = gles3NumLightRecords;
+		gles3LightRecordingPair = p;
+		gles3LightRecordingFailed = false;
+		RB_GLES3_DecomposeInteractions( gles3LightPairs[p].surf, gles3LightPairs[p].vLight, RB_GLES3_RecordLightInteraction );
+		if ( gles3LightRecordingFailed ) {
+			// a light stage without a slot (cannot be): the per light draws draw the pair whole
+			gles3NumLightRecords = records;
+			gles3LightPairs[p].surf = NULL;
+		}
+	}
+	if ( gles3NumLightRecords > 0 ) {
+		R_GLES3_GrowArray( gles3LightOrder, gles3LightOrderCapacity, 0, gles3NumLightRecords );
+		for ( int i = 0; i < gles3NumLightRecords; i++ ) {
+			gles3LightOrder[i] = i;
+		}
+		qsort( gles3LightOrder, gles3NumLightRecords, sizeof( int ), RB_GLES3_CompareLightRecords );
+		if ( gles3LightTriMaskCapacity < gles3LightMaxId ) {
+			// every flush leaves the masks 0: only grown ones need clearing
+			R_GLES3_GrowArray( gles3LightTriMasks, gles3LightTriMaskCapacity, 0, gles3LightMaxId );
+			memset( gles3LightTriMasks, 0, gles3LightTriMaskCapacity * sizeof( unsigned int ) );
+		}
+		for ( int first = 0; first < gles3NumLightRecords; ) {
+			int last = first + 1;
+			while ( last < gles3NumLightRecords
+					&& RB_GLES3_LightDrawKey( gles3LightRecords[ gles3LightOrder[first] ], gles3LightRecords[ gles3LightOrder[last] ] ) == 0 ) {
+				last++;
+			}
+			RB_GLES3_DrawLightGroup( first, last );
+			first = last;
+		}
+	}
+	// the pairs drawn, for the per light draws to leave
+	for ( int p = firstPair; p < gles3NumLightPairs; p++ ) {
+		if ( gles3LightPairs[p].surf != NULL ) {
+			R_GLES3_GrowArray( gles3LightDrawn, gles3LightDrawnCapacity, gles3NumLightDrawn, gles3NumLightDrawn + 1 );
+			gles3LightDrawn[ gles3NumLightDrawn++ ] = gles3LightPairs[p].surf;
+		}
+	}
+}
+
+static int RB_GLES3_CompareSurfPointers( const void *x, const void *y ) {
+	return RB_GLES3_ComparePointers( *static_cast<const drawSurf_t *const *>( x ), *static_cast<const drawSurf_t *const *>( y ) );
+}
+
+/*
+====================
+RB_GLES3_DrawLightInstances
+
+Before the per light interactions: what the lights without shadows light,
+as light instances (the per light draws leave those surfaces).
+====================
+*/
+static void RB_GLES3_DrawLightInstances( void ) {
+	gles3NumLightDrawn = 0;
+	gles3LightDrawnView = backEnd.viewDef;
+	if ( !r_gles3LightInstancing.GetBool() || r_skipInteractions.GetBool() || RB_GLES3_ShadowDebugMode() != 0
+			|| !R_GLES3_ClipDistancesAvailable() ) {
+		return;
+	}
+	const bool worldMerge = RB_GLES3_BeginWorldMerge();
+	gles3NumLightPairs = 0;
+	gles3NumLightPairTris = 0;
+	gles3NumLightSlots = 0;
+	gles3LightMaxId = 0;
+	gles3InteractionShadowVariant = 0;		// no shadow: what RB_GLES3_DrawLightRecordsAlone draws reads no map
+	glStencilFunc( GL_ALWAYS, 128, 255 );	// as for a light without shadows
+	RB_GLES3_SetScissor( backEnd.viewDef->scissor );
+	int pageFirstPair = 0;
+	int lights = 0;
+	for ( viewLight_t *vLight = backEnd.viewDef->viewLights; vLight != NULL; vLight = vLight->next ) {
+		if ( !RB_GLES3_LightInstanceable( vLight ) ) {
+			continue;
+		}
+		const int stages = RB_GLES3_LightStagesOn( vLight );
+		if ( stages <= 0 || stages > GLES3_LIGHT_SLOTS ) {
+			continue;
+		}
+		if ( gles3NumLightSlots + stages > GLES3_LIGHT_SLOTS ) {
+			// u_slots full: the page so far drawn, the next one begun
+			RB_GLES3_DrawLightPage( pageFirstPair );
+			pageFirstPair = gles3NumLightPairs;
+			gles3NumLightSlots = 0;
+			gles3LightMaxId = 0;
+		}
+		const int pairs = gles3NumLightPairs;
+		for ( int list = 0; list < 2; list++ ) {
+			for ( const drawSurf_t *surf = list == 0 ? vLight->localInteractions : vLight->globalInteractions; surf != NULL;
+					surf = surf->nextOnLight ) {
+				RB_GLES3_AddLightPair( surf, vLight, worldMerge );
+			}
+		}
+		if ( gles3NumLightPairs == pairs ) {
+			continue;
+		}
+		const idMaterial *lightShader = vLight->lightShader;
+		for ( int i = 0; i < lightShader->GetNumStages(); i++ ) {
+			const shaderStage_t *stage = lightShader->GetStage( i );
+			if ( vLight->shaderRegisters[ stage->conditionRegister ] ) {
+				RB_GLES3_AddLightSlot( vLight, stage );
+			}
+		}
+		lights++;
+	}
+	if ( gles3NumLightPairs > pageFirstPair ) {
+		RB_GLES3_DrawLightPage( pageFirstPair );
+	}
+	RB_GLES3_SetLightClipping( false );
+	backEnd.currentSpace = NULL;	// the instances set the world's parms
+	GL_SelectTexture( 0 );
+	if ( gles3NumLightDrawn > 1 ) {
+		qsort( gles3LightDrawn, gles3NumLightDrawn, sizeof( const drawSurf_t * ), RB_GLES3_CompareSurfPointers );
+	}
+	gles3FrameStats.lightInstanceLights += lights;
+	gles3FrameStats.lightInstancePairs += gles3NumLightDrawn;
+}
+
+// whether the light instances drew the surface (a light's surface: each pair's own)
+static bool RB_GLES3_SurfaceDrawnByLightInstances( const drawSurf_t *surf ) {
+	if ( gles3LightDrawnView != backEnd.viewDef || gles3NumLightDrawn == 0 ) {
+		return false;
+	}
+	int low = 0;
+	int high = gles3NumLightDrawn - 1;
+	while ( low <= high ) {
+		const int mid = ( low + high ) >> 1;
+		const int c = RB_GLES3_ComparePointers( gles3LightDrawn[mid], surf );
+		if ( c == 0 ) {
+			return true;
+		}
+		if ( c < 0 ) {
+			low = mid + 1;
+		} else {
+			high = mid - 1;
+		}
+	}
+	return false;
+}
+
 // grown, never freed
 static bool *	gles3InteractionSkip = NULL;
 static int		gles3InteractionSkipCapacity = 0;
@@ -1918,8 +2754,9 @@ static void RB_GLES3_CreateDrawInteractions( const viewLight_t *vLight, const dr
 		gles3InteractionSkip = static_cast<bool *>( Mem_Alloc( gles3InteractionSkipCapacity * sizeof( bool ), MA_RENDER ) );
 	}
 	for ( int i = 0; i < count; i++ ) {
-		// the multi light interactions drew it with the light (gles3_LightBatch.cpp)
-		gles3InteractionSkip[i] = vLight != NULL && RB_GLES3_SurfaceDrawnByBatch( vLight, gles3PassList[i] );
+		// the multi light interactions drew it with the light (gles3_LightBatch.cpp), or the light instances did
+		gles3InteractionSkip[i] = vLight != NULL && ( RB_GLES3_SurfaceDrawnByBatch( vLight, gles3PassList[i] )
+			|| RB_GLES3_SurfaceDrawnByLightInstances( gles3PassList[i] ) );
 	}
 	// the world's surfaces of a material merged, the surfaces of one geometry and material as instances
 	RB_GLES3_BuildPassGroups( gles3PassList, count, GLES3_PASS_INTERACTIONS, gles3InteractionSkip );
@@ -2100,6 +2937,8 @@ void RB_GLES3_DrawInteractions( void ) {
 	GL_SelectTexture( 0 );
 	// the lights without stencil shadows, several at a time; what they leave is drawn one light at a time below
 	RB_GLES3_DrawLightBatches();
+	// the lights without shadows, a draw a surface state for all of them
+	RB_GLES3_DrawLightInstances();
 	for ( viewLight_t *vLight = backEnd.viewDef->viewLights; vLight != NULL; vLight = vLight->next ) {
 		backEnd.vLight = vLight;
 		if ( vLight->lightShader->IsFogLight() || vLight->lightShader->IsBlendLight() ) {

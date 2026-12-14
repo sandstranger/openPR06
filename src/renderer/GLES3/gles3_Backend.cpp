@@ -100,8 +100,10 @@ void RB_GLES3_EndFrameStats( void ) {
 			s.instancedDraws, s.instances, s.mergedDraws, s.mergedSurfaces, cache.framebufferMisses, s.programBinds,
 			cache.textureMisses, gles3FrameStatsStart != 0 ? static_cast<int>( now - gles3FrameStatsStart ) : 0 );
 		common->Printf( "  lights %d (%d with stencil shadows), %d of them in %d multi light draws for %d light stage / surface pairs"
-			" | %d ranges in multi draws indirect\n",
-			s.lights, s.stencilLights, s.batchedLights, s.batchModelDraws, s.batchPairs, s.multiDrawCommands );
+			" | %d ranges in multi draws indirect | light instances: %d lights without shadows, %d light / surface pairs in %d"
+			" draws (%d with triangle masks)\n",
+			s.lights, s.stencilLights, s.batchedLights, s.batchModelDraws, s.batchPairs, s.multiDrawCommands,
+			s.lightInstanceLights, s.lightInstancePairs, s.lightInstanceDraws, s.lightInstanceMasked );
 		common->Printf( "  shadow maps: %d lights, %d maps, %d caster draws, %d point faces culled | cache: %d read directly, "
 			"%d copied under dynamic casters, %d drawn again | not cached: %d no cache, %d moving, %d parallel or cascaded, "
 			"%d no static caster, %d no contents, %d cache full, %d shared\n",

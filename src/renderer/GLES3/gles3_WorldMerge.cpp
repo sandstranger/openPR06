@@ -257,6 +257,25 @@ int RB_GLES3_WorldBaseLit( const srfTriangles_t *tri ) {
 	return surf != NULL && surf->lit ? surf->base : -1;
 }
 
+bool RB_GLES3_WorldSurfPlace( const srfTriangles_t *tri, const srfTriangles_t *&worldTri, int &base, int &firstIndex ) {
+	const gles3WorldSurf_t *surf = RB_GLES3_FindWorldSurf( tri );
+	if ( surf == NULL || !surf->lit || surf->tri == NULL ) {
+		return false;
+	}
+	worldTri = surf->tri;
+	base = surf->base;
+	firstIndex = surf->firstIndex;
+	return true;
+}
+
+bool RB_GLES3_BindWorldVerts( void ) {
+	if ( gles3WorldVbo == 0 ) {
+		return false;
+	}
+	RB_GLES3_PointDrawVertsBuffer( gles3WorldVbo );
+	return true;
+}
+
 // whether merged draws can be made for this view (its level's positions ready)
 bool RB_GLES3_BeginWorldMerge( void ) {
 	return r_gles3WorldMerge.GetBool() && backEnd.viewDef != NULL && backEnd.viewDef->viewEntitys != NULL

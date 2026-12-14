@@ -868,6 +868,48 @@ bool RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *row
 	return drawn;
 }
 
+/*
+====================
+RB_GLES3_DrawIndexesInstanced
+
+Indexes of the bound vertices (RB_GLES3_BindDrawVerts of a surface in a
+vertex buffer of the cache, or RB_GLES3_BindWorldVerts) once for every
+instance, the indexes and the instances' vec4s vec4 each (model rows first)
+through the backend's stream. One glDrawElementsInstancedBaseVertex; false:
+nothing drawn.
+====================
+*/
+bool RB_GLES3_DrawIndexesInstanced( const glIndex_t *indexes, int numIndexes, const float *rows, int instances, int vec4s ) {
+	if ( indexes == NULL || instances <= 0 || numIndexes <= 0 || vec4s < 3 || vec4s > GLES3_INSTANCE_VEC4S ) {
+		return false;
+	}
+	const GLsizei stride = static_cast<GLsizei>( vec4s * 4 * sizeof( float ) );
+	const int offset = R_GLES3_Stream( gles3Streams[0], rows, instances * stride );
+	if ( offset < 0 ) {
+		return false;
+	}
+	const int indexOffset = R_GLES3_Stream( gles3Streams[1], indexes, numIndexes * sizeof( glIndex_t ) );
+	if ( indexOffset < 0 ) {
+		return false;
+	}
+	glBindVertexBuffer( GLES3_BINDING_INSTANCE, gles3Streams[0].buffer, static_cast<GLintptr>( offset ), stride );
+	for ( int i = 0; i < vec4s; i++ ) {
+		glEnableVertexAttribArray( GLES3_ATTRIB_INSTANCE0 + i );
+	}
+	backEnd.pc.c_drawElements++;
+	backEnd.pc.c_drawIndexes += numIndexes * instances;
+	R_GLES3_CommitParms();
+	RB_GLES3_CountDraw( numIndexes * instances );
+	gles3FrameStats.instancedDraws++;
+	gles3FrameStats.instances += instances;
+	glDrawElementsInstancedBaseVertex( GL_TRIANGLES, numIndexes, GL_INDEX_TYPE,
+		reinterpret_cast<const void *>( static_cast<uintptr_t>( indexOffset ) ), instances, gles3Bound.baseVertex );
+	for ( int i = 0; i < vec4s; i++ ) {
+		glDisableVertexAttribArray( GLES3_ATTRIB_INSTANCE0 + i );
+	}
+	return true;
+}
+
 // the idDrawVerts of the buffer from its start: the merged world (gles3_WorldMerge.cpp), base vertex 0
 void RB_GLES3_PointDrawVertsBuffer( GLuint vbo ) {
 	RB_GLES3_BindVerts( GLES3_LAYOUT_DRAWVERT, vbo, 0, sizeof( idDrawVert ) );

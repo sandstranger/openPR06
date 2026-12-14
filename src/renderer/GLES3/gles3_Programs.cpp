@@ -243,12 +243,18 @@ static int R_GLES3_ProgramIdByName( const char *name ) {
 // What every program starts with: the version, its variant's defines, precisions, the attribute locations.
 static idStr R_GLES3_ProgramPrelude( int variant, bool fragment ) {
 	idStr prelude = "#version 320 es\n";
-	if ( !fragment && ( variant & GLES3_VAR_SHADOW_FACES ) != 0 ) {
-		// before any other token: the context lists it (RB_GLES3_ShadowFacesAvailable)
-		prelude += "#extension GL_EXT_clip_cull_distance : require\n#define SHADOW_FACES 1\n";
+	if ( !fragment && ( variant & ( GLES3_VAR_SHADOW_FACES | GLES3_VAR_LIGHT_INSTANCES ) ) != 0 ) {
+		// before any other token: the context lists it (R_GLES3_ClipDistancesAvailable)
+		prelude += "#extension GL_EXT_clip_cull_distance : require\n";
 	}
-	if ( fragment && ( variant & GLES3_VAR_SHADOW_FACES ) != 0 ) {
+	if ( variant & GLES3_VAR_SHADOW_FACES ) {
 		prelude += "#define SHADOW_FACES 1\n";
+	}
+	if ( variant & GLES3_VAR_LIGHT_INSTANCES ) {
+		prelude += "#define LIGHT_INSTANCES 1\n";
+	}
+	if ( variant & GLES3_VAR_TRIANGLE_MASK ) {
+		prelude += "#define TRIANGLE_MASK 1\n";
 	}
 	if ( fragment && ( variant & GLES3_VAR_FRAMEBUFFER_FETCH ) != 0 ) {
 		// before any other token: the extension the context has (R_GLES3_FramebufferFetchMode)

@@ -246,6 +246,9 @@ enum {
 	GLES3_VAR_SHADOW_FACES = 1 << 22,	// INSTANCED shadow casters: an instance a caster, light and tile (a point face, a
 										// projected cascade), mapped into the tile and clipped to it (gl_ClipDistance,
 										// EXT_clip_cull_distance; gles3_Shadows.cpp's RB_GLES3_DrawInstancedCasters)
+	GLES3_VAR_LIGHT_INSTANCES = 1 << 23,	// INSTANCED interactions: an instance a light stage and space, the light from
+											// u_slots, clipped to its scissor (gles3_Passes.cpp's RB_GLES3_DrawLightInstances)
+	GLES3_VAR_TRIANGLE_MASK = 1 << 24,		// LIGHT_INSTANCES: each triangle drawn for the instances its mask holds (u_tex7)
 };
 
 // the NORMAL_RG bit for the normal map an interaction or material program reads on unit 1
@@ -303,6 +306,10 @@ bool			RB_GLES3_GeometryInstanceable( const srfTriangles_t *tri );
 // vertices without a vertex array, once for every instance, each instance's three vec4 rows read as INSTANCED programs
 // read their model rows (attributes 7..9); false: nothing drawn
 bool			RB_GLES3_DrawArraysInstanced( int vertices, const float *rows, int instances );
+// indexes of the bound vertices once for every instance, both through the stream, rows as RB_GLES3_DrawElementsInstanced's
+bool			RB_GLES3_DrawIndexesInstanced( const glIndex_t *indexes, int numIndexes, const float *rows, int instances, int vec4s );
+// the context lists EXT_clip_cull_distance with four clip distances or more (asked once a context, gles3_Shadows.cpp)
+bool			R_GLES3_ClipDistancesAvailable( void );
 // a buffer of idDrawVerts from its start as the vertex attributes (the merged world)
 void			RB_GLES3_PointDrawVertsBuffer( GLuint vbo );
 bool			RB_GLES3_DrawStreamIndexes( const glIndex_t *indexes, int numIndexes );
@@ -349,6 +356,11 @@ int				RB_GLES3_WorldBase( const srfTriangles_t *tri );
 // front end first lights it)
 int				RB_GLES3_WorldBaseLit( const srfTriangles_t *tri );
 bool			RB_GLES3_DrawMergedWorld( const drawSurf_t *const *surfs, int count );
+// for the draws that read normals and tangents: the world surface whose indexes the world's index buffer holds (a light's
+// triangles index it), its first vertex and first index there; false while the buffer lacks it or its tangents
+bool			RB_GLES3_WorldSurfPlace( const srfTriangles_t *tri, const srfTriangles_t *&worldTri, int &base, int &firstIndex );
+// the world's vertexes bound from their start, base vertex 0; false: there are none
+bool			RB_GLES3_BindWorldVerts( void );
 // indexes of the bound vertexes through the stream, the parms committed first (the multi light draws' triangles)
 void			RB_GLES3_DrawIndexList( const glIndex_t *indexes, int numIndexes );
 void			R_GLES3_WorldMerge_PurgeGL( void );
@@ -424,6 +436,10 @@ struct gles3FrameStats_t {
 	int		shadowCacheSkips[7];
 	int		shadowFaceCulls;
 	int		stencilLights;
+	int		lightInstanceLights;	// lights without shadows the light instances drew (gles3_Passes.cpp)
+	int		lightInstancePairs;		// their light / surface pairs
+	int		lightInstanceDraws;
+	int		lightInstanceMasked;	// draws with triangle masks
 };
 extern gles3FrameStats_t gles3FrameStats;
 // what the following draws are for; the category before
@@ -639,6 +655,7 @@ void			R_GLES3_Shadows_Shutdown( void );
 
 // forward multi light interactions (gles3_LightBatch.cpp)
 void			RB_GLES3_DrawLightBatches( void );
+bool			RB_GLES3_LightIsBatched( const viewLight_t *vLight );
 bool			RB_GLES3_SurfaceDrawnByBatch( const viewLight_t *vLight, const drawSurf_t *surf );
 void			R_GLES3_LightBatch_Shutdown( void );
 void			RB_GLES3_BakeTextureMatrixIntoTexgen( idPlane lightProject[3], const float *textureMatrix );
