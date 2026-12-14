@@ -59,6 +59,15 @@
 	"vec4 TRANSFORM_POSITION( vec4 p ) {\n" \
 	"	vec4 world = vec4( dot( p, MODEL_X ), dot( p, MODEL_Y ), dot( p, MODEL_Z ), 1.0 );\n" \
 	"	return vec4( dot( world, rp_vpX ), dot( world, rp_vpY ), dot( world, rp_vpZ ), dot( world, rp_vpW ) );\n" \
+	"}\n" \
+	"vec4 WORLD_POSITION( vec4 p ) {\n" \
+	"	return vec4( dot( p, MODEL_X ), dot( p, MODEL_Y ), dot( p, MODEL_Z ), 1.0 );\n" \
+	"}\n" \
+	"vec3 WORLD_VECTOR( vec3 v ) {\n" \
+	"	return vec3( dot( v, MODEL_X.xyz ), dot( v, MODEL_Y.xyz ), dot( v, MODEL_Z.xyz ) );\n" \
+	"}\n" \
+	"vec3 LOCAL_VECTOR( vec3 v ) {	// a world vector in the model's space: the rows' transpose, R_GlobalPointToLocal's\n" \
+	"	return v.x * MODEL_X.xyz + v.y * MODEL_Y.xyz + v.z * MODEL_Z.xyz;\n" \
 	"}\n"
 
 // the deform magnitude of the distortion programs: projection row 0's scale term over the view distance, at most 0.02
@@ -512,8 +521,8 @@ ATTR_NORMAL vec3 a_normal;
 ATTR_TANGENT0 vec3 a_tangent0;
 ATTR_TANGENT1 vec3 a_tangent1;
 ATTR_COLOR vec4 a_color;
-uniform vec4 rp_localLightOrigin;
-uniform vec4 rp_localViewOrigin;
+uniform vec4 rp_localLightOrigin;	// INSTANCED: these and the light's planes are the world's (the instances of one
+uniform vec4 rp_localViewOrigin;	// geometry, gles3_MaterialPrograms.cpp's RB_GLES3_DrawInteractionProgramStage)
 uniform vec4 rp_lightProjectS;
 uniform vec4 rp_lightProjectT;
 uniform vec4 rp_lightProjectQ;
@@ -529,20 +538,32 @@ out vec4 v_toViewer;
 out mediump vec4 v_color;
 void main() {
 	gl_Position = TRANSFORM_POSITION( a_position );
+#if defined( INSTANCED )
+	vec4 position = WORLD_POSITION( a_position );
+	vec3 toLight = LOCAL_VECTOR( rp_localLightOrigin.xyz - position.xyz );
+	vec3 toViewer = LOCAL_VECTOR( rp_localViewOrigin.xyz - position.xyz );
+#else
+	vec4 position = a_position;
 	vec3 toLight = rp_localLightOrigin.xyz - a_position.xyz;
+	vec3 toViewer = rp_localViewOrigin.xyz - a_position.xyz;
+#endif
 	v_toLight = vec4( dot( a_tangent0, toLight ), dot( a_tangent1, toLight ), dot( a_normal, toLight ), 1.0 );
 #if defined( PROGRAM_D )
 	v_texCoord1 = vec4( a_texCoord.xy * rp_vertexParm0.xy + rp_vertexParm0.zw, 0.0, 1.0 );
 #else
 	v_texCoord1 = vec4( a_texCoord.xy, 0.0, 1.0 );
 #endif
-	v_falloff = vec4( dot( a_position, rp_lightFalloffS ), 0.5, 0.0, 1.0 );
-	v_lightProjection = vec4( dot( a_position, rp_lightProjectS ), dot( a_position, rp_lightProjectT ), 0.0,
-		dot( a_position, rp_lightProjectQ ) );
-	vec3 toViewer = rp_localViewOrigin.xyz - a_position.xyz;
+	v_falloff = vec4( dot( position, rp_lightFalloffS ), 0.5, 0.0, 1.0 );
+	v_lightProjection = vec4( dot( position, rp_lightProjectS ), dot( position, rp_lightProjectT ), 0.0,
+		dot( position, rp_lightProjectQ ) );
 	v_toViewer = vec4( dot( a_tangent0, toViewer ), dot( a_tangent1, toViewer ), dot( a_normal, toViewer ), 1.0 );
 	v_color = a_color * rp_vertexColorModulate + rp_vertexColorAdd;
+#if defined( INSTANCED )
+	// the shadow's rows and the light origin are the world's: the receiver in world space
+	ShadowVertex( position, WORLD_VECTOR( a_normal ) );
+#else
 	ShadowVertex( a_position, a_normal );
+#endif
 }
 )glsl";
 

@@ -128,9 +128,13 @@ void main() {
 	vec4 tc = vec4( a_normal, 1.0 );
 #elif defined( TEXGEN ) && TEXGEN == TG_REFLECT_CUBE
 	// environment.vfp, the ARB2 path's reflection: the normal and the vector to the eye in the surface's own space,
-	// reflected per pixel
+	// reflected per pixel (INSTANCED: the view origin the world's, brought into the instance's space)
 	vec4 tc = vec4( a_normal, 1.0 );
+#if defined( INSTANCED )
+	v_toEye = LOCAL_VECTOR( rp_localViewOrigin.xyz - WORLD_POSITION( a_position ).xyz );
+#else
 	v_toEye = rp_localViewOrigin.xyz - a_position.xyz;
+#endif
 #elif defined( TEXGEN ) && ( TEXGEN == TG_SKYBOX_CUBE || TEXGEN == TG_WOBBLESKY_CUBE )
 	vec4 tc = vec4( a_texCoord.xyz, 1.0 );
 #else

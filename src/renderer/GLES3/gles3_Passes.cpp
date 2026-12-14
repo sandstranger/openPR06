@@ -396,7 +396,12 @@ static bool RB_GLES3_MaterialHasInteractionPrograms( const idMaterial *material 
 	return false;
 }
 
-// the BFG port's R_GPUShaderPassMaterialInstanceable: every stage plain, its own texture coordinates, not blended
+// The BFG port's R_GPUShaderPassMaterialInstanceable, wider: every stage the stage program's (no program of its own, no
+// cinematic or dynamic image), its coordinates its own or a texgen the instances keep (the screen's from the clip
+// position, a cube's from the normal, the reflection's from the view brought into each instance's space; not the bump
+// mapped reflection's program, the glass warp's, the sky's or the potential correction's streams), blended only
+// against the depth: an opaque or perforated material's stages reach a pixel for the nearest surface alone, so
+// drawing them stage by stage for all the instances changes nothing (but where a stage ignores the depth)
 static bool RB_GLES3_StagesInstanceable( const idMaterial *material ) {
 	if ( material->GetSort() >= SS_POST_PROCESS || material->HasSubview()
 			|| ( material->Coverage() != MC_OPAQUE && material->Coverage() != MC_PERFORATED ) ) {
@@ -404,10 +409,23 @@ static bool RB_GLES3_StagesInstanceable( const idMaterial *material ) {
 	}
 	for ( int stage = 0; stage < material->GetNumStages(); stage++ ) {
 		const shaderStage_t *pStage = material->GetStage( stage );
-		if ( pStage->newStage != NULL || pStage->texture.cinematic != NULL || pStage->texture.texgen != TG_EXPLICIT
-				|| pStage->texture.dynamic != DI_STATIC
-				|| ( pStage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) != 0 ) {
+		if ( pStage->newStage != NULL || pStage->texture.cinematic != NULL || pStage->texture.dynamic != DI_STATIC
+				|| ( pStage->drawStateBits & GLS_DEPTHFUNC_ALWAYS ) != 0 ) {
 			return false;
+		}
+		switch ( pStage->texture.texgen ) {
+			case TG_EXPLICIT:
+			case TG_SCREEN:
+			case TG_SCREEN2:
+			case TG_DIFFUSE_CUBE:
+				break;
+			case TG_REFLECT_CUBE:
+				if ( material->GetBumpStage() != NULL ) {
+					return false;	// bumpyEnvironment.vfp's
+				}
+				break;
+			default:
+				return false;
 		}
 	}
 	return material->GetNumStages() > 0;
@@ -482,7 +500,8 @@ static bool RB_GLES3_InstanceCandidate( const drawSurf_t *surf, gles3PassKind_t 
 		case GLES3_PASS_STAGES:
 			return RB_GLES3_StagesInstanceable( material );
 		case GLES3_PASS_INTERACTIONS:
-			return !RB_GLES3_MaterialHasInteractionPrograms( material );
+			// the interaction stages' own programs have their INSTANCED variant too (gles3PreyInteractionVS)
+			return true;
 		case GLES3_PASS_FOG:
 			return !surf->scissorRect.IsEmpty();
 		default:
@@ -1365,9 +1384,15 @@ static void RB_GLES3_DrawStage( const drawSurf_t *surf, const shaderStage_t *pSt
 	static const float white[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 	R_GLES3_SetParm( RP_COLOR, pStage->vertexColor != SVC_IGNORE && bakedDecalColor ? white : color );
 	if ( texgen == TG_REFLECT_CUBE ) {
-		float localViewOrigin[4];
-		RB_GLES3_LocalViewOrigin( surf->space, localViewOrigin );
-		R_GLES3_SetParm( RP_LOCAL_VIEW_ORIGIN, localViewOrigin );
+		if ( RB_GLES3_GroupInstanced() ) {
+			// the world's: every instance brings it into its own space
+			const idVec3 &viewOrigin = backEnd.viewDef->renderView.vieworg;
+			R_GLES3_SetParm( RP_LOCAL_VIEW_ORIGIN, viewOrigin.x, viewOrigin.y, viewOrigin.z, 1.0f );
+		} else {
+			float localViewOrigin[4];
+			RB_GLES3_LocalViewOrigin( surf->space, localViewOrigin );
+			R_GLES3_SetParm( RP_LOCAL_VIEW_ORIGIN, localViewOrigin );
+		}
 	}
 
 	// the texgen's own coordinates and the decal's colours in place of the vertices'
@@ -1826,6 +1851,27 @@ static void RB_GLES3_ForgetShadowRows( void ) {
 	gles3ShadowRowsSpace = NULL;
 }
 
+// an instanced interaction's light and view (the plain program's and the interaction stages' own): the world's, every
+// instance brings them into its own space
+void RB_GLES3_SetInstancedInteractionParms( const drawInteraction_t *din ) {
+	const viewLight_t *vLight = backEnd.vLight;
+	R_GLES3_SetParm( RP_LOCAL_LIGHT_ORIGIN, vLight->globalLightOrigin.x, vLight->globalLightOrigin.y, vLight->globalLightOrigin.z, 0.0f );
+	const idVec3 &viewOrigin = backEnd.viewDef->renderView.vieworg;
+	R_GLES3_SetParm( RP_LOCAL_VIEW_ORIGIN, viewOrigin.x, viewOrigin.y, viewOrigin.z, 1.0f );
+	static const gles3RenderParm_t planes[4] = { RP_LIGHT_PROJECT_S, RP_LIGHT_PROJECT_T, RP_LIGHT_PROJECT_Q, RP_LIGHT_FALLOFF_S };
+	for ( int i = 0; i < 4; i++ ) {
+		const idPlane local( din->lightProjection[i][0], din->lightProjection[i][1], din->lightProjection[i][2],
+			din->lightProjection[i][3] );
+		idPlane world;
+		R_LocalPlaneToGlobal( din->surf->space->modelMatrix, local, world );
+		R_GLES3_SetParm( planes[i], world.ToFloatPtr() );
+	}
+	RB_GLES3_SetInstancesSpace();
+	if ( ( gles3InteractionShadowVariant & GLES3_VAR_PROGRAM_A ) != 0 ) {
+		RB_GLES3_SetWorldShadowRows();
+	}
+}
+
 static void RB_GLES3_BindInteractionImage( int unit, idImage *image ) {
 	GL_SelectTexture( unit );
 	( image != NULL ? image : globalImages->blackImage )->Bind();
@@ -1845,23 +1891,7 @@ static void RB_GLES3_DrawInteraction( const drawInteraction_t *din ) {
 		return;
 	}
 	if ( instanced ) {
-		// the world's: every instance brings them into its own space
-		const viewLight_t *vLight = backEnd.vLight;
-		R_GLES3_SetParm( RP_LOCAL_LIGHT_ORIGIN, vLight->globalLightOrigin.x, vLight->globalLightOrigin.y, vLight->globalLightOrigin.z, 0.0f );
-		const idVec3 &viewOrigin = backEnd.viewDef->renderView.vieworg;
-		R_GLES3_SetParm( RP_LOCAL_VIEW_ORIGIN, viewOrigin.x, viewOrigin.y, viewOrigin.z, 1.0f );
-		static const gles3RenderParm_t planes[4] = { RP_LIGHT_PROJECT_S, RP_LIGHT_PROJECT_T, RP_LIGHT_PROJECT_Q, RP_LIGHT_FALLOFF_S };
-		for ( int i = 0; i < 4; i++ ) {
-			const idPlane local( din->lightProjection[i][0], din->lightProjection[i][1], din->lightProjection[i][2],
-				din->lightProjection[i][3] );
-			idPlane world;
-			R_LocalPlaneToGlobal( din->surf->space->modelMatrix, local, world );
-			R_GLES3_SetParm( planes[i], world.ToFloatPtr() );
-		}
-		RB_GLES3_SetInstancesSpace();
-		if ( ( gles3InteractionShadowVariant & GLES3_VAR_PROGRAM_A ) != 0 ) {
-			RB_GLES3_SetWorldShadowRows();
-		}
+		RB_GLES3_SetInstancedInteractionParms( din );
 	} else {
 		R_GLES3_SetParm( RP_LOCAL_LIGHT_ORIGIN, din->localLightOrigin.ToFloatPtr() );
 		R_GLES3_SetParm( RP_LOCAL_VIEW_ORIGIN, din->localViewOrigin.ToFloatPtr() );

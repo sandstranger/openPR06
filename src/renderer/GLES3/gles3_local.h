@@ -647,6 +647,8 @@ int				RB_GLES3_ShadowSlot( const viewLight_t *vLight, bool localReceivers, cons
 bool			RB_GLES3_LightShadowSlotCompatible( const viewLight_t *vLight );		// mapped in one cascade, or point
 // the projected rows of the bound map unlocalized (an instanced interaction draw's)
 void			RB_GLES3_SetWorldShadowRows( void );
+// an instanced interaction's light and view parms, the world's (gles3_Passes.cpp)
+void			RB_GLES3_SetInstancedInteractionParms( const drawInteraction_t *din );
 // the frame's projected atlas, its point atlas, the shadow cache: 0, 1, 2
 GLuint			RB_GLES3_ShadowAtlasTexture( int atlas );
 float			RB_GLES3_ShadowAtlasTexel( int atlas );

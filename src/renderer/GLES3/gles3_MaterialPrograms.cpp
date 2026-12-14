@@ -400,7 +400,9 @@ bool RB_GLES3_DrawInteractionProgramStage( const drawInteraction_t *din, const s
 		R_GLES3_ReportMissingProgram( newStage->fragmentProgram );
 		return false;
 	}
-	int variant = fragmentDef->variant | RB_GLES3_InteractionShadowVariant( din->surf->space );
+	// the instances of one geometry (gles3_Passes.cpp's pass groups): the light and view the world's
+	const bool instanced = RB_GLES3_GroupInstanced();
+	int variant = fragmentDef->variant | RB_GLES3_InteractionShadowVariant( din->surf->space ) | ( instanced ? GLES3_VAR_INSTANCED : 0 );
 	if ( newStage->numFragmentProgramImages > 1 ) {
 		variant |= R_GLES3_NormalMapVariant( newStage->fragmentProgramImages[1] );
 	}
@@ -420,12 +422,16 @@ bool RB_GLES3_DrawInteractionProgramStage( const drawInteraction_t *din, const s
 		interactionColor[i] = idMath::ClampFloat( 0.0f, 1.0f, surfaceRegs[ surfaceStage->color.registers[i] ] ) * lightColor[i];
 	}
 	R_GLES3_SetParm( RP_ENV_0, interactionColor );
-	R_GLES3_SetParm( RP_LOCAL_LIGHT_ORIGIN, din->localLightOrigin.ToFloatPtr() );
-	R_GLES3_SetParm( RP_LOCAL_VIEW_ORIGIN, din->localViewOrigin.ToFloatPtr() );
-	R_GLES3_SetParm( RP_LIGHT_PROJECT_S, din->lightProjection[0].ToFloatPtr() );
-	R_GLES3_SetParm( RP_LIGHT_PROJECT_T, din->lightProjection[1].ToFloatPtr() );
-	R_GLES3_SetParm( RP_LIGHT_PROJECT_Q, din->lightProjection[2].ToFloatPtr() );
-	R_GLES3_SetParm( RP_LIGHT_FALLOFF_S, din->lightProjection[3].ToFloatPtr() );
+	if ( instanced ) {
+		RB_GLES3_SetInstancedInteractionParms( din );
+	} else {
+		R_GLES3_SetParm( RP_LOCAL_LIGHT_ORIGIN, din->localLightOrigin.ToFloatPtr() );
+		R_GLES3_SetParm( RP_LOCAL_VIEW_ORIGIN, din->localViewOrigin.ToFloatPtr() );
+		R_GLES3_SetParm( RP_LIGHT_PROJECT_S, din->lightProjection[0].ToFloatPtr() );
+		R_GLES3_SetParm( RP_LIGHT_PROJECT_T, din->lightProjection[1].ToFloatPtr() );
+		R_GLES3_SetParm( RP_LIGHT_PROJECT_Q, din->lightProjection[2].ToFloatPtr() );
+		R_GLES3_SetParm( RP_LIGHT_FALLOFF_S, din->lightProjection[3].ToFloatPtr() );
+	}
 	// the packed colour mode: colour * modulate + add
 	float modulate = 0.0f;
 	float add = 1.0f;
