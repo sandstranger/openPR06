@@ -376,10 +376,13 @@ static idStr R_GLES3_ProgramPrelude( int variant, bool fragment ) {
 			"#define ATTR_TANGENT1 layout(location = %d) in\n#define ATTR_COLOR layout(location = %d) in\n"
 			"#define ATTR_COLOR2 layout(location = %d) in\n#define ATTR_INSTANCE0 layout(location = %d) in\n"
 			"#define ATTR_INSTANCE1 layout(location = %d) in\n#define ATTR_INSTANCE2 layout(location = %d) in\n"
-			"#define ATTR_INSTANCE3 layout(location = %d) in\n#define ATTR_INSTANCE4 layout(location = %d) in\n",
+			"#define ATTR_INSTANCE3 layout(location = %d) in\n#define ATTR_INSTANCE4 layout(location = %d) in\n"
+			"#define ATTR_INSTANCE5 layout(location = %d) in\n#define ATTR_INSTANCE6 layout(location = %d) in\n"
+			"#define ATTR_INSTANCE7 layout(location = %d) in\n",
 			GLES3_ATTRIB_POSITION, GLES3_ATTRIB_TEXCOORD, GLES3_ATTRIB_NORMAL, GLES3_ATTRIB_TANGENT0,
 			GLES3_ATTRIB_TANGENT1, GLES3_ATTRIB_COLOR, GLES3_ATTRIB_COLOR2, GLES3_ATTRIB_INSTANCE0,
-			GLES3_ATTRIB_INSTANCE0 + 1, GLES3_ATTRIB_INSTANCE0 + 2, GLES3_ATTRIB_INSTANCE0 + 3, GLES3_ATTRIB_INSTANCE0 + 4 );
+			GLES3_ATTRIB_INSTANCE0 + 1, GLES3_ATTRIB_INSTANCE0 + 2, GLES3_ATTRIB_INSTANCE0 + 3, GLES3_ATTRIB_INSTANCE0 + 4,
+			GLES3_ATTRIB_INSTANCE0 + 5, GLES3_ATTRIB_INSTANCE0 + 6, GLES3_ATTRIB_INSTANCE0 + 7 );
 	}
 	return prelude;
 }

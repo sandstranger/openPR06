@@ -923,15 +923,27 @@ out vec2 v_texCoord;
 #if defined( ALPHA_TEST )
 out vec3 v_hashCoord;
 #endif
-#if defined( SHADOW_FACES ) && defined( PROGRAM_B )
-// Every point light caster of the frame atlas pass of one geometry in one draw (gles3_Shadows.cpp's
-// RB_GLES3_DrawPointCastersInstanced): an instance a caster, light and face. Past its model rows the instance holds its
-// light (xyz the origin, w 1 / far) and its tile (x the tile's share of the atlas, yz its centre in the atlas' clip
-// space, w the face). The face's clip position is the one RB_GLES3_DrawPointFace draws (its S, T and F planes through
-// the light: gles3PointFace*), mapped into the tile and clipped to the face's pyramid: nothing reaches another tile.
+#if defined( SHADOW_FACES )
+// Every caster of one geometry of the pass in one draw (gles3_Shadows.cpp's RB_GLES3_DrawInstancedCasters), whatever
+// light and tile it is in: an instance a caster, light and tile. Past its model rows the instance holds, for a point
+// light, the light (xyz the origin, w 1 / far), the tile (xy its share of the target, zw its centre in the target's clip
+// space) and the face (x); for a projected light the cascade's clip planes (x, y, w), its depth plane and the tile.
+// The clip position is the one RB_GLES3_DrawPointFace / RB_GLES3_DrawProjectedTiles draws, mapped into the tile and
+// clipped to it: nothing reaches another tile.
+#if defined( PROGRAM_B )
 ATTR_INSTANCE3 vec4 a_instanceLight;
 ATTR_INSTANCE4 vec4 a_instanceTile;
+ATTR_INSTANCE5 vec4 a_instanceFace;
 flat out float v_invFar;
+#else
+ATTR_INSTANCE3 vec4 a_instanceClipX;
+ATTR_INSTANCE4 vec4 a_instanceClipY;
+ATTR_INSTANCE5 vec4 a_instanceClipW;
+ATTR_INSTANCE6 vec4 a_instanceDepthRow;
+ATTR_INSTANCE7 vec4 a_instanceTile;
+#endif
+#endif
+#if defined( SHADOW_FACES ) && defined( PROGRAM_B )
 const vec3 kFaceF[6] = vec3[6]( vec3( 1.0, 0.0, 0.0 ), vec3( -1.0, 0.0, 0.0 ), vec3( 0.0, 1.0, 0.0 ), vec3( 0.0, -1.0, 0.0 ),
 	vec3( 0.0, 0.0, 1.0 ), vec3( 0.0, 0.0, -1.0 ) );
 const vec3 kFaceS[6] = vec3[6]( vec3( 0.0, 0.0, 1.0 ), vec3( 0.0, 0.0, -1.0 ), vec3( 1.0, 0.0, 0.0 ), vec3( 1.0, 0.0, 0.0 ),
@@ -942,14 +954,23 @@ const vec3 kFaceT[6] = vec3[6]( vec3( 0.0, 1.0, 0.0 ), vec3( 0.0, 1.0, 0.0 ), ve
 void main() {
 #if defined( SHADOW_FACES ) && defined( PROGRAM_B )
 	vec3 lightVector = WORLD_POSITION( a_position ).xyz - a_instanceLight.xyz;
-	int face = clamp( int( a_instanceTile.w + 0.5 ), 0, 5 );
+	int face = clamp( int( a_instanceFace.x + 0.5 ), 0, 5 );
 	vec4 faceClip = vec4( dot( kFaceS[face], lightVector ), dot( kFaceT[face], lightVector ), 0.0, dot( kFaceF[face], lightVector ) );
 	gl_ClipDistance[0] = faceClip.w + faceClip.x;
 	gl_ClipDistance[1] = faceClip.w - faceClip.x;
 	gl_ClipDistance[2] = faceClip.w + faceClip.y;
 	gl_ClipDistance[3] = faceClip.w - faceClip.y;
-	gl_Position = vec4( faceClip.xy * a_instanceTile.x + a_instanceTile.yz * faceClip.w, 0.0, faceClip.w );
+	gl_Position = vec4( faceClip.xy * a_instanceTile.xy + a_instanceTile.zw * faceClip.w, 0.0, faceClip.w );
 	v_invFar = a_instanceLight.w;
+#elif defined( SHADOW_FACES )
+	vec4 worldPosition = WORLD_POSITION( a_position );
+	vec4 tileClip = vec4( dot( worldPosition, a_instanceClipX ), dot( worldPosition, a_instanceClipY ), 0.0,
+		dot( worldPosition, a_instanceClipW ) );
+	gl_ClipDistance[0] = tileClip.w + tileClip.x;
+	gl_ClipDistance[1] = tileClip.w - tileClip.x;
+	gl_ClipDistance[2] = tileClip.w + tileClip.y;
+	gl_ClipDistance[3] = tileClip.w - tileClip.y;
+	gl_Position = vec4( tileClip.xy * a_instanceTile.xy + a_instanceTile.zw * tileClip.w, 0.0, tileClip.w );
 #else
 	gl_Position = TRANSFORM_POSITION( a_position );
 #endif
@@ -961,6 +982,8 @@ void main() {
 #elif defined( PROGRAM_B )
 	v_lightVector = vec3( dot( a_position, MODEL_X ), dot( a_position, MODEL_Y ), dot( a_position, MODEL_Z ) )
 		- rp_shadowLightOrigin.xyz;
+#elif defined( SHADOW_FACES )
+	v_depth = dot( worldPosition, a_instanceDepthRow );	// the instance's light and cascade
 #else
 	// the light's falloff plane in world space: the same for every instance
 	v_depth = dot( vec4( dot( a_position, MODEL_X ), dot( a_position, MODEL_Y ), dot( a_position, MODEL_Z ), 1.0 ),

@@ -243,8 +243,9 @@ enum {
 	GLES3_VAR_ENHANCED = 1 << 19,		// r_enhancedMaterials: material_interaction.fs' enhanced normal and specular (rp_enhancedParms)
 	GLES3_VAR_SHADOW_DEBUG = 1 << 20,	// r_shadowMapDebugMode's views in the receivers (gles3_ShadowGLSL.h, rp_shadowDebug)
 	GLES3_VAR_FRAMEBUFFER_FETCH = 1 << 21,	// fragColor inout: the pixel under it read on the tile (R_GLES3_FramebufferFetchMode)
-	GLES3_VAR_SHADOW_FACES = 1 << 22,	// INSTANCED point casters: an instance a caster, light and face, each mapped into
-										// its tile of the atlas and clipped to it (gl_ClipDistance, EXT_clip_cull_distance)
+	GLES3_VAR_SHADOW_FACES = 1 << 22,	// INSTANCED shadow casters: an instance a caster, light and tile (a point face, a
+										// projected cascade), mapped into the tile and clipped to it (gl_ClipDistance,
+										// EXT_clip_cull_distance; gles3_Shadows.cpp's RB_GLES3_DrawInstancedCasters)
 };
 
 // the NORMAL_RG bit for the normal map an interaction or material program reads on unit 1
