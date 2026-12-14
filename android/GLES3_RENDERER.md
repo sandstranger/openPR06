@@ -90,10 +90,12 @@ reads them (the rings).
 4. Shadows: the atlas, its cache and budget; stencil volumes instanced as the retail-faithful option.
 5. PREY's effects: heat haze family (with the scene depth test), glass, liquid, membrane, refraction, cloth, hair,
    skin, parallax, environment, glow, beams, spirit walk / deathwalk screen effects, radial blur.
-6. GPU instancing for every pass, skinned models included (joints per instance), and the world merge (off by default
-   since 2026-12-12: with it, the multi light draws of shadow mapped lights lost their light in flickering triangles
-   on the Adreno 830; `r_gles3WorldMerge 1` turns it back on).
-   In its place the static batching of the app's Doom 3 BFG port, at load (src/renderer/Model.cpp):
+6. GPU instancing for every pass, skinned models included (joints per instance), and the world merge (on by default
+   again since 2026-12-14, a saved 0 turned to 1 once: on the Adreno 830, ANGLE, the roadhouse with shadow maps, 3084
+   draws a frame down to 2396 and the back end 10.4 to 9.8-10.1 ms, 60 fps at MSAA 2x and 4x; off 2026-12-12 to
+   2026-12-14 because with the multi light draws, off by default since, shadow mapped lights lost their light in
+   flickering triangles; the multi light draws stay off: +1.0 to 1.7 ms of back end and 53-54 fps at MSAA 4x).
+   With it, the static batching of the app's Doom 3 BFG port, at load (src/renderer/Model.cpp):
    `r_staticBatchingWorld` merges the world's opaque surfaces of a material and a 2048 unit cell across BSP areas into
    static world models (`_staticbatch_N`, kept by the render world cache), `r_staticBatching` a static model's.
    `image_lodbias` (and the temporal upscaling's bias) reaches the lit programs' material maps as a shader bias

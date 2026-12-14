@@ -45,10 +45,12 @@
 #include "gles3_local.h"
 #include "../RenderWorld_local.h"
 
-// Off by default: with it on, the multi light interactions (r_gles3LightBatching) of shadow mapped lights lost their
-// light in whole triangles and scissor rectangles, different every frame, on the Adreno 830's own driver (2026-12-12;
-// either of the two off and the frame was right). gles3_Backend.cpp puts a saved 1 back to 0 once.
-idCVar r_gles3WorldMerge( "r_gles3WorldMerge", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+// On by default again (2026-12-14): measured on the Adreno 830 (ANGLE, the roadhouse, shadow maps) it takes the frame
+// from 3084 draws to 2396 and the back end from 10.4 to 9.8-10.1 ms, 60 fps at MSAA 2x and 4x. The flicker it was
+// turned off for (2026-12-12: shadow mapped lights losing their light in whole triangles) came with the multi light
+// interactions (r_gles3LightBatching), off by default since; with them off the player saw none. gles3_Backend.cpp
+// turns a saved 0 to 1 once.
+idCVar r_gles3WorldMerge( "r_gles3WorldMerge", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"OpenGL ES 3.2 renderer: the depth pre-pass, the material stages, the lights, the fog and blend lights and the shadow map casters draw the visible world surfaces merged, a few draws instead of one each" );
 
 // a world surface in the buffer: its first vertex, and whether its normals and tangents were in its vertexes when

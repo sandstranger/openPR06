@@ -55,11 +55,11 @@ static idCVar r_gles3ShadowMapsDefaulted( "r_gles3ShadowMapsDefaulted", "0", CVA
 static idCVar r_gles3MsaaOffReset( "r_gles3MsaaOffReset", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"set once the OpenGL ES 3.2 renderer has put r_multiSamples back to 0, its default" );
 
-// the merged world is off by default (gles3_WorldMerge.cpp): a 1 the config kept is put back to 0 once, the player's
-// choice stands after that
+// the merged world is on by default (gles3_WorldMerge.cpp): the 0 a config kept from when it was off is put to 1 once,
+// the player's choice stands after that
 extern idCVar r_gles3WorldMerge;
-static idCVar r_gles3WorldMergeOffReset( "r_gles3WorldMergeOffReset", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
-	"set once the OpenGL ES 3.2 renderer has put r_gles3WorldMerge back to 0, its default" );
+static idCVar r_gles3WorldMergeOnDefaulted( "r_gles3WorldMergeOnDefaulted", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+	"set once the OpenGL ES 3.2 renderer has put r_gles3WorldMerge to 1, its default" );
 
 // the multi light draws are off by default (gles3_LightBatch.cpp): a 1 the config kept is put back to 0 once, the
 // player's choice stands after that
@@ -121,9 +121,9 @@ void R_ARB2_Init( void ) {
 		r_multiSamples.SetInteger( 0 );
 		r_gles3MsaaOffReset.SetBool( true );
 	}
-	if ( !r_gles3WorldMergeOffReset.GetBool() ) {
-		r_gles3WorldMerge.SetBool( false );
-		r_gles3WorldMergeOffReset.SetBool( true );
+	if ( !r_gles3WorldMergeOnDefaulted.GetBool() ) {
+		r_gles3WorldMerge.SetBool( true );
+		r_gles3WorldMergeOnDefaulted.SetBool( true );
 	}
 	if ( !r_gles3LightBatchingOffReset.GetBool() ) {
 		r_gles3LightBatching.SetBool( false );
