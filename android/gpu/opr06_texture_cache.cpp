@@ -337,12 +337,24 @@ bool opr06BlobCache::TryClearRam() {
     return true;
 }
 
+size_t opr06ClearShaderRamCache() {
+    opr06BlobCache &cache = opr06BlobCache::Shaders();
+    const size_t bytes = cache.RamBytes();
+    cache.ClearRam();
+    return bytes;
+}
+
 // Android's onTrimMemory, as SDL raises it (on the thread that pumps the events): the RAM copies go, the disk keeps
-// them. The texture RAM cache goes in the background too (the BFG port's AndroidLifeCycleEventFilter).
+// them, as the BFG port's AndroidLifeCycleEventFilter empties its caches (ClearRamCache, clearBlobShaderCache: they
+// wait for the cache's lock, a lookup or a copy at most). The texture RAM cache goes in the background too.
 bool SDLCALL opr06BlobCache::LowMemoryWatch(void *userdata, SDL_Event *event) {
     opr06BlobCache *cache = static_cast<opr06BlobCache *>(userdata);
     if (event != nullptr && event->type == SDL_EVENT_LOW_MEMORY) {
-        cache->TryClearRam();
+        if (cache == &Shaders()) {
+            opr06ClearShaderRamCache();
+        } else {
+            cache->ClearRam();
+        }
     } else if (event != nullptr && event->type == SDL_EVENT_WILL_ENTER_BACKGROUND && cache->m_clearInBackground) {
         cache->ClearRam();
     }

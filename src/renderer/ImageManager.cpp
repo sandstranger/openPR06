@@ -2036,6 +2036,11 @@ void idImageManager::BeginLevelLoad() {
 	if ( textureRamBytes > 0 ) {
 		common->Printf( "texture RAM cache: %zu KB of the level before freed\n", textureRamBytes / 1024 );
 	}
+	// and the shader binaries' RAM copies, as the BFG port's UnloadMapResources empties its own (clearBlobShaderCache)
+	const size_t shaderRamBytes = opr06ClearShaderRamCache();
+	if ( shaderRamBytes > 0 ) {
+		common->Printf( "shader RAM cache: %zu KB freed\n", shaderRamBytes / 1024 );
+	}
 #endif
 
 	// search paths are stable for the whole load, so DDS replacement probes

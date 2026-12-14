@@ -61,7 +61,7 @@ public:
     size_t RamBytes();
 
     void ClearRam();
-    // ClearRam for a low memory notice: false at once when the cache is in use
+    // ClearRam that gives up at once when the cache is in use: false then
     bool TryClearRam();
 
 private:
@@ -126,5 +126,10 @@ private:
     bool m_stopWriter = false;
     std::thread m_writer;
 };
+
+// The Doom 3 BFG port's clearBlobShaderCache: the RAM copies of the tile renderer's program binaries emptied (the disk
+// keeps them), at every map unload (idImageManager::BeginLevelLoad) and on a low memory notice (LowMemoryWatch), as
+// the BFG port empties its own. The bytes freed.
+size_t opr06ClearShaderRamCache();
 
 #endif
