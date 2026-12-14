@@ -435,8 +435,13 @@ static bool RB_GLES3_MergeCandidate( const drawSurf_t *surf, gles3PassKind_t kin
 	}
 	const idMaterial *material = surf->material;
 	switch ( kind ) {
+		case GLES3_PASS_DEPTH_PERFORATED:
+			// the alpha tested world (grates, fences, foliage): one draw a material state, its alpha stages as each
+			// member's (the key compares the material and its registers)
+			return material->Coverage() == MC_PERFORATED && material->GetSort() != SS_SUBVIEW;
 		case GLES3_PASS_STAGES:
-			if ( material->Coverage() != MC_OPAQUE || material->GetSort() == SS_SUBVIEW || material->GetSort() >= SS_POST_PROCESS
+			if ( ( material->Coverage() != MC_OPAQUE && material->Coverage() != MC_PERFORATED )
+					|| material->GetSort() == SS_SUBVIEW || material->GetSort() >= SS_POST_PROCESS
 					|| material->HasSubview() || material->TestMaterialFlag( MF_NEED_CURRENT_RENDER )
 					|| RB_GLES3_MaterialUsesImage( material, globalImages->currentRenderImage )
 					|| RB_GLES3_MaterialUsesImage( material, globalImages->currentDepthImage ) ) {
@@ -664,7 +669,7 @@ static void RB_GLES3_BuildPassGroups( const drawSurf_t *const *surfs, int count,
 	gles3PassSurfs = surfs;
 	gles3PassKind = kind;
 	// the world surfaces, merged
-	if ( kind != GLES3_PASS_DEPTH_PERFORATED && kind != GLES3_PASS_SHADOW_VOLUMES && !gles3OffscreenView && RB_GLES3_BeginWorldMerge() ) {
+	if ( kind != GLES3_PASS_SHADOW_VOLUMES && !gles3OffscreenView && RB_GLES3_BeginWorldMerge() ) {
 		int candidates = 0;
 		for ( int i = 0; i < count; i++ ) {
 			if ( ( skip == NULL || !skip[i] ) && RB_GLES3_MergeCandidate( surfs[i], kind ) ) {

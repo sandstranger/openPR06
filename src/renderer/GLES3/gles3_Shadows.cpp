@@ -975,7 +975,17 @@ static int RB_GLES3_CompareCasters( const void *a, const void *b ) {
 		if ( ca->surf->space != cb->surf->space ) {
 			return reinterpret_cast<uintptr_t>( ca->surf->space ) < reinterpret_cast<uintptr_t>( cb->surf->space ) ? -1 : 1;
 		}
-		return ca->cull - cb->cull;
+		if ( ca->cull != cb->cull ) {
+			return ca->cull - cb->cull;
+		}
+		// the alpha tested world's: one merged draw a material state
+		if ( ca->alphaStage != cb->alphaStage ) {
+			return reinterpret_cast<uintptr_t>( ca->alphaStage ) < reinterpret_cast<uintptr_t>( cb->alphaStage ) ? -1 : 1;
+		}
+		if ( ca->alphaStage != NULL && ca->surf->shaderRegisters != cb->surf->shaderRegisters ) {
+			return reinterpret_cast<uintptr_t>( ca->surf->shaderRegisters ) < reinterpret_cast<uintptr_t>( cb->surf->shaderRegisters ) ? -1 : 1;
+		}
+		return 0;
 	}
 	if ( ca->surf->geo != cb->surf->geo ) {
 		return reinterpret_cast<uintptr_t>( ca->surf->geo ) < reinterpret_cast<uintptr_t>( cb->surf->geo ) ? -1 : 1;
@@ -1017,7 +1027,8 @@ static void RB_GLES3_AddCaster( const drawSurf_t *surf, bool point, const idVec3
 	caster.cull = RB_GLES3_CasterCullFace( surf );
 	caster.culledFaces = point ? RB_GLES3_PointCulledFaces( surf, lightOrigin ) : 0;
 	const bool solid = caster.alphaStage == NULL;
-	caster.world = gles3CasterWorldMerge && solid && RB_GLES3_WorldBase( surf->geo ) >= 0;
+	// the world's casters merged, the alpha tested ones too (a draw a material state: RB_GLES3_DrawCasters)
+	caster.world = gles3CasterWorldMerge && RB_GLES3_WorldBase( surf->geo ) >= 0;
 	caster.instanceable = !caster.world && r_gles3Instancing.GetBool() && RB_GLES3_GeometryInstanceable( surf->geo )
 		&& ( solid || !caster.alphaStage->texture.hasMatrix );
 	// the world's merged draws stay one per face: an instance per face of the union of their faces would run every
@@ -1142,13 +1153,21 @@ static void RB_GLES3_DrawCasters( const float worldClip[16], const idPlane *dept
 		const gles3Caster_t &first = gles3Casters[ gles3FaceCasters[i] ];
 		int run = 1;
 		if ( first.world ) {
-			// the world's casters of one space and culling, merged
-			while ( i + run < count && gles3Casters[ gles3FaceCasters[ i + run ] ].world
-					&& gles3Casters[ gles3FaceCasters[ i + run ] ].surf->space == first.surf->space
-					&& gles3Casters[ gles3FaceCasters[ i + run ] ].cull == first.cull ) {
+			// the world's casters of one space, culling and alpha state, merged
+			while ( i + run < count ) {
+				const gles3Caster_t &next = gles3Casters[ gles3FaceCasters[ i + run ] ];
+				if ( !next.world || next.surf->space != first.surf->space || next.cull != first.cull
+						|| next.alphaStage != first.alphaStage
+						|| ( first.alphaStage != NULL && !RB_GLES3_SameAlphaState( first.surf, next.surf ) ) ) {
+					break;
+				}
 				run++;
 			}
-			gles3Program_t *program = run > 1 ? R_GLES3_Program( GLES3_PROG_SHADOW_CASTER, point ? GLES3_VAR_PROGRAM_B : 0 ) : NULL;
+			int worldVariant = point ? GLES3_VAR_PROGRAM_B : 0;
+			if ( run > 1 && first.alphaStage != NULL ) {
+				worldVariant |= RB_GLES3_SetCasterAlphaStage( first.surf, first.alphaStage );
+			}
+			gles3Program_t *program = run > 1 ? R_GLES3_Program( GLES3_PROG_SHADOW_CASTER, worldVariant ) : NULL;
 			bool drawn = false;
 			if ( program != NULL ) {
 				if ( gles3CasterMergeCapacity < run ) {
