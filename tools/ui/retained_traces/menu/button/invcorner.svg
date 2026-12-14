@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="32" height="128" viewBox="0 0 32 128">
+  <title>invcorner</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path id="outline" d="M0.002 8.712 L0.002 121.999 L14.5 121.999 C17.128 121.999 28.262 120.174 29.792 98.5 C30.155 93.353 31.621 79.946 25.371 64.383 L3.012 8.712 Z M0.002 14 L0.002 115.999 L14.5 115.999 C14.642 117.675 24.079 118.387 25.722 98.213 C26.207 91.512 27.235 80.307 21.585 65.904 L0.739 14 Z" fill="#6f86a1" fill-rule="evenodd"/>
+  </g>
+</svg>

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="16" viewBox="0 0 128 16">
+  <title>tabtop</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <polygon id="tab" points="14.7,0 128,0 128,16 0,16 0,14.7" fill="#3e4c61" fill-opacity="0.4"/>
+  </g>
+</svg>

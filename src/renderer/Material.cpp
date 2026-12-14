@@ -5958,9 +5958,13 @@ bool idMaterial::SetDefaultText( void ) {
 	// font atlas image identities here, not arbitrary multi-stage materials.
 	// _retainedAdd/ is the same image added to the target, for pictures whose
 	// stock material is additive light, such as the Quake 4 wordmark.
+	// _retainedGlow/ adds a translucent image's colour weighted by its alpha,
+	// as much light as the picture covers, and leaves the target's alpha
+	// alone (a composition layer's coverage stays the picture beneath's).
 	const bool retainedAdditive = idStr::Icmpn( GetName(), "_retainedAdd/", 13 ) == 0;
-	if ( retainedAdditive || idStr::Icmpn( GetName(), "_retained/", 10 ) == 0 ) {
-		const char* imageName = GetName() + ( retainedAdditive ? 13 : 10 );
+	const bool retainedGlow = idStr::Icmpn( GetName(), "_retainedGlow/", 14 ) == 0;
+	if ( retainedAdditive || retainedGlow || idStr::Icmpn( GetName(), "_retained/", 10 ) == 0 ) {
+		const char* imageName = GetName() + ( retainedAdditive ? 13 : retainedGlow ? 14 : 10 );
 		const bool repeat = idStr::Icmpn( imageName, "_repeat/", 8 ) == 0;
 		if ( repeat ) imageName += 8;
 		if ( !imageName[0] ) return false;
@@ -5968,8 +5972,17 @@ bool idMaterial::SetDefaultText( void ) {
 			if ( !( (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') ||
 				*p == '_' || *p == '-' || *p == '/' || *p == '.' ) ) return false;
 		}
-		idStr generated = va( "material %s { sort gui twoSided { blend %s vertexColor nopicmip linear %s map \"%s\" } }", GetName(),
-			retainedAdditive ? "add" : "blend", repeat ? "" : "clamp", imageName );
+		// The retained menus' traced stock art (guis/assets/retained/) is four
+		// times the stock size, so a menu shrinks it about 3x at 1080p and 4.5x
+		// at 720p. Sampled from one level its thin rims would skip texels and
+		// shimmer as a page moves; it keeps mipmaps (the default filter), and
+		// its transparent texels carry their neighbours' colour so the levels
+		// do not darken its edges (tools/ui/build_retained_traces.py). Other
+		// retained images are drawn near their own size and keep one level.
+		const bool mipmapped = idStr::Icmpn( imageName, "guis/assets/retained/", 21 ) == 0;
+		idStr generated = va( "material %s { sort gui twoSided { blend %s vertexColor nopicmip %s %s map \"%s\" } }", GetName(),
+			retainedAdditive ? "add" : retainedGlow ? "gl_src_alpha, gl_one maskAlpha" : "blend", mipmapped ? "" : "linear",
+			repeat ? "" : "clamp", imageName );
 		SetText( generated.c_str() );
 		return true;
 	}

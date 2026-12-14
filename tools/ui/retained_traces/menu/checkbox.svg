@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="32" height="32" viewBox="0 0 32 32">
+  <title>checkbox</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <rect id="rim" x="0" y="0" width="32" height="32" fill="#404a53" fill-opacity="0.94"/>
+    <rect id="plate" x="1" y="1" width="30" height="30" fill="#39424a"/>
+    <rect id="box" x="5.5" y="5.5" width="21" height="21" fill="#abc5dd"/>
+    <line id="cross1" x1="4" y1="4" x2="28" y2="28" fill="none" stroke="#39424a" stroke-width="3" stroke-linejoin="round"/>
+    <line id="cross2" x1="28" y1="4" x2="4" y2="28" fill="none" stroke="#39424a" stroke-width="3" stroke-linejoin="round"/>
+  </g>
+</svg>

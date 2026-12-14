@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="64" viewBox="0 0 256 64">
+  <title>sliderbackground</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path id="frame" d="M15.1 4.4 L241 4.4 C248.18 4.4 254 16.041 254 30.4 L254 34.2 C254 48.559 248.18 60.2 241 60.2 L15.1 60.2 C7.92 60.2 2.1 48.559 2.1 34.2 L2.1 30.4 C2.1 16.041 7.92 4.4 15.1 4.4 Z" fill="#8aa6bf"/>
+    <path id="well" d="M16.2 9.6 L239.8 9.6 C245.875 9.6 250.8 19.226 250.8 31.1 L250.8 33.1 C250.8 44.974 245.875 54.6 239.8 54.6 L16.2 54.6 C10.125 54.6 5.2 44.974 5.2 33.1 L5.2 31.1 C5.2 19.226 10.125 9.6 16.2 9.6 Z" fill="#000000"/>
+    <polygon id="beam" points="17.28,29.82 69.06,27.47 128,24.37 184.69,20.695 236.87,15.42 236.87,49.92 184.69,44.645 128,40.97 69.06,37.87 17.28,35.52" fill="#343f48"/>
+    <ellipse id="stop1" cx="17.28" cy="32.67" rx="1.8" ry="2.85" fill="#6b7f93"/>
+    <ellipse id="stop2" cx="69.06" cy="32.67" rx="3.55" ry="5.2" fill="#6b7f93"/>
+    <ellipse id="stop3" cx="128" cy="32.67" rx="5.3" ry="8.3" fill="#6b7f93"/>
+    <ellipse id="stop4" cx="184.69" cy="32.67" rx="7.2" ry="11.975" fill="#6b7f93"/>
+    <ellipse id="stop5" cx="236.87" cy="32.67" rx="10.45" ry="17.25" fill="#6b7f93"/>
+    <rect id="bar1" x="22.35" y="30.75" width="39.6" height="3.83" fill="#6b7f93"/>
+    <rect id="bar2" x="75.8" y="30.75" width="43.2" height="3.83" fill="#6b7f93"/>
+    <rect id="bar3" x="137" y="30.75" width="36" height="3.83" fill="#6b7f93"/>
+    <rect id="bar4" x="196" y="30.75" width="25.3" height="3.83" fill="#6b7f93"/>
+  </g>
+</svg>

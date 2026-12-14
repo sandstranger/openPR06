@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="16" height="32" viewBox="0 0 16 32">
+  <title>titlebarstrip</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <rect id="left" x="0" y="0" width="1" height="32" fill="#5c6c81" fill-opacity="0.6"/>
+    <rect id="body" x="1" y="0" width="14" height="32" fill="#5c6c81" fill-opacity="0.69"/>
+    <rect id="right" x="15" y="0" width="1" height="32" fill="#5c6c81" fill-opacity="0.6"/>
+  </g>
+</svg>

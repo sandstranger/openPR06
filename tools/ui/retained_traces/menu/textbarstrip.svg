@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="256" height="32" viewBox="0 0 256 32">
+  <defs>
+    <linearGradient id="linear-gradient-1" x1="0" y1="0" x2="256" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#546579" stop-opacity="0.808"/>
+      <stop offset="0.0625" stop-color="#546579" stop-opacity="0.773"/>
+      <stop offset="0.125" stop-color="#546579" stop-opacity="0.737"/>
+      <stop offset="0.1875" stop-color="#546579" stop-opacity="0.694"/>
+      <stop offset="0.25" stop-color="#546579" stop-opacity="0.643"/>
+      <stop offset="0.3125" stop-color="#546579" stop-opacity="0.592"/>
+      <stop offset="0.375" stop-color="#546579" stop-opacity="0.533"/>
+      <stop offset="0.4375" stop-color="#546579" stop-opacity="0.475"/>
+      <stop offset="0.5" stop-color="#546579" stop-opacity="0.416"/>
+      <stop offset="0.5625" stop-color="#546579" stop-opacity="0.353"/>
+      <stop offset="0.625" stop-color="#546579" stop-opacity="0.294"/>
+      <stop offset="0.6875" stop-color="#546579" stop-opacity="0.239"/>
+      <stop offset="0.75" stop-color="#546579" stop-opacity="0.184"/>
+      <stop offset="0.8125" stop-color="#546579" stop-opacity="0.137"/>
+      <stop offset="0.875" stop-color="#546579" stop-opacity="0.094"/>
+      <stop offset="0.9375" stop-color="#546579" stop-opacity="0.059"/>
+      <stop offset="1" stop-color="#546579" stop-opacity="0.031"/>
+    </linearGradient>
+  </defs>
+  <title>textbarstrip</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <rect id="fill" x="0" y="1.5" width="256" height="29" fill="url(#linear-gradient-1)"/>
+    <rect id="top" x="0" y="0" width="256" height="1.5" fill="#546579" fill-opacity="0.95"/>
+    <rect id="bottom" x="0" y="30.5" width="256" height="1.5" fill="#546579" fill-opacity="0.95"/>
+  </g>
+</svg>

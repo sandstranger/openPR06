@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="256" viewBox="0 0 64 256">
+  <title>text_titlebox_right</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path id="fill" d="M0 2.5 L47.95 2.5 C54.854 2.5 60.45 8.096 60.45 15 L60.45 241 C60.45 247.904 54.854 253.5 47.95 253.5 L0 253.5 Z" fill="#546579" fill-opacity="0.04"/>
+    <path id="border" d="M0 2.5 L47.95 2.5 C54.854 2.5 60.45 8.096 60.45 15 L60.45 241 C60.45 247.904 54.854 253.5 47.95 253.5 L0 253.5" fill="none" stroke="#546579" stroke-width="3" stroke-linejoin="round"/>
+  </g>
+</svg>

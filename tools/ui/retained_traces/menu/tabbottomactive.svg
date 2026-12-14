@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="128" height="32" viewBox="0 0 128 32">
+  <defs>
+    <linearGradient id="linear-gradient-1" x1="2" y1="0" x2="128" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#5a6e80"/>
+      <stop offset="0.0476" stop-color="#5a6e80"/>
+      <stop offset="0.1111" stop-color="#586b7d"/>
+      <stop offset="0.1746" stop-color="#546777"/>
+      <stop offset="0.2381" stop-color="#4f6272"/>
+      <stop offset="0.3016" stop-color="#4b5c6b"/>
+      <stop offset="0.3651" stop-color="#465563"/>
+      <stop offset="0.4286" stop-color="#414f5b"/>
+      <stop offset="0.4921" stop-color="#3b4754"/>
+      <stop offset="0.5556" stop-color="#35414c"/>
+      <stop offset="0.619" stop-color="#303b44"/>
+      <stop offset="0.6825" stop-color="#2b353e"/>
+      <stop offset="0.746" stop-color="#263038"/>
+      <stop offset="0.8095" stop-color="#242c33"/>
+      <stop offset="0.873" stop-color="#222a31"/>
+      <stop offset="0.9365" stop-color="#222a31"/>
+      <stop offset="1" stop-color="#222a31"/>
+    </linearGradient>
+  </defs>
+  <title>tabbottomactive</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path id="fill" d="M127.999 28.999 L127.999 0.001 L2.001 0.001 L2.001 16.5 C2.109 22.147 5.242 29.995 9.5 28.999 Z" fill="url(#linear-gradient-1)"/>
+    <path id="outline" d="M127.999 31.999 L127.999 0.001 L0.001 0.001 L0.001 16.5 C0.001 21.499 2.911 31.999 9.5 31.999 Z M127.999 28.999 L127.999 0.001 L2.001 0.001 L2.001 16.5 C2.109 22.147 5.242 29.995 9.5 28.999 Z" fill="#a7bfd7" fill-rule="evenodd"/>
+  </g>
+</svg>
