@@ -46,9 +46,10 @@
 	  Morton order, the most important lights first; the texture is the
 	  smallest power of two square the blocks fill (r_shadowMapAtlasSize at
 	  most), so nothing past them is cleared or written to memory.
-	- point lights: six faces each, made smaller until they all fit
-	  (r_gles3PointShadowAtlasSize at most), in the smallest square that holds
-	  them; a caster is drawn only into the faces its bounds reach.
+	- point lights: six faces each, the least important lights' made smaller
+	  first until they all fit (r_gles3PointShadowAtlasSize at most), in Morton
+	  order in the smallest square that holds them; a caster is drawn only into
+	  the faces its bounds reach.
 	- a light this pass cannot map keeps the stencil volumes, which the front
 	  end then builds for it from the next frame on (shadowMapStencilFallbackSticky).
 
@@ -68,7 +69,7 @@
 #include "../ShadowMapProjected.h"
 
 idCVar r_gles3PointShadowAtlasSize( "r_gles3PointShadowAtlasSize", "4096", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
-	"largest edge of the point lights' frame shadow atlas: the view's faces shrink from r_shadowMapPointSize until they all fit", 1024, 8192 );
+	"largest edge of the point lights' frame shadow atlas: the faces of the view's least important lights shrink from r_shadowMapPointSize first until they all fit", 1024, 8192 );
 idCVar r_gles3ShadowCache( "r_gles3ShadowCache", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"OpenGL ES 3.2 renderer: the static casters of the lights that do not move are drawn once into a persistent depth atlas; "
 	"a light without moving casters draws no shadow map at all, one with moving casters copies its cached depth and draws only those" );
@@ -115,6 +116,7 @@ struct gles3ShadowMap_t {
 	int		readX[6];
 	int		readY[6];
 	int		readFaceSize;		// point
+	int		frameFaceSize;		// point: its faces' edge in the frame atlas (RB_GLES3_PackPoint)
 	shadowMapPointReceiverSettings_t pointSettings;
 	// r_shadowMapTranslucentMoments: its moments in the moments atlas ([0] a projected block, a point light's faces)
 	bool	moments;
@@ -144,7 +146,6 @@ static shadowMapProjectedLightState_t	gles3ShadowStates[GLES3_MAX_SHADOW_LIGHTS]
 static gles3ShadowLight_t				gles3ShadowLights[GLES3_MAX_SHADOW_LIGHTS];
 static int								gles3NumShadowLights = 0;
 static const viewDef_t *				gles3ShadowViewDef = NULL;
-static int								gles3PointFaceSize = 0;		// the frame's point faces
 // the frame's point faces in the projected atlas (RB_GLES3_MergePointFaces): one pass for both, no point atlas
 static bool								gles3PointInProjected = false;
 
@@ -687,7 +688,7 @@ static void RB_GLES3_GatherShadowLights( void ) {
 */
 
 // Whether the context lists EXT_clip_cull_distance with four clip distances or more: the instanced shadow casters (an
-// instance a tile) and the light instances (an instance clipped to its light's scissor) need it. Asked once a context.
+// instance a tile or a face, clipped to it) need it. Asked once a context.
 static int		gles3ClipDistancesGeneration = -1;
 static bool		gles3ClipDistancesListed = false;
 
@@ -707,8 +708,8 @@ bool R_GLES3_ClipDistancesAvailable( void ) {
 			gles3ClipDistancesListed = distances >= 4;
 		}
 		common->Printf( "GLES3: %s\n", gles3ClipDistancesListed
-			? "EXT_clip_cull_distance: shadow casters drawn once for all the tiles they reach, the lights without shadows as instances"
-			: "no EXT_clip_cull_distance: shadow casters drawn tile by tile, the lights without shadows one by one" );
+			? "EXT_clip_cull_distance: shadow casters drawn once for all the tiles they reach"
+			: "no EXT_clip_cull_distance: shadow casters drawn tile by tile" );
 	}
 	return gles3ClipDistancesListed;
 }
@@ -1590,72 +1591,99 @@ static int RB_GLES3_PackProjected( void ) {
 ====================
 RB_GLES3_PackPoint
 
-The point faces of the maps the view draws in a grid, at r_shadowMapPointSize
-or smaller until all fit the largest atlas, in the smallest square that holds
-them. A cached map whose faces had to shrink cannot take a copy of its entry:
-it draws all its casters. Returns the frame atlas's edge.
+The point faces of the maps the view draws, at r_shadowMapPointSize while they
+all fit the largest atlas. When they do not, the least important light's faces
+are halved first, then the next one's, and a light's shrink again only once
+every other light's are as small: the lights that fill the screen keep their
+texels. Halving every face at once (one size for all) dropped the thin shadows
+of every light whenever one more light was in view, against the same light
+drawn from the cache at full size. Below the smallest face the least important
+lights fall back to stencil shadows. The faces go into Morton order of falling
+edges (no gaps), in the smallest square that holds them; each map keeps its
+faces' edge (frameFaceSize). A cached map whose faces had to shrink still
+copies its entry (RB_GLES3_DrawCacheCopy reads every n-th texel). Returns the
+frame atlas's edge.
 ====================
 */
 static int RB_GLES3_PackPoint( int cacheFaceSize ) {
-	int faces = 0;
+	int order[GLES3_MAX_SHADOW_LIGHTS];
+	int frameMaps[GLES3_MAX_SHADOW_LIGHTS];
+	int faceSize[GLES3_MAX_SHADOW_LIGHTS];
+	int numOrder = 0;
 	for ( int i = 0; i < gles3NumShadowLights; i++ ) {
 		const gles3ShadowLight_t &light = gles3ShadowLights[i];
 		if ( !light.valid || !light.point ) {
 			continue;
 		}
 		for ( int map = 0; map < light.numMaps; map++ ) {
-			faces += RB_GLES3_MapNeedsFrame( light.maps[map] ) ? 6 : 0;
+			if ( RB_GLES3_MapNeedsFrame( light.maps[map] ) ) {
+				order[ numOrder++ ] = i;
+				break;
+			}
 		}
 	}
-	gles3PointFaceSize = 0;
-	if ( faces == 0 ) {
+	if ( numOrder == 0 ) {
 		return 0;
 	}
-	const int limit = R_GLES3_PointAtlasLimit();
-	int faceSize = Min( cacheFaceSize, limit );
-	while ( faceSize > GLES3_MIN_POINT_FACE && ( limit / faceSize ) * ( limit / faceSize ) < faces ) {
-		faceSize /= 2;
-	}
-	int edge = faceSize;
-	while ( edge < limit && ( edge / faceSize ) * ( edge / faceSize ) < faces ) {
-		edge *= 2;
-	}
-	gles3PointFaceSize = faceSize;
-	const int perRow = edge / faceSize;
-	int order[GLES3_MAX_SHADOW_LIGHTS];
-	int numOrder = 0;
-	for ( int i = 0; i < gles3NumShadowLights; i++ ) {
-		if ( gles3ShadowLights[i].valid && gles3ShadowLights[i].point ) {
-			order[ numOrder++ ] = i;
-		}
-	}
 	qsort( order, numOrder, sizeof( int ), RB_GLES3_ComparePriority );
-	int slot = 0;
+	const int limit = R_GLES3_PointAtlasLimit();
+	const long long capacity = static_cast<long long>( limit ) * limit;
+	const int full = Min( cacheFaceSize, limit );
+	long long area = 0;
 	for ( int k = 0; k < numOrder; k++ ) {
-		gles3ShadowLight_t &light = gles3ShadowLights[ order[k] ];
-		int needed = 0;
+		const gles3ShadowLight_t &light = gles3ShadowLights[ order[k] ];
+		frameMaps[k] = 0;
 		for ( int map = 0; map < light.numMaps; map++ ) {
-			needed += RB_GLES3_MapNeedsFrame( light.maps[map] ) ? 6 : 0;
+			frameMaps[k] += RB_GLES3_MapNeedsFrame( light.maps[map] ) ? 1 : 0;
 		}
-		if ( slot + needed > perRow * perRow ) {
-			R_GLES3_ShadowFallBackToStencil( light );
+		faceSize[k] = full;
+		area += 6LL * frameMaps[k] * full * full;
+	}
+	int numKept = numOrder;
+	while ( area > capacity && numKept > 0 ) {
+		// the largest faces left, the least important light's of them
+		int pick = -1;
+		for ( int k = numKept - 1; k >= 0; k-- ) {
+			if ( faceSize[k] > GLES3_MIN_POINT_FACE && ( pick < 0 || faceSize[k] > faceSize[pick] ) ) {
+				pick = k;
+			}
+		}
+		if ( pick < 0 ) {
+			// every face as small as it gets: the least important light on stencil shadows
+			numKept--;
+			area -= 6LL * frameMaps[numKept] * faceSize[numKept] * faceSize[numKept];
+			R_GLES3_ShadowFallBackToStencil( gles3ShadowLights[ order[numKept] ] );
 			continue;
 		}
-		for ( int map = 0; map < light.numMaps; map++ ) {
-			gles3ShadowMap_t &smap = light.maps[map];
-			if ( !RB_GLES3_MapNeedsFrame( smap ) ) {
+		const long long edge = faceSize[pick];
+		area -= 6LL * frameMaps[pick] * ( edge * edge - ( edge / 2 ) * ( edge / 2 ) );
+		faceSize[pick] /= 2;
+	}
+	// placement: largest first, the most important first among the same edge
+	area = 0;
+	int extent = 0;
+	for ( int edge = full; edge >= 1; edge >>= 1 ) {
+		for ( int k = 0; k < numKept; k++ ) {
+			if ( faceSize[k] != edge ) {
 				continue;
 			}
-			for ( int face = 0; face < 6; face++, slot++ ) {
-				smap.frameX[face] = ( slot % perRow ) * faceSize;
-				smap.frameY[face] = ( slot / perRow ) * faceSize;
+			gles3ShadowLight_t &light = gles3ShadowLights[ order[k] ];
+			for ( int map = 0; map < light.numMaps; map++ ) {
+				gles3ShadowMap_t &smap = light.maps[map];
+				if ( !RB_GLES3_MapNeedsFrame( smap ) ) {
+					continue;
+				}
+				for ( int face = 0; face < 6; face++ ) {
+					R_GLES3_MortonPlace( area, edge, smap.frameX[face], smap.frameY[face] );
+					area += static_cast<long long>( edge ) * edge;
+					extent = Max( extent, Max( smap.frameX[face], smap.frameY[face] ) + edge );
+				}
+				smap.frameFaceSize = edge;
+				smap.inFrame = true;
 			}
-			// faces smaller than the entry's still copy it (RB_GLES3_DrawCacheCopy reads every n-th texel): drawing
-			// all its casters again made the cache worthless once the frame atlas had to shrink the faces
-			smap.inFrame = true;
 		}
 	}
-	return edge;
+	return extent > 0 ? R_GLES3_CeilPowerOfTwo( extent ) : 0;
 }
 
 /*
@@ -1679,12 +1707,21 @@ struct gles3MergedBlock_t {
 };
 
 static bool RB_GLES3_MergePointFaces( int &projectedEdge, int pointEdge ) {
-	if ( projectedEdge <= 0 || pointEdge <= 0 || gles3PointFaceSize <= 0 ) {
+	if ( projectedEdge <= 0 || pointEdge <= 0 ) {
 		return false;
 	}
 	static gles3MergedBlock_t blocks[ GLES3_MAX_SHADOW_LIGHTS * 2 * 6 ];
 	int numBlocks = 0;
 	const int rootEdge = R_GLES3_ProjectedAtlasSize();
+	// faces bigger than the projected atlas may be stay in their own
+	for ( int i = 0; i < gles3NumShadowLights; i++ ) {
+		const gles3ShadowLight_t &light = gles3ShadowLights[i];
+		for ( int map = 0; light.valid && light.point && map < light.numMaps; map++ ) {
+			if ( light.maps[map].inFrame && light.maps[map].frameFaceSize > rootEdge ) {
+				return false;
+			}
+		}
+	}
 	for ( int edge = rootEdge; edge >= 1; edge >>= 1 ) {
 		// the projected blocks of this edge, then the point faces when they are this big: falling edges throughout
 		for ( int i = 0; i < gles3NumShadowLights; i++ ) {
@@ -1698,16 +1735,13 @@ static bool RB_GLES3_MergePointFaces( int &projectedEdge, int pointEdge ) {
 				}
 			}
 		}
-		if ( edge != gles3PointFaceSize ) {
-			continue;
-		}
 		for ( int i = 0; i < gles3NumShadowLights; i++ ) {
 			gles3ShadowLight_t &light = gles3ShadowLights[i];
 			if ( !light.valid || !light.point ) {
 				continue;
 			}
 			for ( int map = 0; map < light.numMaps; map++ ) {
-				if ( !light.maps[map].inFrame ) {
+				if ( !light.maps[map].inFrame || light.maps[map].frameFaceSize != edge ) {
 					continue;
 				}
 				for ( int face = 0; face < 6; face++ ) {
@@ -2262,7 +2296,7 @@ static bool RB_GLES3_DrawFrameCopies( bool point ) {
 			}
 			const gles3ShadowCacheEntry_t &entry = gles3CacheEntries[ smap.cacheEntry ];
 			const int tiles = point ? 6 : 1;
-			const int size = point ? gles3PointFaceSize : light.blockEdge;
+			const int size = point ? smap.frameFaceSize : light.blockEdge;
 			const int scale = Max( 1, entry.edge / Max( 1, size ) );
 			for ( int t = 0; t < tiles; t++ ) {
 				float *row = &gles3CopyRows[ count++ * 12 ];
@@ -2331,22 +2365,22 @@ static void RB_GLES3_DrawFrameMaps( bool point, bool beginPass ) {
 				for ( int face = 0; face < 6; face++ ) {
 					if ( entry != NULL && !copied ) {
 						RB_GLES3_DrawCacheCopy( entry->blockX[face], entry->blockY[face], entry->edge, smap.frameX[face], smap.frameY[face],
-							gles3PointFaceSize );
+							smap.frameFaceSize );
 					}
-					RB_GLES3_DrawPointFace( light, face, smap.frameX[face], smap.frameY[face], gles3PointFaceSize, faceInstancing );
+					RB_GLES3_DrawPointFace( light, face, smap.frameX[face], smap.frameY[face], smap.frameFaceSize, faceInstancing );
 				}
 				if ( faceInstancing ) {
 					// drawn with every other map's after the loop
 					const int set = RB_GLES3_AddTileSet( i );
 					if ( set >= 0 ) {
 						for ( int face = 0; face < 6; face++ ) {
-							RB_GLES3_SetTileOfSet( set, face, smap.frameX[face], smap.frameY[face], gles3PointFaceSize );
+							RB_GLES3_SetTileOfSet( set, face, smap.frameX[face], smap.frameY[face], smap.frameFaceSize );
 						}
 						RB_GLES3_CollectInstancedCasters( set );
 					} else {
 						// no set left: these casters drawn here, face by face
 						for ( int face = 0; face < 6; face++ ) {
-							RB_GLES3_DrawPointFace( light, face, smap.frameX[face], smap.frameY[face], gles3PointFaceSize, false );
+							RB_GLES3_DrawPointFace( light, face, smap.frameX[face], smap.frameY[face], smap.frameFaceSize, false );
 						}
 					}
 				}
@@ -2389,7 +2423,7 @@ static void RB_GLES3_SetReadPlacements( int cacheFaceSize ) {
 					smap.readX[b] = smap.frameX[b];
 					smap.readY[b] = smap.frameY[b];
 				}
-				smap.readFaceSize = gles3PointFaceSize;
+				smap.readFaceSize = smap.frameFaceSize;
 			} else {
 				const gles3ShadowCacheEntry_t &entry = gles3CacheEntries[ smap.cacheEntry ];
 				smap.readAtlas = GLES3_ATLAS_CACHE;
@@ -2743,7 +2777,7 @@ static void RB_GLES3_PlanMoments( void ) {
 			if ( !RB_GLES3_MapHasTranslucentCasters( light, smap ) ) {
 				continue;
 			}
-			const int edge = light.point ? Max( 16, gles3PointFaceSize / 4 ) : Max( 32, light.blockEdge / 4 );
+			const int edge = light.point ? Max( 16, smap.readFaceSize / 4 ) : Max( 32, light.blockEdge / 4 );
 			const int blocks = light.point ? 6 : 1;
 			bool placed = true;
 			for ( int b = 0; b < blocks && placed; b++ ) {
@@ -3107,7 +3141,7 @@ static void RB_GLES3_BindMoments( const gles3ShadowLight_t *light, const gles3Sh
 	}
 	const float texel = 1.0f / static_cast<float>( gles3MomentSize );
 	const float radius = r_shadowMapTranslucentFilterRadius.GetFloat() >= 0.0f ? r_shadowMapTranslucentFilterRadius.GetFloat() : opaqueRadius;
-	const int depthEdge = light->point ? Max( 1, gles3PointFaceSize ) : Max( 1, light->blockEdge );
+	const int depthEdge = light->point ? Max( 1, smap.readFaceSize ) : Max( 1, light->blockEdge );
 	const float reach = radius > 0.0f ? Max( radius, 0.5f ) * static_cast<float>( smap.momentEdge ) / static_cast<float>( depthEdge ) * texel : 0.0f;
 	R_GLES3_SetParm( RP_SHADOW_MOMENT, 1.0f, r_shadowMapTranslucentDensity.GetFloat(), reach, r_shadowMapTranslucentMinVariance.GetFloat() );
 	R_GLES3_SetParm( RP_SHADOW_MOMENT2, r_shadowMapTranslucentBleedReduction.GetFloat(), texel, 0.0f, 0.0f );
@@ -3372,7 +3406,6 @@ struct gles3ShadowStash_t {
 	int								numLights;
 	shadowMapProjectedLightState_t *states;			// GLES3_MAX_SHADOW_LIGHTS, kept for the next group
 	gles3ShadowLight_t *			lights;
-	int								pointFaceSize;
 	bool							pointInProjected;
 	GLuint							atlas[2];		// projected, point
 	int								atlasSize[2];
@@ -3411,7 +3444,6 @@ bool RB_GLES3_ShadowStashView( void ) {
 		memcpy( stash.states, gles3ShadowStates, gles3NumShadowLights * sizeof( shadowMapProjectedLightState_t ) );
 		memcpy( stash.lights, gles3ShadowLights, gles3NumShadowLights * sizeof( gles3ShadowLight_t ) );
 	}
-	stash.pointFaceSize = gles3PointFaceSize;
 	stash.pointInProjected = gles3PointInProjected;
 	// the atlases its pass took go aside with it; the others stay for the next pass
 	static const int kinds[2] = { GLES3_ATLAS_PROJECTED, GLES3_ATLAS_POINT };
@@ -3468,7 +3500,6 @@ void RB_GLES3_ShadowRestoreView( const viewDef_t *view ) {
 			memcpy( gles3ShadowLights, stash.lights, stash.numLights * sizeof( gles3ShadowLight_t ) );
 		}
 		gles3ShadowViewDef = stash.view;
-		gles3PointFaceSize = stash.pointFaceSize;
 		gles3PointInProjected = stash.pointInProjected;
 		gles3ShadowAtlas[GLES3_ATLAS_PROJECTED] = stash.atlas[0];
 		gles3ShadowAtlas[GLES3_ATLAS_POINT] = stash.atlas[1];

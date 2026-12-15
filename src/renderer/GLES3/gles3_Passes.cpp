@@ -1952,9 +1952,12 @@ static void RB_GLES3_DrawInteraction( const drawInteraction_t *din ) {
 	one surface state -- the vertices (a model surface's, or the merged
 	world's), the winding, the images, matrices, specular and vertex colour,
 	the light's images -- are one draw, an instance a light stage and space
-	(32 at most): its model rows, its colours, its scissor (clip distances,
-	EXT_clip_cull_distance, where the per light draw had glScissor) and its
-	light stage's slot of u_slots (its origin and planes, the world's).
+	(32 at most): its model rows, its colours, its scissor (the per light
+	draw's glScissor rectangle in the target's pixels, which the fragment
+	program keeps: clip distances would cut the triangles, and the equal
+	depth test fails where a cut triangle's depth is not the depth pass's)
+	and its light stage's slot of u_slots (its origin and planes, the
+	world's).
 
 	A light lights only its own triangles of a surface (R_CreateLightTris
 	leaves out those facing away from it and those out of its volume, and
@@ -1976,7 +1979,7 @@ static void RB_GLES3_DrawInteraction( const drawInteraction_t *din ) {
 */
 static idCVar r_gles3LightInstancing( "r_gles3LightInstancing", "1", CVAR_RENDERER | CVAR_BOOL,
 	"OpenGL ES 3.2 renderer: the interactions of the lights without shadows drawn a draw a surface state for all of "
-	"them, an instance a light stage and space (EXT_clip_cull_distance)" );
+	"them, an instance a light stage and space" );
 
 static const int GLES3_LIGHT_SLOTS = 32;			// u_slots: five vec4 a light stage
 static const int GLES3_LIGHT_SLOT_FLOATS = 20;
@@ -2066,7 +2069,6 @@ static glIndex_t *			gles3LightIndexes = NULL;
 static int					gles3LightIndexCapacity = 0;
 static unsigned int *		gles3LightMasks = NULL;
 static int					gles3LightMaskCapacity = 0;
-static bool					gles3LightClipping = false;		// the clip distances enabled
 
 static int R_GLES3_CompareInts( int a, int b ) {
 	return a < b ? -1 : ( a > b ? 1 : 0 );
@@ -2434,27 +2436,12 @@ static void RB_GLES3_LightScissorRect( const idScreenRect &rect, float out[4] ) 
 	out[3] = static_cast<float>( RB_TileOffsetY() + viewport.y1 + rect.y2 + 1 );
 }
 
-static void RB_GLES3_SetLightClipping( bool on ) {
-	if ( gles3LightClipping == on ) {
-		return;
-	}
-	for ( int i = 0; i < 4; i++ ) {
-		if ( on ) {
-			glEnable( GL_CLIP_DISTANCE0_EXT + i );
-		} else {
-			glDisable( GL_CLIP_DISTANCE0_EXT + i );
-		}
-	}
-	gles3LightClipping = on;
-}
-
 static int RB_GLES3_LightTriOrder( const void *x, const void *y ) {
 	return R_GLES3_CompareInts( static_cast<const gles3LightTri_t *>( x )->id, static_cast<const gles3LightTri_t *>( y )->id );
 }
 
 // the draw's records one at a time, as the per light draws would have drawn them
 static void RB_GLES3_DrawLightRecordsAlone( void ) {
-	RB_GLES3_SetLightClipping( false );
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | backEnd.depthFunc );
 	for ( int i = 0; i < gles3NumLightDrawRecords; i++ ) {
 		const gles3LightRecord_t &record = gles3LightRecords[ gles3LightDrawRecords[i] ];
@@ -2549,7 +2536,7 @@ static bool RB_GLES3_DrawLightInstanceSet( void ) {
 	RB_GLES3_BindInteractionImage( 6, globalImages->specularTableImage );
 	R_GLES3_UseProgram( program );
 	R_GLES3_UploadSlots( program, gles3LightSlotData, gles3NumLightSlots * ( GLES3_LIGHT_SLOT_FLOATS / 4 ) );
-	RB_GLES3_SetLightClipping( false );	// (the scissor is the fragment program's: RB_GLES3_LightScissorRect)
+	// (no glScissor: each instance's scissor is the fragment program's, RB_GLES3_LightScissorRect)
 
 	// a model surface every instance lights whole: its own indexes
 	const int sourceTris = headPair.source->numIndexes / 3;
@@ -2733,7 +2720,6 @@ static void RB_GLES3_DrawLightInstances( void ) {
 	if ( gles3NumLightPairs > pageFirstPair ) {
 		RB_GLES3_DrawLightPage( pageFirstPair );
 	}
-	RB_GLES3_SetLightClipping( false );
 	backEnd.currentSpace = NULL;	// the instances set the world's parms
 	GL_SelectTexture( 0 );
 	if ( gles3NumLightDrawn > 1 ) {
