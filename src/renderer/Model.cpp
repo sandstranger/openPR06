@@ -74,9 +74,20 @@ idCVar idRenderModelStatic::r_slopNormal( "r_slopNormal", "0.02", CVAR_RENDERER,
 #else
 #define R_STATIC_BATCHING_DEFAULT "0"
 #endif
+// The OpenGL ES 3.2 tile renderer merges the world itself (r_gles3WorldMerge, gles3_WorldMerge.cpp): the visible area
+// surfaces of a material in one draw, each light's triangles of them, every shadow tile's casters. The world's batches
+// undo it: each is an entity of its own (a space the merge does not join with the world's or another batch's), drawn
+// whole wherever one of its areas is seen and cast whole into every light it reaches. Six PREY maps on its Linux stand
+// (24 views, shadow maps): 4348 draws without them, 5428 with them; shadow draws 605 against 1437, shadow triangles
+// 272870 against 419919; the frames the same. The models' batches cost nothing there and stay.
+#if defined( OPR06_GLES3 )
+#define R_STATIC_BATCHING_WORLD_DEFAULT "0"
+#else
+#define R_STATIC_BATCHING_WORLD_DEFAULT R_STATIC_BATCHING_DEFAULT
+#endif
 idCVar r_staticBatching( "r_staticBatching", R_STATIC_BATCHING_DEFAULT, CVAR_RENDERER | CVAR_BOOL,
 	"merge the opaque surfaces of a static model that share a material and a 2048 unit cell (models loaded after a change)" );
-idCVar r_staticBatchingWorld( "r_staticBatchingWorld", R_STATIC_BATCHING_DEFAULT, CVAR_RENDERER | CVAR_BOOL,
+idCVar r_staticBatchingWorld( "r_staticBatchingWorld", R_STATIC_BATCHING_WORLD_DEFAULT, CVAR_RENDERER | CVAR_BOOL,
 	"at map load, merge the opaque world surfaces of a material and a 2048 unit cell across BSP areas into world models "
 	"of their own; needs r_staticBatching (maps loaded after a change)" );
 static idCVar r_staticBatchingDebug( "r_staticBatchingDebug", "0", CVAR_RENDERER | CVAR_BOOL,
