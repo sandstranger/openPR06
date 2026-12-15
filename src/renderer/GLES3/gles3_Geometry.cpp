@@ -38,6 +38,8 @@
 #pragma hdrstop
 
 #include "gles3_local.h"
+
+#include <unordered_map>
 #include "../GLStateCache.h"
 // (VertexCache.h comes with tr_local.h)
 
@@ -999,6 +1001,132 @@ bool RB_GLES3_GeometryInstanceable( const srfTriangles_t *tri ) {
 	return true;
 }
 
+/*
+===============================================================================
+
+	The stencil volumes' vertexes in shared buffers (RB_GLES3_StencilShadowPass's batches)
+
+	A light's volumes go into one draw only where their shadow vertexes share a
+	buffer: the frame's temporary ones do (the vertex cache's frame buffer),
+	the static ones have a buffer each (one GL buffer an allocation). A static
+	volume's vertexes are copied once into a buffer of the batches' own, GPU
+	to GPU (glCopyBufferSubData), appended where nothing was written before
+	(no write where the GPU may be reading, Mali's rule), and found again by
+	their cache block and its serial (headers are recycled, serials never).
+	A block is static when it has a serial: the render thread's frame snapshot
+	copies every header and marks the copy TAG_TEMP, the serial goes with it
+	(frame temporaries have none).
+	It starts over (fresh storage, every entry copied again as it is drawn)
+	only at a pass' start, when it is three quarters full: a batch never holds
+	a place that went away.
+
+===============================================================================
+*/
+// a static block's first vertex in the buffer, by its serial; heap allocated, never destroyed (nothing here may run a
+// destructor at exit())
+static std::unordered_map<unsigned long long, int> *	gles3MergedShadows = NULL;
+static GLuint		gles3MergedShadowVbo = 0;
+static int			gles3MergedShadowStorage = 0;	// bytes
+static int			gles3MergedShadowUsed = 0;
+static int			gles3MergedShadowGeneration = -1;
+static const int	GLES3_MERGED_SHADOW_MIN = 4 * 1024 * 1024;
+static const int	GLES3_MERGED_SHADOW_MAX = 32 * 1024 * 1024;
+
+// a stencil pass' start: the buffer made, grown or started over while no batch holds a place in it
+void RB_GLES3_BeginShadowBatches( void ) {
+	if ( gles3MergedShadows == NULL ) {
+		gles3MergedShadows = new std::unordered_map<unsigned long long, int>();
+	}
+	if ( gles3MergedShadowGeneration != tr.glContextGeneration ) {
+		gles3MergedShadowGeneration = tr.glContextGeneration;
+		gles3MergedShadowVbo = 0;		// the context's buffers went with it
+		gles3MergedShadowStorage = 0;
+		gles3MergedShadowUsed = 0;
+		gles3MergedShadows->clear();
+	}
+	if ( gles3MergedShadowVbo != 0 && gles3MergedShadowUsed <= gles3MergedShadowStorage / 4 * 3 ) {
+		return;
+	}
+	const int storage = gles3MergedShadowVbo == 0 ? GLES3_MERGED_SHADOW_MIN
+		: Min( gles3MergedShadowStorage * 2, GLES3_MERGED_SHADOW_MAX );
+	if ( gles3MergedShadowVbo == 0 ) {
+		glGenBuffers( 1, &gles3MergedShadowVbo );
+	}
+	// fresh storage: the draws of the old one keep it until they are done
+	glBindBuffer( GL_COPY_WRITE_BUFFER, gles3MergedShadowVbo );
+	glBufferData( GL_COPY_WRITE_BUFFER, storage, NULL, GL_STATIC_DRAW );
+	gles3MergedShadowStorage = storage;
+	gles3MergedShadowUsed = 0;
+	gles3MergedShadows->clear();
+}
+
+void R_GLES3_ShadowBatches_PurgeGL( void ) {
+	if ( gles3MergedShadowVbo != 0 && gles3MergedShadowGeneration == tr.glContextGeneration && glConfig.isInitialized ) {
+		glDeleteBuffers( 1, &gles3MergedShadowVbo );
+	}
+	gles3MergedShadowVbo = 0;
+	gles3MergedShadowStorage = 0;
+	gles3MergedShadowUsed = 0;
+	if ( gles3MergedShadows != NULL ) {
+		gles3MergedShadows->clear();
+	}
+}
+
+// where a volume's shadow vertexes are for a batch: the buffer and their first vertex in it (counted from the buffer's
+// start: gl_VertexID of a draw over it from offset 0); false: it is drawn alone (no buffer of its own, or no room)
+bool RB_GLES3_ShadowBatchVerts( const srfTriangles_t *tri, GLuint &vbo, int &base ) {
+	const vertCache_t *cache = tri != NULL ? tri->shadowCache : NULL;
+	if ( cache == NULL || cache->vbo == 0 || cache->tag == TAG_FREE || cache->offset < 0
+			|| cache->offset % static_cast<int>( sizeof( shadowCache_t ) ) != 0 ) {
+		return false;
+	}
+	if ( cache->serial == 0 ) {
+		// a frame temporary: the frame's buffer, which the frame's other temporaries share
+		vbo = cache->vbo;
+		base = cache->offset / static_cast<int>( sizeof( shadowCache_t ) );
+		return true;
+	}
+	if ( gles3MergedShadowVbo == 0 || gles3MergedShadows == NULL ) {
+		return false;
+	}
+	auto found = gles3MergedShadows->find( cache->serial );
+	if ( found != gles3MergedShadows->end() ) {
+		vbo = gles3MergedShadowVbo;
+		base = found->second;
+		return true;
+	}
+	const int bytes = cache->size;
+	if ( bytes <= 0 || bytes % static_cast<int>( sizeof( shadowCache_t ) ) != 0
+			|| gles3MergedShadowUsed + bytes > gles3MergedShadowStorage ) {
+		return false;
+	}
+	glBindBuffer( GL_COPY_READ_BUFFER, cache->vbo );
+	glBindBuffer( GL_COPY_WRITE_BUFFER, gles3MergedShadowVbo );
+	glCopyBufferSubData( GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, cache->offset, gles3MergedShadowUsed, bytes );
+	base = gles3MergedShadowUsed / static_cast<int>( sizeof( shadowCache_t ) );
+	( *gles3MergedShadows )[ cache->serial ] = base;
+	gles3MergedShadowUsed += bytes;
+	vbo = gles3MergedShadowVbo;
+	return true;
+}
+
+// a batch of volumes: their indexes, each shifted to its vertexes' place in vbo, over vbo from its start (base vertex
+// 0: gl_VertexID is the vertex's place in the buffer, the batch program's key to its volume); the parms committed
+bool RB_GLES3_DrawShadowBatch( GLuint vbo, const glIndex_t *indexes, int numIndexes ) {
+	if ( indexes == NULL || numIndexes <= 0 ) {
+		return false;
+	}
+	RB_GLES3_BindVerts( GLES3_LAYOUT_SHADOW, vbo, 0, sizeof( shadowCache_t ) );
+	R_GLES3_CommitParms();
+	backEnd.pc.c_shadowElements++;
+	backEnd.pc.c_shadowIndexes += numIndexes;
+	if ( !RB_GLES3_DrawStreamIndexes( indexes, numIndexes ) ) {
+		return false;
+	}
+	gles3FrameStats.shadowVolumeDraws++;
+	return true;
+}
+
 void RB_GLES3_DrawShadowElements( const drawSurf_t *surf, int numIndexes ) {
 	const srfTriangles_t *tri = surf->geo;
 	if ( numIndexes <= 0 ) {
@@ -1009,8 +1137,10 @@ void RB_GLES3_DrawShadowElements( const drawSurf_t *surf, int numIndexes ) {
 		backEnd.pc.c_shadowElements++;
 		backEnd.pc.c_shadowIndexes += numIndexes * gles3GroupInstances;
 		RB_GLES3_DrawElementsInstanced( tri, gles3GroupRows, gles3GroupInstances, numIndexes );
+		gles3FrameStats.shadowVolumeDraws++;
 		return;
 	}
+	gles3FrameStats.shadowVolumeDraws++;
 	backEnd.pc.c_shadowElements++;
 	backEnd.pc.c_shadowIndexes += numIndexes;
 	backEnd.pc.c_shadowVertexes += tri->numVerts;

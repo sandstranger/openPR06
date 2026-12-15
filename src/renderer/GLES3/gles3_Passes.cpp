@@ -2845,6 +2845,24 @@ static idCVar r_gles3StencilPreload( "r_gles3StencilPreload", "0", CVAR_RENDERER
 	"OpenGL ES 3.2 renderer: a shadow volume with caps drawn twice, Doom 3's preload and depth pass, instead of once z-fail "
 	"(the same stencil; comparisons)" );
 
+// the stencil operations of a volume drawn once: depth pass when the view is outside it, else z-fail with its caps
+static void RB_GLES3_SetVolumeStencilOps( bool external ) {
+	// the faces the classic path rasterizes with CT_FRONT_SIDED and CT_BACK_SIDED, a mirror swapping them
+	const GLenum frontSidedFace = backEnd.viewDef->isMirror ? GL_FRONT : GL_BACK;
+	const GLenum backSidedFace = backEnd.viewDef->isMirror ? GL_BACK : GL_FRONT;
+	const int ops = ( external ? 0 : 1 ) + ( backEnd.viewDef->isMirror ? 2 : 0 );
+	if ( ops != gles3VolumeStencilOps ) {
+		gles3VolumeStencilOps = ops;
+		if ( external ) {
+			glStencilOpSeparate( frontSidedFace, GL_KEEP, GL_KEEP, tr.stencilIncr );
+			glStencilOpSeparate( backSidedFace, GL_KEEP, GL_KEEP, tr.stencilDecr );
+		} else {
+			glStencilOpSeparate( frontSidedFace, GL_KEEP, tr.stencilDecr, GL_KEEP );
+			glStencilOpSeparate( backSidedFace, GL_KEEP, tr.stencilIncr, GL_KEEP );
+		}
+	}
+}
+
 static void RB_GLES3_T_Shadow( const drawSurf_t *surf, gles3Program_t *program ) {
 	const srfTriangles_t *tri = surf->geo;
 	if ( tri == NULL || tri->shadowCache == NULL ) {
@@ -2888,18 +2906,254 @@ static void RB_GLES3_T_Shadow( const drawSurf_t *surf, gles3Program_t *program )
 		RB_GLES3_DrawShadowElements( surf, numIndexes );
 		return;
 	}
-	const int ops = ( external ? 0 : 1 ) + ( backEnd.viewDef->isMirror ? 2 : 0 );
-	if ( ops != gles3VolumeStencilOps ) {
-		gles3VolumeStencilOps = ops;
-		if ( external ) {
-			glStencilOpSeparate( frontSidedFace, GL_KEEP, GL_KEEP, tr.stencilIncr );
-			glStencilOpSeparate( backSidedFace, GL_KEEP, GL_KEEP, tr.stencilDecr );
-		} else {
-			glStencilOpSeparate( frontSidedFace, GL_KEEP, tr.stencilDecr, GL_KEEP );
-			glStencilOpSeparate( backSidedFace, GL_KEEP, tr.stencilIncr, GL_KEEP );
-		}
-	}
+	RB_GLES3_SetVolumeStencilOps( external );
 	RB_GLES3_DrawShadowElements( surf, numIndexes );
+}
+
+/*
+====================
+RB_GLES3_DrawVolumeBatches
+
+A light's stencil volumes, many in one draw. Instances do not fit them: each volume has its own silhouette, its own
+indexes (568 volumes in 24 views of six maps, none instanced). Those whose shadow vertexes share a buffer
+(RB_GLES3_ShadowBatchVerts: the frame's temporary ones as they are, the static ones copied once into a buffer of the
+batches' own) go into one draw for each buffer, stencil operations and winding, 32 at most: their indexes shifted to
+their vertexes' place in the buffer through the backend's stream (one draw on every GPU, Mali's driver has no multi
+draw), each volume's model rows and local light origin in u_slots, found by gl_VertexID (the shadowVolume program's
+PROGRAM_B). The same positions to the bit as each volume's own draw, the stencil counts the same in any order (the
+wrapping increments and decrements add up).
+
+Each volume keeps its own scissor: PREY's volumes are not all closed (casters that are not closed meshes), and a
+volume's scissor hides where it leaks -- drawn under the union of their rects, batches put black wedges on the floors
+of harvesterb that neither the volumes drawn alone nor the shadow maps have. The batch's glScissor is the union, and
+where its volumes' rects differ the fragment program keeps each to its own (PROGRAM_C, the pixels glScissor keeps;
+the triangles stay whole). A volume joins a batch only while its rect is half of the union or more: the pixels the
+fragment program throws away stay under the volume's own. A shadow vertex block twice in one batch (two entities of
+one model) would be two volumes in one range: the second goes into another batch. The others, and every volume with
+r_gles3StencilPreload, are drawn one at a time as before. gles3VolumeDone marks those drawn here.
+====================
+*/
+static idCVar r_gles3VolumeBatching( "r_gles3VolumeBatching", "1", CVAR_RENDERER | CVAR_BOOL,
+	"OpenGL ES 3.2 renderer: a light's stencil volumes whose shadow vertexes share a buffer (the frame's, or the static "
+	"ones copied once into one of the batches' own) drawn a draw for up to 32 of them" );
+
+static const int GLES3_VOLUME_BATCH = 32;
+static const int GLES3_VOLUME_SLOT_VEC4S = 5;
+// the backend's stream takes an allocation of 2 MB at most
+static const int GLES3_VOLUME_BATCH_INDEXES = ( 2 * 1024 * 1024 ) / static_cast<int>( sizeof( glIndex_t ) ) - 64;
+
+struct gles3VolumeMember_t {
+	int					index;		// into gles3PassList
+	GLuint				vbo;
+	int					base;		// its first vertex in vbo
+	int					numIndexes;
+	bool				external;
+	bool				mirrored;
+	int					area;		// its scissor's pixels
+};
+
+// grown, never freed: nothing here may run a destructor at exit()
+static gles3VolumeMember_t *	gles3VolumeMembers = NULL;
+static gles3VolumeMember_t *	gles3VolumeLeft = NULL;
+static int						gles3VolumeMemberCapacity = 0;
+static bool *					gles3VolumeDone = NULL;
+static int						gles3VolumeDoneCapacity = 0;
+static glIndex_t *				gles3VolumeIndexes = NULL;
+static int						gles3VolumeIndexCapacity = 0;
+static float					gles3VolumeSlots[ GLES3_VOLUME_BATCH * GLES3_VOLUME_SLOT_VEC4S * 4 ];
+
+static int RB_GLES3_RectArea( const idScreenRect &rect ) {
+	return rect.IsEmpty() ? 0 : ( rect.x2 - rect.x1 + 1 ) * ( rect.y2 - rect.y1 + 1 );
+}
+
+// a run's order: buffer, operations, winding, then the largest scissors first
+static int RB_GLES3_CompareVolumeMembers( const void *a, const void *b ) {
+	const gles3VolumeMember_t *ma = static_cast<const gles3VolumeMember_t *>( a );
+	const gles3VolumeMember_t *mb = static_cast<const gles3VolumeMember_t *>( b );
+	if ( ma->vbo != mb->vbo ) {
+		return ma->vbo < mb->vbo ? -1 : 1;
+	}
+	if ( ma->external != mb->external ) {
+		return ma->external ? -1 : 1;
+	}
+	if ( ma->mirrored != mb->mirrored ) {
+		return ma->mirrored ? 1 : -1;
+	}
+	if ( ma->area != mb->area ) {
+		return ma->area > mb->area ? -1 : 1;
+	}
+	return ma->index - mb->index;
+}
+
+static int RB_GLES3_CompareVolumeBases( const void *a, const void *b ) {
+	const gles3VolumeMember_t *ma = static_cast<const gles3VolumeMember_t *>( a );
+	const gles3VolumeMember_t *mb = static_cast<const gles3VolumeMember_t *>( b );
+	return ma->base < mb->base ? -1 : ( ma->base > mb->base ? 1 : 0 );
+}
+
+// one batch: its volumes in ascending order of their first vertex (all distinct), the union of their scissors
+static void RB_GLES3_DrawVolumeBatch( const gles3VolumeMember_t *members, int n, const idScreenRect &scissor ) {
+	bool sameScissor = true;
+	const idScreenRect &headRect = gles3PassList[ members[0].index ]->scissorRect;
+	for ( int k = 1; k < n && sameScissor; k++ ) {
+		sameScissor = gles3PassList[ members[k].index ]->scissorRect.Equals( headRect );
+	}
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_SHADOW_VOLUME,
+		GLES3_VAR_PROGRAM_B | ( sameScissor ? 0 : GLES3_VAR_PROGRAM_C ) );
+	if ( program == NULL || R_GLES3_ProgramSlotsLocation( program ) < 0 ) {
+		return;
+	}
+	int numIndexes = 0;
+	for ( int k = 0; k < n; k++ ) {
+		numIndexes += members[k].numIndexes;
+	}
+	if ( gles3VolumeIndexCapacity < numIndexes ) {
+		if ( gles3VolumeIndexes != NULL ) {
+			Mem_Free( gles3VolumeIndexes );
+		}
+		gles3VolumeIndexCapacity = Max( numIndexes, Max( 65536, gles3VolumeIndexCapacity * 2 ) );
+		gles3VolumeIndexes = static_cast<glIndex_t *>( Mem_Alloc( gles3VolumeIndexCapacity * sizeof( glIndex_t ), MA_RENDER ) );
+	}
+	int written = 0;
+	for ( int k = 0; k < GLES3_VOLUME_BATCH; k++ ) {
+		float *slot = &gles3VolumeSlots[ k * GLES3_VOLUME_SLOT_VEC4S * 4 ];
+		if ( k >= n ) {
+			memset( slot, 0, GLES3_VOLUME_SLOT_VEC4S * 4 * sizeof( float ) );
+			slot[15] = 1.0e30f;		// past every vertex
+			continue;
+		}
+		const drawSurf_t *surf = gles3PassList[ members[k].index ];
+		R_GLES3_InstanceRows( surf->space->modelMatrix, slot );
+		idVec3 localLight;
+		R_GlobalPointToLocal( surf->space->modelMatrix, backEnd.vLight->globalLightOrigin, localLight );
+		slot[12] = localLight.x;
+		slot[13] = localLight.y;
+		slot[14] = localLight.z;
+		slot[15] = static_cast<float>( members[k].base );
+		RB_GLES3_LightScissorRect( surf->scissorRect, &slot[16] );
+		const glIndex_t *source = surf->geo->indexes;
+		const glIndex_t base = static_cast<glIndex_t>( members[k].base );
+		for ( int j = 0; j < members[k].numIndexes; j++ ) {
+			gles3VolumeIndexes[ written + j ] = source[j] + base;
+		}
+		written += members[k].numIndexes;
+	}
+	// the winding of their spaces (all mirrored or none), their stencil operations
+	RB_GLES3_SetSurfaceSpace( gles3PassList[ members[0].index ] );
+	RB_GLES3_SetScissor( scissor );
+	GL_Cull( CT_TWO_SIDED );
+	RB_GLES3_SetVolumeStencilOps( members[0].external );
+	R_GLES3_UseProgram( program );
+	R_GLES3_UploadSlots( program, gles3VolumeSlots, GLES3_VOLUME_BATCH * GLES3_VOLUME_SLOT_VEC4S );
+	if ( RB_GLES3_DrawShadowBatch( members[0].vbo, gles3VolumeIndexes, written ) ) {
+		for ( int k = 0; k < n; k++ ) {
+			gles3VolumeDone[ members[k].index ] = true;
+		}
+		gles3FrameStats.shadowVolumesBatched += n;
+	}
+}
+
+static void RB_GLES3_DrawVolumeBatches( int count ) {
+	if ( gles3VolumeDoneCapacity < count ) {
+		if ( gles3VolumeDone != NULL ) {
+			Mem_Free( gles3VolumeDone );
+		}
+		gles3VolumeDoneCapacity = Max( count, Max( 1024, gles3VolumeDoneCapacity * 2 ) );
+		gles3VolumeDone = static_cast<bool *>( Mem_Alloc( gles3VolumeDoneCapacity * sizeof( bool ), MA_RENDER ) );
+	}
+	memset( gles3VolumeDone, 0, count * sizeof( bool ) );
+	if ( !r_gles3VolumeBatching.GetBool() || r_gles3StencilPreload.GetBool() || count < 2 ) {
+		return;
+	}
+	if ( gles3VolumeMemberCapacity < count ) {
+		if ( gles3VolumeMembers != NULL ) {
+			Mem_Free( gles3VolumeMembers );
+			Mem_Free( gles3VolumeLeft );
+		}
+		gles3VolumeMemberCapacity = Max( count, Max( 256, gles3VolumeMemberCapacity * 2 ) );
+		gles3VolumeMembers = static_cast<gles3VolumeMember_t *>( Mem_Alloc( gles3VolumeMemberCapacity * sizeof( gles3VolumeMember_t ), MA_RENDER ) );
+		gles3VolumeLeft = static_cast<gles3VolumeMember_t *>( Mem_Alloc( gles3VolumeMemberCapacity * sizeof( gles3VolumeMember_t ), MA_RENDER ) );
+	}
+	RB_GLES3_BeginShadowBatches();
+	int numMembers = 0;
+	for ( int i = 0; i < count; i++ ) {
+		const drawSurf_t *surf = gles3PassList[i];
+		const int numIndexes = gles3PassAux[i] >> 1;
+		// an instance group's volumes are drawn by it; the indexes must be at hand to be shifted; an empty scissor
+		// draws nothing
+		if ( gles3PassGroupOf[i] >= 0 || numIndexes <= 0 || numIndexes > GLES3_VOLUME_BATCH_INDEXES || surf->space == NULL
+				|| surf->geo->indexes == NULL || surf->scissorRect.IsEmpty() ) {
+			continue;
+		}
+		gles3VolumeMember_t &member = gles3VolumeMembers[ numMembers ];
+		if ( !RB_GLES3_ShadowBatchVerts( surf->geo, member.vbo, member.base ) ) {
+			continue;
+		}
+		member.index = i;
+		member.numIndexes = numIndexes;
+		member.external = ( gles3PassAux[i] & 1 ) != 0;
+		member.mirrored = R_GLES3_ModelMirrored( surf->space->modelMatrix );
+		member.area = RB_GLES3_RectArea( surf->scissorRect );
+		numMembers++;
+	}
+	if ( numMembers < 2 ) {
+		return;
+	}
+	qsort( gles3VolumeMembers, numMembers, sizeof( gles3VolumeMember_t ), RB_GLES3_CompareVolumeMembers );
+	for ( int first = 0; first < numMembers; ) {
+		const gles3VolumeMember_t &head = gles3VolumeMembers[first];
+		int run = 1;
+		while ( first + run < numMembers && gles3VolumeMembers[ first + run ].vbo == head.vbo
+				&& gles3VolumeMembers[ first + run ].external == head.external
+				&& gles3VolumeMembers[ first + run ].mirrored == head.mirrored ) {
+			run++;
+		}
+		// one buffer, operations and winding, the largest scissors first; each batch from the largest left: those whose
+		// rect stays half of the union or more, 32 at most, within the stream's allocation, each block of vertexes
+		// once; a volume no other joins is drawn alone
+		gles3VolumeMember_t *pending = gles3VolumeMembers + first;
+		int numPending = run;
+		while ( numPending > 1 ) {
+			gles3VolumeMember_t batch[ GLES3_VOLUME_BATCH ];
+			int n = 0;
+			int indexes = 0;
+			int numLeft = 0;
+			idScreenRect scissor;
+			for ( int k = 0; k < numPending; k++ ) {
+				const gles3VolumeMember_t &member = pending[k];
+				const idScreenRect &rect = gles3PassList[ member.index ]->scissorRect;
+				bool joins = n == 0;
+				if ( !joins && n < GLES3_VOLUME_BATCH && indexes + member.numIndexes <= GLES3_VOLUME_BATCH_INDEXES ) {
+					idScreenRect grown = scissor;
+					grown.Union( rect );
+					joins = member.area * 2 >= RB_GLES3_RectArea( grown );
+					for ( int m = 0; m < n && joins; m++ ) {
+						joins = batch[m].base != member.base;
+					}
+					if ( joins ) {
+						scissor = grown;
+					}
+				} else if ( joins ) {
+					scissor = rect;
+				}
+				if ( joins ) {
+					batch[ n++ ] = member;
+					indexes += member.numIndexes;
+				} else {
+					gles3VolumeLeft[ numLeft++ ] = member;
+				}
+			}
+			if ( n >= 2 ) {
+				qsort( batch, n, sizeof( gles3VolumeMember_t ), RB_GLES3_CompareVolumeBases );
+				RB_GLES3_DrawVolumeBatch( batch, n, scissor );
+			}
+			// the rest, the largest first still (the head alone is drawn alone)
+			memcpy( pending, gles3VolumeLeft, numLeft * sizeof( gles3VolumeMember_t ) );
+			numPending = numLeft;
+		}
+		first += run;
+	}
+	backEnd.currentSpace = NULL;	// the volumes drawn one at a time set their own parms
 }
 
 // r_showShadowCount (gles3_DebugTools.cpp): a shadow volume as it is, the stencil and cull state the caller's
@@ -2944,14 +3198,35 @@ static void RB_GLES3_StencilShadowPass( const drawSurf_t *drawSurfs ) {
 	// the volumes of one shadow geometry (the same indexes and caps) as instances
 	const int count = RB_GLES3_ChainToList( drawSurfs, NULL );
 	RB_GLES3_ReservePassSurfs( count );
+	GLuint buffers[8];
+	int numBuffers = 0;
 	for ( int i = 0; i < count; i++ ) {
 		const drawSurf_t *surf = gles3PassList[i];
 		bool external = false;
 		const int numIndexes = surf->geo != NULL && surf->geo->shadowCache != NULL ? RB_GLES3_ShadowVolumeIndexes( surf, external ) : 0;
 		gles3PassAux[i] = numIndexes * 2 + ( external ? 1 : 0 );
+		if ( numIndexes > 0 ) {
+			gles3FrameStats.shadowVolumes++;
+			gles3FrameStats.shadowVolumesWorld += surf->space == &backEnd.viewDef->worldSpace
+				|| ( surf->space != NULL && surf->space->entityDef != NULL && surf->space->entityDef->index == 0 ) ? 1 : 0;
+			const GLuint vbo = surf->geo->shadowCache->vbo;
+			int b = 0;
+			while ( b < numBuffers && buffers[b] != vbo ) {
+				b++;
+			}
+			if ( b == numBuffers && numBuffers < 8 ) {
+				buffers[ numBuffers++ ] = vbo;
+			}
+		}
 	}
+	gles3FrameStats.shadowVolumeBuffers += numBuffers;
 	RB_GLES3_BuildPassGroups( gles3PassList, count, GLES3_PASS_SHADOW_VOLUMES, NULL );
+	// many volumes a draw where their vertexes share a buffer; then the others one at a time (or as instances)
+	RB_GLES3_DrawVolumeBatches( count );
 	for ( int i = 0; i < count; i++ ) {
+		if ( gles3VolumeDone[i] ) {
+			continue;
+		}
 		const drawSurf_t *surf = gles3PassList[i];
 		drawSurf_t copy;
 		bool began;

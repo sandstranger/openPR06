@@ -301,6 +301,12 @@ void			RB_GLES3_RestoreColorStream( void );
 bool			RB_GLES3_BindShadowVerts( const srfTriangles_t *tri );
 void			RB_GLES3_DrawElements( const srfTriangles_t *tri, int numIndexes = -1 );
 void			RB_GLES3_DrawShadowElements( const drawSurf_t *surf, int numIndexes );
+// the stencil volumes' batches (RB_GLES3_StencilShadowPass): the shared buffer at a pass' start, where a volume's
+// vertexes are for a batch (false: drawn alone), a batch's draw
+void			RB_GLES3_BeginShadowBatches( void );
+bool			RB_GLES3_ShadowBatchVerts( const srfTriangles_t *tri, GLuint &vbo, int &base );
+bool			RB_GLES3_DrawShadowBatch( GLuint vbo, const glIndex_t *indexes, int numIndexes );
+void			R_GLES3_ShadowBatches_PurgeGL( void );
 // instances of the triangles, three model rows each (attributes 7..9, INSTANCED programs)
 bool			RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *rows, int instances, int numIndexes = -1,
 					int vec4s = 3 );
@@ -443,6 +449,16 @@ struct gles3FrameStats_t {
 	int		lightInstancePairs;		// their light / surface pairs
 	int		lightInstanceDraws;
 	int		lightInstanceMasked;	// draws with triangle masks
+	// the shadow draws by kind: stencil volumes (each light's, its draws, those in the world's space, the shadow
+	// vertex buffers they read); shadow map casters merged (the world's), instanced (a geometry), one at a time
+	int		shadowVolumes;
+	int		shadowVolumeDraws;
+	int		shadowVolumesWorld;
+	int		shadowVolumeBuffers;
+	int		casterMergedDraws;
+	int		casterInstancedDraws;
+	int		casterSingleDraws;
+	int		shadowVolumesBatched;	// volumes drawn in batches (RB_GLES3_DrawVolumeBatches)
 };
 extern gles3FrameStats_t gles3FrameStats;
 extern gles3FrameStats_t gles3LastFrameStats;	// the last finished frame's (RB_GLES3_EndFrameStats)

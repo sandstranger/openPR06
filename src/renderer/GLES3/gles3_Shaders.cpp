@@ -47,6 +47,9 @@
 	"#if defined( INSTANCED )\n" \
 	"ATTR_INSTANCE0 vec4 a_instanceX;\nATTR_INSTANCE1 vec4 a_instanceY;\nATTR_INSTANCE2 vec4 a_instanceZ;\n" \
 	"#define MODEL_X a_instanceX\n#define MODEL_Y a_instanceY\n#define MODEL_Z a_instanceZ\n" \
+	"#elif defined( VOLUME_BATCH )\n" \
+	"vec4 g_modelX;\nvec4 g_modelY;\nvec4 g_modelZ;\n" \
+	"#define MODEL_X g_modelX\n#define MODEL_Y g_modelY\n#define MODEL_Z g_modelZ\n" \
 	"#else\n" \
 	"uniform vec4 rp_modelX;\nuniform vec4 rp_modelY;\nuniform vec4 rp_modelZ;\n" \
 	"#define MODEL_X rp_modelX\n#define MODEL_Y rp_modelY\n#define MODEL_Z rp_modelZ\n" \
@@ -319,13 +322,47 @@ void main() {
 	shadowVolume: shadowCache_t positions, w 0 the ones projected away from
 	the light (to infinity: the projection's far plane is infinite)
 
+	PROGRAM_B (VOLUME_BATCH): many volumes of a light in one draw over a
+	buffer they share (RB_GLES3_DrawVolumeBatches). u_slots holds five vec4
+	for each: its model rows, its local light origin with, in w, its first
+	vertex in the buffer (ascending; the unused ones past every vertex), and
+	its scissor in the target's pixels. A vertex's volume is the last whose
+	first vertex is at most gl_VertexID (a draw from the buffer's start,
+	base vertex 0). The rows and the origin are the values the volume's own
+	draw has as uniforms, through the same expression (TRANSFORM_POSITION):
+	the same positions to the bit. PROGRAM_C: the volumes' scissors differ,
+	the fragment program keeps each to its own (the pixels glScissor would
+	keep; PREY's volumes are not all closed, their own scissor hides where
+	they leak) -- no clip distance: the triangles stay whole.
+
 ===============================================================================
 */
-static const char *const gles3ShadowVolumeVS = GLES3_GLSL_TRANSFORM R"glsl(
+static const char *const gles3ShadowVolumeVS = "#if defined( PROGRAM_B )\n#define VOLUME_BATCH\n#endif\n" GLES3_GLSL_TRANSFORM R"glsl(
 ATTR_POSITION vec4 a_position;
 uniform vec4 rp_localLightOrigin;	// INSTANCED: the world's
+#if defined( VOLUME_BATCH )
+uniform highp vec4 u_slots[160];	// 32 volumes: rows x, y, z, the local light origin and the first vertex, the scissor
+#endif
+#if defined( PROGRAM_C )
+flat out highp vec4 v_scissor;
+#endif
 void main() {
-#if defined( INSTANCED )
+#if defined( VOLUME_BATCH )
+	int k = 0;
+	highp float vertex = float( gl_VertexID );
+	for ( int step = 16; step > 0; step >>= 1 ) {
+		if ( u_slots[ ( k + step ) * 5 + 3 ].w <= vertex ) {
+			k += step;
+		}
+	}
+	g_modelX = u_slots[ k * 5 ];
+	g_modelY = u_slots[ k * 5 + 1 ];
+	g_modelZ = u_slots[ k * 5 + 2 ];
+	vec3 localLight = u_slots[ k * 5 + 3 ].xyz;
+#if defined( PROGRAM_C )
+	v_scissor = u_slots[ k * 5 + 4 ];
+#endif
+#elif defined( INSTANCED )
 	vec3 localLight = LOCAL_VECTOR( rp_localLightOrigin.xyz - vec3( MODEL_X.w, MODEL_Y.w, MODEL_Z.w ) );
 #else
 	vec3 localLight = rp_localLightOrigin.xyz;
@@ -335,9 +372,18 @@ void main() {
 }
 )glsl";
 
-// the volumes only count in the stencil (colour writes off): no colour output (the BFG port's depth only shadow.ps)
+// the volumes only count in the stencil (colour writes off): no colour output (the BFG port's depth only shadow.ps);
+// PROGRAM_C: a batch's volume kept to its own scissor (gl_FragCoord: the pixel's centre, inside when its pixel is)
 static const char *const gles3ShadowVolumeFS = R"glsl(
+#if defined( PROGRAM_C )
+flat in highp vec4 v_scissor;
+#endif
 void main() {
+#if defined( PROGRAM_C )
+	if ( gl_FragCoord.x < v_scissor.x || gl_FragCoord.x >= v_scissor.z || gl_FragCoord.y < v_scissor.y || gl_FragCoord.y >= v_scissor.w ) {
+		discard;
+	}
+#endif
 }
 )glsl";
 

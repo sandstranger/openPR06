@@ -196,6 +196,18 @@ Every step above is written; none was run on a device before it was committed (t
   same registers and the same scissor rules is drawn as instances (the programs' INSTANCED variants work in world
   space; `r_gles3ShowGroups`). The render thread draws snapshot copies: the back end knows triangles by
   `srfTriangles_t::snapshotSource` from frame to frame (the world's vertexes, the shadow cache's contents).
+- Stencil volume batches (`r_gles3VolumeBatching`, 2026-12-15): instances never fit the volumes (each has its own
+  silhouette indexes: 568 volumes in 24 stand views, none instanced). A light's volumes whose shadow vertexes share a
+  buffer (the frame's temporaries; the static blocks, one GL buffer each, copied once GPU to GPU into a buffer of the
+  batches' own, found by their serial -- the snapshot marks every copied header TAG_TEMP) are one draw for each
+  buffer, stencil operations and winding, 32 at most: indexes shifted through the stream (one draw on every GPU),
+  each volume's rows, local light origin, first vertex and scissor in `u_slots`, its volume found by gl_VertexID
+  (shadowVolume PROGRAM_B), its own scissor kept by the fragment program where the batch's rects differ (PROGRAM_C:
+  PREY's volumes are not all closed and their scissors hide the leaks -- under the union, black wedges on the
+  floors); a volume joins only while its rect is half the union or more. Stand: 568 volume draws to 343, the frames
+  equal in 24 views, with the render thread too. `r_gles3ShowStats` prints the shadow draws by kind.
+- Shadow map casters: a world caster alone in its merged run in every tile it reaches (all the frame's single caster
+  draws) is drawn with the instanced casters of its geometry instead.
   The depth pass draws the surfaces sorted before the opaque ones (subviews: mirrors, portals, the sky) before
   its merged and instanced draws: drawn after them, the black those wrote covered the mirrors. The front end derives
   a surface's normals and tangents when it first lights it: the draws that read them (interactions, lit materials'

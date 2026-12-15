@@ -105,12 +105,15 @@ void RB_GLES3_EndFrameStats( void ) {
 			" draws (%d with triangle masks)\n",
 			s.lights, s.stencilLights, s.lightDepthBounds, s.batchedLights, s.batchModelDraws, s.batchPairs, s.multiDrawCommands,
 			s.lightInstanceLights, s.lightInstancePairs, s.lightInstanceDraws, s.lightInstanceMasked );
-		common->Printf( "  shadow maps: %d lights, %d maps, %d caster draws, %d point faces culled | cache: %d read directly, "
-			"%d copied under dynamic casters, %d drawn again | not cached: %d no cache, %d moving, %d parallel or cascaded, "
-			"%d no static caster, %d no contents, %d cache full, %d shared\n",
-			s.shadowLights, s.shadowMaps, s.shadowCasterDraws, s.shadowFaceCulls, s.shadowCacheDirect, s.shadowCacheCopies,
+		common->Printf( "  shadow maps: %d lights, %d maps, %d caster draws (%d merged world, %d instanced, %d single), %d point "
+			"faces culled | cache: %d read directly, %d copied under dynamic casters, %d drawn again | not cached: %d no cache, "
+			"%d moving, %d parallel or cascaded, %d no static caster, %d no contents, %d cache full, %d shared\n",
+			s.shadowLights, s.shadowMaps, s.shadowCasterDraws, s.casterMergedDraws, s.casterInstancedDraws, s.casterSingleDraws,
+			s.shadowFaceCulls, s.shadowCacheDirect, s.shadowCacheCopies,
 			s.shadowCacheRebuilds, s.shadowCacheSkips[0], s.shadowCacheSkips[1], s.shadowCacheSkips[2], s.shadowCacheSkips[3],
 			s.shadowCacheSkips[4], s.shadowCacheSkips[5], s.shadowCacheSkips[6] );
+		common->Printf( "  stencil volumes: %d (%d in the world's space) in %d draws, %d of them in batches, %d vertex buffers\n",
+			s.shadowVolumes, s.shadowVolumesWorld, s.shadowVolumeDraws, s.shadowVolumesBatched, s.shadowVolumeBuffers );
 	}
 	gles3LastFrameStats = gles3FrameStats;
 	memset( &gles3FrameStats, 0, sizeof( gles3FrameStats ) );
@@ -150,6 +153,7 @@ void RB_ShutdownScenePostProcess( void ) {
 	if ( glConfig.isInitialized ) {
 		R_GLES3_Cinematics_PurgeGL();
 		R_GLES3_WorldMerge_PurgeGL();
+		R_GLES3_ShadowBatches_PurgeGL();
 		R_GLES3_Shadows_PurgeGL();
 		R_GLES3_Targets_PurgeGL();
 		R_GLES3_Programs_PurgeGL();

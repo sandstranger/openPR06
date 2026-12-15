@@ -1075,6 +1075,45 @@ static void RB_GLES3_GatherCasters( const viewLight_t *vLight, bool localCasters
 	if ( gles3NumCasters > 1 ) {
 		qsort( gles3Casters, gles3NumCasters, sizeof( gles3Caster_t ), RB_GLES3_CompareCasters );
 	}
+	// A world caster alone in its merged run in every tile it reaches (no other of its space, culling and alpha state
+	// there) gains nothing from the world merge: a draw of one surface a tile. All the frame's single caster draws were
+	// those. It goes with the instanced casters of its geometry instead: one draw for every face and light it reaches.
+	if ( faces && gles3CasterWorldMerge ) {
+		for ( int first = 0; first < gles3NumCasters; ) {
+			const gles3Caster_t &head = gles3Casters[first];
+			int run = 1;
+			while ( head.world && first + run < gles3NumCasters ) {
+				const gles3Caster_t &next = gles3Casters[ first + run ];
+				if ( !next.world || next.surf->space != head.surf->space || next.cull != head.cull || next.alphaStage != head.alphaStage
+						|| ( head.alphaStage != NULL && !RB_GLES3_SameAlphaState( head.surf, next.surf ) ) ) {
+					break;
+				}
+				run++;
+			}
+			if ( head.world ) {
+				// the run's casters in each tile; a caster alone in every tile it reaches
+				int inTile[6] = { 0, 0, 0, 0, 0, 0 };
+				for ( int k = 0; k < run; k++ ) {
+					for ( int tile = 0; tile < 6; tile++ ) {
+						inTile[tile] += ( point ? ( gles3Casters[ first + k ].culledFaces & ( 1 << tile ) ) == 0 : tile == 0 ) ? 1 : 0;
+					}
+				}
+				for ( int k = 0; k < run; k++ ) {
+					gles3Caster_t &caster = gles3Casters[ first + k ];
+					if ( !RB_GLES3_GeometryInstanceable( caster.surf->geo ) ) {
+						continue;
+					}
+					bool alone = true;
+					for ( int tile = 0; tile < 6 && alone; tile++ ) {
+						const bool reaches = point ? ( caster.culledFaces & ( 1 << tile ) ) == 0 : tile == 0;
+						alone = !reaches || inTile[tile] == 1;
+					}
+					caster.faceInstanced = alone;
+				}
+			}
+			first += run;
+		}
+	}
 	if ( gles3FaceCasterCapacity < gles3NumCasters ) {
 		if ( gles3FaceCasters != NULL ) {
 			Mem_Free( gles3FaceCasters );
@@ -1133,6 +1172,7 @@ static void RB_GLES3_DrawCaster( const gles3Caster_t &caster, bool point ) {
 	R_GLES3_UseProgram( program );
 	RB_GLES3_DrawElements( tri );
 	gles3ShadowStats.casterDraws++;
+	gles3FrameStats.casterSingleDraws++;
 }
 
 // the gathered casters into the bound tile; point: those that reach the face; skipFaceInstanced: not those drawn as
@@ -1189,6 +1229,7 @@ static void RB_GLES3_DrawCasters( const float worldClip[16], const idPlane *dept
 				R_GLES3_UseProgram( program );
 				drawn = RB_GLES3_DrawMergedWorld( gles3CasterMerge, run );
 				gles3ShadowStats.casterDraws += drawn ? 1 : 0;
+				gles3FrameStats.casterMergedDraws += drawn ? 1 : 0;
 			}
 			if ( !drawn ) {
 				for ( int k = 0; k < run; k++ ) {
@@ -1231,6 +1272,7 @@ static void RB_GLES3_DrawCasters( const float worldClip[16], const idPlane *dept
 				R_GLES3_UseProgram( program );
 				drawn = RB_GLES3_DrawElementsInstanced( first.surf->geo, gles3CasterRows, run );
 				gles3ShadowStats.casterDraws += drawn ? 1 : 0;
+				gles3FrameStats.casterInstancedDraws += drawn ? 1 : 0;
 			}
 		}
 		if ( !drawn ) {
@@ -2020,6 +2062,7 @@ static void RB_GLES3_DrawInstancedCasters( int width, int height ) {
 				R_GLES3_UseProgram( program );
 				drawn = RB_GLES3_DrawElementsInstanced( first.surf->geo, gles3CasterInstances, instances, -1, vec4s );
 				gles3ShadowStats.casterDraws += drawn ? 1 : 0;
+				gles3FrameStats.casterInstancedDraws += drawn ? 1 : 0;
 			}
 		}
 		if ( !drawn ) {
@@ -2734,6 +2777,7 @@ static void RB_GLES3_DrawTranslucentChain( const drawSurf_t *surf, bool point ) 
 			R_GLES3_UseProgram( program );
 			RB_GLES3_DrawElements( surf->geo );
 			gles3ShadowStats.casterDraws++;
+			gles3FrameStats.casterSingleDraws++;
 		}
 	}
 }
