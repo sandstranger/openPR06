@@ -779,6 +779,11 @@ public:
 	// a mirror or dynamic rendered image
 	bool				HasSubview(void) const { return hasSubview; }
 
+	// an opaque surface of the static world that hides what is behind it wherever it is drawn: the occlusion culling's
+	// occluders (OcclusionCulling.cpp). Opaque, sorted opaque, no deform, gui, subview, portal sky, polygon offset or
+	// back sided culling, every stage condition a constant that is true
+	bool				IsStaticOccluder( void ) const;
+
 	// Retail collision helpers are hidden, explicitly non-shadowing collision
 	// hulls. Keep this separate from SurfaceCastsShadow() so callers can decide
 	// whether they need retail shadow semantics or render-only admission.

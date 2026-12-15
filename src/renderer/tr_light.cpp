@@ -3081,6 +3081,33 @@ void R_AddLightSurfaces( void ) {
 			}
 		}
 
+		// A light that can't reach a visible pixel lights and shadows nothing: its volume's rect misses the rects of
+		// the portals its areas are seen through, or all of its volume is behind the static world (OcclusionCulling.cpp).
+		// Removed as an inactive light, before its interactions are made. Global and parallel lights reach everywhere.
+		if ( !light->parms.globalLight && !light->parms.parallel ) {
+			bool culled = false;
+			if ( r_useLightScissors.GetBool() && r_useScreenRectCulling.GetBool() && vLight->scissorRect.IsEmpty()
+					&& !R_ShouldDisableEntityCullingForLevelshot() ) {
+				tr.pc.c_cullLightsRect++;
+				culled = true;
+			} else if ( occlusionCulling.IsActive() && light->frustumTris != NULL && light->frustumTris->numVerts > 0 ) {
+				idVec3 corners[64];
+				const int numCorners = Min( light->frustumTris->numVerts, 64 );
+				for ( int i = 0; i < numCorners; i++ ) {
+					corners[i] = light->frustumTris->verts[i].xyz;
+				}
+				if ( numCorners == light->frustumTris->numVerts && occlusionCulling.PointsHidden( corners, numCorners ) ) {
+					tr.pc.c_cullLightsHidden++;
+					culled = true;
+				}
+			}
+			if ( culled ) {
+				*ptr = vLight->next;
+				light->viewCount = -1;
+				continue;
+			}
+		}
+
 		// Compute exact conservative window-depth bounds from all corners of
 		// the light volume (both point and projected lights) so hardware depth
 		// bounds testing never clips visible light edges across frustum planes.
@@ -3773,6 +3800,10 @@ static void R_AddAmbientDrawsurfs( viewEntity_t *vEntity ) {
 		model = def->parms.hModel;
 	}
 
+	// the entity's model-view-projection for the surface culling, made once when a surface needs it
+	occMatrix_t surfaceMVP;
+	bool surfaceMVPReady = false;
+
 	// add all the surfaces
 	total = model->NumSurfaces();
 	for ( i = 0 ; i < total ; i++ ) {
@@ -3829,7 +3860,37 @@ static void R_AddAmbientDrawsurfs( viewEntity_t *vEntity ) {
 			}
 		}
 
-		if ( R_ShouldDisableEntityCullingForLevelshot() || !R_CullLocalBox( tri->bounds, vEntity->modelMatrix, 5, tr.viewDef->frustum ) ) {
+		// The view frustum, unless all of the entity is inside it (R_CullViewEntities). Then, for the surfaces of an
+		// entity R_CullViewEntities prepared, the rects of the portals the entity is seen through and the occlusion
+		// buffer: a world surface of a room seen through a door is drawn only if it reaches into the door's rect and
+		// isn't hidden behind the static world. Surfaces whose deform moves their vertices keep the entity's tests.
+		bool surfaceVisible = R_ShouldDisableEntityCullingForLevelshot() || vEntity->surfacesInside
+			|| !R_CullLocalBox( tri->bounds, vEntity->modelMatrix, 5, tr.viewDef->frustum );
+		if ( surfaceVisible && vEntity->surfaceCulling && !R_ShaderDeformLeavesBounds( shader ) && !tri->bounds.IsCleared()
+				&& !R_ShouldUseExpandedDeformScissor( shader ) ) {
+			if ( !surfaceMVPReady ) {
+				R_OccMatrixForSpace( vEntity->modelViewMatrix, surfaceMVP );
+				surfaceMVPReady = true;
+			}
+			if ( !vEntity->surfacesInside && r_useScreenRectCulling.GetBool() ) {
+				idScreenRect rect;
+				if ( R_ScreenRectForBounds( surfaceMVP, tri->bounds, rect ) ) {
+					rect.Intersect( vEntity->boundsRect );
+				} else {
+					rect.Clear();
+				}
+				if ( rect.IsEmpty() ) {
+					surfaceVisible = false;
+					tr.pc.c_cullSurfacesRect++;
+				}
+			}
+			if ( surfaceVisible && occlusionCulling.BoxHidden( surfaceMVP, tri->bounds ) ) {
+				surfaceVisible = false;
+				tr.pc.c_cullSurfacesHidden++;
+			}
+		}
+
+		if ( surfaceVisible ) {
 
 			def->visibleCount = tr.viewCount;
 			const idScreenRect &surfaceScissor = R_ShouldUseExpandedDeformScissor( shader ) ? tr.viewDef->scissor : vEntity->scissorRect;
@@ -4160,7 +4221,21 @@ static bool R_CullEffectByFrustum( const rvRenderEffectLocal *def, bool requireC
 
 	float modelMatrix[16];
 	R_AxisToModelMatrix( def->parms.axis, def->parms.origin, modelMatrix );
-	return R_CullLocalBox( expandedBounds, modelMatrix, 5, tr.viewDef->frustum );
+	if ( R_CullLocalBox( expandedBounds, modelMatrix, 5, tr.viewDef->frustum ) ) {
+		return true;
+	}
+	// the same box hidden behind the static world (OcclusionCulling.cpp)
+	if ( occlusionCulling.IsActive() ) {
+		float modelViewMatrix[16];
+		myGlMultMatrix( modelMatrix, tr.viewDef->worldSpace.modelViewMatrix, modelViewMatrix );
+		occMatrix_t mvp;
+		R_OccMatrixForSpace( modelViewMatrix, mvp );
+		if ( occlusionCulling.BoxHidden( mvp, expandedBounds ) ) {
+			tr.pc.c_cullEffectsHidden++;
+			return true;
+		}
+	}
+	return false;
 }
 
 static bool R_ShouldRefreshCulledLoopService( const rvRenderEffectLocal *def ) {

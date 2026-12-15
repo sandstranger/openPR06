@@ -1211,6 +1211,7 @@ set(OPR06_RENDERER_GL_SOURCES
     "${OPR06_ROOT}/src/renderer/Model_md5r.cpp"
     "${OPR06_ROOT}/src/renderer/Model_prt.cpp"
     "${OPR06_ROOT}/src/renderer/Model_sprite.cpp"
+    "${OPR06_ROOT}/src/renderer/OcclusionCulling.cpp"
     "${OPR06_ROOT}/src/renderer/ModernClusteredLighting.cpp"
     "${OPR06_ROOT}/src/renderer/ModernGLDrawPlan.cpp"
     "${OPR06_ROOT}/src/renderer/ModernGLExecutor.cpp"

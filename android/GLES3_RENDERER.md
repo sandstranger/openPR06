@@ -55,6 +55,7 @@ It is the app's only PREY renderer: the OpenGL module, gl4es for PREY and the AR
 | alpha-tested variants only where a draw alpha tests (no `discard` elsewhere) | fd2227cf, df18ee1c |
 | texture LOD bias in the shaders | 4e48a70d |
 | ETC2 by source, the texture cache | the generated image cache, ASTC since (`android/gpu`, `AstcTextures`) |
+| front end culling (`src/renderer/OcclusionCulling.cpp`, shared with every renderer module): a CPU depth buffer of the opaque static world and the big static models (conservative coverage: seams of the same mesh by pixel centers where the neighbour's plane is not nearer, pinholes filled) tests entities, surfaces, lights, interactions (light and shadow region; live shadow map casters skipped, static ones stay for the cached maps) and BSE effects in the primary view; surfaces also culled by the rects of the portals their entity is seen through, lights with an empty rect removed (`r_useOcclusionCulling`, `r_useScreenRectCulling`, `r_showCulling 1/2`). Checked on the Linux stand of this module (Mesa GLES 3.2): 6 maps x 6 views identical with and without, shadow maps and stencil | `OcclusionCulling.cpp` (23faf289) |
 
 ## Mali lessons from the BFG port (binding)
 

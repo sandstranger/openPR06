@@ -5750,6 +5750,25 @@ const float *idMaterial::ConstantRegisters() const {
 	return constantRegisters;
 }
 
+/*
+===================
+idMaterial::IsStaticOccluder
+===================
+*/
+bool idMaterial::IsStaticOccluder( void ) const {
+	if ( numStages == 0 || entityGui != 0 || gui != NULL || coverage != MC_OPAQUE || deform != DFRM_NONE || hasSubview || portalSky
+			|| GetSort() != SS_OPAQUE || cullType == CT_BACK_SIDED || TestMaterialFlag( MF_POLYGONOFFSET ) ) {
+		return false;
+	}
+	for ( int i = 0; i < numStages; i++ ) {
+		float condition = 0.0f;
+		if ( !GetConstantRegisterValue( stages[i].conditionRegister, condition ) || condition == 0.0f ) {
+			return false;
+		}
+	}
+	return true;
+}
+
 bool idMaterial::GetConstantRegisterValue( int registerIndex, float &value ) const {
 	value = 0.0f;
 	if ( expressionRegisters == NULL || registerIndex < EXP_REG_NUM_PREDEFINED

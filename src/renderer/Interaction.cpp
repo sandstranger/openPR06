@@ -2549,6 +2549,35 @@ void idInteraction::AddActiveInteraction( void ) {
 		} else {
 			// calculate the shadow scissor rectangle
 			shadowScissor = CalcInteractionScissorRectangle( tr.viewDef->viewFrustum );
+
+			// The region the entity can light and shadow (its bounds carried away from the light to the light's
+			// bounds) hidden behind the static world: as culled by the view frustum (OcclusionCulling.cpp). With shadow
+			// maps the shadow reaches a filter's width past that region: a margin of the light's size.
+			if ( !shadowScissor.IsEmpty() && occlusionCulling.IsActive() && lightDef->frustumTris != NULL ) {
+				idBounds casterBounds;
+				casterBounds.FromTransformedBounds( entityDef->referenceBounds, entityDef->parms.origin, entityDef->parms.axis );
+				const idBounds &lightBounds = lightDef->frustumTris->bounds;
+				idBounds regionBounds;
+				R_ShadowRegionBounds( casterBounds, lightBounds, lightDef->globalLightOrigin, regionBounds );
+				if ( R_ShadowMapLightWillUseShadowMaps( lightDef, false ) ) {
+					const idVec3 size = lightBounds[1] - lightBounds[0];
+					regionBounds.ExpandSelf( 0.02f * Max( size.x, Max( size.y, size.z ) ) );
+				}
+				occMatrix_t worldMVP;
+				R_OccMatrixForSpace( tr.viewDef->worldSpace.modelViewMatrix, worldMVP );
+				if ( occlusionCulling.BoxHidden( worldMVP, regionBounds ) ) {
+					tr.pc.c_cullShadowsHidden++;
+					if ( !shadowMapConservativeCandidate ) {
+						return;
+					}
+					if ( R_ShadowMapOffscreenLiveCasterSkips( vLight, lightDef, entityDef ) ) {
+						R_RecordShadowMapRejectedCaster( vLight, SHADOWMAP_CASTER_REJECT_OFFSCREEN_LIVE );
+						return;
+					}
+					shadowMapViewFrustumCulled = true;
+					shadowScissor.Clear();
+				}
+			}
 		}
 	}
 

@@ -1591,6 +1591,7 @@ void idRenderWorldLocal::FreeWorld() {
 
 	// free all the inline idRenderModels 
 	for ( i = 0 ; i < localModels.Num() ; i++ ) {
+		occlusionCulling.ForgetModel( localModels[i] );
 		renderModelManager->RemoveModel( localModels[i] );
 		delete localModels[i];
 	}

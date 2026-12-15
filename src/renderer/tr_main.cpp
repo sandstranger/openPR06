@@ -1667,6 +1667,8 @@ void R_RenderView( viewDef_t *parms ) {
 	// lightDefs that are in them and pass culling.
 	const int visibilityStart = Sys_Milliseconds();
 	static_cast<idRenderWorldLocal *>(parms->renderWorld)->FindViewLightsAndEntities();
+	// the entities' rects cut to their bounds, the hidden ones culled, the occlusion buffer of the primary view
+	R_CullViewEntities();
 	viewBuildVisibilityMsec = Sys_Milliseconds() - visibilityStart;
 	R_RendererMetrics_AddVisibilityMsec( viewBuildVisibilityMsec );
 	if ( reportViewBuildTimes ) {
@@ -1715,6 +1717,9 @@ void R_RenderView( viewDef_t *parms ) {
 
 	// any viewLight that didn't have visible surfaces can have it's shadows removed
 	R_RemoveUnecessaryViewLights();
+	if ( r_showCulling.GetBool() && !parms->isSubview ) {
+		R_PrintCullingCounters();
+	}
 	// the lights that remain share the projected shadow atlas: size their tiles
 	// so they all fit, before anything reads a tile size
 	R_ShadowMapAssignAtlasTiles( tr.viewDef );

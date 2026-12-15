@@ -347,6 +347,13 @@ typedef struct viewEntity_s {
 	// that it is in is visible, and still not be visible.
 	idScreenRect		scissorRect;
 
+	// R_CullViewEntities (OcclusionCulling.cpp): scissorRect cut to the projected reference bounds, where its surfaces
+	// can be seen; surfaceCulling: its surfaces are tested against boundsRect and the occlusion buffer one by one;
+	// surfacesInside: all of it inside the view frustum and the portals, its surfaces need no frustum or rect test
+	idScreenRect		boundsRect;
+	bool				surfaceCulling;
+	bool				surfacesInside;
+
 	bool				weaponDepthHack;
 	float				modelDepthHack;
 	float				distanceToCamera;
@@ -910,6 +917,15 @@ typedef struct {
 	int		c_eyeSubviews;		// eye-dependent texture subviews rendered (mirror/reflection/refraction/x-ray maps)
 	int		c_remoteSubviews;	// remote-camera views rendered (once per frame, shared by both eyes)
 	int		frontEndMsec;		// sum of time in all RE_RenderScene's in a frame
+	// OcclusionCulling.cpp: what the screen rects and the occlusion buffer culled, the buffer's cost
+	int		c_cullEntitiesRect, c_cullEntitiesHidden;
+	int		c_cullSurfacesRect, c_cullSurfacesHidden;
+	int		c_cullLightsRect, c_cullLightsHidden;
+	int		c_cullShadowsHidden;	// interactions whose light and shadow region is hidden
+	int		c_cullEffectsHidden;	// effects (BSE) hidden before they are built
+	int		c_occluderPolys;
+	int		c_occluderPixels;		// pixels of the occlusion buffer an occluder covers
+	int		c_occlusionMicroSec;
 } performanceCounters_t;
 
 
@@ -3190,6 +3206,7 @@ idScreenRect R_CalcIntersectionScissor( const idRenderLightLocal * lightDef,
 #include "RenderWorld_local.h"
 #include "GuiModel.h"
 #include "VertexCache.h"
+#include "OcclusionCulling.h"
 
 void GL_SelectTextureNoClient(int unit);
 
