@@ -1239,6 +1239,34 @@ void R_ShadowRegionBounds( const idBounds &modelBounds, const idBounds &lightBou
 
 /*
 ==================
+R_ShadowReachRect
+==================
+*/
+idScreenRect R_ShadowReachRect( const idBounds &globalCasterBounds, const viewLight_t *vLight ) {
+	idScreenRect rect = vLight->scissorRect;
+	const idRenderLightLocal *light = vLight->lightDef;
+	if ( !r_useScreenRectCulling.GetBool() || light == NULL || light->parms.parallel || light->parms.globalLight
+			|| light->frustumTris == NULL || globalCasterBounds.IsCleared() || R_ShouldDisableEntityCullingForLevelshot() ) {
+		return rect;
+	}
+	idBounds regionBounds;
+	R_ShadowRegionBounds( globalCasterBounds, light->frustumTris->bounds, light->globalLightOrigin, regionBounds );
+	occMatrix_t mvp;
+	R_OccMatrixForSpace( tr.viewDef->worldSpace.modelViewMatrix, mvp );
+	idScreenRect reach;
+	if ( !R_ScreenRectForBounds( mvp, regionBounds, reach ) ) {
+		rect.x1 = rect.y1 = 32000;
+		rect.x2 = rect.y2 = -32000;
+		return rect;
+	}
+	reach.zmin = rect.zmin;
+	reach.zmax = rect.zmax;
+	reach.Intersect( rect );
+	return reach;
+}
+
+/*
+==================
 R_PrintCullingCounters
 ==================
 */

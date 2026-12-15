@@ -79,7 +79,7 @@
 	"// depth lowered by its distance from the centre times tapBias (the receiver's footprint over the kernel)\n" \
 	"float ShadowPCF( highp sampler2DShadow map, vec2 uv, float depth, vec4 box, float texel, float radius, float taps,\n" \
 	"		mat2 rot, float tapBias ) {\n" \
-	"	float lit = texture( map, vec3( clamp( uv, box.xy, box.zw ), depth ) );\n" \
+	"	float lit = textureLod( map, vec3( clamp( uv, box.xy, box.zw ), depth ), 0.0 );\n" \
 	"	if ( taps < 1.5 || radius <= 0.0 ) {\n" \
 	"		return lit;\n" \
 	"	}\n" \
@@ -88,10 +88,10 @@
 	"		vec2 o1 = rot * kShadowRing0 * reach;\n" \
 	"		vec2 o2 = rot * kShadowRing1 * reach;\n" \
 	"		float ring = depth - 0.7071065 * tapBias;\n" \
-	"		lit += texture( map, vec3( clamp( uv + o1, box.xy, box.zw ), ring ) );\n" \
-	"		lit += texture( map, vec3( clamp( uv + o2, box.xy, box.zw ), ring ) );\n" \
-	"		lit += texture( map, vec3( clamp( uv - o1, box.xy, box.zw ), ring ) );\n" \
-	"		lit += texture( map, vec3( clamp( uv - o2, box.xy, box.zw ), ring ) );\n" \
+	"		lit += textureLod( map, vec3( clamp( uv + o1, box.xy, box.zw ), ring ), 0.0 );\n" \
+	"		lit += textureLod( map, vec3( clamp( uv + o2, box.xy, box.zw ), ring ), 0.0 );\n" \
+	"		lit += textureLod( map, vec3( clamp( uv - o1, box.xy, box.zw ), ring ), 0.0 );\n" \
+	"		lit += textureLod( map, vec3( clamp( uv - o2, box.xy, box.zw ), ring ), 0.0 );\n" \
 	"		return lit * 0.2;\n" \
 	"	}\n" \
 	"	int count = taps < 9.5 ? 8 : 12;\n" \
@@ -99,8 +99,8 @@
 	"		if ( i >= count ) {\n" \
 	"			break;\n" \
 	"		}\n" \
-	"		lit += texture( map, vec3( clamp( uv + rot * kShadowPoisson[i] * reach, box.xy, box.zw ),\n" \
-	"			depth - kShadowPoissonLength[i] * tapBias ) );\n" \
+	"		lit += textureLod( map, vec3( clamp( uv + rot * kShadowPoisson[i] * reach, box.xy, box.zw ),\n" \
+	"			depth - kShadowPoissonLength[i] * tapBias ), 0.0 );\n" \
 	"	}\n" \
 	"	return lit / float( count + 1 );\n" \
 	"}\n" \
@@ -128,7 +128,7 @@
 	"	vec4 rect;\n" \
 	"	vec2 uv = PointFaceUv( dir, faces, rect );\n" \
 	"	vec4 inner = rect + vec4( 0.5, 0.5, -0.5, -0.5 ) * texel;\n" \
-	"	return texture( map, vec3( clamp( uv, inner.xy, inner.zw ), depth ) );\n" \
+	"	return textureLod( map, vec3( clamp( uv, inner.xy, inner.zw ), depth ), 0.0 );\n" \
 	"}\n" \
 	"// the receiver plane's depth along a tap's ray (shadow_point_interaction.fs' PointShadowPlaneDepth): a tap compares\n" \
 	"// its own point of the receiver, not the centre's; near the plane's horizon the centre's depth\n" \
@@ -278,15 +278,15 @@
 	"	return exp( -min( totalTau * fraction * max( rp_shadowMoment.y, 0.0 ), 16.0 ) );\n" \
 	"}\n" \
 	"vec4 FilteredMoments( highp sampler2D map, vec2 uv, vec4 box ) {\n" \
-	"	vec4 m = texture( map, uv );\n" \
+	"	vec4 m = textureLod( map, uv, 0.0 );\n" \
 	"	if ( rp_shadowMoment.z <= 0.0 ) {\n" \
 	"		return m;\n" \
 	"	}\n" \
 	"	float h = 0.5 * rp_shadowMoment.z;\n" \
-	"	m += texture( map, clamp( uv + vec2( -h, -h ), box.xy, box.zw ) );\n" \
-	"	m += texture( map, clamp( uv + vec2( h, -h ), box.xy, box.zw ) );\n" \
-	"	m += texture( map, clamp( uv + vec2( -h, h ), box.xy, box.zw ) );\n" \
-	"	m += texture( map, clamp( uv + vec2( h, h ), box.xy, box.zw ) );\n" \
+	"	m += textureLod( map, clamp( uv + vec2( -h, -h ), box.xy, box.zw ), 0.0 );\n" \
+	"	m += textureLod( map, clamp( uv + vec2( h, -h ), box.xy, box.zw ), 0.0 );\n" \
+	"	m += textureLod( map, clamp( uv + vec2( -h, h ), box.xy, box.zw ), 0.0 );\n" \
+	"	m += textureLod( map, clamp( uv + vec2( h, h ), box.xy, box.zw ), 0.0 );\n" \
 	"	return m * 0.2;\n" \
 	"}\n" \
 	"// the colour the translucent casters let through to a receiver at depth, its moments at uv inside rect\n" \
@@ -334,6 +334,11 @@
 	"uniform vec4 rp_shadowSun;			// each cascade's sun penumbra scale (PCSS of a sun-like light), 0 for a point source\n" \
 	"vec4 g_shadowDx;\n" \
 	"vec4 g_shadowDy;\n" \
+	"// the receiver plane's gradients, before any branch: SHADOW_APPLY skips the lookups of a receiver the light leaves dark\n" \
+	"void ShadowPrepare() {\n" \
+	"	g_shadowDx = dFdx( v_shadowPosition );\n" \
+	"	g_shadowDy = dFdy( v_shadowPosition );\n" \
+	"}\n" \
 	"// PCSS-lite's blocker search on the raw depth (shadow_interaction.fs' ProjectedPCSSRadius): the radius in texels\n" \
 	"float ShadowPenumbraRadius( vec2 uv, float depth, float footprintBias, float receiverW, float sun, vec4 box, float texel,\n" \
 	"		mat2 rot ) {\n" \
@@ -349,7 +354,7 @@
 	"	float searchBias = footprintBias * searchRadius;\n" \
 	"	float blockers = 0.0;\n" \
 	"	float count = 0.0;\n" \
-	"	float d0 = texture( u_tex15, clamp( uv, box.xy, box.zw ) ).r;\n" \
+	"	float d0 = textureLod( u_tex15, clamp( uv, box.xy, box.zw ), 0.0 ).r;\n" \
 	"	if ( d0 < depth ) {\n" \
 	"		blockers += d0;\n" \
 	"		count += 1.0;\n" \
@@ -358,7 +363,7 @@
 	"	const int kBlockerTaps[4] = int[4]( 0, 4, 6, 2 );\n" \
 	"	for ( int t = 0; t < 4; t++ ) {\n" \
 	"		int i = kBlockerTaps[t];\n" \
-	"		float d = texture( u_tex15, clamp( uv + rot * kShadowPoisson[i] * reach, box.xy, box.zw ) ).r;\n" \
+	"		float d = textureLod( u_tex15, clamp( uv + rot * kShadowPoisson[i] * reach, box.xy, box.zw ), 0.0 ).r;\n" \
 	"		if ( d < depth - kShadowPoissonLength[i] * searchBias ) {\n" \
 	"			blockers += d;\n" \
 	"			count += 1.0;\n" \
@@ -494,7 +499,7 @@
 	"	vec3 magenta = vec3( 1.0, 0.0, 1.0 );\n" \
 	"	vec3 color = vec3( 0.0 );\n" \
 	"	if ( ShadowDebugIs( 1.0 ) ) {\n" \
-	"		color = wValid ? vec3( atlasUv, texture( u_tex15, atlasUv ).r ) : magenta;\n" \
+	"		color = wValid ? vec3( atlasUv, textureLod( u_tex15, atlasUv, 0.0 ).r ) : magenta;\n" \
 	"	} else if ( ShadowDebugIs( 2.0 ) ) {\n" \
 	"		color = CascadeDebugColor( c );\n" \
 	"		if ( c < count - 1 && rp_shadowFilter2.y > 0.0 ) {\n" \
@@ -525,7 +530,7 @@
 	"		} else if ( !inside ) {\n" \
 	"			color = vec3( 1.0, 1.0, 0.0 );\n" \
 	"		} else {\n" \
-	"			float delta = ( sc.z - bias ) - texture( u_tex15, atlasUv ).r;\n" \
+	"			float delta = ( sc.z - bias ) - textureLod( u_tex15, atlasUv, 0.0 ).r;\n" \
 	"			color = mix( vec3( 0.0, 1.0, 0.22 ), delta > 0.0 ? vec3( 1.0, 0.16, 0.08 ) : vec3( 0.1, 0.35, 1.0 ),\n" \
 	"				clamp( abs( delta ) * 64.0, 0.0, 1.0 ) );\n" \
 	"		}\n" \
@@ -536,9 +541,7 @@
 	"// shadow_interaction.fs' SampleShadow: the cascade by the view depth, the band where it blends into the next, the\n" \
 	"// fitted cascades fading into the whole light map past their reach; the colour of the light that reaches the receiver\n" \
 	"vec3 ShadowVisibility() {\n" \
-	"	// the receiver plane's gradients before any branch\n" \
-	"	g_shadowDx = dFdx( v_shadowPosition );\n" \
-	"	g_shadowDy = dFdy( v_shadowPosition );\n" \
+	"	// (the receiver plane's gradients: ShadowPrepare)\n" \
 	"	vec3 n = normalize( v_shadowNormal );\n" \
 	"	vec3 l = normalize( rp_localLightOrigin.xyz - v_shadowPosition.xyz );\n" \
 	"	float cosT = clamp( dot( n, l ), 0.2, 1.0 );\n" \
@@ -598,13 +601,20 @@
 	"uniform vec4 rp_shadowFace3;\n" \
 	"uniform vec4 rp_shadowFace4;\n" \
 	"uniform vec4 rp_shadowFace5;\n" \
+	"vec3 g_shadowPlaneNormal;\n" \
+	"// the receiver's own plane, the triangle's (not the smooth normal's), from the ray's gradients before any branch:\n" \
+	"// SHADOW_APPLY skips the lookups of a receiver the light leaves dark\n" \
+	"void ShadowPrepare() {\n" \
+	"	vec3 lv = v_shadowPosition.xyz - rp_localLightOrigin.xyz;\n" \
+	"	vec3 v = vec3( dot( rp_modelX.xyz, lv ), dot( rp_modelY.xyz, lv ), dot( rp_modelZ.xyz, lv ) );\n" \
+	"	g_shadowPlaneNormal = cross( dFdx( v ), dFdy( v ) );\n" \
+	"}\n" \
 	"vec3 ShadowVisibility() {\n" \
 	"	vec3 n = normalize( v_shadowNormal );\n" \
 	"	vec3 toLight = rp_localLightOrigin.xyz - v_shadowPosition.xyz;\n" \
 	"	vec3 lv = -toLight;\n" \
 	"	vec3 v = vec3( dot( rp_modelX.xyz, lv ), dot( rp_modelY.xyz, lv ), dot( rp_modelZ.xyz, lv ) );\n" \
-	"	// the receiver's own plane, the triangle's (not the smooth normal's), from the ray's gradients before any branch\n" \
-	"	vec3 planeNormal = cross( dFdx( v ), dFdy( v ) );\n" \
+	"	vec3 planeNormal = g_shadowPlaneNormal;\n" \
 	"	planeNormal *= inversesqrt( max( dot( planeNormal, planeNormal ), 1.0e-20 ) );\n" \
 	"	vec4 plane = vec4( planeNormal, dot( planeNormal, v ) * rp_shadowPoint.x );\n" \
 	"	if ( SHADOW_DEBUG_OFF( 8.0 ) || SHADOW_DEBUG_OFF( 11.0 ) ) {\n" \
@@ -631,7 +641,7 @@
 	"		g_shadowDebugColor = vec4( vec3( depth ), 1.0 );\n" \
 	"	} else if ( ShadowDebugIs( 12.0 ) ) {\n" \
 	"		vec4 faceRect;\n" \
-	"		float delta = ( depth - bias ) - texture( u_tex15, PointFaceUv( v, faces, faceRect ) ).r;\n" \
+	"		float delta = ( depth - bias ) - textureLod( u_tex15, PointFaceUv( v, faces, faceRect ), 0.0 ).r;\n" \
 	"		g_shadowDebugColor = vec4( mix( vec3( 0.0, 1.0, 0.22 ), delta > 0.0 ? vec3( 1.0, 0.16, 0.08 ) : vec3( 0.1, 0.35, 1.0 ),\n" \
 	"			clamp( abs( delta ) * 64.0, 0.0, 1.0 ) ), 1.0 );\n" \
 	"	}\n" \
@@ -647,6 +657,8 @@
 	"	return lit * TranslucentTransmittance( momentUv, momentRect, depth );\n" \
 	"}\n" \
 	"#else\n" \
+	"void ShadowPrepare() {\n" \
+	"}\n" \
 	"vec3 ShadowVisibility() {\n" \
 	"#if defined( SHADOW_DEBUG )\n" \
 	"	if ( ShadowDebugIs( 13.0 ) || ShadowDebugIs( 14.0 ) ) {\n" \
@@ -655,6 +667,13 @@
 	"#endif\n" \
 	"	return vec3( 1.0 );\n" \
 	"}\n" \
+	"#endif\n" \
+	"// the receiver's light times the light that reaches it: a receiver the light leaves dark (facing away, past the\n" \
+	"// falloff or the projection) is black whatever the map says, its lookups are skipped. The debug views look at every one.\n" \
+	"#if ( defined( PROGRAM_A ) || defined( PROGRAM_B ) ) && !defined( SHADOW_DEBUG ) && !defined( SHADOW_EVERY )\n" \
+	"#define SHADOW_APPLY( c ) ShadowPrepare(); if ( any( notEqual( c, vec3( 0.0 ) ) ) ) { c *= ShadowVisibility(); }\n" \
+	"#else\n" \
+	"#define SHADOW_APPLY( c ) ShadowPrepare(); c *= ShadowVisibility();\n" \
 	"#endif\n"
 
 // a normal map texel in the RXGB layout every program reads (X in alpha and red, Y in green, Z in blue): an

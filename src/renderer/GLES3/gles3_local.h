@@ -217,6 +217,7 @@ enum gles3ProgramId_t {
 	GLES3_PROG_SHADOW_TRANSLUCENT,	// r_shadowMapTranslucentMoments' casters into the moments atlas; PROGRAM_B a point light's
 	GLES3_PROG_SHADOW_OVERLAY,		// r_shadowMapDebugOverlay: a tile of a shadow atlas, its depth as grey
 	GLES3_PROG_DEBUG_VIEW,			// r_showDepth's grey, PROGRAM_A r_showIntensity's ramp, of a copy (gles3_DebugTools.cpp)
+	GLES3_PROG_DEPTH_FILL,			// the viewport at a window depth (rp_user0.x, clip z), no colour: a light's depth bounds in the stencil
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
@@ -249,6 +250,7 @@ enum {
 	GLES3_VAR_LIGHT_INSTANCES = 1 << 23,	// INSTANCED interactions: an instance a light stage and space, the light from
 											// u_slots, clipped to its scissor (gles3_Passes.cpp's RB_GLES3_DrawLightInstances)
 	GLES3_VAR_TRIANGLE_MASK = 1 << 24,		// LIGHT_INSTANCES: each triangle drawn for the instances its mask holds (u_tex7)
+	GLES3_VAR_SHADOW_EVERY = 1 << 25,		// r_gles3ShadowSkipDark 0: the receivers look their map up where the light leaves them dark too
 };
 
 // the NORMAL_RG bit for the normal map an interaction or material program reads on unit 1
@@ -436,12 +438,14 @@ struct gles3FrameStats_t {
 	int		shadowCacheSkips[7];
 	int		shadowFaceCulls;
 	int		stencilLights;
+	int		lightDepthBounds;		// of them those whose depth bounds went into the stencil (RB_GLES3_StencilClearLight)
 	int		lightInstanceLights;	// lights without shadows the light instances drew (gles3_Passes.cpp)
 	int		lightInstancePairs;		// their light / surface pairs
 	int		lightInstanceDraws;
 	int		lightInstanceMasked;	// draws with triangle masks
 };
 extern gles3FrameStats_t gles3FrameStats;
+extern gles3FrameStats_t gles3LastFrameStats;	// the last finished frame's (RB_GLES3_EndFrameStats)
 // what the following draws are for; the category before
 ID_INLINE int	RB_GLES3_DrawCategory( int category ) {
 	const int previous = gles3FrameStats.category;

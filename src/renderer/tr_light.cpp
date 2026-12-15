@@ -2904,9 +2904,14 @@ static void R_AddOptimizedPrelightShadows( viewLight_t *vLight ) {
 	// global-shadow routing: the combined volume must protect both LOCAL and
 	// GLOBAL receivers.  Static surfaces that genuinely need no-self behavior
 	// remain entities and therefore use their separate local volume.
+	// its scissor: the light's rect cut to what the world's shadows can reach (R_ShadowReachRect), when that is some
+	idScreenRect prelightScissor = R_ShadowReachRect( tri->bounds, vLight );
+	if ( prelightScissor.IsEmpty() ) {
+		prelightScissor = vLight->scissorRect;
+	}
 	const bool linkedPrelightVolume = R_LinkLightSurf(
 		&vLight->globalShadows,
-		tri, NULL, light, NULL, vLight->scissorRect, true /* FIXME? */ );
+		tri, NULL, light, NULL, prelightScissor, true /* FIXME? */ );
 	vLight->shadowMapIncompleteMapMask |=
 		vLight->shadowMapPrelightMapMissingMask;
 	if ( linkedPrelightVolume ) {

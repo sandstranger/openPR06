@@ -127,6 +127,12 @@ bool R_ScreenRectForBounds( const occMatrix_t &mvp, const idBounds &bounds, idSc
 // the light's bounds
 void R_ShadowRegionBounds( const idBounds &globalCasterBounds, const idBounds &globalLightBounds, const idVec3 &lightOrigin, idBounds &shadowBounds );
 
+// The part of a light's scissor rect the shadow region of a caster (global bounds) projects to, empty if none (zmin /
+// zmax the light's): a shadow volume drawn with it counts the same for every lit pixel (a pixel outside isn't in that
+// volume's shadow, the volume crosses it as many times in as out), and the volume's sides that run to infinity stay
+// out of the tiles they would be binned into. The light's rect for a parallel light or without r_useScreenRectCulling.
+idScreenRect R_ShadowReachRect( const idBounds &globalCasterBounds, const viewLight_t *vLight );
+
 // a surface of a model can leave its bounds (sprites, flares, tubes, expand / move deforms...)
 bool R_ShaderDeformLeavesBounds( const idMaterial *shader );
 

@@ -2526,8 +2526,14 @@ void idInteraction::AddActiveInteraction( void ) {
 	// culling does not seem to be worth it for static world models
 	} else if ( entityDef->parms.hModel->IsStaticWorldModel() ) {
 
-		// use the light scissor rectangle
-		shadowScissor = vLight->scissorRect;
+		// the light scissor rectangle, cut to what the area's shadow region reaches (OcclusionCulling.cpp)
+		if ( entityDef->referenceBounds.IsCleared() ) {
+			shadowScissor = vLight->scissorRect;
+		} else {
+			idBounds areaBounds;
+			areaBounds.FromTransformedBounds( entityDef->referenceBounds, entityDef->parms.origin, entityDef->parms.axis );
+			shadowScissor = R_ShadowReachRect( areaBounds, vLight );
+		}
 
 	} else {
 

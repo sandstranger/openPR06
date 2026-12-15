@@ -189,7 +189,7 @@ static const char *const gles3ProgramNames[GLES3_NUM_BUILTIN_PROGRAMS] = {
 	"postDOF", "postMotionVectors", "postMotionBlur", "postCRT", "postSMAA",
 	"postTemporal", "postTemporalPresent", "postUnderwater", "postOutline", "postRimlight", "postCelWorldOutline",
 	"postResolutionScale", "postVolumetricInject", "postVolumetricComposite", "shadowTranslucent", "shadowOverlay",
-	"debugView"
+	"debugView", "depthFill"
 };
 
 // the programs by id and variant; on the heap, never deleted: nothing here may run a destructor at exit() (the engine
@@ -298,6 +298,9 @@ static idStr R_GLES3_ProgramPrelude( int variant, bool fragment ) {
 	}
 	if ( variant & GLES3_VAR_ENHANCED ) {
 		prelude += "#define ENHANCED 1\n";
+	}
+	if ( variant & GLES3_VAR_SHADOW_EVERY ) {
+		prelude += "#define SHADOW_EVERY 1\n";
 	}
 	if ( variant & GLES3_VAR_SHADOW_DEBUG ) {
 		prelude += "#define SHADOW_DEBUG 1\n";

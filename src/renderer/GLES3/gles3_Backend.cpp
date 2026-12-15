@@ -81,6 +81,7 @@ static idCVar r_gles3ShowStats( "r_gles3ShowStats", "0", CVAR_RENDERER | CVAR_BO
 	"light draws, the shadow maps and their cache, the back end's CPU time" );
 
 gles3FrameStats_t gles3FrameStats = { GLES3_DRAW_POST };
+gles3FrameStats_t gles3LastFrameStats = { GLES3_DRAW_POST };
 static unsigned long long gles3FrameStatsStart = 0;	// microseconds: the frame's first view
 
 void RB_GLES3_EndFrameStats( void ) {
@@ -99,10 +100,10 @@ void RB_GLES3_EndFrameStats( void ) {
 			s.indexes[GLES3_DRAW_LIGHTING] / 3, s.draws[GLES3_DRAW_SHADOW], s.indexes[GLES3_DRAW_SHADOW] / 3, s.draws[GLES3_DRAW_POST],
 			s.instancedDraws, s.instances, s.mergedDraws, s.mergedSurfaces, cache.framebufferMisses, s.programBinds,
 			cache.textureMisses, gles3FrameStatsStart != 0 ? static_cast<int>( now - gles3FrameStatsStart ) : 0 );
-		common->Printf( "  lights %d (%d with stencil shadows), %d of them in %d multi light draws for %d light stage / surface pairs"
+		common->Printf( "  lights %d (%d with stencil shadows, %d depth bounded), %d of them in %d multi light draws for %d light stage / surface pairs"
 			" | %d ranges in multi draws indirect | light instances: %d lights without shadows, %d light / surface pairs in %d"
 			" draws (%d with triangle masks)\n",
-			s.lights, s.stencilLights, s.batchedLights, s.batchModelDraws, s.batchPairs, s.multiDrawCommands,
+			s.lights, s.stencilLights, s.lightDepthBounds, s.batchedLights, s.batchModelDraws, s.batchPairs, s.multiDrawCommands,
 			s.lightInstanceLights, s.lightInstancePairs, s.lightInstanceDraws, s.lightInstanceMasked );
 		common->Printf( "  shadow maps: %d lights, %d maps, %d caster draws, %d point faces culled | cache: %d read directly, "
 			"%d copied under dynamic casters, %d drawn again | not cached: %d no cache, %d moving, %d parallel or cascaded, "
@@ -111,6 +112,7 @@ void RB_GLES3_EndFrameStats( void ) {
 			s.shadowCacheRebuilds, s.shadowCacheSkips[0], s.shadowCacheSkips[1], s.shadowCacheSkips[2], s.shadowCacheSkips[3],
 			s.shadowCacheSkips[4], s.shadowCacheSkips[5], s.shadowCacheSkips[6] );
 	}
+	gles3LastFrameStats = gles3FrameStats;
 	memset( &gles3FrameStats, 0, sizeof( gles3FrameStats ) );
 	gles3FrameStats.category = GLES3_DRAW_POST;	// between the views: copies, the present
 	gles3FrameStatsStart = 0;

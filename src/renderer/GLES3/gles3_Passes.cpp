@@ -2851,6 +2851,14 @@ static int RB_GLES3_ShadowVolumeIndexes( const drawSurf_t *surf, bool &external 
 	return numIndexes;
 }
 
+// the stencil operations the volumes are drawn with (RB_GLES3_T_Shadow): 0 depth pass, 1 z-fail, + 2 in a mirror;
+// -1 when something else may have set them
+static int gles3VolumeStencilOps = -1;
+
+static idCVar r_gles3StencilPreload( "r_gles3StencilPreload", "0", CVAR_RENDERER | CVAR_BOOL,
+	"OpenGL ES 3.2 renderer: a shadow volume with caps drawn twice, Doom 3's preload and depth pass, instead of once z-fail "
+	"(the same stencil; comparisons)" );
+
 static void RB_GLES3_T_Shadow( const drawSurf_t *surf, gles3Program_t *program ) {
 	const srfTriangles_t *tri = surf->geo;
 	if ( tri == NULL || tri->shadowCache == NULL ) {
@@ -2879,15 +2887,32 @@ static void RB_GLES3_T_Shadow( const drawSurf_t *surf, gles3Program_t *program )
 	const GLenum frontSidedFace = backEnd.viewDef->isMirror ? GL_FRONT : GL_BACK;
 	const GLenum backSidedFace = backEnd.viewDef->isMirror ? GL_BACK : GL_FRONT;
 	GL_Cull( CT_TWO_SIDED );
-	if ( !external ) {
-		// Doom 3's patent-free workaround: preload the stencil with the volumes the near or far plane clips
+	// A volume with its caps (the view inside it, the near or far plane through it) counts in one draw the faces behind
+	// the receiver (z-fail): Doom 3's patent-free preload drew it twice, once counting every face either way and once
+	// taking back the faces in front (depth pass), which leaves the same count with the wrapping operations (ES has
+	// them: tr.stencilIncr / Decr). Half the vertices and the binning of the volumes that have caps.
+	if ( !external && r_gles3StencilPreload.GetBool() ) {
+		// Doom 3's patent-free workaround: preload the stencil with the volumes the near or far plane clips, then depth pass
+		gles3VolumeStencilOps = -1;
 		glStencilOpSeparate( frontSidedFace, GL_KEEP, tr.stencilDecr, tr.stencilDecr );
 		glStencilOpSeparate( backSidedFace, GL_KEEP, tr.stencilIncr, tr.stencilIncr );
 		RB_GLES3_DrawShadowElements( surf, numIndexes );
+		glStencilOpSeparate( frontSidedFace, GL_KEEP, GL_KEEP, tr.stencilIncr );
+		glStencilOpSeparate( backSidedFace, GL_KEEP, GL_KEEP, tr.stencilDecr );
+		RB_GLES3_DrawShadowElements( surf, numIndexes );
+		return;
 	}
-	// then traditional depth pass stencil shadows
-	glStencilOpSeparate( frontSidedFace, GL_KEEP, GL_KEEP, tr.stencilIncr );
-	glStencilOpSeparate( backSidedFace, GL_KEEP, GL_KEEP, tr.stencilDecr );
+	const int ops = ( external ? 0 : 1 ) + ( backEnd.viewDef->isMirror ? 2 : 0 );
+	if ( ops != gles3VolumeStencilOps ) {
+		gles3VolumeStencilOps = ops;
+		if ( external ) {
+			glStencilOpSeparate( frontSidedFace, GL_KEEP, GL_KEEP, tr.stencilIncr );
+			glStencilOpSeparate( backSidedFace, GL_KEEP, GL_KEEP, tr.stencilDecr );
+		} else {
+			glStencilOpSeparate( frontSidedFace, GL_KEEP, tr.stencilDecr, GL_KEEP );
+			glStencilOpSeparate( backSidedFace, GL_KEEP, tr.stencilIncr, GL_KEEP );
+		}
+	}
 	RB_GLES3_DrawShadowElements( surf, numIndexes );
 }
 
@@ -2925,7 +2950,10 @@ static void RB_GLES3_StencilShadowPass( const drawSurf_t *drawSurfs ) {
 		glPolygonOffset( r_shadowPolygonFactor.GetFloat(), -r_shadowPolygonOffset.GetFloat() );
 		glEnable( GL_POLYGON_OFFSET_FILL );
 	}
-	glStencilFunc( GL_ALWAYS, 1, 255 );
+	// the pixels RB_GLES3_StencilClearLight left at 255 (outside the light's depth bounds) fail before the depth test:
+	// the volumes leave them alone (the counts of the other pixels stay near 128, never 255)
+	glStencilFunc( GL_NOTEQUAL, 255, 255 );
+	gles3VolumeStencilOps = -1;
 	backEnd.currentSpace = NULL;
 	// the volumes of one shadow geometry (the same indexes and caps) as instances
 	const int count = RB_GLES3_ChainToList( drawSurfs, NULL );
@@ -2962,6 +2990,100 @@ static void RB_GLES3_StencilShadowPass( const drawSurf_t *drawSurfs ) {
 	RB_GLES3_DrawCategory( category );
 }
 
+/*
+==================
+RB_GLES3_StencilClearLight
+
+The stencil of a light with shadow volumes, in its scissor rect. OpenGL ES has no depth bounds test (the front end's
+vLight->scissorRect.zmin / zmax for glDepthBoundsEXT, r_useDepthBoundsTest): the light's depth bounds go into the
+stencil instead. Pixels whose depth is in front of the light's volume or behind it get 255, the others 128: the
+volumes skip the 255 pixels (RB_GLES3_StencilShadowPass) and the interactions (stencil 128 or more fails them) too, in
+the early stencil test before their fragment programs, as the depth bounds test did. The clear, then a quad that only
+tests the depth at each bound that cuts something (zmin: the pixels behind it back to 128; zmax: those behind it 255).
+A light without volumes (shadow maps, no shadows) drawn one light at a time gets the bounds too when they cut
+something (volumes: false): the stencil is free while it is drawn. Returns whether the stencil holds the light's bounds.
+==================
+*/
+static bool RB_GLES3_StencilClearLight( const viewLight_t *vLight, bool volumes ) {
+	// a few steps of a 24 bit depth buffer outward: the bounds are rounded to it, they keep what the test kept
+	const float depthStep = 4.0f / 16777215.0f;
+	const float zmin = vLight->scissorRect.zmin - depthStep;
+	const float zmax = vLight->scissorRect.zmax + depthStep;
+	bool nearBound = r_useDepthBoundsTest.GetBool() && zmin > 0.0f;
+	bool farBound = r_useDepthBoundsTest.GetBool() && zmax < 1.0f;
+
+	// surfaces drawn with a depth hack (the view weapon) sit in front of their real depth: the GL module turns the
+	// depth bounds off for them, so does this for their lights
+	const drawSurf_t *const chains[2] = { vLight->localInteractions, vLight->globalInteractions };
+	for ( int i = 0; i < 2 && ( nearBound || farBound ); i++ ) {
+		for ( const drawSurf_t *surf = chains[i]; surf != NULL; surf = surf->nextOnLight ) {
+			if ( surf->space != NULL && ( surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f ) ) {
+				nearBound = farBound = false;
+				break;
+			}
+		}
+	}
+	gles3Program_t *program = ( nearBound || farBound ) ? R_GLES3_Program( GLES3_PROG_DEPTH_FILL, 0 ) : NULL;
+	if ( program == NULL ) {
+		nearBound = farBound = false;
+	}
+	if ( !volumes && !nearBound && !farBound ) {
+		// no shadows and nothing to cut: every pixel passes
+		glStencilFunc( GL_ALWAYS, 128, 255 );
+		return false;
+	}
+	if ( r_useScissor.GetBool() ) {
+		backEnd.currentScissor = vLight->scissorRect;
+		glScissor( RB_TileOffsetX() + backEnd.viewDef->viewport.x1 + backEnd.currentScissor.x1,
+			RB_TileOffsetY() + backEnd.viewDef->viewport.y1 + backEnd.currentScissor.y1,
+			backEnd.currentScissor.x2 + 1 - backEnd.currentScissor.x1,
+			backEnd.currentScissor.y2 + 1 - backEnd.currentScissor.y1 );
+	}
+
+	glClearStencil( nearBound ? 255 : 128 );
+	glClear( GL_STENCIL_BUFFER_BIT );
+	glClearStencil( 128 );
+	if ( nearBound || farBound ) {
+		GL_State( GLS_DEPTHMASK | GLS_COLORMASK | GLS_ALPHAMASK | GLS_DEPTHFUNC_LESS );
+		GL_Cull( CT_TWO_SIDED );
+		R_GLES3_UseProgram( program );
+		glStencilOp( GL_KEEP, GL_KEEP, GL_REPLACE );
+		if ( nearBound ) {
+			// the depth behind zmin: in the light's reach again
+			glStencilFunc( GL_ALWAYS, 128, 255 );
+			R_GLES3_SetParm( RP_USER_0, zmin * 2.0f - 1.0f, 0.0f, 0.0f, 0.0f );
+			RB_GLES3_DrawFullscreenTriangle();
+		}
+		if ( farBound ) {
+			// the depth behind zmax: past it
+			glStencilFunc( GL_ALWAYS, 255, 255 );
+			R_GLES3_SetParm( RP_USER_0, zmax * 2.0f - 1.0f, 0.0f, 0.0f, 0.0f );
+			RB_GLES3_DrawFullscreenTriangle();
+		}
+		glStencilOp( GL_KEEP, GL_KEEP, GL_KEEP );
+		GL_Cull( CT_FRONT_SIDED );
+		backEnd.currentSpace = NULL;
+		gles3FrameStats.lightDepthBounds++;
+	}
+	// the interactions drawn before any volume (a light with local volumes only) test it too
+	glStencilFunc( GL_GEQUAL, 128, 255 );
+	return nearBound || farBound;
+}
+
+// some interaction of the light is left for the one light at a time draws (not the multi light draws', not the light
+// instances')
+static bool RB_GLES3_LightDrawnAlone( const viewLight_t *vLight ) {
+	const drawSurf_t *const chains[2] = { vLight->localInteractions, vLight->globalInteractions };
+	for ( int i = 0; i < 2; i++ ) {
+		for ( const drawSurf_t *surf = chains[i]; surf != NULL; surf = surf->nextOnLight ) {
+			if ( !RB_GLES3_SurfaceDrawnByBatch( vLight, surf ) && !RB_GLES3_SurfaceDrawnByLightInstances( surf ) ) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 void RB_GLES3_DrawInteractions( void ) {
 	const int category = RB_GLES3_DrawCategory( GLES3_DRAW_LIGHTING );
 	GL_SelectTexture( 0 );
@@ -2987,16 +3109,11 @@ void RB_GLES3_DrawInteractions( void ) {
 			gles3FrameStats.stencilLights++;
 		}
 
-		// the stencil to 128 inside the light's scissor where shadows will be drawn
+		// the stencil to 128 inside the light's scissor where shadows will be drawn, its depth bounds in it
 		if ( ( globalVolumes || localVolumes ) && r_shadows.GetBool() ) {
-			backEnd.currentScissor = vLight->scissorRect;
-			if ( r_useScissor.GetBool() ) {
-				glScissor( RB_TileOffsetX() + backEnd.viewDef->viewport.x1 + backEnd.currentScissor.x1,
-					RB_TileOffsetY() + backEnd.viewDef->viewport.y1 + backEnd.currentScissor.y1,
-					backEnd.currentScissor.x2 + 1 - backEnd.currentScissor.x1,
-					backEnd.currentScissor.y2 + 1 - backEnd.currentScissor.y1 );
-			}
-			glClear( GL_STENCIL_BUFFER_BIT );
+			RB_GLES3_StencilClearLight( vLight, true );
+		} else if ( RB_GLES3_LightDrawnAlone( vLight ) ) {
+			RB_GLES3_StencilClearLight( vLight, false );
 		} else {
 			// no shadows: every pixel passes
 			glStencilFunc( GL_ALWAYS, 128, 255 );

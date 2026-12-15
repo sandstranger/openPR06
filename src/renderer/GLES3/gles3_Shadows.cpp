@@ -3081,11 +3081,15 @@ int RB_GLES3_ShadowDebugMode( void ) {
 	return idMath::ClampInt( 0, SHADOWMAP_DEBUGMODE_COUNT - 1, r_shadowMapDebugMode.GetInteger() );
 }
 
-// a receiver's debug view (rp_shadowDebug): the variant bit, 0 when off
+static idCVar r_gles3ShadowSkipDark( "r_gles3ShadowSkipDark", "1", CVAR_RENDERER | CVAR_BOOL,
+	"OpenGL ES 3.2 renderer: a receiver the light leaves dark (facing away, past the falloff or the projection) skips its "
+	"shadow map lookups, black either way; 0 looks them up everywhere (comparisons)" );
+
+// a receiver's debug view (rp_shadowDebug): the variant bits, 0 when off (and r_gles3ShadowSkipDark's)
 int RB_GLES3_ShadowDebugReason( float reason ) {
 	const int mode = RB_GLES3_ShadowDebugMode();
 	if ( mode == 0 ) {
-		return 0;
+		return r_gles3ShadowSkipDark.GetBool() ? 0 : GLES3_VAR_SHADOW_EVERY;
 	}
 	R_GLES3_SetParm( RP_SHADOW_DEBUG, static_cast<float>( mode ), reason, 0.0f, 0.0f );
 	return GLES3_VAR_SHADOW_DEBUG;

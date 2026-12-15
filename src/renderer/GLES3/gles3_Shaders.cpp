@@ -341,6 +341,15 @@ void main() {
 }
 )glsl";
 
+// depthFill: the viewport at the clip depth rp_user0.x, nothing but the depth test (RB_GLES3_StencilClearLight)
+static const char *const gles3DepthFillVS = R"glsl(
+uniform highp vec4 rp_user0;
+void main() {
+	vec2 p = vec2( float( ( gl_VertexID << 1 ) & 2 ), float( gl_VertexID & 2 ) );
+	gl_Position = vec4( p * 2.0 - 1.0, rp_user0.x, 1.0 );
+}
+)glsl";
+
 /*
 ===============================================================================
 
@@ -556,7 +565,10 @@ void main() {
 	mediump vec3 specular = specularTerm * rp_specularColor.rgb * specularMap;
 
 	mediump vec3 color = ( diffuseMap.rgb * rp_diffuseColor.rgb + specular ) * light * v_color.rgb;
-	fragColor = vec4( max( color, vec3( 0.0 ) ) * ShadowVisibility(), 1.0 );
+	// the light's shadow map: its lookups only where the light leaves something (SHADOW_APPLY)
+	vec3 lit = max( color, vec3( 0.0 ) );
+	SHADOW_APPLY( lit );
+	fragColor = vec4( lit, 1.0 );
 	ShadowDebugApply( fragColor );
 }
 )glsl";
@@ -4512,6 +4524,7 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_SHADOW_TRANSLUCENT:	return fragment ? gles3ShadowTranslucentFS : gles3ShadowTranslucentVS;
 		case GLES3_PROG_SHADOW_OVERLAY:	return fragment ? gles3ShadowOverlayFS : gles3BlitVS;
 		case GLES3_PROG_DEBUG_VIEW:		return fragment ? gles3DebugViewFS : gles3BlitVS;
+		case GLES3_PROG_DEPTH_FILL:		return fragment ? gles3ShadowVolumeFS : gles3DepthFillVS;
 		default:						return R_GLES3_MaterialProgramSource( id, fragment );
 	}
 }
