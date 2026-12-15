@@ -404,8 +404,9 @@ out mediump vec4 v_color;
 #if defined( LIGHT_INSTANCES )
 // The interactions of the lights without shadows, every light and model of one surface state in one draw
 // (gles3_Passes.cpp's RB_GLES3_DrawLightInstances): an instance a light stage and space. Past its model rows the
-// instance holds the interaction's diffuse and specular colours, its scissor rectangle in clip space (x0, y0, x1, y1;
-// the clip distances keep it in, as the per light draw's glScissor) and its light stage's slot in u_slots: five vec4,
+// instance holds the interaction's diffuse and specular colours, its scissor rectangle in the target's pixels (x0, y0,
+// x1, y1: the fragment program leaves the rest, as the per light draw's glScissor; clip distances would cut the
+// triangles, and the equal depth test fails on a cut triangle's depth) and its light stage's slot in u_slots: five vec4,
 // the light's origin and its S, T, Q and falloff planes, the world's (the light stage's texture matrix baked in).
 // TRIANGLE_MASK: the draw's triangles are those of every instance; a triangle's mask (u_tex7, from rp_user0.x on)
 // holds the instances that light it, and the others leave it.
@@ -416,6 +417,7 @@ ATTR_INSTANCE6 vec4 a_instanceSlot;
 uniform vec4 u_slots[160];
 flat out mediump vec4 v_diffuseColor;
 flat out mediump vec4 v_specularColor;
+flat out highp vec4 v_scissor;
 #if defined( TRIANGLE_MASK )
 flat out highp int v_instance;
 #endif
@@ -429,10 +431,7 @@ void main() {
 	vec4 lightProjectT = u_slots[ slot + 2 ];
 	vec4 lightProjectQ = u_slots[ slot + 3 ];
 	vec4 lightFalloffS = u_slots[ slot + 4 ];
-	gl_ClipDistance[0] = gl_Position.x - a_instanceScissor.x * gl_Position.w;
-	gl_ClipDistance[1] = a_instanceScissor.z * gl_Position.w - gl_Position.x;
-	gl_ClipDistance[2] = gl_Position.y - a_instanceScissor.y * gl_Position.w;
-	gl_ClipDistance[3] = a_instanceScissor.w * gl_Position.w - gl_Position.y;
+	v_scissor = a_instanceScissor;
 	v_diffuseColor = a_instanceDiffuse;
 	v_specularColor = a_instanceSpecular;
 #if defined( TRIANGLE_MASK )
@@ -489,6 +488,7 @@ uniform sampler2D u_tex6;		// specular table
 #if defined( LIGHT_INSTANCES )
 flat in mediump vec4 v_diffuseColor;	// the instance's (RB_GLES3_DrawLightInstances)
 flat in mediump vec4 v_specularColor;
+flat in highp vec4 v_scissor;			// its scissor in the target's pixels
 #define rp_diffuseColor v_diffuseColor
 #define rp_specularColor v_specularColor
 #if defined( TRIANGLE_MASK )
@@ -512,6 +512,12 @@ in mediump vec2 v_lightFalloff;
 in mediump vec4 v_color;
 layout(location = 0) out mediump vec4 fragColor;
 void main() {
+#if defined( LIGHT_INSTANCES )
+	// the instance's scissor (gl_FragCoord: the pixel's centre, inside when its pixel is)
+	if ( gl_FragCoord.x < v_scissor.x || gl_FragCoord.x >= v_scissor.z || gl_FragCoord.y < v_scissor.y || gl_FragCoord.y >= v_scissor.w ) {
+		discard;
+	}
+#endif
 #if defined( LIGHT_INSTANCES ) && defined( TRIANGLE_MASK )
 	// a triangle of another instance's light (gl_PrimitiveID counts the triangles of each instance from 0)
 	if ( ( texelFetch( u_tex7, int( rp_user0.x ) + gl_PrimitiveID ).r & ( 1u << uint( v_instance ) ) ) == 0u ) {
@@ -735,22 +741,62 @@ uniform vec4 rp_specularMatrixS;
 uniform vec4 rp_specularMatrixT;
 uniform mediump vec4 rp_vertexColorModulate;
 uniform mediump vec4 rp_vertexColorAdd;
+#define SLOT_VEC4S 20
+#if defined( PROGRAM_D )
+#define SLOTS 4
+#elif defined( PROGRAM_C )
+#define SLOTS 3
+#elif defined( PROGRAM_B )
+#define SLOTS 2
+#else
+#define SLOTS 1
+#endif
+uniform vec4 u_slots[80];			// the slots' origins (u_slots[slot * SLOT_VEC4S + 4]), the model's space
 out vec4 v_position;
-out vec3 v_tangent0;
-out vec3 v_tangent1;
 out vec3 v_normal;
 out vec3 v_viewVector;
 out vec4 v_bumpDiffuse;
 out vec2 v_specular;
 out mediump vec4 v_color;
+// The vectors to each slot's light and the half angles in the vertex's tangent space, interpolated: what the
+// interaction program gives its light (gles3InteractionVS). Taken in the pixel from interpolated tangents instead,
+// the light and its highlights moved on every curved surface against the light drawn alone.
+out vec3 v_lightVector0;
+out mediump vec3 v_halfAngle0;
+#if SLOTS > 1
+out vec3 v_lightVector1;
+out mediump vec3 v_halfAngle1;
+#endif
+#if SLOTS > 2
+out vec3 v_lightVector2;
+out mediump vec3 v_halfAngle2;
+#endif
+#if SLOTS > 3
+out vec3 v_lightVector3;
+out mediump vec3 v_halfAngle3;
+#endif
+void SlotVectors( int base, vec3 toView, out vec3 lightVector, out mediump vec3 halfAngle ) {
+	vec3 toLight = u_slots[base + 4].xyz - a_position.xyz;
+	lightVector = vec3( dot( a_tangent0, toLight ), dot( a_tangent1, toLight ), dot( a_normal, toLight ) );
+	vec3 h = normalize( toLight ) + normalize( toView );
+	halfAngle = vec3( dot( a_tangent0, h ), dot( a_tangent1, h ), dot( a_normal, h ) );
+}
 void main() {
 	gl_Position = TRANSFORM_POSITION( a_position );
 	v_position = vec4( a_position.xyz, 1.0 );
-	v_tangent0 = a_tangent0;
-	v_tangent1 = a_tangent1;
 	v_normal = a_normal;
 	vec3 toView = rp_localViewOrigin.xyz - a_position.xyz;
 	v_viewVector = vec3( dot( a_tangent0, toView ), dot( a_tangent1, toView ), dot( a_normal, toView ) );
+	SlotVectors( 0, toView, v_lightVector0, v_halfAngle0 );
+#if SLOTS > 1
+	SlotVectors( SLOT_VEC4S, toView, v_lightVector1, v_halfAngle1 );
+#endif
+#if SLOTS > 2
+	SlotVectors( SLOT_VEC4S * 2, toView, v_lightVector2, v_halfAngle2 );
+#endif
+#if SLOTS > 3
+	SlotVectors( SLOT_VEC4S * 3, toView, v_lightVector3, v_halfAngle3 );
+#endif
 	vec4 st = vec4( a_texCoord.xy, 0.0, 1.0 );
 	v_bumpDiffuse = vec4( dot( st, rp_bumpMatrixS ), dot( st, rp_bumpMatrixT ),
 		dot( st, rp_diffuseMatrixS ), dot( st, rp_diffuseMatrixT ) );
@@ -801,13 +847,25 @@ uniform vec4 rp_user0;
 uniform vec4 rp_user1;
 uniform vec4 u_slots[80];
 in vec4 v_position;
-in vec3 v_tangent0;
-in vec3 v_tangent1;
 in vec3 v_normal;
 in vec3 v_viewVector;
 in vec4 v_bumpDiffuse;
 in vec2 v_specular;
 in mediump vec4 v_color;
+in vec3 v_lightVector0;
+in mediump vec3 v_halfAngle0;
+#if SLOTS > 1
+in vec3 v_lightVector1;
+in mediump vec3 v_halfAngle1;
+#endif
+#if SLOTS > 2
+in vec3 v_lightVector2;
+in mediump vec3 v_halfAngle2;
+#endif
+#if SLOTS > 3
+in vec3 v_lightVector3;
+in mediump vec3 v_halfAngle3;
+#endif
 layout(location = 0) out mediump vec4 fragColor;
 
 // the receiver's position gradients, taken in main() before any branch: the receiver plane of both kinds
@@ -885,7 +943,7 @@ float PointShadow( int base, vec3 n, vec3 toLight, bool cached ) {
 
 // one slot's light on the pixel: the interaction program's, clamped at zero
 mediump vec3 SlotLight( int base, sampler2D lightImage, sampler2D lightFalloff, mediump vec3 n, mediump vec3 diffuse,
-		mediump vec3 specularMap, vec3 view ) {
+		mediump vec3 specularMap, vec3 view, vec3 lightVector, mediump vec3 halfAngle ) {
 	vec4 pos = v_position;
 	vec3 projection = vec3( dot( pos, u_slots[base] ), dot( pos, u_slots[base + 1] ), dot( pos, u_slots[base + 2] ) );
 	mediump vec3 lightTex = textureProj( lightImage, projection ).rgb
@@ -895,16 +953,20 @@ mediump vec3 SlotLight( int base, sampler2D lightImage, sampler2D lightFalloff, 
 	}
 	vec4 origin = u_slots[base + 4];
 	vec3 toLight = origin.xyz - pos.xyz;
-	vec3 l = normalize( vec3( dot( v_tangent0, toLight ), dot( v_tangent1, toLight ), dot( v_normal, toLight ) ) );
-	vec3 h = normalize( view + l );
-	mediump float nh = clamp( dot( h, n ), 0.0, 1.0 );
+	// the interaction program's light: the interpolated tangent space vectors
+	vec3 l = normalize( lightVector );
 #if defined( ENHANCED )
-	mediump vec3 specularTerm = vec3( EnhancedSpecular( h, view, n, specularMap ) );
+	mediump vec3 specularTerm = vec3( EnhancedSpecular( normalize( halfAngle ), view, n, specularMap ) );
 #else
 	// r_correctspecular is 0 or 1: one side of the uniform branch
-	mediump vec3 specularTerm = rp_specularParms.z > 0.5
-		? vec3( pow( max( nh, 0.000001 ), rp_specularParms.x ) * rp_specularParms.y )
-		: texture( u_tex3, vec2( nh, nh ) ).rgb;
+	mediump vec3 specularTerm;
+	if ( rp_specularParms.z > 0.5 ) {
+		vec3 h = normalize( view + l );
+		specularTerm = vec3( pow( max( clamp( dot( h, n ), 0.0, 1.0 ), 0.000001 ), rp_specularParms.x ) * rp_specularParms.y );
+	} else {
+		mediump float nh = clamp( dot( normalize( halfAngle ), n ), 0.0, 1.0 );
+		specularTerm = texture( u_tex3, vec2( nh, nh ) ).rgb;
+	}
 #endif
 	mediump vec3 light = lightTex * dot( l, n );
 #if defined( CEL )
@@ -953,15 +1015,15 @@ void main() {
 #endif
 	mediump vec3 specularMap = MaterialTexture( u_tex2, v_specular ).rgb;
 	vec3 view = normalize( v_viewVector );
-	mediump vec3 color = SlotLight( 0, u_tex4, u_tex8, n, diffuseMap.rgb, specularMap, view );
+	mediump vec3 color = SlotLight( 0, u_tex4, u_tex8, n, diffuseMap.rgb, specularMap, view, v_lightVector0, v_halfAngle0 );
 #if SLOTS > 1
-	color += SlotLight( SLOT_VEC4S, u_tex5, u_tex9, n, diffuseMap.rgb, specularMap, view );
+	color += SlotLight( SLOT_VEC4S, u_tex5, u_tex9, n, diffuseMap.rgb, specularMap, view, v_lightVector1, v_halfAngle1 );
 #endif
 #if SLOTS > 2
-	color += SlotLight( SLOT_VEC4S * 2, u_tex6, u_tex10, n, diffuseMap.rgb, specularMap, view );
+	color += SlotLight( SLOT_VEC4S * 2, u_tex6, u_tex10, n, diffuseMap.rgb, specularMap, view, v_lightVector2, v_halfAngle2 );
 #endif
 #if SLOTS > 3
-	color += SlotLight( SLOT_VEC4S * 3, u_tex7, u_tex11, n, diffuseMap.rgb, specularMap, view );
+	color += SlotLight( SLOT_VEC4S * 3, u_tex7, u_tex11, n, diffuseMap.rgb, specularMap, view, v_lightVector3, v_halfAngle3 );
 #endif
 	fragColor = vec4( color * v_color.rgb, 1.0 );
 }

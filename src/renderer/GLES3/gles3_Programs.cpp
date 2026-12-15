@@ -243,7 +243,7 @@ static int R_GLES3_ProgramIdByName( const char *name ) {
 // What every program starts with: the version, its variant's defines, precisions, the attribute locations.
 static idStr R_GLES3_ProgramPrelude( int variant, bool fragment ) {
 	idStr prelude = "#version 320 es\n";
-	if ( !fragment && ( variant & ( GLES3_VAR_SHADOW_FACES | GLES3_VAR_LIGHT_INSTANCES ) ) != 0 ) {
+	if ( !fragment && ( variant & GLES3_VAR_SHADOW_FACES ) != 0 ) {
 		// before any other token: the context lists it (R_GLES3_ClipDistancesAvailable)
 		prelude += "#extension GL_EXT_clip_cull_distance : require\n";
 	}

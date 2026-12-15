@@ -2417,21 +2417,21 @@ static void RB_GLES3_AddLightRecordTriangles( int record, int instance ) {
 	}
 }
 
-// the surface's scissor as a clip space rectangle of the view's viewport (pixel edges: the pixels whose centres
-// glScissor kept); none where no scissor is (an offscreen view, r_useScissor 0)
+// The surface's scissor in the target's pixels, as RB_GLES3_SetScissor's glScissor (x0, y0, x1, y1: the pixels from
+// x0 up to x1, not x1); none where no scissor is (an offscreen view, r_useScissor 0). The fragment program tests
+// gl_FragCoord against it. Clip distances cut the triangles, and a cut triangle's depth, interpolated from the new
+// vertices, is not the depth pass's to the last bit: the equal depth test failed in stripes over the lit surfaces.
 static void RB_GLES3_LightScissorRect( const idScreenRect &rect, float out[4] ) {
 	if ( gles3OffscreenView || !r_useScissor.GetBool() ) {
-		out[0] = out[1] = -2.0f;
-		out[2] = out[3] = 2.0f;
+		out[0] = out[1] = -1.0e9f;
+		out[2] = out[3] = 1.0e9f;
 		return;
 	}
 	const idScreenRect &viewport = backEnd.viewDef->viewport;
-	const float width = static_cast<float>( viewport.x2 + 1 - viewport.x1 );
-	const float height = static_cast<float>( viewport.y2 + 1 - viewport.y1 );
-	out[0] = 2.0f * static_cast<float>( rect.x1 ) / width - 1.0f;
-	out[1] = 2.0f * static_cast<float>( rect.y1 ) / height - 1.0f;
-	out[2] = 2.0f * static_cast<float>( rect.x2 + 1 ) / width - 1.0f;
-	out[3] = 2.0f * static_cast<float>( rect.y2 + 1 ) / height - 1.0f;
+	out[0] = static_cast<float>( RB_TileOffsetX() + viewport.x1 + rect.x1 );
+	out[1] = static_cast<float>( RB_TileOffsetY() + viewport.y1 + rect.y1 );
+	out[2] = static_cast<float>( RB_TileOffsetX() + viewport.x1 + rect.x2 + 1 );
+	out[3] = static_cast<float>( RB_TileOffsetY() + viewport.y1 + rect.y2 + 1 );
 }
 
 static void RB_GLES3_SetLightClipping( bool on ) {
@@ -2549,7 +2549,7 @@ static bool RB_GLES3_DrawLightInstanceSet( void ) {
 	RB_GLES3_BindInteractionImage( 6, globalImages->specularTableImage );
 	R_GLES3_UseProgram( program );
 	R_GLES3_UploadSlots( program, gles3LightSlotData, gles3NumLightSlots * ( GLES3_LIGHT_SLOT_FLOATS / 4 ) );
-	RB_GLES3_SetLightClipping( true );
+	RB_GLES3_SetLightClipping( false );	// (the scissor is the fragment program's: RB_GLES3_LightScissorRect)
 
 	// a model surface every instance lights whole: its own indexes
 	const int sourceTris = headPair.source->numIndexes / 3;
@@ -2682,8 +2682,8 @@ as light instances (the per light draws leave those surfaces).
 static void RB_GLES3_DrawLightInstances( void ) {
 	gles3NumLightDrawn = 0;
 	gles3LightDrawnView = backEnd.viewDef;
-	if ( !r_gles3LightInstancing.GetBool() || r_skipInteractions.GetBool() || RB_GLES3_ShadowDebugMode() != 0
-			|| !R_GLES3_ClipDistancesAvailable() ) {
+	// (no clip distances needed: the instances' scissors are the fragment program's)
+	if ( !r_gles3LightInstancing.GetBool() || r_skipInteractions.GetBool() || RB_GLES3_ShadowDebugMode() != 0 ) {
 		return;
 	}
 	const bool worldMerge = RB_GLES3_BeginWorldMerge();
