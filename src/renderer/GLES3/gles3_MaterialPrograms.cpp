@@ -269,6 +269,111 @@ static int RB_GLES3_PrepareDepthReject( void ) {
 }
 
 /*
+===============================================================================
+
+	The retained interface's GLSL stages
+
+	Its materials (idMaterial::SetDefaultText's _retained*) name GLSL programs of
+	the desktop GL; these are their rewrites (gles3_MaterialShaders.cpp). No
+	other material of PREY's names one the backend needs: the mod's post process
+	stages (materials/postprocess_openq4.mtr) are passes of gles3_Post.cpp.
+
+===============================================================================
+*/
+
+struct gles3InterfaceProgramDef_t {
+	const char *		name;
+	gles3ProgramId_t	program;
+	bool				covers;		// reading the window's capture into the frame, it writes the whole of it (RetainedUI.cpp's direct passes)
+	bool				fills;		// into a render texture of the interface's, it writes the whole of that: nothing of it is loaded
+};
+
+static const gles3InterfaceProgramDef_t gles3InterfaceProgramDefs[] = {
+	{ "glsl/retained_blur.glsl",		GLES3_PROG_UI_BLUR,				false,	false },
+	{ "glsl/retained_streak.glsl",		GLES3_PROG_UI_STREAK,			false,	false },
+	{ "glsl/retained_glitch.glsl",		GLES3_PROG_UI_GLITCH,			true,	false },
+	{ "glsl/retained_death.glsl",		GLES3_PROG_UI_DEATH,			true,	false },
+	{ "glsl/retained_wake.glsl",		GLES3_PROG_UI_WAKE,				true,	false },
+	{ "glsl/retained_linear_mask.glsl",	GLES3_PROG_UI_LINEAR_MASK,		false,	false },
+	{ "_retained/modelResolve",			GLES3_PROG_UI_MODEL_RESOLVE,	false,	true },
+	// the soft focus made for the tile (DrawTiledSoftBackdrop)
+	{ "glsl/retained_tile_shrink.glsl",	GLES3_PROG_UI_SHRINK,			false,	true },
+	{ "glsl/retained_tile_blur.glsl",	GLES3_PROG_UI_BLUR,				false,	true },
+	{ "glsl/retained_tile_result.glsl",	GLES3_PROG_UI_SOFT_RESULT,		false,	false },
+};
+
+static const gles3InterfaceProgramDef_t *R_GLES3_FindInterfaceProgramDef( const newShaderStage_t *stage ) {
+	if ( stage == NULL || !stage->glslProgram ) {
+		return NULL;
+	}
+	for ( int i = 0; i < static_cast<int>( sizeof( gles3InterfaceProgramDefs ) / sizeof( gles3InterfaceProgramDefs[0] ) ); i++ ) {
+		if ( idStr::Icmp( stage->glslProgramName, gles3InterfaceProgramDefs[i].name ) == 0 ) {
+			return &gles3InterfaceProgramDefs[i];
+		}
+	}
+	return NULL;
+}
+
+/*
+====================
+RB_GLES3_DrawInterfaceStage
+
+One fullscreen pass of the interface: its shaderParm in rp_user0, its images on the units in order. A pass that reads the
+window's capture reads the frame itself (RB_GLES3_BackdropTexture: nothing was copied). One that also writes the whole
+window writes it into a fresh colour attachment, the one it reads taken off the frame: no copy of the screen, and the new
+pass loads nothing.
+====================
+*/
+static bool RB_GLES3_DrawInterfaceStage( const drawSurf_t *surf, const shaderStage_t *pStage ) {
+	const newShaderStage_t *newStage = pStage->newStage;
+	const gles3InterfaceProgramDef_t *def = R_GLES3_FindInterfaceProgramDef( newStage );
+	gles3Program_t *program = def != NULL ? R_GLES3_Program( def->program, 0 ) : NULL;
+	if ( program == NULL ) {
+		return false;
+	}
+	const float *regs = surf->shaderRegisters;
+	float parms[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+	if ( newStage->numShaderParms > 0 ) {
+		for ( int i = 0; i < newStage->shaderParmNumRegisters[0] && i < 4; i++ ) {
+			parms[i] = regs[ newStage->shaderParmRegisters[0][i] ];
+		}
+	}
+	const idImage *source = newStage->numShaderTextures > 0 ? newStage->shaderTextureImages[0] : NULL;
+	const bool readsBackdrop = RB_GLES3_BackdropTexture( source ) != 0;
+	const bool intoFrame = backEnd.renderTexture == NULL;
+	// (the soft focus' result says itself that it covers the window)
+	const bool covers = intoFrame && ( def->program == GLES3_PROG_UI_SOFT_RESULT ? parms[3] > 0.5f : def->covers && readsBackdrop );
+	GLuint replaced = 0;
+	if ( covers ) {
+		replaced = RB_GLES3_BeginFrameOverwrite( readsBackdrop );
+	} else if ( intoFrame && readsBackdrop ) {
+		RB_GLES3_CopyBackdrop();		// a part of the frame drawn out of the frame: a copy after all
+	}
+	if ( !intoFrame && def->fills ) {
+		static const GLenum color[1] = { GL_COLOR_ATTACHMENT0 };
+		glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, color );
+	}
+	const GLuint backdrop = RB_GLES3_BackdropTexture( source );
+	for ( int i = newStage->numShaderTextures - 1; i >= 0; i-- ) {
+		GL_SelectTexture( i );
+		if ( i == 0 && backdrop != 0 ) {
+			R_BindTextureForDirectAccess( GL_TEXTURE_2D, backdrop );
+		} else if ( newStage->shaderTextureImages[i] != NULL ) {
+			newStage->shaderTextureImages[i]->Bind();
+		}
+	}
+	R_GLES3_SetParm( RP_USER_0, parms );
+	GL_State( pStage->drawStateBits );
+	R_GLES3_UseProgram( program );
+	RB_GLES3_DrawElements( surf->geo );
+	GL_SelectTexture( 0 );
+	if ( covers ) {
+		RB_GLES3_EndFrameOverwrite( replaced );
+	}
+	return true;
+}
+
+/*
 ====================
 RB_GLES3_DrawProgramStage
 
@@ -280,8 +385,11 @@ unit n. False: the stage has no rewrite and was not drawn.
 */
 bool RB_GLES3_DrawProgramStage( const drawSurf_t *surf, const shaderStage_t *pStage, int stageNum ) {
 	const newShaderStage_t *newStage = pStage->newStage;
-	if ( newStage == NULL || newStage->glslProgram ) {
-		return false;	// Quake 4's material GLSL: no PREY material has it
+	if ( newStage == NULL ) {
+		return false;
+	}
+	if ( newStage->glslProgram ) {
+		return RB_GLES3_DrawInterfaceStage( surf, pStage );
 	}
 	const int ident = newStage->fragmentProgram != 0 ? newStage->fragmentProgram : newStage->vertexProgram;
 	const gles3MaterialProgramDef_t *def = R_GLES3_FindMaterialProgramDef( R_GLES3_MaterialProgramName( ident ) );
@@ -306,6 +414,10 @@ bool RB_GLES3_DrawProgramStage( const drawSurf_t *surf, const shaderStage_t *pSt
 	}
 	if ( newStage->numFragmentProgramImages > 1 ) {
 		variant |= R_GLES3_NormalMapVariant( newStage->fragmentProgramImages[1] );
+	}
+	if ( pStage->hasAlphaTest ) {
+		variant |= GLES3_VAR_ALPHA_TEST;
+		RB_GLES3_StageAlphaTest( pStage, regs );
 	}
 	gles3Program_t *program = R_GLES3_Program( def->program, variant );
 	if ( program == NULL ) {
@@ -518,10 +630,9 @@ void R_ReportShaderPrograms_f( const idCmdArgs &args ) {
 	R_GLES3_ListPrograms_f( args );
 }
 
-// Quake 4's material GLSL programs (glsl/*.glsl): no PREY material has them
+// the retained interface's GLSL stages have rewrites (any thread asks: the front end's snapshots, the interface itself)
 bool R_ValidateGLSLProgram( newShaderStage_t *stage ) {
-	( void )stage;
-	return false;
+	return R_GLES3_FindInterfaceProgramDef( stage ) != NULL;
 }
 
 void R_FreeGLSLProgram( newShaderStage_t *stage ) {

@@ -679,7 +679,16 @@ idCVar r_shadowMapStaticCutouts( "r_shadowMapStaticCutouts", "1", CVAR_RENDERER 
 idCVar r_shadowMapPointCompose( "r_shadowMapPointCompose", "1", CVAR_RENDERER | CVAR_BOOL, "draw a point light's moving and cutout casters over a copy of its cached static cube instead of re-rendering all six faces every view; 0 restores the full re-render for comparison" );
 idCVar r_shadowMapPointLayered( "r_shadowMapPointLayered", "1", CVAR_RENDERER | CVAR_BOOL, "draw the six faces of a point-light shadow cube into one layered target, the vertex shader choosing each face (OpenGL: ARB_shader_viewport_layer_array or AMD_vertex_shader_layer; Vulkan: VK_EXT_shader_viewport_index_layer), so a cube costs one render-target switch or rendering scope instead of six; 0 attaches each face in turn for comparison" );
 idCVar r_shadowMapCacheCSM( "r_shadowMapCacheCSM", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "allow static-cache reuse for view-fitted CSM/global shadow-map passes" );
-idCVar r_shadowMapAdaptiveResolution( "r_shadowMapAdaptiveResolution", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "adapt per-light shadow-map resolution tiers by world light radius and view coverage/distance with hysteresis; 0 restores uniform r_shadowMapSize / r_shadowMapPointSize" );
+// openPR06: on by default in the OpenGL ES 3.2 renderer. At one size for every light the maps of a hall's dozen lights do
+// not fit the shadow cache, and those left over are drawn every frame into an atlas of up to 4096 x 4096, cleared and
+// stored by the tile based GPU each time (salvage: a 4096 atlas a frame, none with the tiers); the small and the far
+// lights' maps at a half or a quarter of the size all stay cached.
+#if defined( OPR06_GLES3 )
+#define SHADOWMAP_ADAPTIVE_RESOLUTION_DEFAULT "1"
+#else
+#define SHADOWMAP_ADAPTIVE_RESOLUTION_DEFAULT "0"
+#endif
+idCVar r_shadowMapAdaptiveResolution( "r_shadowMapAdaptiveResolution", SHADOWMAP_ADAPTIVE_RESOLUTION_DEFAULT, CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "adapt per-light shadow-map resolution tiers by world light radius and view coverage/distance with hysteresis; 0 restores uniform r_shadowMapSize / r_shadowMapPointSize" );
 idCVar r_shadowMapAdaptiveMinSize( "r_shadowMapAdaptiveMinSize", "128", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "minimum power-of-two face/tile size for adaptive shadow-map resolution tiers (128..1024)", 128, 1024, idCmdSystem::ArgCompletion_Integer<128,1024> );
 idCVar r_shadowMapAdaptiveHysteresisFrames( "r_shadowMapAdaptiveHysteresisFrames", "12", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER, "consecutive frames a light must stay across a tier threshold before its adaptive shadow resolution changes", 0, 240, idCmdSystem::ArgCompletion_Integer<0,240> );
 idCVar r_shadowMapAutoBudget( "r_shadowMapAutoBudget", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL, "enable VRAM-aware shadow-cache auto-budgeting with 80%-90% dual-watermark occupancy hysteresis that smoothly downscales farthest cached cubes instead of evicting active lights" );

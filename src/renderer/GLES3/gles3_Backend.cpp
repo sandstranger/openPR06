@@ -1539,6 +1539,14 @@ bool RB_BeginModernSceneScaling( const emptyCommand_t *cmds, int &sceneWidth, in
 }
 void RB_EndModernSceneScaling( void ) { }
 bool RB_ModernShadowMapsBegin( const viewDef_t *, int, int, int, int ) { return false; }
+void RB_ModernShadowMapBatchBegin( const viewDef_t * ) { }
+void RB_ModernShadowMapBatchEnd( void ) { }
+void RB_ShadowMapInvalidateDepthSamplingState( unsigned int texnum ) { ( void )texnum; }
+void RB_ARB2_BeginModernClassicShadowMappedBatch( const viewDef_t *, unsigned int, int, int, bool ) { }
+void RB_ARB2_EndModernClassicShadowMappedBatch( void ) { }
+bool RB_ARB2_DrawModernClassicShadowMappedLight( const viewDef_t *, viewLight_t *, unsigned int, int, int, bool, bool, bool, bool ) {
+	return false;
+}
 bool RB_ModernShadowMapRender( const viewDef_t *, struct modernShadowLightDescriptor_s & ) { return false; }
 bool RB_ModernShadowMapBindings( rendererShadowTextureBindings_t & ) { return false; }
 bool RB_PrepareModernLightGrid( const drawSurf_t *, const viewDef_t *, const LightGrid *&grid ) {

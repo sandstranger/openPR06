@@ -6006,6 +6006,33 @@ bool idMaterial::SetDefaultText( void ) {
 			GetName()[14] == 'r' || GetName()[14] == 'R' ? "_retainedReducedBlurScratch" : "_retainedBlurScratch"));
 		return true;
 	}
+	if ( idStr::Icmpn( GetName(), "_retainedBlur/tile", 18 ) == 0 ) {
+		// openPR06: the soft focus of the OpenGL ES 3.2 renderer (RetainedUI.cpp's DrawTiledSoftBackdrop): the window
+		// shrunk, one blur pass along each axis at that size, the result over the view. The number is the divisor.
+		const char *pass = GetName() + 18;
+		if ( idStr::Icmp( pass, "Shrink" ) == 0 ) {
+			SetText( "material _retainedBlur/tileShrink { sort gui twoSided { blend gl_one, gl_zero glslProgram glsl/retained_tile_shrink.glsl "
+				"shaderParm shrink parm0, parm1, parm2, parm3 shaderTexture Source linear clamp nopicmip _retainedBackdrop } }" );
+			return true;
+		}
+		const bool across = idStr::Icmpn( pass, "Across", 6 ) == 0;
+		const bool down = idStr::Icmpn( pass, "Down", 4 ) == 0;
+		const bool result = idStr::Icmpn( pass, "Result", 6 ) == 0;
+		const char *divisor = pass + ( down ? 4 : 6 );
+		if ( ( !across && !down && !result ) || !*divisor ) {
+			return false;
+		}
+		for ( const char *p = divisor; *p; ++p ) {
+			if ( *p < '0' || *p > '9' ) {
+				return false;
+			}
+		}
+		SetText( va( "material %s { sort gui twoSided { blend gl_one, gl_zero glslProgram %s "
+			"shaderParm blur parm0, parm1, parm2, parm3 shaderTexture Source linear clamp nopicmip %s%s } }", GetName(),
+			result ? "glsl/retained_tile_result.glsl" : "glsl/retained_tile_blur.glsl",
+			down ? "_retainedTileAcross" : "_retainedTileShrunk", divisor ) );
+		return true;
+	}
 	if ( idStr::Icmp(GetName(),"_retainedBlur/streak") == 0 ) {
 		// Retained speed streak (The Awakening's hs/SpeedBlur): opaque, over the
 		// scratch target's copy of the view. parm0 carries the strength.

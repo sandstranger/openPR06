@@ -197,6 +197,15 @@ static int64 R_GLES3_TargetBytes( const gles3TargetDesc_t &desc ) {
 		* ( desc.samples > 1 && !desc.msrtt ? desc.samples : 1 );
 }
 
+// what the pool takes now, the targets nobody holds with it
+int64 R_GLES3_TargetPoolBytes( void ) {
+	int64 total = 0;
+	for ( int i = 0; i < gles3NumTargets; i++ ) {
+		total += gles3Targets[i].bytes;
+	}
+	return total;
+}
+
 // the device's renderer budget (DeviceMemoryClass.h's targetMB): while the pool, with `adding` bytes more, passes
 // it, the target nobody held for longest is deleted; the held ones stay
 static void R_GLES3_TrimTargetPool( int64 adding ) {
@@ -398,7 +407,13 @@ static void R_GLES3_FrameForgetNames( void ) {
 	R_GLES3_NotePendingClear();
 }
 
+// the retained interface's capture of the window while nothing was copied (RB_GLES3_TakeBackdrop): the image it was made
+// for and the frame's colour texture that holds it
+static const idImage *		gles3BackdropImage = NULL;
+static GLuint				gles3BackdropTexture = 0;
+
 static void R_GLES3_FrameReleaseAttachments( void ) {
+	gles3BackdropImage = NULL;
 	R_GLES3_ReleaseTarget( gles3Frame.colorTexture, false );
 	R_GLES3_ReleaseTarget( gles3Frame.colorRenderbuffer, true );
 	R_GLES3_ReleaseTarget( gles3Frame.depthStencil, true );
@@ -1308,6 +1323,7 @@ bool RB_GLES3_BeginFrame( GLenum drawBuffer, const emptyCommand_t *frameCommands
 	gles3Frame.active = false;
 	gles3Frame.presented = false;
 	gles3Frame.clearPending = false;
+	gles3BackdropImage = NULL;
 	R_GLES3_NotePendingClear();
 	gles3WindowFrame = false;
 	gles3WindowClearPending = false;
@@ -1883,6 +1899,98 @@ bool RB_GLES3_CopyFrameDepthToImage( idImage *image, int x, int y, int width, in
 }
 
 /*
+===============================================================================
+
+	The interface's backdrop
+
+	The retained interface captures the window ("_retainedBackdrop") right
+	before the passes that read it: the soft focus under a menu, the signal
+	fault, the death and the wake optics. A copy of the screen for it was a
+	store of the frame, a copy of all of it and the frame read back in. The
+	frame's colour is a texture: the passes into other targets read it as it
+	is, and the one pass that writes the whole window gets a fresh attachment
+	(RB_GLES3_BeginFrameOverwrite), the texture it reads going back to the pool
+	after its draw. The multisampled renderbuffers' path reads its resolved
+	colour, which the frame does not draw into.
+
+===============================================================================
+*/
+
+static bool RB_GLES3_TakeBackdrop( const copyRenderCommand_t *cmd ) {
+	gles3BackdropImage = NULL;
+	if ( cmd->copyDepth || cmd->cubeFace != 0 || !gles3Frame.active || gles3SceneActive || gles3NumCaptures > 0 || backEnd.renderTexture != NULL
+			|| cmd->x != 0 || cmd->y != 0 || cmd->imageWidth != gles3Frame.width || cmd->imageHeight != gles3Frame.height
+			|| gles3Frame.colorFormat != GL_RGBA8 || idStr::Icmp( cmd->image->GetName(), "_retainedBackdrop" ) != 0 ) {
+		return false;
+	}
+	// the frame's pass ends here: its depth goes unless something reads it on
+	if ( !R_GLES3_SurfaceDepthReadAhead( reinterpret_cast<const emptyCommand_t *>( cmd->next ), false ) ) {
+		R_GLES3_InvalidateSurfaceDepth();
+	}
+	( void )RB_GLES3_FrameReadFramebuffer( 0, 0, gles3Frame.width, gles3Frame.height );
+	gles3BackdropImage = cmd->image;
+	gles3BackdropTexture = gles3Frame.colorTexture;
+	RB_GLES3_RebindDrawTarget();
+	return true;
+}
+
+// the texture that holds the captured window while the image has no copy of it, else 0
+GLuint RB_GLES3_BackdropTexture( const idImage *image ) {
+	return image != NULL && image == gles3BackdropImage && gles3Frame.active ? gles3BackdropTexture : 0;
+}
+
+void RB_GLES3_CopyBackdrop( void ) {
+	idImage *image = const_cast<idImage *>( gles3BackdropImage );
+	gles3BackdropImage = NULL;
+	if ( image != NULL && gles3Frame.active ) {
+		( void )RB_GLES3_CopyFrameToImage( image, 0, 0, gles3Frame.width, gles3Frame.height, 0 );
+	}
+}
+
+/*
+====================
+RB_GLES3_BeginFrameOverwrite / RB_GLES3_EndFrameOverwrite
+
+Around a draw that writes every pixel of the frame: what the frame holds is not loaded. With readsBackdrop the draw reads
+the frame as it was: its texture leaves the frame (RB_GLES3_BackdropTexture keeps naming it) and a fresh one of the pool
+takes its place; End gives it back to the pool.
+====================
+*/
+GLuint RB_GLES3_BeginFrameOverwrite( bool readsBackdrop ) {
+	if ( !gles3Frame.active || gles3SceneActive || gles3NumCaptures > 0 || backEnd.renderTexture != NULL ) {
+		return 0;
+	}
+	GLuint replaced = 0;
+	if ( readsBackdrop && gles3Frame.mode != GLES3_MSAA_RENDERBUFFERS ) {
+		const gles3TargetDesc_t desc = { false, gles3Frame.width, gles3Frame.height, gles3Frame.colorFormat, 0, false, true };
+		const GLuint fresh = R_GLES3_AcquireTarget( desc, "frame colour" );
+		if ( fresh == 0 ) {
+			RB_GLES3_CopyBackdrop();
+			return 0;
+		}
+		replaced = gles3Frame.colorTexture;
+		gles3Frame.colorTexture = fresh;
+		if ( !R_GLES3_AttachFrame() ) {
+			gles3Frame.colorTexture = replaced;
+			( void )R_GLES3_AttachFrame();
+			R_GLES3_ReleaseTarget( fresh, false );
+			RB_GLES3_CopyBackdrop();
+			return 0;
+		}
+	}
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
+	static const GLenum color[1] = { GL_COLOR_ATTACHMENT0 };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, color );
+	RB_GLES3_RebindDrawTarget();
+	return replaced;
+}
+
+void RB_GLES3_EndFrameOverwrite( GLuint replaced ) {
+	gles3BackdropImage = NULL;		// the frame no longer holds what was captured
+	R_GLES3_ReleaseTarget( replaced, false );
+}
+
+/*
 ====================
 RB_GLES3_CopyRender
 
@@ -1896,6 +2004,9 @@ void RB_GLES3_CopyRender( const copyRenderCommand_t *cmd ) {
 	}
 	if ( gles3Frame.active && backEnd.renderTexture == NULL ) {
 		RB_GLES3_ClearPendingSurface();		// (the images' own copies read the bound frame)
+	}
+	if ( RB_GLES3_TakeBackdrop( cmd ) ) {
+		return;
 	}
 	if ( cmd->copyDepth ) {
 		if ( !RB_GLES3_CopyFrameDepthToImage( cmd->image, cmd->x, cmd->y, cmd->imageWidth, cmd->imageHeight ) ) {

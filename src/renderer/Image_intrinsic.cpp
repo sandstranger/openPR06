@@ -645,11 +645,13 @@ are rebuilt by every reloadImages and video restart; the table itself is
 generated once (BlueNoiseCore_CachedRGBA8).
 ================
 */
+#if !defined( OPR06_GLES3 )
 static void R_BlueNoiseImage( idImage *image ) {
 	const std::vector<uint8_t> &data = BlueNoiseCore_CachedRGBA8();
 	image->GenerateImage( data.data(), OPENQ4_BLUE_NOISE_SIZE, OPENQ4_BLUE_NOISE_SIZE,
 		TF_NEAREST, TR_REPEAT, TD_LOOKUP_TABLE_RGBA );
 }
+#endif
 
 
 /*
@@ -699,7 +701,11 @@ void idImageManager::CreateIntrinsicImages() {
 	currentDepthImage = ImageFromFunction("_currentDepth", R_DepthImage);
 	ImageFromFunction("_smaaArea", R_SMAAAreaImage);
 	ImageFromFunction("_smaaSearch", R_SMAASearchImage);
+#if !defined( OPR06_GLES3 )
+	// openPR06: the GLES3 renderer turns its shadow kernels by an ALU noise (gles3_ShadowGLSL.h): the table, made at
+	// every start by a void and cluster search, has no reader there
 	blueNoiseImage = ImageFromFunction("_blueNoise", R_BlueNoiseImage);
+#endif
 
 	// placeholders for runtime render targets referenced by materials
 	ImageFromFunction("_forwardRenderResolvedAlbedo", R_RGBA16FImage);

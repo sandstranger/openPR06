@@ -108,12 +108,14 @@ void RB_GLES3_LightScissorRect( const idScreenRect &rect, float out[4] ) {
 }
 
 void RB_GLES3_EnterDepthHack( const viewEntity_t *space ) {
-	if ( space->weaponDepthHack ) {
+	// a model depth hack takes precedence over the weapon's near half of the depth range, as in the desktop chain
+	// (RB_EnterModelDepthHack restores 0..1) and in the projection R_GetDepthHackProjectionMatrix makes
+	if ( space->modelDepthHack != 0.0f ) {
+		glDepthRangef( 0.0f, 1.0f );
+		R_GetDepthHackProjectionMatrix( backEnd.viewDef, space->weaponDepthHack, space->modelDepthHack, gles3Projection );
+	} else if ( space->weaponDepthHack ) {
 		glDepthRangef( 0.0f, 0.5f );
 		R_GetDepthHackProjectionMatrix( backEnd.viewDef, true, 0.0f, gles3Projection );
-	} else if ( space->modelDepthHack != 0.0f ) {
-		glDepthRangef( 0.0f, 1.0f );
-		R_GetDepthHackProjectionMatrix( backEnd.viewDef, false, space->modelDepthHack, gles3Projection );
 	} else {
 		return;
 	}
@@ -247,7 +249,7 @@ static bool RB_GLES3_StateAlphaTest( int stateBits ) {
 }
 
 // a material stage's alphaTest (GL_GREATER & co. against its register) as rp_alphaTest
-static void RB_GLES3_StageAlphaTest( const shaderStage_t *pStage, const float *regs ) {
+void RB_GLES3_StageAlphaTest( const shaderStage_t *pStage, const float *regs ) {
 	float mode = 1.0f;
 	switch ( pStage->alphaTestMode ) {
 		case GL_GEQUAL:		mode = 2.0f; break;
@@ -1078,9 +1080,12 @@ static void RB_GLES3_T_FillDepthBuffer( const drawSurf_t *surf ) {
 			if ( !pStage->hasAlphaTest || regs[ pStage->conditionRegister ] == 0 ) {
 				continue;
 			}
+			if ( pStage->texture.image == NULL ) {
+				continue;	// nothing to test: the surface fills its depth whole, not holed everywhere
+			}
 			didDraw = true;
 			color[3] = regs[ pStage->color.registers[3] ];
-			if ( color[3] <= 0 || pStage->texture.image == NULL || RB_GLES3_ImageIsCube( pStage->texture.image ) ) {
+			if ( color[3] <= 0 || RB_GLES3_ImageIsCube( pStage->texture.image ) ) {
 				continue;
 			}
 			int variant = GLES3_VAR_ALPHA_TEST | RB_GLES3_GroupVariant() | ( alphaCoverage ? GLES3_VAR_ALPHA_COVERAGE : 0 );
@@ -1775,6 +1780,32 @@ static void RB_GLES3_DrawStage( const drawSurf_t *surf, const shaderStage_t *pSt
 	}
 }
 
+/*
+====================
+RB_GLES3_SetObliqueStageDepthClamp
+
+A mirror's or portal's view with an oblique near plane (RB_GLES3_DrawShaderPasses): depth clamp for the stages that do not
+test the depth fill exactly. A stage that tests EQUAL is clipped by the same plane as the fill (draw_common.cpp's
+RB_SetObliqueStageDepthClamp): unclipped, its depth is a rounding step off the clipped fill's where a triangle crosses
+the plane, and it failed the test in patches that moved with the view (a wall-walk's glow strips through a portal).
+====================
+*/
+static bool gles3ObliqueClampView = false;
+static bool gles3ObliqueClampOn = false;
+
+static void RB_GLES3_SetObliqueStageDepthClamp( bool testsDepthFill ) {
+	const bool clamp = gles3ObliqueClampView && !testsDepthFill;
+	if ( clamp == gles3ObliqueClampOn ) {
+		return;
+	}
+	gles3ObliqueClampOn = clamp;
+	if ( clamp ) {
+		glEnable( GL_DEPTH_CLAMP_EXT );
+	} else {
+		glDisable( GL_DEPTH_CLAMP_EXT );
+	}
+}
+
 void RB_GLES3_RenderShaderPassesForSurf( const drawSurf_t *surf ) {
 	const idMaterial *shader = surf->material;
 	const srfTriangles_t *tri = surf->geo;
@@ -1813,6 +1844,7 @@ void RB_GLES3_RenderShaderPassesForSurf( const drawSurf_t *surf ) {
 		if ( ( pStage->drawStateBits & ( GLS_SRCBLEND_BITS | GLS_DSTBLEND_BITS ) ) == ( GLS_SRCBLEND_ZERO | GLS_DSTBLEND_ONE ) ) {
 			continue;
 		}
+		RB_GLES3_SetObliqueStageDepthClamp( ( pStage->drawStateBits & GLS_DEPTHFUNC_EQUAL ) != 0 );
 		// the scene as it is so far, for a stage that reads it but was not sorted as post process
 		if ( !backEnd.currentRenderCopied && RB_GLES3_StageUsesImage( pStage, globalImages->currentRenderImage ) ) {
 			RB_GLES3_CaptureCurrentRender();
@@ -1898,11 +1930,8 @@ int RB_GLES3_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs, gles3Su
 	// these passes are not clipped. The oblique near plane (R_SetupObliqueNearPlane) clips every pass, and a
 	// translucent surface on the plane, such as a particle in the slot a portal moves through, was cut into hard
 	// pieces. Depth clamp (EXT_depth_clamp, where the context has it) gives what lies on the camera side the
-	// nearest depth instead; an opaque stage tests EQUAL against the clipped depth fill and still draws nothing.
-	const bool clampObliqueDepth = backEnd.viewDef->obliqueNearPlane && GLAD_GL_EXT_depth_clamp != 0;
-	if ( clampObliqueDepth ) {
-		glEnable( GL_DEPTH_CLAMP_EXT );
-	}
+	// nearest depth instead: the stages that do not test EQUAL alone take it (RB_GLES3_SetObliqueStageDepthClamp).
+	gles3ObliqueClampView = backEnd.viewDef->obliqueNearPlane && GLAD_GL_EXT_depth_clamp != 0;
 	// the world's surfaces of a material merged, the plain stages of one geometry as instances
 	RB_GLES3_BuildPassGroups( drawSurfs, numDrawSurfs, GLES3_PASS_STAGES, NULL );
 	int i = 0;
@@ -1929,9 +1958,8 @@ int RB_GLES3_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs, gles3Su
 			RB_GLES3_PassGroupEnd( began );
 		}
 	}
-	if ( clampObliqueDepth ) {
-		glDisable( GL_DEPTH_CLAMP_EXT );
-	}
+	gles3ObliqueClampView = false;
+	RB_GLES3_SetObliqueStageDepthClamp( true );
 	GL_Cull( CT_FRONT_SIDED );
 	return i;
 }
@@ -2013,6 +2041,17 @@ const shaderStage_t *	gles3DecomposedLightStage = NULL;
 float					gles3DecomposedDiffuse[3];
 float					gles3DecomposedSpecular[3];
 
+// the vertex colour and texture matrices of an interaction no material stage has set yet: a surface without one of the
+// stages drew with those of the light stage or interaction stage before it
+static void RB_GLES3_ResetInteractionStages( drawInteraction_t &inter ) {
+	inter.vertexColor = SVC_IGNORE;
+	idVec4 *const matrices[3] = { inter.bumpMatrix, inter.diffuseMatrix, inter.specularMatrix };
+	for ( int i = 0; i < 3; i++ ) {
+		matrices[i][0].Set( 1.0f, 0.0f, 0.0f, 0.0f );
+		matrices[i][1].Set( 0.0f, 1.0f, 0.0f, 0.0f );
+	}
+}
+
 // RB_CreateSingleDrawInteractions' decomposition, no GL call of its own (but an interaction stage's own program's draw)
 void RB_GLES3_DecomposeInteractions( const drawSurf_t *surf, const viewLight_t *vLight,
 		void ( *DrawInteraction )( const drawInteraction_t * ) ) {
@@ -2057,6 +2096,7 @@ void RB_GLES3_DecomposeInteractions( const drawSurf_t *surf, const viewLight_t *
 		inter.specularImage = NULL;
 		inter.diffuseImage = NULL;
 		inter.alphaTestThreshold = -1.0f;
+		RB_GLES3_ResetInteractionStages( inter );
 		inter.diffuseColor.Zero();
 		inter.specularColor.Zero();
 		inter.flatDiffuseParams.Zero();
@@ -2102,6 +2142,8 @@ void RB_GLES3_DecomposeInteractions( const drawSurf_t *surf, const viewLight_t *
 					inter.diffuseColor[3] *= lightColor[3];
 					if ( surfaceStage->hasAlphaTest ) {
 						inter.alphaTestThreshold = surfaceRegs[ surfaceStage->alphaTestRegister ] + ( 1.0f / 255.0f );
+					} else {
+						inter.alphaTestThreshold = -1.0f;
 					}
 					inter.vertexColor = surfaceStage->vertexColor;
 					break;
@@ -2131,6 +2173,7 @@ void RB_GLES3_DecomposeInteractions( const drawSurf_t *surf, const viewLight_t *
 					inter.diffuseImage = NULL;
 					inter.specularImage = NULL;
 					inter.alphaTestThreshold = -1.0f;
+					RB_GLES3_ResetInteractionStages( inter );
 					inter.diffuseColor.Zero();
 					inter.specularColor.Zero();
 					memset( gles3DecomposedDiffuse, 0, sizeof( gles3DecomposedDiffuse ) );

@@ -692,7 +692,7 @@ mediump vec3 SlotLight( highp int light, vec3 lightVector, mediump vec3 halfAngl
 #if defined( PROGRAM_A ) || defined( PROGRAM_B )
 	if ( u_lights[light].w > 0.5 && any( notEqual( lit, vec3( 0.0 ) ) ) ) {
 		g_light = light;
-		lit *= ShadowVisibility();
+		lit *= SHADOW_LIGHT();
 	}
 #endif
 	return lit;
@@ -1793,7 +1793,10 @@ vec3 ReconstructNormal( vec2 uv, vec3 centerPos, out vec2 slope ) {
 
 	vec3 tangent = PickBestDerivative( centerPos, leftPos, rightPos );
 	vec3 bitangent = PickBestDerivative( centerPos, downPos, upPos );
-	vec3 normal = normalize( cross( tangent, bitangent ) );
+	// two parallel differences (the depth's precision far away) have no cross product: the surface faces the viewer then
+	vec3 rawNormal = cross( tangent, bitangent );
+	float rawLength = dot( rawNormal, rawNormal );
+	vec3 normal = rawLength > 1.0e-12 ? rawNormal * inversesqrt( rawLength ) : vec3( 0.0, 0.0, 1.0 );
 	slope = vec2( -tangent.z, -bitangent.z ) / depthStep;
 
 	if ( dot( normal, centerPos ) > 0.0 ) {
@@ -4157,6 +4160,7 @@ uniform vec4 rp_shadowProj8, rp_shadowProj9, rp_shadowProj10, rp_shadowProj11, r
 uniform vec4 rp_shadowRect0, rp_shadowRect1, rp_shadowRect2, rp_shadowRect3;
 uniform vec4 rp_shadowSplits;
 uniform vec4 rp_shadowBias;
+uniform vec4 rp_shadowScalarBias;
 #elif defined( PROGRAM_B )
 uniform vec4 rp_shadowPoint;
 uniform vec4 rp_shadowFace0, rp_shadowFace1, rp_shadowFace2, rp_shadowFace3, rp_shadowFace4, rp_shadowFace5;
@@ -4375,6 +4379,11 @@ void main() {
 		if ( light.r + light.g + light.b <= 0.0001 ) continue;
 		vec3 p = uEye.xyz + dir * t;
 		float visibility = ShadowVisibility( p, t * forward );
+#if defined( PROGRAM_A )
+		visibility = mix( visibility, 1.0, rp_shadowScalarBias.w );	// r_shadowMapDistanceFade
+#elif defined( PROGRAM_B )
+		visibility = mix( visibility, 1.0, rp_shadowParms.x );
+#endif
 		if ( visibility <= 0.0 ) continue;
 		vec3 toLight;
 		float lightDist;

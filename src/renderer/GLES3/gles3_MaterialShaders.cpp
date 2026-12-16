@@ -11,7 +11,9 @@
 	does).
 
 	ARB semantics kept: DP3 / DP4 broadcast to every component, unsaturated
-	dot products (the framebuffer clamps), TXP is textureProj, KIL kills when
+	dot products (the framebuffer clamps; the interactions end in a floor of 0,
+	as draw_arb2.cpp gives them one for its float target: light never darkens,
+	and a pixel facing away skips its shadow lookups), TXP is textureProj, KIL kills when
 	any component is negative, a missing result.color component reads the
 	texture's. The programs' environment:
 
@@ -633,6 +635,7 @@ void main() {
 	color *= dot( MaterialTexture( u_tex7, v_texCoord1.xy ), rp_user0 );
 	fragColor = color * rp_env0;
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor = max( fragColor, vec4( 0.0 ) );
 	SHADOW_APPLY( fragColor.rgb );
 	ShadowDebugApply( fragColor );
 }
@@ -663,6 +666,7 @@ void main() {
 	color *= dot( MaterialTexture( u_tex7, v_texCoord1.xy ), rp_user0 );
 	fragColor = vec4( color.xyz * v_color.xyz, color.w * v_color.w );
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor = max( fragColor, vec4( 0.0 ) );
 	SHADOW_APPLY( fragColor.rgb );
 	ShadowDebugApply( fragColor );
 }
@@ -701,6 +705,7 @@ void main() {
 	color *= dot( MaterialTexture( u_tex6, v_texCoord1.xy ), rp_user0 );
 	fragColor = vec4( color.xyz * rp_env0.xyz, color.w );
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor = max( fragColor, vec4( 0.0 ) );
 	SHADOW_APPLY( fragColor.rgb );
 	ShadowDebugApply( fragColor );
 }
@@ -746,6 +751,7 @@ void main() {
 	color *= dot( MaterialTexture( u_tex7, v_texCoord1.xy ), rp_user0 );
 	fragColor = color * rp_env0 * 0.75;
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor = max( fragColor, vec4( 0.0 ) );
 	SHADOW_APPLY( fragColor.rgb );
 	ShadowDebugApply( fragColor );
 }
@@ -779,6 +785,7 @@ void main() {
 	color = light * color * rp_env0;
 	fragColor = vec4( color.xyz * v_color.xyz, color.w * v_color.w );
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor = max( fragColor, vec4( 0.0 ) );
 	SHADOW_APPLY( fragColor.rgb );
 	ShadowDebugApply( fragColor );
 }
@@ -813,6 +820,7 @@ void main() {
 	color = spec * MaterialTexture( u_tex5, newTexCoord.xy ) * 2.0 + color;
 	fragColor = light * color * rp_env0 * v_color;
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor = max( fragColor, vec4( 0.0 ) );
 	SHADOW_APPLY( fragColor.rgb );
 	ShadowDebugApply( fragColor );
 }
@@ -846,6 +854,7 @@ void main() {
 	color = light * color;
 	fragColor = vec4( color.xyz * rp_env0.xyz, color.w );
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor = max( fragColor, vec4( 0.0 ) );
 	SHADOW_APPLY( fragColor.rgb );
 	ShadowDebugApply( fragColor );
 }
@@ -876,6 +885,7 @@ void main() {
 	color = light * color * rp_env0;
 	fragColor = vec4( color.xyz * v_color.xyz, color.w * v_color.w );
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor = max( fragColor, vec4( 0.0 ) );
 	SHADOW_APPLY( fragColor.rgb );
 	ShadowDebugApply( fragColor );
 }
@@ -900,6 +910,7 @@ void main() {
 	color *= LightFalloffAndImage( u_tex2, u_tex3 );
 	fragColor = color * rp_env0;
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor = max( fragColor, vec4( 0.0 ) );
 	SHADOW_APPLY( fragColor.rgb );
 	ShadowDebugApply( fragColor );
 }
@@ -934,13 +945,471 @@ void main() {
 	color = spec * MaterialTexture( u_tex5, v_texCoord1.xy ) * 2.0 + color;
 	fragColor = light * color * rp_env0 * v_color;
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
+	fragColor = max( fragColor, vec4( 0.0 ) );
 	SHADOW_APPLY( fragColor.rgb );
 	ShadowDebugApply( fragColor );
 }
 )glsl";
 
+/*
+===============================================================================
+
+	The retained interface's programs (content/basepr/pak0/glprogs/glsl/
+	retained_*, renderer/BuiltinModelPreviewShader.h): fullscreen passes over
+	what is under a menu or the HUD. The desktop's picture, the colours in
+	mediump (half the registers on a phone's GPU), a pass' constants out of the
+	quad's vertices as flat varyings. The soft focus alone is made anew for the
+	tile: the window shrunk 2 to 16 times in one pass, the two Gaussian passes
+	at that size, the result over the view with one fetch a pixel
+	(src/ui/RetainedUI.cpp's DrawTiledSoftBackdrop), where the desktop takes 49
+	fetches a pixel at the screen's size.
+
+===============================================================================
+*/
+static const char *const gles3InterfaceVS = GLES3_MAT_TRANSFORM R"glsl(
+ATTR_POSITION vec4 a_position;
+ATTR_TEXCOORD vec4 a_texCoord;
+ATTR_TANGENT0 vec3 a_tangent0;
+ATTR_TANGENT1 vec3 a_tangent1;
+out vec2 v_texCoord;
+flat out vec3 v_pass0;		// the pass' constants: the quad's tangent
+flat out vec3 v_pass1;		// and bitangent
+void main() {
+	gl_Position = TRANSFORM_POSITION( a_position );
+	v_texCoord = a_texCoord.xy;
+	v_pass0 = a_tangent0;
+	v_pass1 = a_tangent1;
+}
+)glsl";
+
+#define GLES3_UI_FS \
+	"uniform mediump sampler2D u_tex0;\n" \
+	"uniform vec4 rp_user0;			// the stage's shaderParm\n" \
+	"in vec2 v_texCoord;\n" \
+	"flat in vec3 v_pass0;\n" \
+	"flat in vec3 v_pass1;\n" \
+	"layout(location = 0) out mediump vec4 fragColor;\n"
+
+// retained_blur.glslfp: xy a source texel along the axis, z the sigma in source texels (under 8: the shrunk window's is
+// under 4), 0 a plain copy, w the saturation
+static const char *const gles3UiBlurFS = GLES3_UI_FS R"glsl(
+void main() {
+	float sigma = rp_user0.z;
+	vec3 sum = texture( u_tex0, v_texCoord ).rgb;
+	float total = 1.0;
+	if ( sigma > 0.0 ) {
+		// each weight from the last, w( n + 1 ) / w( n ) = q ^ ( 2n + 1 ); two texels a fetch
+		float weight = exp( -0.5 / ( sigma * sigma ) );
+		float ratioStep = weight * weight;
+		float ratio = weight * ratioStep;
+		for ( int i = 1; i <= 24; i += 2 ) {
+			if ( weight < 0.0005 ) {
+				break;
+			}
+			float a = weight;
+			float b = a * ratio;
+			ratio *= ratioStep;
+			weight = b * ratio;
+			ratio *= ratioStep;
+			float combined = a + b;
+			vec2 offset = rp_user0.xy * ( float( i ) + b / combined );
+			sum += ( texture( u_tex0, v_texCoord + offset ).rgb + texture( u_tex0, v_texCoord - offset ).rgb ) * combined;
+			total += 2.0 * combined;
+		}
+	}
+	mediump vec3 colour = sum / total;
+	mediump float luma = dot( colour, vec3( 0.2126, 0.7152, 0.0722 ) );
+	fragColor = vec4( mix( vec3( luma ), colour, clamp( rp_user0.w, 0.0, 1.0 ) ), 1.0 );
+}
+)glsl";
+
+// the window shrunk: xy one of its texels, z the bilinear fetches a side (each the mean of 2 x 2 texels)
+static const char *const gles3UiShrinkFS = GLES3_UI_FS R"glsl(
+void main() {
+	int side = int( rp_user0.z + 0.5 );
+	vec2 corner = v_texCoord - rp_user0.xy * ( rp_user0.z - 1.0 );
+	vec3 sum = vec3( 0.0 );
+	for ( int y = 0; y < side; y++ ) {
+		for ( int x = 0; x < side; x++ ) {
+			sum += texture( u_tex0, corner + rp_user0.xy * ( 2.0 * vec2( float( x ), float( y ) ) ) ).rgb;
+		}
+	}
+	fragColor = vec4( sum / float( side * side ), 1.0 );
+}
+)glsl";
+
+// the soft focus over the view: x the saturation
+static const char *const gles3UiSoftResultFS = GLES3_UI_FS R"glsl(
+void main() {
+	mediump vec3 colour = texture( u_tex0, v_texCoord ).rgb;
+	mediump float luma = dot( colour, vec3( 0.2126, 0.7152, 0.0722 ) );
+	fragColor = vec4( mix( vec3( luma ), colour, clamp( rp_user0.x, 0.0, 1.0 ) ), 1.0 );
+}
+)glsl";
+
+// retained_streak.glslfp: x the strength
+static const char *const gles3UiStreakFS = GLES3_UI_FS R"glsl(
+void main() {
+	vec2 uv = v_texCoord;
+	float edge = min( min( uv.x, 1.0 - uv.x ), min( uv.y, 1.0 - uv.y ) );
+	float t = clamp( edge * 4.0, 0.0, 1.0 );
+	float frame = pow( max( 1.0 - pow( t, 1.2 ), 0.0 ), 1.6 );
+	float strength = clamp( rp_user0.x, 0.0, 1.0 ) * frame;
+	vec2 away = uv - vec2( 0.5 );
+	mediump vec3 colour;
+	if ( strength > 0.0 && dot( away, away ) > 0.0 ) {
+		vec2 reach = normalize( away ) * ( strength * 0.05 );
+		colour = vec3( 0.0 );
+		for ( int i = 0; i < 6; i++ ) {
+			colour += texture( u_tex0, uv - reach * ( 1.0 + 0.1 * float( i ) ) ).rgb;
+		}
+		colour /= 6.0;
+	} else {
+		colour = texture( u_tex0, uv ).rgb;
+	}
+	fragColor = vec4( colour, 1.0 );
+}
+)glsl";
+
+// retained_glitch.glslfp: x the dither, y the fault's strength, z its arrangement, w the dither's cell; v_pass0.xy the view's size
+static const char *const gles3UiGlitchFS = GLES3_UI_FS R"glsl(
+float Hash1( float n ) { return fract( sin( n ) * 43758.5453 ); }
+float Hash2( vec2 p ) { return fract( sin( dot( p, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 ); }
+float Bayer2( vec2 a ) { a = floor( a ); return fract( a.x * 0.5 + a.y * a.y * 0.75 ); }
+float Bayer4( vec2 a ) { return Bayer2( 0.5 * a ) * 0.25 + Bayer2( a ); }
+float Bayer8( vec2 a ) { return Bayer4( 0.5 * a ) * 0.25 + Bayer2( a ); }
+void main() {
+	vec2 uv = v_texCoord;
+	vec2 view = v_pass0.xy;
+	float dither = clamp( rp_user0.x, 0.0, 1.0 );
+	float strength = clamp( rp_user0.y, 0.0, 1.0 );
+	mediump vec3 colour;
+	if ( strength > 0.0 ) {
+		float seed = mod( floor( rp_user0.z ), 251.0 ) + 1.0;
+		float wide = floor( uv.y * ( 5.0 + floor( Hash1( seed * 1.7 ) * 9.0 ) ) );
+		float thin = floor( uv.y * ( 38.0 + floor( Hash1( seed * 3.1 ) * 40.0 ) ) );
+		float wideTorn = step( 1.0 - 0.45 * strength, Hash2( vec2( wide, seed ) ) );
+		float thinTorn = step( 1.0 - 0.30 * strength, Hash2( vec2( thin, seed + 17.0 ) ) );
+		float shift = wideTorn * ( Hash2( vec2( wide, seed + 5.0 ) ) - 0.5 ) * 0.08 * strength
+			+ thinTorn * ( Hash2( vec2( thin, seed + 9.0 ) ) - 0.5 ) * 0.16 * strength;
+		vec2 at = vec2( uv.x + shift, uv.y );
+		vec2 blocks = vec2( 24.0, max( 1.0, floor( 24.0 * view.y / max( view.x, 1.0 ) + 0.5 ) ) );
+		float held = step( 1.0 - 0.12 * strength, Hash2( floor( at * blocks ) + vec2( seed, seed * 0.37 ) ) );
+		at = mix( at, ( floor( at * blocks * 3.0 ) + 0.5 ) / ( blocks * 3.0 ), held );
+		float torn = max( wideTorn, thinTorn );
+		float split = ( 0.0012 + 0.0040 * torn ) * strength;
+		colour.r = texture( u_tex0, at + vec2( split, 0.0 ) ).r;
+		colour.g = texture( u_tex0, at ).g;
+		colour.b = texture( u_tex0, at - vec2( split, 0.0 ) ).b;
+		colour *= 1.0 + strength * ( 0.15 * thinTorn + 0.08 * held );
+	} else {
+		colour = texture( u_tex0, uv ).rgb;
+	}
+	if ( dither > 0.0 ) {
+		float threshold = Bayer8( floor( v_texCoord * view / max( rp_user0.w, 1.0 ) ) );
+		float luma = clamp( dot( colour, vec3( 0.299, 0.587, 0.114 ) ), 0.0, 1.0 );
+		float below = floor( sqrt( luma ) * 5.0 ) / 5.0;
+		float above = below + 0.2;
+		below *= below;
+		above = min( above * above, 1.0 );
+		float stepped = ( luma - below ) > threshold * ( above - below ) ? above : below;
+		colour = mix( colour, min( colour * ( stepped / max( luma, 0.0001 ) ), vec3( 1.0 ) ), dither );
+	}
+	fragColor = vec4( colour, 1.0 );
+}
+)glsl";
+
+// retained_death.glslfp: the grade, the trauma, the tunnel and the pulse; v_pass0 the view's aspect, one over the
+// scanlines' cell and the focus' x, v_pass1 the focus' y, Strogg, the defocus
+static const char *const gles3UiDeathFS = GLES3_UI_FS R"glsl(
+float Hash2( vec2 p ) { return fract( sin( dot( p, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 ); }
+vec2 InView( vec2 uv ) { return clamp( uv, vec2( 0.0 ), vec2( 1.0 ) ); }
+void main() {
+	vec2 uv = v_texCoord;
+	float aspect = max( v_pass0.x, 0.1 );
+	float invCell = max( v_pass0.y, 0.001 );
+	float grade = clamp( rp_user0.x, 0.0, 1.0 );
+	float trauma = clamp( rp_user0.y, 0.0, 1.0 );
+	float tunnel = clamp( rp_user0.z, 0.0, 1.0 );
+	float pulse = clamp( rp_user0.w, 0.0, 1.0 );
+	vec2 focus = clamp( vec2( v_pass0.z, v_pass1.x ), vec2( 0.12 ), vec2( 0.88 ) );
+	mediump float strogg = clamp( v_pass1.y, 0.0, 1.0 );
+	float defocus = clamp( v_pass1.z, 0.0, 1.0 );
+
+	vec2 pFocus = ( uv - focus ) * 2.0;
+	float f2 = dot( pFocus, pFocus );
+	float invF = inversesqrt( max( f2, 0.000001 ) );
+	vec2 radialDir = pFocus * invF;
+	float periph = smoothstep( 0.18, 1.12, f2 * invF );
+
+	// the vignette's distance, varied around the centre by low harmonics of the direction
+	vec2 pVig = mix( ( uv - vec2( 0.5 ) ) * 2.0, pFocus, 0.35 );
+	float v2 = dot( pVig, pVig );
+	float invV = inversesqrt( max( v2, 0.000001 ) );
+	float rVig = v2 * invV;
+	vec2 vigDir = pVig * invV;
+	float c2 = vigDir.x * vigDir.x - vigDir.y * vigDir.y;
+	float s2 = 2.0 * vigDir.x * vigDir.y;
+	float c3 = c2 * vigDir.x - s2 * vigDir.y;
+	float s3 = s2 * vigDir.x + c2 * vigDir.y;
+	float organic = 0.88 + 0.07 * c3 + 0.05 * s2 * ( c3 * c2 - s3 * s2 );
+
+	float blurRadius = ( 0.0036 * trauma
+		+ ( 0.0074 * grade + 0.0110 * tunnel + 0.0135 * trauma + 0.0034 * pulse ) * periph ) * defocus;
+	float streak = ( 0.022 * trauma + 0.004 * pulse ) * periph;
+	mediump vec3 colour;
+	if ( blurRadius > 0.0004 || streak > 0.0004 ) {
+		vec2 b = vec2( aspect, 1.0 ) * blurRadius;
+		vec2 s = radialDir * streak;
+		mediump vec3 sum = texture( u_tex0, uv ).rgb * 1.5;
+		sum += texture( u_tex0, InView( uv + vec2( 0.408, 0.000 ) * b - s * 0.25 ) ).rgb;
+		sum += texture( u_tex0, InView( uv + vec2( -0.453, 0.415 ) * b - s * 0.45 ) ).rgb;
+		sum += texture( u_tex0, InView( uv + vec2( 0.064, -0.739 ) * b - s * 0.65 ) ).rgb;
+		sum += texture( u_tex0, InView( uv + vec2( 0.548, 0.654 ) * b - s * 0.85 ) ).rgb;
+		sum += texture( u_tex0, InView( uv + vec2( -0.927, -0.181 ) * b - s * 1.05 ) ).rgb;
+		sum += texture( u_tex0, InView( uv + vec2( 0.793, -0.609 ) * b - s * 1.25 ) ).rgb;
+		colour = sum * ( 1.0 / 7.5 );
+	} else {
+		colour = texture( u_tex0, uv ).rgb;
+	}
+	float caMag = ( 0.0020 * grade * defocus + 0.0095 * trauma + 0.0040 * pulse ) * periph;
+	if ( caMag > 0.0004 ) {
+		vec2 ca = radialDir * caMag;
+		mediump float caMix = clamp( 0.48 + 0.52 * trauma, 0.0, 1.0 );
+		colour.r = mix( colour.r, texture( u_tex0, InView( uv + ca ) ).r, caMix );
+		colour.b = mix( colour.b, texture( u_tex0, InView( uv - ca ) ).b, caMix );
+	}
+
+	mediump float g = grade;
+	mediump float luma = dot( colour, vec3( 0.2126, 0.7152, 0.0722 ) );
+	mediump float scurve = luma * luma * ( 3.0 - 2.0 * luma );
+	mediump float contrastWeight = 0.28 * smoothstep( 0.04, 0.22, luma );
+	mediump float gradedLuma = clamp( mix( luma, mix( luma, scurve, contrastWeight ), g ) * ( 1.0 + 0.05 * g ), 0.0, 1.0 );
+	mediump vec3 shadowTint = mix( vec3( 0.72, 0.84, 0.98 ), vec3( 0.68, 0.91, 0.95 ), strogg );
+	mediump vec3 highTint = mix( vec3( 0.96, 0.98, 1.02 ), vec3( 0.95, 0.99, 0.98 ), strogg );
+	mediump vec3 mono = gradedLuma * mix( shadowTint, highTint, smoothstep( 0.08, 0.78, luma ) );
+	mediump float redKeep = smoothstep( 0.05, 0.32, colour.r - max( colour.g, colour.b ) );
+	mediump float emberKeep = smoothstep( 0.08, 0.38, min( colour.r, colour.g * 1.25 ) - colour.b ) * smoothstep( 0.16, 0.60, colour.r );
+	mediump float keep = clamp( mix( max( 0.64 * redKeep, 0.38 * emberKeep ), max( 0.42 * redKeep, 0.66 * emberKeep ), strogg ), 0.0, 0.72 );
+	mediump vec3 contrastCol = clamp( colour * ( gradedLuma / max( luma, 0.001 ) ), 0.0, 1.0 );
+	colour = mix( mono, contrastCol, mix( 1.0, 0.06 + keep * 0.78, g ) );
+
+	mediump float ring = rVig * organic;
+	mediump float bloodRing = smoothstep( 0.26, 1.16, ring );
+	mediump float innerRim = smoothstep( 0.30, 0.78, ring ) * ( 1.0 - smoothstep( 0.86, 1.38, ring ) );
+	mediump float surge = clamp( trauma * 0.92 + pulse * 0.56, 0.0, 1.0 );
+	mediump vec3 mulBlood = mix( vec3( 0.46, 0.04, 0.05 ), vec3( 0.54, 0.13, 0.03 ), strogg );
+	mediump vec3 glowBlood = mix( vec3( 0.42, 0.04, 0.04 ), vec3( 0.48, 0.14, 0.03 ), strogg );
+	colour = mix( colour, colour * mulBlood, bloodRing * surge * 0.80 );
+	colour += glowBlood * ( bloodRing * 0.26 + innerRim * 0.14 ) * surge;
+	colour = mix( colour, colour * mix( vec3( 0.86, 0.62, 0.64 ), vec3( 0.88, 0.70, 0.58 ), strogg ), bloodRing * g * 0.26 );
+
+	mediump float innerStop = 0.54 - 0.14 * tunnel - 0.04 * pulse;
+	mediump float outerStop = 1.38 - 0.10 * tunnel;
+	mediump float iris = smoothstep( innerStop, outerStop, rVig * mix( 1.0, organic, 0.45 ) );
+	mediump float vigStrength = clamp( 0.54 * grade + 0.34 * tunnel + 0.12 * trauma, 0.0, 0.92 );
+	mediump vec3 vigFloor = mix( vec3( 0.015, 0.018, 0.024 ), vec3( 0.012, 0.020, 0.022 ), strogg );
+	colour = mix( colour, vigFloor, iris * vigStrength );
+
+	vec2 fragCell = floor( gl_FragCoord.xy * invCell );
+	colour *= 1.0 - mod( fragCell.y, 2.0 ) * ( 0.022 + 0.044 * periph ) * grade;
+	colour += vec3( ( Hash2( fragCell ) - 0.5 ) * ( 0.024 * grade ) );
+	fragColor = vec4( clamp( colour, 0.0, 1.0 ), 1.0 );
+}
+)glsl";
+
+// retained_wake.glslfp: the defocus, the lids, the drift and the warmth; v_pass0.x the view's aspect
+static const char *const gles3UiWakeFS = GLES3_UI_FS R"glsl(
+vec2 InView( vec2 uv ) { return clamp( uv, vec2( 0.0 ), vec2( 1.0 ) ); }
+void main() {
+	vec2 uv = v_texCoord;
+	float aspect = max( v_pass0.x, 0.1 );
+	float focus = clamp( rp_user0.x, 0.0, 1.0 );
+	float lids = clamp( rp_user0.y, 0.0, 1.0 );
+	float drift = clamp( rp_user0.z, 0.0, 1.0 );
+	mediump float warmth = clamp( rp_user0.w, 0.0, 1.0 );
+
+	float lidOpen = 1.0;
+	if ( lids > 0.001 ) {
+		float x = uv.x * 2.0 - 1.0;
+		float arch = x * x;
+		float upperEdge = mix( 1.16, 0.47, lids ) - arch * ( 0.07 + 0.09 * lids );
+		float lowerEdge = mix( -0.16, 0.47, lids ) + arch * ( 0.04 + 0.06 * lids );
+		float penumbra = 0.05 + 0.14 * ( 1.0 - 0.55 * lids ) * ( 0.40 + 0.60 * focus );
+		// (the desktop's smoothstep has these edges the other way round, which GLSL ES leaves undefined)
+		float openUpper = 1.0 - smoothstep( upperEdge - penumbra, upperEdge + penumbra, uv.y );
+		float openLower = smoothstep( lowerEdge - penumbra, lowerEdge + penumbra, uv.y );
+		lidOpen = openUpper * openLower;
+		if ( lidOpen < 0.001 ) {
+			fragColor = vec4( 0.007, 0.005, 0.004, 1.0 );	// closed: nothing is read
+			return;
+		}
+	}
+
+	float periph = smoothstep( 0.14, 1.14, length( uv * 2.0 - 1.0 ) );
+	float blurRadius = 0.0110 * focus + 0.0095 * focus * periph + 0.0050 * lids * ( 1.0 - lidOpen );
+	mediump vec3 colour;
+	if ( blurRadius > 0.0004 ) {
+		vec2 b = vec2( aspect, 1.0 ) * blurRadius;
+		mediump vec3 sum = texture( u_tex0, uv ).rgb * 1.5;
+		sum += texture( u_tex0, InView( uv + vec2( 0.408, 0.000 ) * b ) ).rgb;
+		sum += texture( u_tex0, InView( uv + vec2( -0.453, 0.415 ) * b ) ).rgb;
+		sum += texture( u_tex0, InView( uv + vec2( 0.064, -0.739 ) * b ) ).rgb;
+		sum += texture( u_tex0, InView( uv + vec2( 0.548, 0.654 ) * b ) ).rgb;
+		sum += texture( u_tex0, InView( uv + vec2( -0.927, -0.181 ) * b ) ).rgb;
+		sum += texture( u_tex0, InView( uv + vec2( 0.793, -0.609 ) * b ) ).rgb;
+		colour = sum * ( 1.0 / 7.5 );
+	} else {
+		colour = texture( u_tex0, uv ).rgb;
+	}
+	if ( drift > 0.005 ) {
+		vec2 ghostOffset = vec2( 0.022 * aspect, 0.0045 ) * drift;
+		mediump vec3 gA = texture( u_tex0, InView( uv + ghostOffset ) ).rgb;
+		mediump vec3 gB = texture( u_tex0, InView( uv - ghostOffset ) ).rgb;
+		colour = mix( colour, 0.5 * ( gA + gB ), 0.42 * drift );
+	}
+
+	mediump float luma = dot( colour, vec3( 0.2126, 0.7152, 0.0722 ) );
+	mediump vec3 warmMono = luma * mix( vec3( 0.94, 0.84, 0.72 ), vec3( 1.04, 0.98, 0.90 ), smoothstep( 0.10, 0.80, luma ) );
+	colour = mix( colour, warmMono, 0.36 * focus );
+	colour += vec3( 0.20, 0.16, 0.11 ) * ( smoothstep( 0.38, 0.92, luma ) * focus * warmth );
+	colour = mix( colour, colour * vec3( 0.52, 0.42, 0.34 ), periph * focus * 0.46 );
+	if ( lids > 0.001 ) {
+		mediump float lidRim = ( 1.0 - lidOpen ) * smoothstep( 0.0, 0.55, lidOpen ) * lids;
+		colour += vec3( 0.30, 0.10, 0.045 ) * ( 0.35 + 0.65 * luma ) * lidRim * warmth;
+		colour = mix( vec3( 0.007, 0.005, 0.004 ), colour, lidOpen );
+	}
+	fragColor = vec4( clamp( colour, 0.0, 1.0 ), 1.0 );
+}
+)glsl";
+
+// retained_linear_mask.glslvp / .glslfp: a box of whole pixels; the other attributes carry the mask's four corners, its
+// gradient and alphas. xy the view's size, z the opacity, w the gradient's middle.
+static const char *const gles3UiLinearMaskVS = GLES3_MAT_TRANSFORM R"glsl(
+ATTR_POSITION vec4 a_position;
+ATTR_TEXCOORD vec4 a_texCoord;
+ATTR_NORMAL vec3 a_normal;
+ATTR_TANGENT0 vec3 a_tangent0;
+ATTR_TANGENT1 vec3 a_tangent1;
+ATTR_COLOR vec4 a_color;
+uniform vec4 rp_user0;
+out vec2 v_point;
+flat out vec4 v_mask01;
+flat out vec4 v_mask23;
+flat out vec3 v_gradient;
+flat out vec3 v_alpha;
+void main() {
+	v_point = a_position.xy * rp_user0.xy / vec2( 640.0, 480.0 );
+	v_mask01 = vec4( a_tangent0, a_tangent1.x );
+	v_mask23 = vec4( a_tangent1.yz, a_texCoord.xy );
+	v_gradient = a_normal;
+	v_alpha = a_color.rgb;
+	gl_Position = TRANSFORM_POSITION( a_position );
+}
+)glsl";
+
+static const char *const gles3UiLinearMaskFS = R"glsl(
+uniform mediump sampler2D u_tex0;
+uniform vec4 rp_user0;
+in vec2 v_point;
+flat in vec4 v_mask01;
+flat in vec4 v_mask23;
+flat in vec3 v_gradient;
+flat in vec3 v_alpha;
+layout(location = 0) out mediump vec4 fragColor;
+float Cross2( vec2 a, vec2 b ) { return a.x * b.y - a.y * b.x; }
+// the share of the pixel at origin inside the clockwise convex mask
+float Coverage( vec2 origin ) {
+	vec2 p[4] = vec2[4]( v_mask01.xy, v_mask01.zw, v_mask23.xy, v_mask23.zw );
+	vec2 v[8];
+	vec2 next[8];
+	v[0] = vec2( 0.0 );
+	v[1] = vec2( 1.0, 0.0 );
+	v[2] = vec2( 1.0 );
+	v[3] = vec2( 0.0, 1.0 );
+	int count = 4;
+	for ( int e = 0; e < 4; e++ ) {
+		vec2 a = p[e] - origin;
+		vec2 edge = p[( e + 1 ) & 3] - p[e];
+		// most pixels are wholly inside or outside an edge: only a pixel on it is clipped
+		vec2 low = vec2( edge.y > 0.0 ? 1.0 : 0.0, edge.x < 0.0 ? 1.0 : 0.0 );
+		if ( Cross2( edge, low - a ) >= 0.0 ) {
+			continue;
+		}
+		if ( Cross2( edge, ( vec2( 1.0 ) - low ) - a ) <= 0.0 ) {
+			return 0.0;
+		}
+		int n = 0;
+		vec2 before = v[count - 1];
+		float bd = Cross2( edge, before - a );
+		for ( int j = 0; j < count; j++ ) {
+			vec2 here = v[j];
+			float d = Cross2( edge, here - a );
+			if ( n < 8 && ( ( d > 0.0 && bd < 0.0 ) || ( d < 0.0 && bd > 0.0 ) ) ) {
+				next[n++] = mix( before, here, bd / ( bd - d ) );
+			}
+			if ( n < 8 && d >= 0.0 ) {
+				next[n++] = here;
+			}
+			before = here;
+			bd = d;
+		}
+		if ( n < 3 ) {
+			return 0.0;
+		}
+		for ( int j = 0; j < n; j++ ) {
+			v[j] = next[j];
+		}
+		count = n;
+	}
+	float area = 0.0;
+	vec2 last = v[count - 1];
+	for ( int j = 0; j < count; j++ ) {
+		area += Cross2( last, v[j] );
+		last = v[j];
+	}
+	return clamp( area * 0.5, 0.0, 1.0 );
+}
+void main() {
+	vec2 cell = floor( v_point );
+	float t = clamp( dot( vec3( cell + vec2( 0.5 ), 1.0 ), v_gradient ), 0.0, 1.0 );
+	float alpha = t <= rp_user0.w ? mix( v_alpha.x, v_alpha.y, t / rp_user0.w )
+		: mix( v_alpha.y, v_alpha.z, ( t - rp_user0.w ) / ( 1.0 - rp_user0.w ) );
+	if ( alpha <= 0.0 ) {
+		fragColor = vec4( 0.0 );
+		return;
+	}
+	alpha = floor( alpha * Coverage( cell ) * 255.0 + 0.5 ) / 255.0;
+	fragColor = textureLod( u_tex0, vec2( v_point.x / rp_user0.x, 1.0 - v_point.y / rp_user0.y ), 0.0 ) * ( alpha * rp_user0.z );
+}
+)glsl";
+
+// a model preview: opaque where its depth was written, the translucent stages' alpha elsewhere
+static const char *const gles3UiModelResolveFS = R"glsl(
+uniform mediump sampler2D u_tex0;
+uniform highp sampler2D u_tex1;
+in vec2 v_texCoord;
+flat in vec3 v_pass0;
+flat in vec3 v_pass1;
+layout(location = 0) out mediump vec4 fragColor;
+void main() {
+	mediump vec4 colour = texture( u_tex0, v_texCoord );
+	mediump float coverage = texture( u_tex1, v_texCoord ).r < 1.0 ? 1.0 : 0.0;
+	fragColor = vec4( colour.rgb, max( coverage, clamp( colour.a, 0.0, 1.0 ) ) );
+}
+)glsl";
+
 const char *R_GLES3_MaterialProgramSource( gles3ProgramId_t id, bool fragment ) {
 	switch ( id ) {
+		case GLES3_PROG_UI_BLUR:				return fragment ? gles3UiBlurFS : gles3InterfaceVS;
+		case GLES3_PROG_UI_STREAK:				return fragment ? gles3UiStreakFS : gles3InterfaceVS;
+		case GLES3_PROG_UI_GLITCH:				return fragment ? gles3UiGlitchFS : gles3InterfaceVS;
+		case GLES3_PROG_UI_DEATH:				return fragment ? gles3UiDeathFS : gles3InterfaceVS;
+		case GLES3_PROG_UI_WAKE:				return fragment ? gles3UiWakeFS : gles3InterfaceVS;
+		case GLES3_PROG_UI_LINEAR_MASK:			return fragment ? gles3UiLinearMaskFS : gles3UiLinearMaskVS;
+		case GLES3_PROG_UI_MODEL_RESOLVE:		return fragment ? gles3UiModelResolveFS : gles3InterfaceVS;
+		case GLES3_PROG_UI_SHRINK:				return fragment ? gles3UiShrinkFS : gles3InterfaceVS;
+		case GLES3_PROG_UI_SOFT_RESULT:			return fragment ? gles3UiSoftResultFS : gles3InterfaceVS;
 		case GLES3_PROG_MAT_HEATHAZE:			return fragment ? gles3HeatHazeFS : gles3HeatHazeVS;
 		case GLES3_PROG_MAT_DISTORT:			return fragment ? gles3DistortFS : gles3DistortVS;
 		case GLES3_PROG_MAT_REFRACTION:			return fragment ? gles3RefractionFS : gles3WorldFrameVS;

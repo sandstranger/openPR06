@@ -15,7 +15,14 @@
 	made for the tile: every PCF tap one hardware 2 x 2 compare instead of the
 	desktop's raw read and test, PCSS's blocker search alone reading the raw
 	depth (unit 15: the same atlas through a sampler object without the
-	compare), the kernel turned by an ALU hash instead of a noise texture,
+	compare), the kernel turned by an ALU hash instead of a noise texture.
+	r_shadowMapFilterMode 3 and r_shadowMapPointFilterMode 2 (upstream's
+	blue noise Vogel disc) are a variant of their own (SHADOW_VOGEL: the other
+	filters' code is not in it): as many lookups as taps, the disc turned at
+	every pixel by an interleaved gradient noise, upstream's substitute where
+	no unit is left for its 64 x 64 noise texture -- here always: an ALU
+	expression, no unit and no fetch. r_shadowMapDistanceFade fades a small far
+	light's shadows out (a lerp), one faded out draws no map at all. Also
 	the receiver plane from the derivatives once before any branch; a point
 	light's tap compares its own point of the receiver plane in one lookup.
 
@@ -75,6 +82,36 @@
 	"	float c = cos( angle );\n" \
 	"	return mat2( c, s, -s, c );\n" \
 	"}\n" \
+	"#if defined( SHADOW_VOGEL )\n" \
+	"// shadow_interaction.fs' blue noise Vogel disc (r_shadowMapFilterMode 3, r_shadowMapPointFilterMode 2): taps of equal\n" \
+	"// area along the golden angle, turned at every pixel; phase turns it once more each frame while the temporal AA jitters\n" \
+	"const mat2 kShadowGolden = mat2( -0.73736888, 0.67549029, -0.67549029, -0.73736888 );\n" \
+	"vec2 ShadowVogelStart( float phase ) {\n" \
+	"	float noise = fract( 52.9829189 * fract( dot( gl_FragCoord.xy, vec2( 0.06711056, 0.00583715 ) ) ) );\n" \
+	"	float angle = fract( noise + phase ) * 6.2831853;\n" \
+	"	return vec2( cos( angle ), sin( angle ) );\n" \
+	"}\n" \
+	"float ShadowVogelPCF( highp sampler2DShadow map, vec2 uv, float depth, vec4 box, float texel, float radius, float taps,\n" \
+	"		float phase, float tapBias ) {\n" \
+	"	if ( taps < 1.5 || radius <= 0.0 ) {\n" \
+	"		return textureLod( map, vec3( clamp( uv, box.xy, box.zw ), depth ), 0.0 );\n" \
+	"	}\n" \
+	"	int count = int( min( taps + 0.5, 13.0 ) );\n" \
+	"	float share = 1.0 / float( count );\n" \
+	"	float reach = texel * radius;\n" \
+	"	vec2 dir = ShadowVogelStart( phase );\n" \
+	"	float lit = 0.0;\n" \
+	"	for ( int i = 0; i < 13; i++ ) {\n" \
+	"		if ( i >= count ) {\n" \
+	"			break;\n" \
+	"		}\n" \
+	"		float r = sqrt( ( float( i ) + 0.5 ) * share );\n" \
+	"		lit += textureLod( map, vec3( clamp( uv + dir * ( r * reach ), box.xy, box.zw ), depth - r * tapBias ), 0.0 );\n" \
+	"		dir = kShadowGolden * dir;\n" \
+	"	}\n" \
+	"	return lit * share;\n" \
+	"}\n" \
+	"#endif\n" \
 	"// the PCF: the centre and the kernel's taps, each a hardware 2 x 2 compare (the sampler's LINEAR compare), each tap's\n" \
 	"// depth lowered by its distance from the centre times tapBias (the receiver's footprint over the kernel)\n" \
 	"float ShadowPCF( highp sampler2DShadow map, vec2 uv, float depth, vec4 box, float texel, float radius, float taps,\n" \
@@ -145,8 +182,30 @@
 	"// face's own 3 x 3 grid; else the ring or the Poisson set in the plane across the ray. Every tap one hardware compare\n" \
 	"// against its own point on the receiver plane: the desktop's four lookups per tap for steep receivers stay off the tile.\n" \
 	"float PointShadowFilter( highp sampler2DShadow map, vec4 faces[6], float texel, vec3 v, float depth, float bias,\n" \
-	"		vec4 plane, vec4 kernel ) {\n" \
+	"		vec4 plane, vec4 kernel, float phase ) {\n" \
 	"	vec3 dir = normalize( v );\n" \
+	"#if defined( SHADOW_VOGEL )\n" \
+	"	if ( kernel.y < 1.5 || kernel.z <= 0.0 || kernel.w <= 0.0 ) {\n" \
+	"		return PointTap( map, faces, texel, dir, depth - bias );\n" \
+	"	}\n" \
+	"	vec3 vogelUp = abs( dir.z ) < 0.99 ? vec3( 0.0, 0.0, 1.0 ) : vec3( 0.0, 1.0, 0.0 );\n" \
+	"	vec3 vogelS = normalize( cross( vogelUp, dir ) );\n" \
+	"	vec3 vogelT = cross( dir, vogelS );\n" \
+	"	int vogelCount = int( min( kernel.y + 0.5, 13.0 ) );\n" \
+	"	float share = 1.0 / float( vogelCount );\n" \
+	"	vec2 vogelDir = ShadowVogelStart( phase );\n" \
+	"	float vogelLit = 0.0;\n" \
+	"	for ( int i = 0; i < 13; i++ ) {\n" \
+	"		if ( i >= vogelCount ) {\n" \
+	"			break;\n" \
+	"		}\n" \
+	"		vec2 o = vogelDir * ( sqrt( ( float( i ) + 0.5 ) * share ) * kernel.w * kernel.z );\n" \
+	"		vec3 tapDir = dir + vogelS * o.x + vogelT * o.y;\n" \
+	"		vogelLit += PointTap( map, faces, texel, tapDir, PointPlaneDepth( plane, tapDir, depth ) - bias );\n" \
+	"		vogelDir = kShadowGolden * vogelDir;\n" \
+	"	}\n" \
+	"	return vogelLit * share;\n" \
+	"#else\n" \
 	"	float lit = PointTap( map, faces, texel, dir, depth - bias );\n" \
 	"	if ( kernel.y < 1.5 || kernel.z <= 0.0 || kernel.w <= 0.0 ) {\n" \
 	"		return lit;\n" \
@@ -205,6 +264,7 @@
 	"		lit += PointTap( map, faces, texel, tapDir, PointPlaneDepth( plane, tapDir, depth ) - bias );\n" \
 	"	}\n" \
 	"	return lit / float( count + 1 );\n" \
+	"#endif\n" \
 	"}\n"
 
 // the fragment shader's part: ShadowVisibility() is the colour of the light that reaches the receiver (1 without a map)
@@ -313,7 +373,8 @@
 	"#endif\n" \
 	"#if !defined( LIGHT_INSTANCES )\n" \
 	"uniform vec4 rp_localLightOrigin;\n" \
-	"uniform vec4 rp_shadowParms;		// x cascades, y one atlas texel (uv), z 1 when unit 15 reads the atlas raw (PCSS), w a point light's constant bias\n" \
+	"uniform vec4 rp_shadowParms;		// y one atlas texel (uv); projected: x cascades, z 1 when unit 15 reads the atlas raw (PCSS);\n" \
+	"									// point: x the distance fade, z the Vogel disc's phase, w the constant bias\n" \
 	"uniform vec4 rp_shadowFilter;		// projected: x mode, y taps, z radius in texels, w PCSS light radius; point: x mode, y taps, z radius, w one face texel (2 / face size)\n" \
 	"#endif\n" \
 	"uniform highp sampler2D u_tex9;		// r_shadowMapTranslucentMoments: the red channel's moments (tau, tau z, tau z^2, tau z^3)\n" \
@@ -402,7 +463,7 @@
 	"uniform vec4 rp_shadowBias;			// each cascade's texel depth bias\n" \
 	"uniform vec4 rp_shadowNormalOffset;	// each cascade's normal offset: world units, or per unit of light depth when negative\n" \
 	"uniform vec4 rp_shadowFilter2;		// x PCSS max radius, y the cascades' blend band, z receiver plane bias, w the whole light cascade + 1 (0 none)\n" \
-	"uniform vec4 rp_shadowScalarBias;	// x r_shadowMapBias, y r_shadowMapNormalBias\n" \
+	"uniform vec4 rp_shadowScalarBias;	// x r_shadowMapBias, y r_shadowMapNormalBias, z the Vogel disc's phase, w the distance fade\n" \
 	"uniform vec4 rp_shadowBiasScale;	// each cascade's scale of the scalar bias\n" \
 	"uniform vec4 rp_shadowStep;			// each cascade's texel depth step: the taps' footprint bias per unit of slope\n" \
 	"uniform vec4 rp_shadowSun;			// each cascade's sun penumbra scale (PCSS of a sun-like light), 0 for a point source\n" \
@@ -458,7 +519,7 @@
 	"	if ( SHADOW_DEBUG_OFF( 9.0 ) ) {\n" \
 	"		return 0.0;\n" \
 	"	}\n" \
-	"	return rp_shadowFilter.x > 1.5 ? max( rp_shadowFilter.z, max( rp_shadowFilter.w, rp_shadowFilter2.x ) ) : rp_shadowFilter.z;\n" \
+	"	return abs( rp_shadowFilter.x - 2.0 ) < 0.5 ? max( rp_shadowFilter.z, max( rp_shadowFilter.w, rp_shadowFilter2.x ) ) : rp_shadowFilter.z;\n" \
 	"}\n" \
 	"vec4 ShadowMomentRect( int c ) {\n" \
 	"	return c <= 0 ? rp_shadowMomentRect0 : c == 1 ? rp_shadowMomentRect1 : c == 2 ? rp_shadowMomentRect2 : rp_shadowMomentRect3;\n" \
@@ -528,6 +589,10 @@
 	"	vec2 uv = clamp( mix( rect.xy, rect.zw, local ), box.xy, box.zw );\n" \
 	"	float footprintBias;\n" \
 	"	float depth = sc.z - ShadowReceiverBias( c, r2, sinT, slope, radius, footprintBias );\n" \
+	"#if defined( SHADOW_VOGEL )\n" \
+	"	float vogelRadius = SHADOW_DEBUG_OFF( 9.0 ) ? 0.0 : rp_shadowFilter.z;\n" \
+	"	float lit = ShadowVogelPCF( u_tex8, uv, depth, box, texel, vogelRadius, rp_shadowFilter.y, rp_shadowScalarBias.z, footprintBias * vogelRadius );\n" \
+	"#else\n" \
 	"	// turned by the tile's texel, not the atlas's: a cached tile placed elsewhere keeps its grain\n" \
 	"	vec2 tileTexels = floor( abs( rect.zw - rect.xy ) / texel + 0.5 );\n" \
 	"	vec2 guardTexels = vec2( guard / texel );\n" \
@@ -538,6 +603,7 @@
 	"		filterRadius = ShadowPenumbraRadius( uv, depth, footprintBias, sc.w, rp_shadowSun[c], box, texel, rot );\n" \
 	"	}\n" \
 	"	float lit = ShadowPCF( u_tex8, uv, depth, box, texel, filterRadius, rp_shadowFilter.y, rot, footprintBias * filterRadius );\n" \
+	"#endif\n" \
 	"	vec4 momentRect = ShadowMomentRect( c );\n" \
 	"	return lit * TranslucentTransmittance( mix( momentRect.xy, momentRect.zw, local ), momentRect, sc.z );\n" \
 	"}\n" \
@@ -723,7 +789,7 @@
 	"			clamp( abs( delta ) * 64.0, 0.0, 1.0 ) ), 1.0 );\n" \
 	"	}\n" \
 	"#endif\n" \
-	"	float lit = PointShadowFilter( u_tex8, faces, rp_shadowParms.y, v, depth, bias, plane, kernel );\n" \
+	"	float lit = PointShadowFilter( u_tex8, faces, rp_shadowParms.y, v, depth, bias, plane, kernel, rp_shadowParms.z );\n" \
 	"	if ( rp_shadowMoment.x < 0.5 ) {\n" \
 	"		return vec3( lit );\n" \
 	"	}\n" \
@@ -745,12 +811,20 @@
 	"	return vec3( 1.0 );\n" \
 	"}\n" \
 	"#endif\n" \
+	"// the light that reaches the receiver, r_shadowMapDistanceFade's share of its shadow taken off\n" \
+	"#if defined( PROGRAM_A )\n" \
+	"#define SHADOW_LIGHT() mix( ShadowVisibility(), vec3( 1.0 ), rp_shadowScalarBias.w )\n" \
+	"#elif defined( PROGRAM_B )\n" \
+	"#define SHADOW_LIGHT() mix( ShadowVisibility(), vec3( 1.0 ), rp_shadowParms.x )\n" \
+	"#else\n" \
+	"#define SHADOW_LIGHT() ShadowVisibility()\n" \
+	"#endif\n" \
 	"// the receiver's light times the light that reaches it: a receiver the light leaves dark (facing away, past the\n" \
 	"// falloff or the projection) is black whatever the map says, its lookups are skipped. The debug views look at every one.\n" \
 	"#if ( defined( PROGRAM_A ) || defined( PROGRAM_B ) ) && !defined( SHADOW_DEBUG ) && !defined( SHADOW_EVERY )\n" \
-	"#define SHADOW_APPLY( c ) ShadowPrepare(); if ( any( notEqual( c, vec3( 0.0 ) ) ) ) { c *= ShadowVisibility(); }\n" \
+	"#define SHADOW_APPLY( c ) ShadowPrepare(); if ( any( notEqual( c, vec3( 0.0 ) ) ) ) { c *= SHADOW_LIGHT(); }\n" \
 	"#else\n" \
-	"#define SHADOW_APPLY( c ) ShadowPrepare(); c *= ShadowVisibility();\n" \
+	"#define SHADOW_APPLY( c ) ShadowPrepare(); c *= SHADOW_LIGHT();\n" \
 	"#endif\n"
 
 // a normal map texel in the RXGB layout every program reads (X in alpha and red, Y in green, Z in blue): an

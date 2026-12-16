@@ -67,6 +67,7 @@
 #include "../RenderWorld_local.h"
 #include "../ShadowMapClassification.h"
 #include "../ShadowMapProjected.h"
+#include "../BlueNoiseCore.h"
 
 idCVar r_gles3PointShadowAtlasSize( "r_gles3PointShadowAtlasSize", "4096", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
 	"largest edge of the point lights' frame shadow atlas: the faces of the view's least important lights shrink from r_shadowMapPointSize first until they all fit", 1024, 8192 );
@@ -139,6 +140,8 @@ struct gles3ShadowLight_t {
 	float				texelDepthSteps[SHADOWMAP_PROJECTED_MAX_CASCADES];
 	// point
 	float				pointFar;
+	int					pointFace;		// its faces' edge: the cache's, smaller in an adaptive tier (RB_GLES3_SetPointFaces)
+	float				fade;			// r_shadowMapDistanceFade: the share of its shadow taken off
 };
 
 // plain arrays: nothing here may run a destructor at exit()
@@ -594,6 +597,26 @@ static bool R_GLES3_CacheReadable( const gles3ShadowCacheEntry_t &entry ) {
 ===============================================================================
 */
 
+/*
+====================
+RB_GLES3_LightFadedOut
+
+r_shadowMapDistanceFade at its end (draw_arb2.cpp's RB_ShadowMapRunPass): a light too small and far for a shadow. No map
+is drawn for it, nor its volumes: their chains go from the view's light, so every pass takes it for a light without
+shadows -- one the light instances draw with the others.
+====================
+*/
+static bool RB_GLES3_LightFadedOut( viewLight_t *vLight ) {
+	if ( vLight->shadowMapFade < 0.999f || RB_GLES3_ShadowDebugMode() != 0 ) {
+		return false;
+	}
+	vLight->globalShadows = NULL;
+	vLight->localShadows = NULL;
+	vLight->globalShadowMapStencilSupplements = NULL;
+	vLight->localShadowMapStencilSupplements = NULL;
+	return true;
+}
+
 static bool RB_GLES3_LightWantsShadowMap( const viewLight_t *vLight ) {
 	const idMaterial *lightShader = vLight->lightShader;
 	if ( vLight->lightDef == NULL || lightShader == NULL || lightShader->IsFogLight() || lightShader->IsBlendLight()
@@ -620,12 +643,13 @@ static void RB_GLES3_GatherShadowLights( void ) {
 		if ( gles3NumShadowLights >= GLES3_MAX_SHADOW_LIGHTS ) {
 			break;
 		}
-		if ( !RB_GLES3_LightWantsShadowMap( vLight ) ) {
+		if ( RB_GLES3_LightFadedOut( vLight ) || !RB_GLES3_LightWantsShadowMap( vLight ) ) {
 			continue;
 		}
 		gles3ShadowLight_t &light = gles3ShadowLights[ gles3NumShadowLights ];
 		memset( &light, 0, sizeof( light ) );
 		light.vLight = vLight;
+		light.fade = idMath::ClampFloat( 0.0f, 1.0f, vLight->shadowMapFade );
 		light.priority = vLight->scissorRect.IsEmpty() ? 0.0f
 			: static_cast<float>( vLight->scissorRect.x2 - vLight->scissorRect.x1 + 1 )
 				* static_cast<float>( vLight->scissorRect.y2 - vLight->scissorRect.y1 + 1 ) / viewArea;
@@ -1488,12 +1512,47 @@ static bool RB_GLES3_MapCacheable( int lightIndex ) {
 
 /*
 ====================
+RB_GLES3_SetPointFaces
+
+Each point light's faces at its own size: r_shadowMapPointSize, or the tier the front end gave it
+(r_shadowMapAdaptiveResolution by its size and coverage of the view, r_shadowMapAutoBudget by the memory the targets
+take: ShadowMapClassification.cpp). A cached map's size is in its key: a light that changes its tier (after the tier's
+hysteresis) draws its static casters once at the new size, the old entry ages out.
+====================
+*/
+static void RB_GLES3_SetPointFaces( int cacheFaceSize ) {
+	for ( int i = 0; i < gles3NumShadowLights; i++ ) {
+		gles3ShadowLight_t &light = gles3ShadowLights[i];
+		if ( !light.valid || !light.point ) {
+			continue;
+		}
+		const int wanted = light.vLight->shadowMapPointSize > 0 ? R_ShadowMapPointFaceSize( light.vLight, cacheFaceSize ) : cacheFaceSize;
+		light.pointFace = cacheFaceSize;
+		while ( light.pointFace > wanted && light.pointFace > GLES3_MIN_POINT_FACE ) {
+			light.pointFace /= 2;
+		}
+	}
+}
+
+// r_shadowMapAutoBudget's sample: what the module's render targets take against the device's budget for them
+static void RB_GLES3_PublishShadowMemory( void ) {
+	if ( !r_shadowMapAutoBudget.GetBool() || backEnd.viewDef->isSubview ) {
+		return;
+	}
+	const int budgetMB = R_RendererMemoryLimits().targetMB > 0 ? R_RendererMemoryLimits().targetMB
+		: glConfig.dedicatedVideoMemoryMB > 0 ? glConfig.dedicatedVideoMemoryMB
+		: R_ShadowMapPointCacheBudgetMegsFor( r_shadowMapPointCacheMegs.GetInteger(), R_GLES3_PointFaceSize() );
+	R_ShadowMapPublishLiveVramSample( static_cast<double>( R_GLES3_TargetPoolBytes() ), budgetMB * 1048576.0, 0.0 );
+}
+
+/*
+====================
 RB_GLES3_PlanCache
 
 Which maps of the view come from the cache, which entries are drawn again.
 ====================
 */
-static void RB_GLES3_PlanCache( int cacheFaceSize ) {
+static void RB_GLES3_PlanCache( void ) {
 	for ( int i = 0; i < gles3NumShadowLights; i++ ) {
 		gles3ShadowLight_t &light = gles3ShadowLights[i];
 		if ( !light.valid || !RB_GLES3_MapCacheable( i ) ) {
@@ -1506,7 +1565,7 @@ static void RB_GLES3_PlanCache( int cacheFaceSize ) {
 				gles3ShadowStats.cacheSkips[ GLES3_CACHE_SKIP_NO_CONTENTS ]++;
 				continue;
 			}
-			const int edge = light.point ? cacheFaceSize : light.blockEdge;
+			const int edge = light.point ? light.pointFace : light.blockEdge;
 			const int numBlocks = light.point ? 6 : 1;
 			const uint64 key = RB_GLES3_ShadowMapKey( i, map, edge );
 			gles3ShadowCacheEntry_t *entry = R_GLES3_CacheFind( key );
@@ -1645,8 +1704,9 @@ static int RB_GLES3_PackProjected( void ) {
 ====================
 RB_GLES3_PackPoint
 
-The point faces of the maps the view draws, at r_shadowMapPointSize while they
-all fit the largest atlas. When they do not, the least important light's faces
+The point faces of the maps the view draws, at their light's size
+(r_shadowMapPointSize, or its adaptive tier) while they all fit the largest
+atlas. When they do not, the least important light's faces
 are halved first, then the next one's, and a light's shrink again only once
 every other light's are as small: the lights that fill the screen keep their
 texels. Halving every face at once (one size for all) dropped the thin shadows
@@ -1659,7 +1719,7 @@ copies its entry (RB_GLES3_DrawCacheCopy reads every n-th texel). Returns the
 frame atlas's edge.
 ====================
 */
-static int RB_GLES3_PackPoint( int cacheFaceSize ) {
+static int RB_GLES3_PackPoint( void ) {
 	int order[GLES3_MAX_SHADOW_LIGHTS];
 	int frameMaps[GLES3_MAX_SHADOW_LIGHTS];
 	int faceSize[GLES3_MAX_SHADOW_LIGHTS];
@@ -1682,7 +1742,7 @@ static int RB_GLES3_PackPoint( int cacheFaceSize ) {
 	qsort( order, numOrder, sizeof( int ), RB_GLES3_ComparePriority );
 	const int limit = R_GLES3_PointAtlasLimit();
 	const long long capacity = static_cast<long long>( limit ) * limit;
-	const int full = Min( cacheFaceSize, limit );
+	int full = 1;
 	long long area = 0;
 	for ( int k = 0; k < numOrder; k++ ) {
 		const gles3ShadowLight_t &light = gles3ShadowLights[ order[k] ];
@@ -1690,8 +1750,9 @@ static int RB_GLES3_PackPoint( int cacheFaceSize ) {
 		for ( int map = 0; map < light.numMaps; map++ ) {
 			frameMaps[k] += RB_GLES3_MapNeedsFrame( light.maps[map] ) ? 1 : 0;
 		}
-		faceSize[k] = full;
-		area += 6LL * frameMaps[k] * full * full;
+		faceSize[k] = Min( light.pointFace, limit );
+		full = Max( full, faceSize[k] );
+		area += 6LL * frameMaps[k] * faceSize[k] * faceSize[k];
 	}
 	int numKept = numOrder;
 	while ( area > capacity && numKept > 0 ) {
@@ -2549,7 +2610,7 @@ static void RB_GLES3_DrawFrameMaps( bool point, bool beginPass ) {
 }
 
 // where the receivers read each map
-static void RB_GLES3_SetReadPlacements( int cacheFaceSize ) {
+static void RB_GLES3_SetReadPlacements( void ) {
 	for ( int i = 0; i < gles3NumShadowLights; i++ ) {
 		gles3ShadowLight_t &light = gles3ShadowLights[i];
 		if ( !light.valid ) {
@@ -2572,7 +2633,7 @@ static void RB_GLES3_SetReadPlacements( int cacheFaceSize ) {
 					smap.readX[b] = entry.blockX[b];
 					smap.readY[b] = entry.blockY[b];
 				}
-				smap.readFaceSize = cacheFaceSize;
+				smap.readFaceSize = entry.edge;
 				gles3ShadowStats.cacheDirect++;
 			}
 			if ( light.point ) {
@@ -3030,6 +3091,7 @@ void RB_GLES3_ShadowAtlasPass( void ) {
 		return;
 	}
 	R_GLES3_ShadowCheckContext();
+	RB_GLES3_PublishShadowMemory();
 	RB_GLES3_GatherShadowLights();
 	if ( gles3NumShadowLights == 0 ) {
 		return;
@@ -3064,11 +3126,12 @@ void RB_GLES3_ShadowAtlasPass( void ) {
 	const int cacheFaceSize = cacheSize > 0 ? Min( R_GLES3_PointFaceSize(), cacheSize / 4 ) : R_GLES3_PointFaceSize();
 	gles3CasterWorldMerge = RB_GLES3_BeginWorldMerge();
 	gles3CasterMixed = RB_GLES3_ShadowFacesAvailable() && RB_GLES3_MixedBatches();
-	RB_GLES3_PlanCache( cacheFaceSize );
+	RB_GLES3_SetPointFaces( cacheFaceSize );
+	RB_GLES3_PlanCache();
 
 	// the frame atlases, as big as the maps the view draws
 	int projectedEdge = RB_GLES3_PackProjected();
-	const int pointEdge = RB_GLES3_PackPoint( cacheFaceSize );
+	const int pointEdge = RB_GLES3_PackPoint();
 	gles3PointInProjected = RB_GLES3_MergePointFaces( projectedEdge, pointEdge );
 	const bool projected = projectedEdge > 0 && R_GLES3_EnsureShadowAtlas( GLES3_ATLAS_PROJECTED, Max( 64, projectedEdge ) );
 	const bool point = gles3PointInProjected ? projected
@@ -3105,7 +3168,7 @@ void RB_GLES3_ShadowAtlasPass( void ) {
 	if ( point ) {
 		RB_GLES3_DrawFrameMaps( true, !gles3PointInProjected );
 	}
-	RB_GLES3_SetReadPlacements( cacheFaceSize );
+	RB_GLES3_SetReadPlacements();
 	RB_GLES3_PlanMoments();
 	RB_GLES3_DrawMoments();
 
@@ -3127,6 +3190,13 @@ void RB_GLES3_ShadowAtlasPass( void ) {
 			projected ? gles3ShadowAtlasSize[GLES3_ATLAS_PROJECTED] : 0,
 			point && !gles3PointInProjected ? gles3ShadowAtlasSize[GLES3_ATLAS_POINT] : 0,
 			gles3ShadowStats.frameMaps, gles3ShadowStats.casterDraws, gles3ShadowStats.culledFaces, gles3ShadowStats.fallbacks );
+		if ( R_ShadowMapAdaptiveActive() || r_shadowMapDistanceFade.GetFloat() > 0.0f ) {
+			const shadowMapAdaptiveViewStats_t adaptive = R_ShadowMapAdaptiveGetViewStats();
+			common->Printf( "GLES3 shadows: tiers 128 x %d, 256 x %d, 512 x %d, 1024 x %d, 2048 x %d, %d changed, %d lights faded out; "
+				"targets at %.0f%% of their budget, pressure %.2f\n", adaptive.tierCounts[0], adaptive.tierCounts[1], adaptive.tierCounts[2],
+				adaptive.tierCounts[3], adaptive.tierCounts[4], adaptive.tierTransitions, adaptive.fadedOutLights,
+				adaptive.vramOccupancy * 100.0f, adaptive.vramPressureBias );
+		}
 	}
 
 	// back to the view's target
@@ -3175,10 +3245,19 @@ static float RB_GLES3_AtlasTexel( int atlas ) {
 	return gles3ShadowAtlasSize[atlas] > 0 ? 1.0f / gles3ShadowAtlasSize[atlas] : 0.0f;
 }
 
+// r_shadowMapFilterMode 3, r_shadowMapPointFilterMode 2: upstream's Vogel disc (GLES3_VAR_SHADOW_VOGEL), its turn of the
+// frame while the temporal AA jitters
+static const int GLES3_PROJECTED_FILTER_VOGEL = 3;
+static const int GLES3_POINT_FILTER_VOGEL = 2;
+
+static float RB_GLES3_VogelPhase( void ) {
+	return BlueNoiseCore_ShadowTemporalPhase( backEnd.viewDef->temporalJitterEnabled, backEnd.frameCount );
+}
+
 // a point light's filter (draw_arb2.cpp's point receiver uniforms): x mode, y taps, z radius in texels, w one face
 // texel in face coordinates
 static void RB_GLES3_PointShadowFilter( int faceSize, float filter[4] ) {
-	filter[0] = static_cast<float>( idMath::ClampInt( 0, 1, r_shadowMapPointFilterMode.GetInteger() ) );
+	filter[0] = static_cast<float>( idMath::ClampInt( 0, GLES3_POINT_FILTER_VOGEL, r_shadowMapPointFilterMode.GetInteger() ) );
 	filter[1] = static_cast<float>( idMath::ClampInt( 1, 13, r_shadowMapPointFilterTaps.GetInteger() ) );
 	filter[2] = Max( 0.0f, r_shadowMapPointFilterRadius.GetFloat() );
 	filter[3] = faceSize > 0 ? 2.0f / static_cast<float>( faceSize ) : 0.0f;
@@ -3326,7 +3405,8 @@ static int RB_GLES3_SetLightShadowMap( const viewLight_t *vLight, bool localRece
 	}
 	if ( light->point ) {
 		const shadowMapPointReceiverSettings_t &settings = smap.pointSettings;
-		R_GLES3_SetParm( RP_SHADOW_PARMS, 0.0f, texel, 0.0f, settings.constantBias );
+		const bool vogel = r_shadowMapPointFilterMode.GetInteger() >= GLES3_POINT_FILTER_VOGEL;
+		R_GLES3_SetParm( RP_SHADOW_PARMS, light->fade, texel, vogel ? RB_GLES3_VogelPhase() : 0.0f, settings.constantBias );
 		// per distance: a face spans twice the distance across its texels
 		R_GLES3_SetParm( RP_SHADOW_POINT, 1.0f / light->pointFar, settings.texelBiasScale / smap.readFaceSize,
 			2.0f * settings.normalOffsetScale / smap.readFaceSize, settings.normalBias );
@@ -3343,7 +3423,7 @@ static int RB_GLES3_SetLightShadowMap( const viewLight_t *vLight, bool localRece
 			R_GLES3_SetParm( static_cast<gles3RenderParm_t>( RP_SHADOW_FACE_0 + face ), smap.readX[face] * texel,
 				smap.readY[face] * texel, faceUv, faceUv );
 		}
-		return GLES3_VAR_PROGRAM_B | RB_GLES3_ShadowDebugReason( 0.0f );
+		return GLES3_VAR_PROGRAM_B | ( vogel ? GLES3_VAR_SHADOW_VOGEL : 0 ) | RB_GLES3_ShadowDebugReason( 0.0f );
 	}
 	const int index = static_cast<int>( light - gles3ShadowLights );
 	const shadowMapProjectedLightState_t &state = gles3ShadowStates[index];
@@ -3351,6 +3431,7 @@ static int RB_GLES3_SetLightShadowMap( const viewLight_t *vLight, bool localRece
 	// on the raw depth: unit 15 holds the same atlas through the sampler object without the compare
 	const shadowMapProjectedFilterSettings_t &filter = light->filter;
 	const bool pcss = filter.filterMode == 2;
+	const bool vogel = filter.filterMode == GLES3_PROJECTED_FILTER_VOGEL;
 	const int debugMode = RB_GLES3_ShadowDebugMode();
 	if ( debugMode == SHADOWMAP_DEBUGMODE_ATLAS || debugMode == SHADOWMAP_DEBUGMODE_COMPARE_DELTA ) {
 		R_BindUntrackedTextureUnit( 15, GL_TEXTURE_2D, gles3ShadowAtlas[ smap.readAtlas ] );
@@ -3361,7 +3442,8 @@ static int RB_GLES3_SetLightShadowMap( const viewLight_t *vLight, bool localRece
 		filter.filterRadius, filter.pcssLightRadius );
 	R_GLES3_SetParm( RP_SHADOW_FILTER2, filter.pcssMaxRadius, idMath::ClampFloat( 0.0f, 0.5f, r_shadowMapCascadeBlend.GetFloat() ),
 		r_shadowMapReceiverPlaneBias.GetBool() ? 1.0f : 0.0f, static_cast<float>( state.wholeLightCascade + 1 ) );
-	R_GLES3_SetParm( RP_SHADOW_SCALAR_BIAS, r_shadowMapBias.GetFloat(), r_shadowMapNormalBias.GetFloat(), 0.0f, 0.0f );
+	R_GLES3_SetParm( RP_SHADOW_SCALAR_BIAS, r_shadowMapBias.GetFloat(), r_shadowMapNormalBias.GetFloat(),
+		vogel ? RB_GLES3_VogelPhase() : 0.0f, light->fade );
 	float biasScale[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 	float sun[SHADOWMAP_PROJECTED_MAX_CASCADES];
 	const float *steps = light->texelDepthSteps;
@@ -3390,7 +3472,7 @@ static int RB_GLES3_SetLightShadowMap( const viewLight_t *vLight, bool localRece
 	R_GLES3_SetParm( RP_SHADOW_SPLITS, splits );
 	R_GLES3_SetParm( RP_SHADOW_BIAS, bias );
 	R_GLES3_SetParm( RP_SHADOW_NORMAL_OFFSET, normalOffset );
-	return GLES3_VAR_PROGRAM_A | RB_GLES3_ShadowDebugReason( 0.0f );
+	return GLES3_VAR_PROGRAM_A | ( vogel ? GLES3_VAR_SHADOW_VOGEL : 0 ) | RB_GLES3_ShadowDebugReason( 0.0f );
 }
 
 int RB_GLES3_BindLightShadowMap( const viewLight_t *vLight, bool localReceivers ) {
@@ -3705,6 +3787,7 @@ void R_GLES3_Shadows_Shutdown( void ) {
 	gles3CacheScratchFbo = 0;
 	R_GLES3_ShadowStashesForget();
 	R_GLES3_ShadowCacheReset( 0 );
+	R_ShadowMapAdaptiveResetHistory();
 	gles3NumShadowLights = 0;
 	gles3ShadowViewDef = NULL;
 	gles3BoundShadowLight = NULL;

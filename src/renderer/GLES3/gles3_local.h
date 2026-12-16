@@ -107,7 +107,8 @@ enum gles3RenderParm_t {
 	RP_SHADOW_PROJ_12, RP_SHADOW_PROJ_13, RP_SHADOW_PROJ_14, RP_SHADOW_PROJ_15,
 	RP_SHADOW_RECT_0, RP_SHADOW_RECT_1, RP_SHADOW_RECT_2, RP_SHADOW_RECT_3,	// each cascade's atlas rectangle (min, max)
 	RP_SHADOW_SPLITS, RP_SHADOW_BIAS, RP_SHADOW_NORMAL_OFFSET,
-	RP_SHADOW_PARMS,			// x cascades, y one atlas texel, z 1 when unit 15 reads the atlas raw (PCSS), w constant bias
+	RP_SHADOW_PARMS,			// y one atlas texel; projected: x cascades, z 1 when unit 15 reads the atlas raw (PCSS); point: x the
+								// distance fade, z the Vogel disc's phase, w constant bias
 	RP_SHADOW_POINT,			// x 1 / far, y texel depth bias, z normal offset per distance, w normal bias
 	RP_SHADOW_FACE_0, RP_SHADOW_FACE_1, RP_SHADOW_FACE_2, RP_SHADOW_FACE_3, RP_SHADOW_FACE_4, RP_SHADOW_FACE_5,
 	RP_SHADOW_DEPTH_ROW,		// a projected caster's falloff plane, localized
@@ -116,7 +117,7 @@ enum gles3RenderParm_t {
 	// the receivers' filters (gles3_ShadowGLSL.h): the GL module's r_shadowMapFilter*, r_shadowMapPCSS*, r_shadowMapPoint*
 	RP_SHADOW_FILTER,			// projected: x mode, y taps, z radius in texels, w PCSS light radius; point: w one face texel
 	RP_SHADOW_FILTER2,			// x PCSS max radius, y the cascades' blend band, z receiver plane bias, w the whole light cascade + 1
-	RP_SHADOW_SCALAR_BIAS,		// x r_shadowMapBias, y r_shadowMapNormalBias
+	RP_SHADOW_SCALAR_BIAS,		// x r_shadowMapBias, y r_shadowMapNormalBias, z the Vogel disc's phase, w the distance fade
 	RP_SHADOW_BIAS_SCALE,		// each cascade's scale of the scalar bias
 	RP_SHADOW_STEP,				// each cascade's texel depth step (the taps' footprint bias)
 	RP_SHADOW_SUN,				// each cascade's sun penumbra scale
@@ -217,6 +218,16 @@ enum gles3ProgramId_t {
 	GLES3_PROG_SHADOW_OVERLAY,		// r_shadowMapDebugOverlay: a tile of a shadow atlas, its depth as grey
 	GLES3_PROG_DEBUG_VIEW,			// r_showDepth's grey, PROGRAM_A r_showIntensity's ramp, of a copy (gles3_DebugTools.cpp)
 	GLES3_PROG_DEPTH_FILL,			// the viewport at a window depth (rp_user0.x, clip z), no colour: a light's depth bounds in the stencil
+	// the retained interface's material programs (glprogs/glsl/retained_*.glsl*, gles3_MaterialPrograms.cpp)
+	GLES3_PROG_UI_BLUR,				// soft focus: one axis of a Gaussian
+	GLES3_PROG_UI_STREAK,			// the speed streak
+	GLES3_PROG_UI_GLITCH,			// the signal fault behind a menu
+	GLES3_PROG_UI_DEATH,			// the death screen's optics
+	GLES3_PROG_UI_WAKE,				// the wake sequence's eyelids and defocus
+	GLES3_PROG_UI_LINEAR_MASK,		// a moving linear mask over a layer
+	GLES3_PROG_UI_MODEL_RESOLVE,	// a model preview's coverage from its depth
+	GLES3_PROG_UI_SHRINK,			// soft focus on the tile: the window into a small target
+	GLES3_PROG_UI_SOFT_RESULT,		// and that target back over the view
 	GLES3_NUM_BUILTIN_PROGRAMS
 };
 
@@ -252,6 +263,7 @@ enum {
 	GLES3_VAR_LIGHT_ARRAY = 1 << 26,		// LIGHT_INSTANCES: the light's images layers of the arrays on units 2 and 3
 											// (gles3_LightImages.cpp), the instance names them
 	GLES3_VAR_SHADOW_EVERY = 1 << 25,		// r_gles3ShadowSkipDark 0: the receivers look their map up where the light leaves them dark too
+	GLES3_VAR_SHADOW_VOGEL = 1 << 27,		// r_shadowMapFilterMode 3 / r_shadowMapPointFilterMode 2: the Vogel disc in place of the other filters
 };
 
 // the NORMAL_RG bit for the normal map an interaction or material program reads on unit 1
@@ -566,6 +578,7 @@ void			RB_GLES3_EndFrameStats( void );
 void			RB_GLES3_SetSurfaceSpace( const drawSurf_t *surf );
 void			RB_GLES3_SetScissor( const idScreenRect &rect );
 void			RB_GLES3_EnterDepthHack( const viewEntity_t *space );
+void			RB_GLES3_StageAlphaTest( const shaderStage_t *pStage, const float *regs );	// a stage's alphaTest as RP_ALPHA_TEST
 void			RB_GLES3_LeaveDepthHack( const viewEntity_t *space );
 void			RB_GLES3_SetSpaceMatrices( const viewEntity_t *space );
 
@@ -666,6 +679,12 @@ struct gles3TargetDesc_t {
 // a texture or renderbuffer of the description, made on first use, held until released
 GLuint			R_GLES3_AcquireTarget( const gles3TargetDesc_t &desc, const char *owner );
 void			R_GLES3_ReleaseTarget( GLuint name, bool renderbuffer );
+// the retained interface's capture of the whole window, read from the frame itself instead of a copy (gles3_Targets.cpp)
+GLuint			RB_GLES3_BackdropTexture( const idImage *image );
+void			RB_GLES3_CopyBackdrop( void );
+GLuint			RB_GLES3_BeginFrameOverwrite( bool readsBackdrop );
+void			RB_GLES3_EndFrameOverwrite( GLuint replaced );
+int64			R_GLES3_TargetPoolBytes( void );	// what the pool takes now (gles3_Targets.cpp)
 void			R_GLES3_Targets_Init( void );
 void			R_GLES3_Targets_PurgeGL( void );
 void			R_GLES3_Targets_Shutdown( void );

@@ -2996,7 +2996,7 @@ void RB_GLES3_PrepareVolumetric( void ) {
 			: light.shadowKind == 2 ? VOLUMETRIC_SHADOW_POINT : VOLUMETRIC_SHADOW_NONE;
 		const bool stencilShadowed = kind == VOLUMETRIC_SHADOW_NONE && r_shadows.GetBool()
 			&& ( vLight->globalShadows != NULL || vLight->localShadows != NULL );
-		const bool mapExpected = kind == VOLUMETRIC_SHADOW_NONE && !stencilShadowed && r_shadows.GetBool()
+		const bool mapExpected = kind == VOLUMETRIC_SHADOW_NONE && !stencilShadowed && r_shadows.GetBool() && vLight->shadowMapFade < 0.999f
 			&& vLight->lightShader->LightCastsShadows() && vLight->shadowMapCasterCount > 0;
 		const bool deferred = kind == VOLUMETRIC_SHADOW_NONE || state.settings.debug == 2;
 		light.outcome = R_Volumetric_ClassifyLight( state.settings, view, light.record, kind, stencilShadowed, mapExpected,

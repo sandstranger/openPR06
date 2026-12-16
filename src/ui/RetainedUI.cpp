@@ -179,6 +179,24 @@ void RefreshInterfaceVariant() {
 		ui_interfaceVariant.GetString());
 }
 
+// openPR06: the OpenGL ES 3.2 module (src/renderer/GLES3) rewrites the interface's GLSL materials in its own programs and
+// draws them made for a tile based GPU; another OpenGL ES renderer has none of them. Asked once per renderer start.
+static bool GlesInterfacePrograms() {
+	static int asked = -1;
+	static bool draws = false;
+	if (!renderSystem || R_RendererModule_GetStatus().activeApi != RENDER_MODULE_API_GLES) return false;
+	if (asked != renderSystem->GetVideoRestartCount()) {
+		asked = renderSystem->GetVideoRestartCount();
+		// The material names the capture's image: made first, it is a scratch image and not a file nobody has.
+		idImageOpts options;
+		options.format = FMT_RGBA8; options.numLevels = 1; options.isPersistant = true;
+		options.width = options.height = 8;
+		if (!renderSystem->CreateImage("_retainedBackdrop",&options,TF_LINEAR)) return draws = false;
+		const idMaterial* material = declManager->FindMaterial("_retainedBlur/backdrop");
+		draws = material && material->GetState() != DS_DEFAULTED && renderSystem->ValidateMaterialArbPrograms(material);
+	}
+	return draws;
+}
 class EngineHost final : public openq4::ui::Host {
 public:
 	bool timingRequested=false;
@@ -654,7 +672,7 @@ public:
 		if (!ui_retainedLinearMasks.GetBool()) return false;
 		const auto api=R_RendererModule_GetStatus().activeApi;
 		return api==RENDER_MODULE_API_VULKAN || ((api==RENDER_MODULE_API_GL || api==RENDER_MODULE_API_GL_MODULE) &&
-			renderSystem->GetGLConfig().GLSLProgramAvailable);
+			renderSystem->GetGLConfig().GLSLProgramAvailable) || GlesInterfacePrograms();
 	}
 	void DrawLinearMask(std::uint32_t source, const openq4::ui::LinearMask& mask,
 		const openq4::ui::Bounds& clip, float opacity) override {
@@ -721,6 +739,10 @@ public:
 		return DrawSoftenedBackdrop(layers[destination-1].target,sigma,saturation,region);
 	}
 	bool CanSoftenBackdropDirect(float sigma, float saturation, const openq4::ui::Bounds& region) const override {
+		if (GlesInterfacePrograms()) return ui_retainedDirectBackdrop.GetBool() && softFocus && backdropCreated &&
+			sigma>=0 && sigma<=256 && saturation>=0 && saturation<=1 && TileBlurReady(TileBlurLevel(sigma)) &&
+			viewportWidth>0 && viewportHeight>0 && captureWidth>0 && captureHeight>0 &&
+			region.x<=0 && region.y<=0 && region.x+region.width>=viewportWidth && region.y+region.height>=viewportHeight;
 		return ui_retainedDirectBackdrop.GetBool() && softFocus && blurScratch && backdropCreated &&
 			blurWidth==viewportWidth && blurHeight==viewportHeight && blurBackdropMaterial && blurScratchMaterial &&
 			viewportWidth>0 && viewportHeight>0 && captureWidth>0 && captureHeight>0 &&
@@ -731,8 +753,82 @@ public:
 		if (!CanSoftenBackdropDirect(sigma,saturation,region)) return false;
 		return DrawSoftenedBackdrop(nullptr,sigma,saturation,region);
 	}
+	// openPR06: the soft focus of a tile based GPU, for which the ordinary one (a copy of the window, then 49 fetches a
+	// pixel along each axis at its size) is the most expensive thing a menu draws. The window is shrunk 2, 4, 8 or 16
+	// times by the sigma (in one pass, every texel of it counted, at most a quarter of a fetch a window pixel), blurred
+	// along both axes there with what is left of the sigma (two to four texels), and drawn back with one fetch a pixel.
+	// The shrinking's box and the enlarging's tent are part of the Gaussian: their variances, a quarter of the
+	// divisor's square together, come off its own. The renderer reads the window's capture from the frame itself.
+	struct TileBlur {
+		idRenderTexture *shrunk=nullptr, *across=nullptr;
+		const idMaterial *acrossMaterial=nullptr, *downMaterial=nullptr, *resultMaterial=nullptr;
+		int width=0, height=0;
+	};
+	static int TileBlurLevel(float sigma) { return sigma<8 ? 0 : sigma<16 ? 1 : sigma<32 ? 2 : 3; }
+	bool TileBlurReady(int level) const {
+		const TileBlur& blur = tileBlurs[level];
+		const int divisor = 2<<level;
+		return blur.shrunk && blur.across && blur.width==(viewportWidth+divisor-1)/divisor && blur.height==(viewportHeight+divisor-1)/divisor;
+	}
+	bool EnsureTileBlur(int level) {
+		if (!EnsureBackdrop()) return false;
+		if (TileBlurReady(level)) return true;
+		TileBlur& blur = tileBlurs[level];
+		const int divisor = 2<<level;
+		renderSystem->DestroyRenderTexture(blur.shrunk); renderSystem->DestroyRenderTexture(blur.across);
+		blur = TileBlur();
+		idImageOpts options;
+		options.format = FMT_RGBA8; options.numLevels = 1; options.isPersistant = true;
+		options.width = (viewportWidth+divisor-1)/divisor; options.height = (viewportHeight+divisor-1)/divisor;
+		idImage* shrunk = renderSystem->CreateImage(va("_retainedTileShrunk%d",divisor),&options,TF_LINEAR);
+		idImage* across = renderSystem->CreateImage(va("_retainedTileAcross%d",divisor),&options,TF_LINEAR);
+		if (shrunk) blur.shrunk = renderSystem->CreateRenderTexture(shrunk,nullptr);
+		if (across) blur.across = renderSystem->CreateRenderTexture(across,nullptr);
+		blur.acrossMaterial = declManager->FindMaterial(va("_retainedBlur/tileAcross%d",divisor));
+		blur.downMaterial = declManager->FindMaterial(va("_retainedBlur/tileDown%d",divisor));
+		blur.resultMaterial = declManager->FindMaterial(va("_retainedBlur/tileResult%d",divisor));
+		if (!tileShrinkMaterial) tileShrinkMaterial = declManager->FindMaterial("_retainedBlur/tileShrink");
+		const auto usable = [](const idMaterial* material) { return material && material->GetState() != DS_DEFAULTED; };
+		if (!blur.shrunk || !blur.across || !usable(tileShrinkMaterial) || !usable(blur.acrossMaterial) ||
+			!usable(blur.downMaterial) || !usable(blur.resultMaterial)) {
+			renderSystem->DestroyRenderTexture(blur.shrunk); renderSystem->DestroyRenderTexture(blur.across);
+			blur = TileBlur(); return false;
+		}
+		blur.width = options.width; blur.height = options.height;
+		return true;
+	}
+	bool DrawTiledSoftBackdrop(idRenderTexture* destination, float sigma, float saturation, const openq4::ui::Bounds& region) {
+		const float right = static_cast<float>(viewportWidth), bottom = static_cast<float>(viewportHeight);
+		const float x0 = Max(region.x,0.f), x1 = Min(region.x+region.width,right);
+		const float y0 = Max(region.y,0.f), y1 = Min(region.y+region.height,bottom);
+		const int level = TileBlurLevel(sigma);
+		if (!(x0 < x1 && y0 < y1) || captureWidth <= 0 || captureHeight <= 0 || !EnsureTileBlur(level)) return false;
+		const TileBlur& blur = tileBlurs[level];
+		const float divisor = static_cast<float>(2<<level);
+		const float w = static_cast<float>(captureWidth), h = static_cast<float>(captureHeight);
+		BindTarget(nullptr,true);
+		renderSystem->CaptureRenderToImage("_retainedBackdrop");
+		BindTarget(blur.shrunk);
+		DrawBlurPass(tileShrinkMaterial,{0,0,right,bottom},
+			{viewportX/w,1-viewportY/h,(viewportX+right)/w,1-(viewportY+bottom)/h},{1/w,1/h,.5f*divisor,0});
+		const float rest = std::sqrt(Max(0.f,sigma*sigma/(divisor*divisor)-.25f));
+		if (rest > .05f) {
+			BindTarget(blur.across);
+			DrawBlurPass(blur.acrossMaterial,{0,0,right,bottom},{0,1,1,0},{1.f/blur.width,0,rest,1});
+			BindTarget(blur.shrunk);
+			DrawBlurPass(blur.downMaterial,{0,0,right,bottom},{0,1,1,0},{0,1.f/blur.height,rest,1});
+		}
+		BindTarget(destination);
+		// into the window, all of it: the renderer does not read back what the pass writes over
+		const bool whole = !destination && !warming && viewportX==0 && viewportY==0 && viewportWidth==captureWidth &&
+			viewportHeight==captureHeight && x0==0 && y0==0 && x1==right && y1==bottom;
+		DrawBlurPass(blur.resultMaterial,{x0,y0,x1-x0,y1-y0},{x0/right,1-y0/bottom,x1/right,1-y1/bottom},
+			{saturation,0,0,whole ? 1.f : 0.f});
+		return true;
+	}
 	bool DrawSoftenedBackdrop(idRenderTexture* destination, float sigma, float saturation, const openq4::ui::Bounds& region) {
 		if (!softFocus || !(sigma>=0 && sigma<=256) || !(saturation>=0 && saturation<=1)) return false;
+		if (GlesInterfacePrograms()) return DrawTiledSoftBackdrop(destination,sigma,saturation,region);
 		const float right = static_cast<float>(viewportWidth), bottom = static_cast<float>(viewportHeight);
 		const float x0 = Max(region.x,0.f), x1 = Min(region.x+region.width,right);
 		const float y0 = Max(region.y,0.f), y1 = Min(region.y+region.height,bottom);
@@ -806,8 +902,9 @@ public:
 		return DrawGlitchedBackdrop(layers[destination-1].target,dither,strength,phase,region);
 	}
 	bool CanGlitchBackdropDirect(const openq4::ui::Bounds& region) const override {
-		return ui_retainedDirectBackdrop.GetBool() && softFocus && !warming && blurScratch && backdropCreated && blurGlitchMaterial &&
-			blurGlitchWindowMaterial && blurWidth==viewportWidth && blurHeight==viewportHeight &&
+		const bool window = viewportX==0 && viewportY==0 && viewportWidth==captureWidth && viewportHeight==captureHeight;
+		return ui_retainedDirectBackdrop.GetBool() && softFocus && !warming && backdropCreated && blurGlitchMaterial &&
+			blurGlitchWindowMaterial && (window || (blurScratch && blurWidth==viewportWidth && blurHeight==viewportHeight)) &&
 			viewportWidth>0 && viewportHeight>0 && captureWidth>0 && captureHeight>0 &&
 			region.x<=0 && region.y<=0 && region.x+region.width>=viewportWidth && region.y+region.height>=viewportHeight;
 	}
@@ -822,7 +919,9 @@ public:
 		const float right = static_cast<float>(viewportWidth), bottom = static_cast<float>(viewportHeight);
 		const float x0 = Max(region.x,0.f), x1 = Min(region.x+region.width,right);
 		const float y0 = Max(region.y,0.f), y1 = Min(region.y+region.height,bottom);
-		if (!(x0 < x1 && y0 < y1) || captureWidth <= 0 || captureHeight <= 0 || !EnsureBlurTargets()) return false;
+		if (!(x0 < x1 && y0 < y1) || captureWidth <= 0 || captureHeight <= 0) return false;
+		const bool whole = viewportX==0 && viewportY==0 && viewportWidth==captureWidth && viewportHeight==captureHeight;
+		if (!(whole ? EnsureBackdrop() : EnsureBlurTargets())) return false;
 		if (!blurGlitchMaterial || !blurGlitchWindowMaterial) {
 			const idMaterial* view = declManager->FindMaterial("_retainedBlur/glitch");
 			const idMaterial* window = declManager->FindMaterial("_retainedBlur/glitchWindow");
@@ -831,7 +930,6 @@ public:
 		}
 		BindTarget(nullptr,true);
 		renderSystem->CaptureRenderToImage("_retainedBackdrop");
-		const bool whole = viewportX==0 && viewportY==0 && viewportWidth==captureWidth && viewportHeight==captureHeight;
 		if (!whole) {
 			const float w = static_cast<float>(captureWidth), h = static_cast<float>(captureHeight);
 			BindTarget(blurScratch);
@@ -876,13 +974,7 @@ public:
 		if (!(x0 < x1 && y0 < y1) || captureWidth <= 0 || captureHeight <= 0) return false;
 		const bool whole = viewportX==0 && viewportY==0 && viewportWidth==captureWidth && viewportHeight==captureHeight;
 		if (whole) {
-			if (!backdropCreated) {
-				idImageOpts options;
-				options.format = FMT_RGBA8; options.numLevels = 1; options.isPersistant = true;
-				options.width = captureWidth; options.height = captureHeight;
-				if (!renderSystem->CreateImage("_retainedBackdrop",&options,TF_LINEAR)) return false;
-				backdropCreated = true;
-			}
+			if (!EnsureBackdrop()) return false;
 			if (!blurDeathWindowMaterial) {
 				const idMaterial* window = declManager->FindMaterial("_retainedBlur/deathWindow");
 				if (!window || window->GetState() == DS_DEFAULTED) return false;
@@ -941,13 +1033,7 @@ public:
 		if (!(x0 < x1 && y0 < y1) || captureWidth <= 0 || captureHeight <= 0) return false;
 		const bool whole = viewportX==0 && viewportY==0 && viewportWidth==captureWidth && viewportHeight==captureHeight;
 		if (whole) {
-			if (!backdropCreated) {
-				idImageOpts options;
-				options.format = FMT_RGBA8; options.numLevels = 1; options.isPersistant = true;
-				options.width = captureWidth; options.height = captureHeight;
-				if (!renderSystem->CreateImage("_retainedBackdrop",&options,TF_LINEAR)) return false;
-				backdropCreated = true;
-			}
+			if (!EnsureBackdrop()) return false;
 			if (!blurWakeWindowMaterial) {
 				const idMaterial* window = declManager->FindMaterial("_retainedBlur/wakeWindow");
 				if (!window || window->GetState() == DS_DEFAULTED) return false;
@@ -977,18 +1063,24 @@ public:
 			aspect,invCell);
 		return true;
 	}
+	bool EnsureBackdrop() {
+		if (backdropCreated) return true;
+		idImageOpts options;
+		options.format = FMT_RGBA8; options.numLevels = 1; options.isPersistant = true;
+		// Each capture sizes this image to the window; creating it first
+		// makes it a linear, clamped scratch image rather than a file. (openPR06: the GLES3 renderer reads the
+		// capture from the frame and seldom needs the image at all.)
+		options.width = GlesInterfacePrograms() ? 8 : captureWidth; options.height = GlesInterfacePrograms() ? 8 : captureHeight;
+		if (!renderSystem->CreateImage("_retainedBackdrop",&options,TF_LINEAR)) return false;
+		backdropCreated = true;
+		return true;
+	}
 	bool EnsureBlurTargets() {
 		if (blurScratch && blurWidth == viewportWidth && blurHeight == viewportHeight) return true;
 		renderSystem->DestroyRenderTexture(blurScratch); blurScratch = nullptr;
 		idImageOpts options;
 		options.format = FMT_RGBA8; options.numLevels = 1; options.isPersistant = true;
-		if (!backdropCreated) {
-			// Each capture sizes this image to the window; creating it first
-			// makes it a linear, clamped scratch image rather than a file.
-			options.width = captureWidth; options.height = captureHeight;
-			if (!renderSystem->CreateImage("_retainedBackdrop",&options,TF_LINEAR)) return false;
-			backdropCreated = true;
-		}
+		if (!EnsureBackdrop()) return false;
 		options.width = viewportWidth; options.height = viewportHeight;
 		idImage* image = renderSystem->CreateImage("_retainedBlurScratch",&options,TF_LINEAR);
 		if (!image || !(blurScratch = renderSystem->CreateRenderTexture(image,nullptr))) return false;
@@ -1128,7 +1220,10 @@ public:
 			renderSystem->DestroyRenderTexture(reducedBlurScratch);
 			renderSystem->DestroyRenderTexture(reducedBlurResult);
 			renderSystem->DestroyRenderTexture(warmTarget);
+			for (auto& blur : tileBlurs) { renderSystem->DestroyRenderTexture(blur.shrunk); renderSystem->DestroyRenderTexture(blur.across); }
 		}
+		for (auto& blur : tileBlurs) blur = TileBlur();
+		tileShrinkMaterial = nullptr;
 		warmTarget = nullptr; warmWidth = warmHeight = 0; warming = false;
 		layers.clear(); blurScratch = nullptr;
 		blurBackdropMaterial = blurScratchMaterial = blurStreakMaterial = nullptr;
@@ -1664,6 +1759,8 @@ private:
 	idRenderTexture *reducedBlurScratch=nullptr, *reducedBlurResult=nullptr;
 	const idMaterial *reducedBlurMaterial=nullptr, *reducedBlurResolve=nullptr;
 	int reducedBlurWidth=0, reducedBlurHeight=0;
+	TileBlur tileBlurs[4];
+	const idMaterial* tileShrinkMaterial=nullptr;
 	static std::string FontFamily(const std::string& family) {
 		// The faces a document may name; anything else draws in Chain.
 		// openPR06: "menu" is Prey's display face and "alien" its Hider script;
@@ -1955,6 +2052,7 @@ double PresentationTime() { return std::chrono::duration<double>(std::chrono::st
 bool SoftFocusSupported() {
 	const rendererModuleApi_t api = R_RendererModule_GetStatus().activeApi;
 	if (api == RENDER_MODULE_API_VULKAN) return true;
+	if (api == RENDER_MODULE_API_GLES) return GlesInterfacePrograms();
 	return (api == RENDER_MODULE_API_GL || api == RENDER_MODULE_API_GL_MODULE) && renderSystem->GetGLConfig().GLSLProgramAvailable;
 }
 bool UpdateSoftFocus() {
