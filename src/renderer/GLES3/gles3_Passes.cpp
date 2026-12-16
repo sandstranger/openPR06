@@ -2462,19 +2462,21 @@ draw), each volume's model rows and local light origin in u_slots, found by gl_V
 PROGRAM_B). The same positions to the bit as each volume's own draw, the stencil counts the same in any order (the
 wrapping increments and decrements add up).
 
-Each volume keeps its own scissor: PREY's volumes are not all closed (casters that are not closed meshes), and a
-volume's scissor hides where it leaks -- drawn under the union of their rects, batches put black wedges on the floors
-of harvesterb that neither the volumes drawn alone nor the shadow maps have. The batch's glScissor is the union, and
-where its volumes' rects differ the fragment program keeps each to its own (PROGRAM_C, the pixels glScissor keeps;
-the triangles stay whole). A volume joins a batch only while its rect is half of the union or more: the pixels the
-fragment program throws away stay under the volume's own. A shadow vertex block twice in one batch (two entities of
+Off by default: on the phone (Adreno 830, ANGLE) it costs more than it saves. The roadhouse bathroom, 108 volumes:
+the back end took 2300 to 2400 us with it and 2220 to 2280 without, in every round, for 14 draws of 327 less (26
+volumes in batches): the indexes shifted on the CPU, the slots uploaded and the sorts outweigh the draws.
+
+The batch's glScissor is the union of its volumes' scissors, and where they differ the fragment program keeps each to
+its own (PROGRAM_C, the pixels glScissor keeps; the triangles stay whole): no more stencil fill than alone. A volume
+joins a batch only while its rect is half of the union or more: the pixels the fragment program throws away stay
+under the volume's own. A shadow vertex block twice in one batch (two entities of
 one model) would be two volumes in one range: the second goes into another batch. The others, and every volume with
 r_gles3StencilPreload, are drawn one at a time as before. gles3VolumeDone marks those drawn here.
 ====================
 */
-static idCVar r_gles3VolumeBatching( "r_gles3VolumeBatching", "1", CVAR_RENDERER | CVAR_BOOL,
+static idCVar r_gles3VolumeBatching( "r_gles3VolumeBatching", "0", CVAR_RENDERER | CVAR_BOOL,
 	"OpenGL ES 3.2 renderer: a light's stencil volumes whose shadow vertexes share a buffer (the frame's, or the static "
-	"ones copied once into one of the batches' own) drawn a draw for up to 32 of them" );
+	"ones copied once into one of the batches' own) drawn a draw for up to 32 of them (measured slower on the phone)" );
 
 static const int GLES3_VOLUME_BATCH = 32;
 static const int GLES3_VOLUME_SLOT_VEC4S = 5;

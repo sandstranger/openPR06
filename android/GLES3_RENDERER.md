@@ -216,15 +216,20 @@ Every step above is written; none was run on a device before it was committed (t
   same registers and the same scissor rules is drawn as instances (the programs' INSTANCED variants work in world
   space; `r_gles3ShowGroups`). The render thread draws snapshot copies: the back end knows triangles by
   `srfTriangles_t::snapshotSource` from frame to frame (the world's vertexes, the shadow cache's contents).
-- Stencil volume batches (`r_gles3VolumeBatching`, 2026-12-15): instances never fit the volumes (each has its own
+- The stencil volumes' far vertexes (w 0) go to infinity (`TRANSFORM_VOLUME`, 2026-12-16). From 2026-12-11 the shadow
+  volume program used `TRANSFORM_POSITION`, which takes every w for 1: the volumes ended at a point near the world's
+  origin and every stencil shadow fell away from (0, 0, 0) instead of from its light, its volume's scissor cutting it
+  off square. Comparing stencil frames with stencil frames showed nothing: check them against shadow maps
+  (`r_useShadowMap 1`, the same view in one run).
+- Stencil volume batches (`r_gles3VolumeBatching`, 2026-12-15, off by default since 2026-12-16: 2300 to 2400 us of back
+  end with them, 2220 to 2280 without, on an Adreno 830 in roadhouse's bathroom): instances never fit the volumes (each has its own
   silhouette indexes: 568 volumes in 24 stand views, none instanced). A light's volumes whose shadow vertexes share a
   buffer (the frame's temporaries; the static blocks, one GL buffer each, copied once GPU to GPU into a buffer of the
   batches' own, found by their serial -- the snapshot marks every copied header TAG_TEMP) are one draw for each
   buffer, stencil operations and winding, 32 at most: indexes shifted through the stream (one draw on every GPU),
   each volume's rows, local light origin, first vertex and scissor in `u_slots`, its volume found by gl_VertexID
   (shadowVolume PROGRAM_B), its own scissor kept by the fragment program where the batch's rects differ (PROGRAM_C:
-  PREY's volumes are not all closed and their scissors hide the leaks -- under the union, black wedges on the
-  floors); a volume joins only while its rect is half the union or more. Stand: 568 volume draws to 343, the frames
+  no more stencil fill than alone); a volume joins only while its rect is half the union or more. Stand: 568 volume draws to 343, the frames
   equal in 24 views, with the render thread too. `r_gles3ShowStats` prints the shadow draws by kind.
   The static blocks are copied before the view's pass (`RB_GLES3_PoolShadowVolumes`, 2026-12-16), a frame after
   their first. Copied where the batch was built, between the pass' draws, they flashed raw tile memory over a

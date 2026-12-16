@@ -329,11 +329,10 @@ void main() {
 	its scissor in the target's pixels. A vertex's volume is the last whose
 	first vertex is at most gl_VertexID (a draw from the buffer's start,
 	base vertex 0). The rows and the origin are the values the volume's own
-	draw has as uniforms, through the same expression (TRANSFORM_POSITION):
+	draw has as uniforms, through the same expression (TRANSFORM_VOLUME):
 	the same positions to the bit. PROGRAM_C: the volumes' scissors differ,
 	the fragment program keeps each to its own (the pixels glScissor would
-	keep; PREY's volumes are not all closed, their own scissor hides where
-	they leak) -- no clip distance: the triangles stay whole.
+	keep) -- no clip distance: the triangles stay whole.
 
 ===============================================================================
 */
@@ -346,6 +345,12 @@ uniform highp vec4 u_slots[160];	// 32 volumes: rows x, y, z, the local light or
 #if defined( PROGRAM_C )
 flat out highp vec4 v_scissor;
 #endif
+// TRANSFORM_POSITION for w 1 and 0: a point projected to infinity is a direction, the translations leave it alone
+// (TRANSFORM_POSITION takes every w for 1: with it the volumes ended near the world's origin, not away from the light)
+vec4 TRANSFORM_VOLUME( vec4 p ) {
+	vec4 world = vec4( dot( p, MODEL_X ), dot( p, MODEL_Y ), dot( p, MODEL_Z ), p.w );
+	return vec4( dot( world, rp_vpX ), dot( world, rp_vpY ), dot( world, rp_vpZ ), dot( world, rp_vpW ) );
+}
 void main() {
 #if defined( VOLUME_BATCH )
 	int k = 0;
@@ -368,7 +373,7 @@ void main() {
 	vec3 localLight = rp_localLightOrigin.xyz;
 #endif
 	vec4 p = a_position.w > 0.5 ? vec4( a_position.xyz, 1.0 ) : vec4( a_position.xyz - localLight, 0.0 );
-	gl_Position = TRANSFORM_POSITION( p );
+	gl_Position = TRANSFORM_VOLUME( p );
 }
 )glsl";
 
