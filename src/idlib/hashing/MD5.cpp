@@ -60,7 +60,9 @@ void MD5_Transform( unsigned int state[4], unsigned int const in[16] ) {
     c = state[2];
     d = state[3];
 
+#ifndef _LITTLE_ENDIAN
 	LittleRevBytes( const_cast< unsigned int * >( in ), sizeof(unsigned int), 16 );
+#endif
 
     MD5STEP(F1, a, b, c, d, in[0] + 0xd76aa478, 7);
     MD5STEP(F1, d, a, b, c, in[1] + 0xe8c7b756, 12);
@@ -130,7 +132,9 @@ void MD5_Transform( unsigned int state[4], unsigned int const in[16] ) {
     MD5STEP(F4, c, d, a, b, in[2] + 0x2ad7d2bb, 15);
     MD5STEP(F4, b, c, d, a, in[9] + 0xeb86d391, 21);
 
+#ifndef _LITTLE_ENDIAN
 	LittleRevBytes( const_cast< unsigned int * >( in ), sizeof(unsigned int), 16 );
+#endif
 
     state[0] += a;
     state[1] += b;
@@ -192,7 +196,15 @@ void MD5_Update( MD5_CTX *ctx, unsigned char const *buf, unsigned int len ) {
         len -= t;
     }
     /* Process data in 64-byte chunks */
-
+#ifdef _LITTLE_ENDIAN
+    if ( ( reinterpret_cast<uintptr_t>( buf ) & ( alignof( unsigned int ) - 1 ) ) == 0 ) {
+        while ( len >= 64 ) {
+            MD5_Transform( ctx->state, reinterpret_cast<const unsigned int *>( buf ) );
+            buf += 64;
+            len -= 64;
+        }
+    } else
+#endif
     while( len >= 64 ) {
         memcpy( ctx->in, buf, 64 );
         MD5_Transform( ctx->state, (unsigned int *) ctx->in );
@@ -279,7 +291,11 @@ MD5_FileChecksum
 */
 bool MD5_FileChecksum( const char *path, char digestHex[33] ) {
 	static const char hex[] = "0123456789abcdef";
-	unsigned char	buffer[64 * 1024];
+	static const size_t kLargeBufferSize = 1024 * 1024;
+	unsigned char	stackBuffer[64 * 1024];
+	unsigned char *	heapBuffer = static_cast<unsigned char *>( malloc( kLargeBufferSize ) );
+	unsigned char *	buffer = heapBuffer ? heapBuffer : stackBuffer;
+	const size_t	bufferSize = heapBuffer ? kLargeBufferSize : sizeof( stackBuffer );
 	unsigned char	digest[16];
 	MD5_CTX			ctx;
 	FILE *			file;
@@ -289,29 +305,33 @@ bool MD5_FileChecksum( const char *path, char digestHex[33] ) {
 	}
 
 	if ( !path || !path[0] || !digestHex ) {
+		free( heapBuffer );
 		return false;
 	}
 
 	file = fopen( path, "rb" );
 	if ( !file ) {
+		free( heapBuffer );
 		return false;
 	}
 
 	MD5_Init( &ctx );
 	while ( 1 ) {
-		const size_t bytesRead = fread( buffer, 1, sizeof( buffer ), file );
+		const size_t bytesRead = fread( buffer, 1, bufferSize, file );
 		if ( bytesRead > 0 ) {
 			MD5_Update( &ctx, buffer, static_cast<unsigned int>( bytesRead ) );
 		}
-		if ( bytesRead < sizeof( buffer ) ) {
+		if ( bytesRead < bufferSize ) {
 			if ( ferror( file ) ) {
 				fclose( file );
+				free( heapBuffer );
 				return false;
 			}
 			break;
 		}
 	}
 	fclose( file );
+	free( heapBuffer );
 
 	MD5_Final( &ctx, digest );
 	for ( int i = 0; i < 16; i++ ) {

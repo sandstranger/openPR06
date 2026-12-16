@@ -162,7 +162,7 @@ void RB_DrawView( const void *data ) {
 ====================
 RB_DrawSpecialEffects
 
-Legacy BSE effect draw. tr_backend already skips this whenever the modern
+Legacy effects hook. tr_backend already skips this whenever the modern
 executor owns RENDER_PASS_SPECIAL_EFFECTS.
 ====================
 */
@@ -747,6 +747,7 @@ bool RB_ShadowMapPointCubeForLight( const viewLight_t *vLight,
 }
 
 void RB_ShadowMapPointCubeMarkUsed( int lightDefIndex ) { ( void )lightDefIndex; }
+void RB_ShadowMapInvalidateDepthSamplingState( unsigned int texnum ) { ( void )texnum; }
 
 // The ARB2 shadow cache does not exist on this module, so there is never a
 // stale one to drop. Returning false leaves the caller's bindings marked
@@ -839,6 +840,8 @@ void RB_EndModernSceneScaling( void ) {
 }
 
 bool RB_ModernShadowMapsBegin( const viewDef_t *, int, int, int, int ) { return false; }
+void RB_ModernShadowMapBatchBegin( const viewDef_t * ) {}
+void RB_ModernShadowMapBatchEnd() {}
 bool RB_ModernShadowMapRender( const viewDef_t *, struct modernShadowLightDescriptor_s & ) { return false; }
 bool RB_ModernShadowMapBindings( rendererShadowTextureBindings_t & ) { return false; }
 
@@ -862,6 +865,22 @@ bool RB_ARB2_LightShadowsByStencilPolicy( const viewLight_t *vLight ) {
 
 void RB_ARB2_StencilShadowPassForLight( const viewDef_t *viewDef, viewLight_t *vLight, const drawSurf_t *shadows ) {
 	( void )viewDef; ( void )vLight; ( void )shadows;
+}
+
+void RB_ARB2_BeginModernClassicShadowMappedBatch( const viewDef_t *viewDef,
+		unsigned int targetFramebuffer, int targetWidth, int targetHeight, bool skipPBRReceivers ) {
+	( void )viewDef; ( void )targetFramebuffer; ( void )targetWidth; ( void )targetHeight; ( void )skipPBRReceivers;
+}
+
+void RB_ARB2_EndModernClassicShadowMappedBatch( void ) {
+}
+
+bool RB_ARB2_DrawModernClassicShadowMappedLight( const viewDef_t *viewDef, viewLight_t *vLight,
+		unsigned int targetFramebuffer, int targetWidth, int targetHeight,
+		bool drawOpaque, bool drawTranslucent, bool skipPBRReceivers, bool isFirstLightInView ) {
+	( void )viewDef; ( void )vLight; ( void )targetFramebuffer; ( void )targetWidth; ( void )targetHeight;
+	( void )drawOpaque; ( void )drawTranslucent; ( void )skipPBRReceivers; ( void )isFirstLightInView;
+	return false;
 }
 
 void RB_DetermineLightScale( void ) {

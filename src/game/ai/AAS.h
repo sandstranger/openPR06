@@ -55,6 +55,9 @@ public:
 	virtual						~idAAS( void ) = 0;
 								// Initialize for the given map.
 	virtual bool				Init( const idStr &mapName, unsigned int mapFileCRC ) = 0;
+	virtual bool				InitWithLoadedFile( const idStr &mapName, unsigned int mapFileCRC, idAASFile *loadedFile ) = 0;
+	virtual bool				MatchesLoadedFile( const idStr &mapName, unsigned int mapFileCRC ) const = 0;
+	virtual void				Shutdown( void ) = 0;
 								// Print AAS stats.
 	virtual void				Stats( void ) const = 0;
 								// Test from the given origin.

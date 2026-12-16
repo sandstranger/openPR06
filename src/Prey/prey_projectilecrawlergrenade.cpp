@@ -502,8 +502,17 @@ void hhProjectileStickyCrawlerGrenade::BindToCollisionObject( const trace_t* col
 	}
 }
 
+void hhProjectileStickyCrawlerGrenade::Save( idSaveGame *savefile ) const {
+	proximityDetonateTrigger.Save( savefile );
+}
+
+void hhProjectileStickyCrawlerGrenade::Restore( idRestoreGame *savefile ) {
+	proximityDetonateTrigger.Restore( savefile );
+}
+
 void hhProjectileStickyCrawlerGrenade::Event_Collision_Stick( const trace_t* collision, const idVec3 &velocity ) {
 	if (proximityDetonateTrigger.GetEntity()) { //rww - don't allow this to be called more than once in a crawler grenade's lifetime
+		idThread::ReturnInt( 1 );
 		return;
 	}
 	ProcessCollision( collision, velocity );
@@ -526,11 +535,13 @@ void hhProjectileStickyCrawlerGrenade::Event_Collision_Stick( const trace_t* col
 	dict.SetVector( "maxs", spawnArgs.GetVector("detonationMaxs", "10 10 10") );
 	if (!gameLocal.isClient) {
 		proximityDetonateTrigger = gameLocal.SpawnObject( spawnArgs.GetString("def_trigger"), &dict );
-		proximityDetonateTrigger->Bind( this, true );
-		if ( proximityDetonateTrigger->IsType( hhTrigger::Type ) ) {
-			hhTrigger *trigger = static_cast<hhTrigger*>(proximityDetonateTrigger.GetEntity());
-			if ( trigger && trigger->IsEncroached() ) {
-				proximityDetonateTrigger->PostEventMS( &EV_Activate, 0, this );
+		if ( proximityDetonateTrigger.IsValid() ) {
+			proximityDetonateTrigger->Bind( this, true );
+			if ( proximityDetonateTrigger->IsType( hhTrigger::Type ) ) {
+				hhTrigger *trigger = static_cast<hhTrigger*>(proximityDetonateTrigger.GetEntity());
+				if ( trigger && trigger->IsEncroached() ) {
+					proximityDetonateTrigger->PostEventMS( &EV_Activate, 0, this );
+				}
 			}
 		}
 	}

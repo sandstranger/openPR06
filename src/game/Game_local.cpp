@@ -867,6 +867,14 @@ const idDict* idGameLocal::SetUserInfo( int clientNum, const idDict &userInfo, b
 
 		// server sanity
 		if ( canModify ) {
+			char cleanName[ 128 ];
+			if ( idMultiplayerGame::SanitizeText( idGameLocal::userInfo[ clientNum ].GetString( "ui_name" ), cleanName, sizeof( cleanName ), 32 ) ) {
+				idGameLocal::userInfo[ clientNum ].Set( "ui_name", cleanName[ 0 ] ? cleanName : "Player" );
+				modifiedInfo = true;
+			} else if ( cleanName[ 0 ] == '\0' ) {
+				idGameLocal::userInfo[ clientNum ].Set( "ui_name", "Player" );
+				modifiedInfo = true;
+			}
 
 			// don't let numeric nicknames, it can be exploited to go around kick and ban commands from the server
 			if ( idStr::IsNumeric( this->userInfo[ clientNum ].GetString( "ui_name" ) ) ) {
@@ -894,7 +902,7 @@ const idDict* idGameLocal::SetUserInfo( int clientNum, const idDict &userInfo, b
 			modifiedInfo |= static_cast<idPlayer *>( entities[ clientNum ] )->UserInfoChanged( canModify );
 		}
 
-		if ( !isClient ) {
+		if ( !isClient && isMultiplayer ) {
 			// now mark this client in game
 			mpGame.EnterGame( clientNum );
 		}
@@ -914,6 +922,9 @@ idGameLocal::GetUserInfo
 ============
 */
 const idDict* idGameLocal::GetUserInfo( int clientNum ) {
+	if ( clientNum < 0 || clientNum >= MAX_CLIENTS ) {
+		return NULL;
+	}
 	if ( entities[ clientNum ] && entities[ clientNum ]->IsType( idPlayer::Type ) ) {
 		return &userInfo[ clientNum ];
 	}
@@ -941,6 +952,18 @@ void idGameLocal::SetServerInfo( const idDict &_serverInfo ) {
 	}
 }
 
+
+static bool G_ShouldUseFastMapParse( const idStr &mapFilePath ) {
+	if ( !cvarSystem->GetCVarBool( "com_fastMapParse" ) ) {
+		return false;
+	}
+	idStr cmPath = mapFilePath;
+	cmPath.SetFileExtension( "cm" );
+	idStr cmcPath = cmPath;
+	cmcPath += "c";
+	return fileSystem->ReadFile( cmPath.c_str(), NULL ) >= 0 ||
+		( cvarSystem->GetCVarBool( "com_binaryRead" ) && fileSystem->ReadFile( cmcPath.c_str(), NULL ) >= 0 );
+}
 
 /*
 ===================
@@ -979,7 +1002,9 @@ void idGameLocal::LoadMap( const char *mapName, int randseed ) {
 			delete mapFile;
 		}
 		mapFile = new idMapFile;
-		if ( !mapFile->Parse( idStr( mapName ) + ".map" ) ) {
+		const idStr mapFilePath = idStr( mapName ) + ".map";
+		const bool useEntityOnlyParse = G_ShouldUseFastMapParse( mapFilePath );
+		if ( !mapFile->Parse( mapFilePath, false, false, useEntityOnlyParse ) ) {
 			delete mapFile;
 			mapFile = NULL;
 			Error( "Couldn't load %s", mapName );
@@ -1090,9 +1115,39 @@ void idGameLocal::LoadMap( const char *mapName, int randseed ) {
 	playerPVS.i = -1;
 	playerConnectedAreas.i = -1;
 
-	// load navigation system for all the different monster sizes
-	for( i = 0; i < aasNames.Num(); i++ ) {
-		aasList[ i ]->Init( idStr( mapFileName ).SetFileExtension( aasNames[ i ] ).c_str(), mapFile->GetGeometryCRC() );
+	// load navigation system for all the different monster sizes (parsed in parallel when jobs are enabled)
+	if ( aasNames.Num() > 1 && common->GetParallelWorkerCount() > 0 ) {
+		const unsigned int geomCRC = mapFile->GetGeometryCRC();
+		idList<idStr> aasFileNames;
+		idList<const char *> batchNames;
+		idList<int> batchSlots;
+		aasFileNames.SetNum( aasNames.Num() );
+		for ( i = 0; i < aasNames.Num(); i++ ) {
+			aasFileNames[ i ] = idStr( mapFileName ).SetFileExtension( aasNames[ i ] );
+			if ( !aasList[ i ]->MatchesLoadedFile( aasFileNames[ i ], geomCRC ) &&
+				 fileSystem->ReadFile( aasFileNames[ i ], NULL, NULL ) >= 0 ) {
+				batchNames.Append( aasFileNames[ i ].c_str() );
+				batchSlots.Append( i );
+			}
+		}
+		idList<idAASFile *> batchFiles;
+		batchFiles.SetNum( batchNames.Num() );
+		if ( batchNames.Num() > 0 ) {
+			AASFileManager->LoadAASBatch( batchNames.Ptr(), batchNames.Num(), geomCRC, batchFiles.Ptr() );
+		}
+		int batchCursor = 0;
+		for ( i = 0; i < aasNames.Num(); i++ ) {
+			if ( batchCursor < batchSlots.Num() && batchSlots[ batchCursor ] == i ) {
+				aasList[ i ]->InitWithLoadedFile( aasFileNames[ i ], geomCRC, batchFiles[ batchCursor ] );
+				batchCursor++;
+			} else {
+				aasList[ i ]->Init( aasFileNames[ i ], geomCRC );
+			}
+		}
+	} else {
+		for( i = 0; i < aasNames.Num(); i++ ) {
+			aasList[ i ]->Init( idStr( mapFileName ).SetFileExtension( aasNames[ i ] ).c_str(), mapFile->GetGeometryCRC() );
+		}
 	}
 
 	// clear the smoke particle free list
@@ -1202,7 +1257,7 @@ void idGameLocal::MapRestart( ) {
 		}
 		cmdSystem->BufferCommandText( CMD_EXEC_NOW, "rescanSI" );
 		if ( i != newInfo.GetNumKeyVals() ) {
-			cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "nextMap" );
+			cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "nextMap\n" );
 		} else {
 			outMsg.Init( msgBuf, sizeof( msgBuf ) );
 			outMsg.WriteByte( GAME_RELIABLE_MESSAGE_RESTART );
@@ -1353,6 +1408,129 @@ void idGameLocal::MapPopulate( void ) {
 	//HUMANHEAD END
 }
 
+extern void G_PrefetchModelDefAnimsRecursive( const idList<idStr> &modelDefNames );
+
+static void G_PrefetchMapAnimsFromMapFile( const idMapFile *primaryMap, const idMapFile *appendedMap, bool isMultiplayerMode ) {
+	if ( primaryMap == NULL || common->GetParallelWorkerCount() <= 0 ) {
+		return;
+	}
+
+	idList<idStr> entityDefQueue;
+	idHashIndex entityDefVisited;
+	idList<idStr> modelDefNames;
+	idHashIndex modelDefVisited;
+	entityDefQueue.SetGranularity( 128 );
+	modelDefNames.SetGranularity( 128 );
+
+	auto addEntityDef = [&]( const char *name ) {
+		if ( name == NULL || !name[ 0 ] ) {
+			return;
+		}
+		const int key = entityDefVisited.GenerateKey( name, false );
+		for ( int i = entityDefVisited.First( key ); i != -1; i = entityDefVisited.Next( i ) ) {
+			if ( entityDefQueue[ i ].Icmp( name ) == 0 ) {
+				return;
+			}
+		}
+		const int idx = entityDefQueue.Append( name );
+		entityDefVisited.Add( key, idx );
+	};
+
+	auto addModelDef = [&]( const char *name ) {
+		if ( name == NULL || !name[ 0 ] ) {
+			return;
+		}
+		// Skip static model file paths (.lwo/.ase/.ma/.md5mesh) — only modelDef decls hold anims.
+		if ( idStr::FindChar( name, '.' ) >= 0 ) {
+			return;
+		}
+		const int key = modelDefVisited.GenerateKey( name, false );
+		for ( int i = modelDefVisited.First( key ); i != -1; i = modelDefVisited.Next( i ) ) {
+			if ( modelDefNames[ i ].Icmp( name ) == 0 ) {
+				return;
+			}
+		}
+		const int idx = modelDefNames.Append( name );
+		modelDefVisited.Add( key, idx );
+	};
+
+	addEntityDef( isMultiplayerMode ? "player_tommy_mp" : "player_tommy" );
+
+	auto scanMapEntities = [&]( const idMapFile *mf ) {
+		if ( mf == NULL ) {
+			return;
+		}
+		const int numEntities = mf->GetNumEntities();
+		for ( int i = 0; i < numEntities; i++ ) {
+			const idMapEntity *ent = mf->GetEntity( i );
+			if ( ent == NULL ) {
+				continue;
+			}
+			const idDict &epairs = ent->epairs;
+			addEntityDef( epairs.GetString( "classname" ) );
+			addModelDef( epairs.GetString( "model" ) );
+			const idKeyValue *kv = epairs.MatchPrefix( "def_" );
+			while ( kv != NULL ) {
+				addEntityDef( kv->GetValue().c_str() );
+				kv = epairs.MatchPrefix( "def_", kv );
+			}
+			kv = epairs.MatchPrefix( "model_" );
+			while ( kv != NULL ) {
+				addModelDef( kv->GetValue().c_str() );
+				kv = epairs.MatchPrefix( "model_", kv );
+			}
+		}
+	};
+
+	scanMapEntities( primaryMap );
+	scanMapEntities( appendedMap );
+
+	// Walk entityDef raw decl texts without triggering decl parses to discover
+	// inherited entityDefs, nested def_* spawns (weapons/heads/projectiles),
+	// and referenced modelDefs across the entire map.
+	idList<char> textBuf;
+	for ( int q = 0; q < entityDefQueue.Num(); q++ ) {
+		const char *declFile = NULL;
+		int declLine = 0;
+		const int len = declManager->GetDeclSourceText( DECL_ENTITYDEF, entityDefQueue[ q ].c_str(), NULL, 0, &declFile, &declLine );
+		if ( len <= 0 ) {
+			continue;
+		}
+		textBuf.SetNum( len + 1, false );
+		if ( declManager->GetDeclSourceText( DECL_ENTITYDEF, entityDefQueue[ q ].c_str(), textBuf.Ptr(), textBuf.Num() ) != len ) {
+			continue;
+		}
+
+		idLexer scan;
+		scan.LoadMemory( textBuf.Ptr(), len, declFile ? declFile : "<entityDef>", declLine );
+		scan.SetFlags( DECL_LEXER_FLAGS );
+		if ( !scan.SkipUntilString( "{" ) ) {
+			continue;
+		}
+		idToken keyTok;
+		idToken valTok;
+		while ( scan.ReadToken( &keyTok ) ) {
+			if ( keyTok == "}" ) {
+				break;
+			}
+			if ( keyTok == "{" ) {
+				scan.SkipBracedSection( false );
+				continue;
+			}
+			if ( !scan.ReadToken( &valTok ) ) {
+				break;
+			}
+			if ( keyTok.Icmp( "inherit" ) == 0 || keyTok.Icmpn( "def_", 4 ) == 0 ) {
+				addEntityDef( valTok.c_str() );
+			} else if ( keyTok.Icmp( "model" ) == 0 || keyTok.Icmpn( "model_", 6 ) == 0 ) {
+				addModelDef( valTok.c_str() );
+			}
+		}
+	}
+
+	G_PrefetchModelDefAnimsRecursive( modelDefNames );
+}
+
 /*
 ===================
 idGameLocal::InitFromNewMap
@@ -1362,14 +1540,12 @@ void idGameLocal::InitFromNewMap( const char *mapName, idRenderWorld *renderWorl
 
 	uniqueObjects.Clear(); // HUMANHEAD mdl
 
-	this->isServer = isServer;
-	this->isClient = isClient;
-	this->isMultiplayer = isServer || isClient;
+	const bool nextMultiplayer = isServer || isClient;
 	botCharacterManager.ResetChatThrottle();
 
 	// HUMANHEAD mdl:  Playtime
 	if ( playTimeStart != -1 ) {
-		if ( isMultiplayer ) {
+		if ( nextMultiplayer ) {
 			playTime = 0; // No playtime for MP
 		} else {
 			playTime += gameLocal.time - playTimeStart;
@@ -1381,6 +1557,10 @@ void idGameLocal::InitFromNewMap( const char *mapName, idRenderWorld *renderWorl
 	if ( mapFileName.Length() ) {
 		MapShutdown();
 	}
+
+	this->isServer = isServer;
+	this->isClient = isClient;
+	this->isMultiplayer = nextMultiplayer;
 
 	Printf( "----------- Game Map Init ------------\n" );
 
@@ -1399,7 +1579,8 @@ void idGameLocal::InitFromNewMap( const char *mapName, idRenderWorld *renderWorl
 		idStr additionalMapName = serverInfo.GetString("deathwalkmap");
 		additionalMapName.SetFileExtension( "map" );
 		additionalMapFile = new idMapFile;
-		if ( !additionalMapFile->Parse( additionalMapName.c_str() ) ) {
+		const bool useFastAppend = G_ShouldUseFastMapParse( additionalMapName );
+		if ( !additionalMapFile->Parse( additionalMapName.c_str(), false, false, useFastAppend ) ) {
 			delete additionalMapFile;
 			additionalMapFile = NULL;
 		}
@@ -1410,6 +1591,11 @@ void idGameLocal::InitFromNewMap( const char *mapName, idRenderWorld *renderWorl
 
 	InitScriptForMap();
 
+#if DEATHWALK_AUTOLOAD
+	G_PrefetchMapAnimsFromMapFile( mapFile, additionalMapFile, isMultiplayer );
+#else
+	G_PrefetchMapAnimsFromMapFile( mapFile, NULL, isMultiplayer );
+#endif
 	MapPopulate();
 
 	// HUMANHEAD pdm: tell sound system about our location names
@@ -1449,6 +1635,14 @@ bool idGameLocal::InitFromSaveGame( const char *mapName, idRenderWorld *renderWo
 		MapShutdown();
 	}
 
+	// Reset multiplayer mode flags before precaching entities or restoring
+	// serverInfo so a prior multiplayer session cannot leak into a SP load.
+	isServer = false;
+	isClient = false;
+	isMultiplayer = false;
+	isCoop = false;
+	gameType = GAME_SP;
+
 	Printf( "------- Game Map Init SaveGame -------\n" );
 
 	gamestate = GAMESTATE_STARTUP;
@@ -1479,7 +1673,8 @@ bool idGameLocal::InitFromSaveGame( const char *mapName, idRenderWorld *renderWo
 		savegame.ReadString( additionalMapName );
 		additionalMapName.SetFileExtension( "map" );
 		additionalMapFile = new idMapFile;
-		if ( !additionalMapFile->Parse( additionalMapName.c_str() ) ) {
+		const bool useFastAppend = G_ShouldUseFastMapParse( additionalMapName );
+		if ( !additionalMapFile->Parse( additionalMapName.c_str(), false, false, useFastAppend ) ) {
 			delete additionalMapFile;
 			additionalMapFile = NULL;
 		}
@@ -1632,6 +1827,9 @@ bool idGameLocal::InitFromSaveGame( const char *mapName, idRenderWorld *renderWo
 	savegame.ReadBool( isClient );
 
 	savegame.ReadInt( localClientNum );
+	if ( localClientNum < 0 || localClientNum >= MAX_CLIENTS ) {
+		Error( "idGameLocal::InitFromSaveGame: invalid localClientNum %d", localClientNum );
+	}
 
 	// snapshotEntities is used for multiplayer only
 
@@ -1789,6 +1987,9 @@ idGameLocal::MapShutdown
 ============
 */
 void idGameLocal::MapShutdown( void ) {
+	if ( gamestate == GAMESTATE_NOMAP || gamestate == GAMESTATE_UNINITIALIZED || gamestate == GAMESTATE_SHUTDOWN ) {
+		return;
+	}
 	Printf( "--------- Game Map Shutdown ----------\n" );
 	
 	gamestate = GAMESTATE_SHUTDOWN;
@@ -1804,6 +2005,13 @@ void idGameLocal::MapShutdown( void ) {
 		camera = NULL;
 		inCinematic = false;
 	}
+
+	// Reset engine aim-assist state so disconnecting mid-target leaves no drift
+	extern void Player_ResetAimAssist( void );
+	Player_ResetAimAssist();
+	cvarSystem->SetCVarFloat( "in_aimAssistSlow", 1.0f );
+	cvarSystem->SetCVarFloat( "in_aimAssistYaw", 0.0f );
+	cvarSystem->SetCVarFloat( "in_aimAssistPitch", 0.0f );
 
 	MapClear( true );
 
@@ -1835,6 +2043,23 @@ void idGameLocal::MapShutdown( void ) {
 
 	ShutdownAsyncNetwork();
 
+	// Release level-owned AAS files, obstacle avoidance nodes, forces, mapFile,
+	// multiplayer GUI references (before Session purges level GUIs), and unused anims.
+	for ( int i = 0; i < aasList.Num(); ++i ) {
+		if ( aasList[ i ] != NULL ) {
+			aasList[ i ]->Shutdown();
+		}
+	}
+	idAI::FreeObstacleAvoidanceNodes();
+	idForce::ClearForceList();
+	mpGame.ShutdownMapResources();
+	delete mapFile;
+	mapFile = NULL;
+	spawnArgs.Clear();
+	sessionCommand.Clear();
+	memset( clientBaselineMismatchSpawnId, 0, sizeof( clientBaselineMismatchSpawnId ) );
+	animationLib.FlushUnusedAnims();
+
 	// Drop this map's collision-model reference before clearing the name, and
 	// free every model nothing references any more. The engine's collision
 	// manager keeps models until they are purged (as openQ4's game does here);
@@ -1848,6 +2073,12 @@ void idGameLocal::MapShutdown( void ) {
 
 	gameRenderWorld = NULL;
 	gameSoundWorld = NULL;
+
+	isServer = false;
+	isClient = false;
+	isMultiplayer = false;
+	isCoop = false;
+	gameType = GAME_SP;
 
 	gamestate = GAMESTATE_NOMAP;
 
@@ -2071,174 +2302,133 @@ void idGameLocal::CacheDictionaryMedia( const idDict *dict ) {
 	idList<idStr> strList;
 	//HUMANHEAD END
 
-	kv = dict->MatchPrefix( "model" );
-	while( kv ) {
-		if ( kv->GetValue().Length() ) {
-			declManager->MediaPrint( "Precaching model %s\n", kv->GetValue().c_str() );
-			// precache model/animations
-			if ( declManager->FindType( DECL_MODELDEF, kv->GetValue(), false ) == NULL ) {
-				// precache the render model
-				renderModelManager->FindModel( kv->GetValue() );
-				// precache .cm files only. The load keeps a reference the
-				// entity's clip model does not know about, so give it back.
-				// The model stays resident until the map is purged.
-				idCollisionModel *collisionModel = collisionModelManager->LoadModel( kv->GetValue(), true );
-				if ( collisionModel != NULL ) {
-					collisionModelManager->FreeModel( collisionModel );
+	const int numKeyVals = dict->GetNumKeyVals();
+	for ( int kvIndex = 0; kvIndex < numKeyVals; ++kvIndex ) {
+		kv = dict->GetKeyVal( kvIndex );
+		const idStr &keyStr = kv->GetKey();
+		const idStr &valStr = kv->GetValue();
+		if ( !valStr.Length() ) {
+			continue;
+		}
+		const char *key = keyStr.c_str();
+		const unsigned char firstChar = static_cast<unsigned char>( idStr::ToLower( key[ 0 ] ) );
+
+		switch ( firstChar ) {
+		case 'm':
+			if ( !idStr::Icmpn( key, "model", 5 ) ) {
+				declManager->MediaPrint( "Precaching model %s\n", valStr.c_str() );
+				// precache model/animations
+				const idDeclModelDef *modelDef = static_cast<const idDeclModelDef *>( declManager->FindType( DECL_MODELDEF, valStr, false ) );
+				if ( modelDef != NULL ) {
+					modelDef->Touch();
+				} else {
+					// precache the render model
+					renderModelManager->FindModel( valStr );
+					// precache .cm files only. The load keeps a reference the
+					// entity's clip model does not know about, so give it back.
+					// The model stays resident until the map is purged.
+					idCollisionModel *collisionModel = collisionModelManager->LoadModel( valStr, true );
+					if ( collisionModel != NULL ) {
+						collisionModelManager->FreeModel( collisionModel );
+					}
+				}
+			} else if ( !idStr::Icmpn( key, "mtr", 3 ) ) {
+				//HUMANHEAD: aob - this is a temp test to allow bowman to have different fade times on his materials
+				strList.Clear();
+				hhUtils::SplitString( valStr, strList );
+				for ( int ix = strList.Num() - 1; ix >= 0; --ix ) {
+					declManager->FindType( DECL_MATERIAL, strList[ ix ] );
+				}
+				//HUMANHEAD END
+			}
+			break;
+
+		case 's':
+			if ( !idStr::Icmp( key, "s_shader" ) || !idStr::Icmpn( key, "snd", 3 ) ) {
+				declManager->FindType( DECL_SOUND, valStr );
+			} else if ( !idStr::Icmpn( key, "smoke", 5 ) ) {
+				idStr prtName = valStr;
+				const int dash = prtName.Find( '-' );
+				if ( dash > 0 ) {
+					prtName = prtName.Left( dash );
+				}
+				declManager->FindType( DECL_PARTICLE, prtName );
+			} else if ( !idStr::Icmpn( key, "skin", 4 ) ) {
+				declManager->MediaPrint( "Precaching skin %s\n", valStr.c_str() );
+				declManager->FindType( DECL_SKIN, valStr );
+			}
+			break;
+
+		case 'g':
+			if ( !idStr::Icmpn( key, "gui", 3 ) ) {
+				if ( !idStr::Icmp( key, "gui_noninteractive" )
+					|| !idStr::Icmpn( key, "gui_parm", 8 )
+					|| !idStr::Icmp( key, "gui_inventory" ) ) {
+					// unfortunate flag names, they aren't actually a gui
+				} else {
+					declManager->MediaPrint( "Precaching gui %s\n", valStr.c_str() );
+					// openPR06: reuse a loaded copy rather than load a spare one beside an interactive copy
+					uiManager->FindGui( valStr.c_str(), true, false, true );
 				}
 			}
-		}
-		kv = dict->MatchPrefix( "model", kv );
-	}
+			break;
 
-	kv = dict->FindKey( "ragdoll" );
-	if ( kv && kv->GetValue().Length() ) {
-		declManager->FindType( DECL_AF, kv->GetValue() );
-	}
+		case 'd':
+			if ( !idStr::Icmpn( key, "def", 3 ) || !idStr::Icmpn( key, "doorobject", 10 ) ) {
+				FindEntityDef( valStr.c_str(), false );
+			}
+			break;
 
-	kv = dict->FindKey( "s_shader" );
-	if ( kv && kv->GetValue().Length() ) {
-		declManager->FindType( DECL_SOUND, kv->GetValue() );
-	}
+		case 'f':
+			if ( !idStr::Icmpn( key, "fx", 2 ) ) {
+				declManager->MediaPrint( "Precaching fx %s\n", valStr.c_str() );
+				declManager->FindType( DECL_FX, valStr );
+			}
+			break;
 
-	kv = dict->MatchPrefix( "snd", NULL );
-	while( kv ) {
-		if ( kv->GetValue().Length() ) {
-			declManager->FindType( DECL_SOUND, kv->GetValue() );
-		}
-		kv = dict->MatchPrefix( "snd", kv );
-	}
-
-
-	kv = dict->MatchPrefix( "gui", NULL );
-	while( kv ) {
-		if ( kv->GetValue().Length() ) {
-			if ( !idStr::Icmp( kv->GetKey(), "gui_noninteractive" )
-				|| !idStr::Icmpn( kv->GetKey(), "gui_parm", 8 )	
-				|| !idStr::Icmp( kv->GetKey(), "gui_inventory" ) ) {
-				// unfortunate flag names, they aren't actually a gui
-			} else {
-				declManager->MediaPrint( "Precaching gui %s\n", kv->GetValue().c_str() );
-#if 1 //HUMANHEAD rww - keep the gui around, so that we don't hit the disk again when we go to use it
-				// openPR06: reuse a loaded copy rather than load a spare one beside an interactive copy
-				uiManager->FindGui(kv->GetValue().c_str(), true, false, true);
-#else
-				idUserInterface *gui = uiManager->Alloc();
-				if ( gui ) {
-					gui->InitFromFile( kv->GetValue() );
-					uiManager->DeAlloc( gui );
+		case 'i':
+			if ( !idStr::Icmpn( key, "inv_icon", 8 ) ) {
+				declManager->FindType( DECL_MATERIAL, valStr );
+			} else if ( !idStr::Icmp( key, "item" ) ) {
+				// Inventory item lists are entityDef dependencies even though
+				// their keys do not use the def* convention.
+				strList.Clear();
+				hhUtils::SplitString( valStr, strList, ',' );
+				for ( int i = 0; i < strList.Num(); i++ ) {
+					FindEntityDef( strList[ i ].c_str(), false );
 				}
-#endif
 			}
-		}
-		kv = dict->MatchPrefix( "gui", kv );
-	}
+			break;
 
-	// Player HUD and cursor keys do not use the normal gui* naming convention.
-	kv = dict->FindKey( "hud" );
-	if ( kv && kv->GetValue().Length() ) {
-		uiManager->FindGui( kv->GetValue().c_str(), true, false, false );
-	}
-	kv = dict->FindKey( "cursor" );
-	if ( kv && kv->GetValue().Length() ) {
-		uiManager->FindGui( kv->GetValue().c_str(), true, false, false );
-	}
-
-	kv = dict->FindKey( "texture" );
-	if ( kv && kv->GetValue().Length() ) {
-		declManager->FindType( DECL_MATERIAL, kv->GetValue() );
-	}
-
-	kv = dict->MatchPrefix( "mtr", NULL );
-	while( kv ) {
-		if ( kv->GetValue().Length() ) {
-			//HUMANHEAD: aob - this is a temp test to allow bowman to have different fade times on his materials
-			strList.Clear();
-			hhUtils::SplitString( kv->GetValue(), strList );
-			for( int ix = strList.Num() - 1; ix >= 0; --ix ) {
-				declManager->FindType( DECL_MATERIAL, strList[ix] );
+		case 'h':
+			// Player HUD keys do not use the normal gui* naming convention.
+			if ( !idStr::Icmp( key, "hud" ) ) {
+				uiManager->FindGui( valStr.c_str(), true, false, false );
 			}
-			//HUMANHEAD END
-		}
-		kv = dict->MatchPrefix( "mtr", kv );
-	}
+			break;
 
-	// handles hud icons
-	kv = dict->MatchPrefix( "inv_icon", NULL );
-	while ( kv ) {
-		if ( kv->GetValue().Length() ) {
-			declManager->FindType( DECL_MATERIAL, kv->GetValue() );
-		}
-		kv = dict->MatchPrefix( "inv_icon", kv );
-	}
-
-/*	HUMANHEAD pdm: not used
-	// handles teleport fx.. this is not ideal but the actual decision on which fx to use
-	// is handled by script code based on the teleport number
-	kv = dict->MatchPrefix( "teleport", NULL );
-	if ( kv && kv->GetValue().Length() ) {
-		int teleportType = atoi( kv->GetValue() );
-		const char *p = ( teleportType ) ? va( "fx/teleporter%i.fx", teleportType ) : "fx/teleporter.fx";
-		declManager->FindType( DECL_FX, p );
-	}
-*/
-
-	kv = dict->MatchPrefix( "fx", NULL );
-	while( kv ) {
-		if ( kv->GetValue().Length() ) {
-			declManager->MediaPrint( "Precaching fx %s\n", kv->GetValue().c_str() );
-			declManager->FindType( DECL_FX, kv->GetValue() );
-		}
-		kv = dict->MatchPrefix( "fx", kv );
-	}
-
-	kv = dict->MatchPrefix( "smoke", NULL );
-	while( kv ) {
-		if ( kv->GetValue().Length() ) {
-			idStr prtName = kv->GetValue();
-			int dash = prtName.Find('-');
-			if ( dash > 0 ) {
-				prtName = prtName.Left( dash );
+		case 'c':
+			// Player cursor keys do not use the normal gui* naming convention.
+			if ( !idStr::Icmp( key, "cursor" ) ) {
+				uiManager->FindGui( valStr.c_str(), true, false, false );
 			}
-			declManager->FindType( DECL_PARTICLE, prtName );
-		}
-		kv = dict->MatchPrefix( "smoke", kv );
-	}
+			break;
 
-	kv = dict->MatchPrefix( "skin", NULL );
-	while( kv ) {
-		if ( kv->GetValue().Length() ) {
-			declManager->MediaPrint( "Precaching skin %s\n", kv->GetValue().c_str() );
-			declManager->FindType( DECL_SKIN, kv->GetValue() );
-		}
-		kv = dict->MatchPrefix( "skin", kv );
-	}
+		case 'r':
+			if ( !idStr::Icmp( key, "ragdoll" ) ) {
+				declManager->FindType( DECL_AF, valStr );
+			}
+			break;
 
-	kv = dict->MatchPrefix( "def", NULL );
-	while( kv ) {
-		if ( kv->GetValue().Length() ) {
-			FindEntityDef( kv->GetValue().c_str(), false );
-		}
-		kv = dict->MatchPrefix( "def", kv );
-	}
+		case 't':
+			if ( !idStr::Icmp( key, "texture" ) ) {
+				declManager->FindType( DECL_MATERIAL, valStr );
+			}
+			break;
 
-	// Inventory item lists and Prey proximity-door sections are entityDef
-	// dependencies even though their keys do not use the def* convention.
-	kv = dict->FindKey( "item" );
-	if ( kv && kv->GetValue().Length() ) {
-		strList.Clear();
-		hhUtils::SplitString( kv->GetValue(), strList, ',' );
-		for ( int i = 0; i < strList.Num(); i++ ) {
-			FindEntityDef( strList[ i ].c_str(), false );
+		default:
+			break;
 		}
-	}
-
-	kv = dict->MatchPrefix( "doorobject", NULL );
-	while ( kv ) {
-		if ( kv->GetValue().Length() ) {
-			FindEntityDef( kv->GetValue().c_str(), false );
-		}
-		kv = dict->MatchPrefix( "doorobject", kv );
 	}
 
 /*	HUMANHEAD pdm: not used
@@ -2758,7 +2948,7 @@ void idGameLocal::SortSnapshotEntityList( void ) {
 				// if there is an entity on the team using parametric physics
 				if ( part ) {
 					ent->snapshotNode.Remove();
-					ent->snapshotNode.AddToFront( activeEntities );
+					ent->snapshotNode.AddToFront( snapshotEntities );
 				}
 			}
 		}
@@ -3006,6 +3196,8 @@ void idGameLocal::CalcFov( float base_fov, float &fov_x, float &fov_y ) const {
 	float	y;
 	float	ratio_x;
 	float	ratio_y;
+
+	base_fov = idMath::ClampFloat( 5.0f, 170.0f, FLOAT_IS_NAN( base_fov ) ? 90.0f : base_fov );
 	
 	// first, calculate the vertical fov based on a 640x480 view
 	x = 640.0f / tan( base_fov / 360.0f * idMath::PI );
@@ -4127,7 +4319,7 @@ const idDeclEntityDef *idGameLocal::FindEntityDef( const char *name, bool makeDe
 #if GERMAN_VERSION
 		decl = declManager->FindType( DECL_ENTITYDEF, va( "%s_mp_nogore", name ), false );
 		if ( !decl ) // Fall through to normal mp decls below
-#else if !GOLD // For testing the german defs
+#else // openPR06: retail read "#else if !GOLD", whose trailing "if !GOLD" compilers ignore, so g_nogore works in every non-German build
 		if ( g_nogore.GetBool() ) {
 			decl = declManager->FindType( DECL_ENTITYDEF, va( "%s_mp_nogore", name ), false );
 		}
@@ -4139,7 +4331,7 @@ const idDeclEntityDef *idGameLocal::FindEntityDef( const char *name, bool makeDe
 #if GERMAN_VERSION
 		decl = declManager->FindType( DECL_ENTITYDEF, va( "%s_nogore", name ), false );
 		if ( !decl )
-#else if !GOLD // For testing the german defs
+#else // openPR06: retail read "#else if !GOLD", whose trailing "if !GOLD" compilers ignore, so g_nogore works in every non-German build
 		if ( g_nogore.GetBool() ) {
 			decl = declManager->FindType( DECL_ENTITYDEF, va( "%s_nogore", name ), false );
 		}
@@ -5454,6 +5646,7 @@ idGameLocal::UpdateServerInfoFlags
 */
 void idGameLocal::UpdateServerInfoFlags() {
 	gameType = GAME_SP;
+	isCoop = false;
 	if ( ( idStr::Icmp( serverInfo.GetString( "si_gameType" ), "deathmatch" ) == 0 ) ) {
 		gameType = GAME_DM;
 	} else if ( ( idStr::Icmp( serverInfo.GetString( "si_gameType" ), "notsupported1" ) == 0 ) ) { //HUMANHEAD rww
@@ -5689,3 +5882,78 @@ void idGameLocal::ClearTimePlayed( void ) {
 	playTimeStart = -1;
 }
 // HUMANHEAD END
+
+bool idGameLocal::InCinematic( void ) const {
+	if ( inCinematic ) {
+		return true;
+	}
+	const idPlayer *player = GetLocalPlayer();
+	return player != NULL && player->IsType( hhPlayer::Type ) && static_cast<const hhPlayer *>( player )->InCinematic();
+}
+
+void idGameLocal::HandleMainMenuCommands( const char *menuCommand, idUserInterface *gui ) {
+	if ( menuCommand == NULL || menuCommand[0] == '\0' ) {
+		return;
+	}
+	if ( !idStr::Icmp( menuCommand, "releaseLevelMemory" ) ) {
+		if ( gameEdit != NULL ) {
+			gameEdit->FlushUnusedAnims();
+		}
+		return;
+	}
+	if ( gui == NULL ) {
+		return;
+	}
+	if ( !isMultiplayer && !idStr::Icmp( menuCommand, "retainedPauseState" ) ) {
+		gui->SetStateInt( "pause_objective_count", 0 );
+		gui->SetStateInt( "pause_completed_count", 0 );
+		gui->SetStateInt( "pause_mission_seconds", Max( 0, time / 1000 ) );
+		const unsigned int totalMs = GetTimePlayed();
+		gui->SetStateInt( "pause_total_seconds", static_cast<int>( totalMs / 1000u ) );
+		return;
+	}
+	if ( !idStr::Icmp( menuCommand, "retainedLoadingServer" ) ) {
+		const char *gameTypeStr = gui->State().GetString( "query_si_gameType" );
+		if ( gameTypeStr == NULL || gameTypeStr[0] == '\0' ) {
+			gameTypeStr = serverInfo.GetString( "si_gameType", "deathmatch" );
+		}
+		const bool isTeam = !idStr::Icmp( gameTypeStr, "Team DM" ) || !idStr::Icmp( gameTypeStr, "team dm" );
+		const char *modeLabel = isTeam ? common->GetLocalizedString( "#str_110013" ) : common->GetLocalizedString( "#str_110011" );
+		if ( modeLabel == NULL || modeLabel[0] == '\0' || modeLabel[0] == '#' ) {
+			modeLabel = isTeam ? "Team Deathmatch" : "Deathmatch";
+		}
+		const int fragLimit = gui->State().GetInt( "query_si_fragLimit" );
+		const int timeLimit = gui->State().GetInt( "query_si_timeLimit" );
+		idStr limits;
+		if ( fragLimit > 0 ) {
+			const char *fragLbl = common->GetLocalizedString( "#str_107660" );
+			limits = va( "%s %d", ( fragLbl && fragLbl[0] && fragLbl[0] != '#' ) ? fragLbl : "Frag Limit", fragLimit );
+		}
+		if ( timeLimit > 0 ) {
+			const char *timeLbl = common->GetLocalizedString( "#str_107659" );
+			if ( limits.Length() > 0 ) {
+				limits += " - ";
+			}
+			limits += va( "%s %d", ( timeLbl && timeLbl[0] && timeLbl[0] != '#' ) ? timeLbl : "Time Limit", timeLimit );
+		}
+		gui->SetStateString( "server_gametype", modeLabel );
+		gui->SetStateString( "server_limit", limits.c_str() );
+		gui->SetStateBool( "server_team_mode", isTeam );
+		gui->SetStateBool( "server_answered", true );
+		return;
+	}
+}
+
+void idGameLocal::ServerReceiveVoice( int clientNum, const idBitMsg &msg ) {
+	if ( !isMultiplayer || !isServer ) {
+		return;
+	}
+	mpGame.ReceiveAndForwardVoiceData( clientNum, msg );
+}
+
+void idGameLocal::ClientReceiveVoice( const idBitMsg &msg ) {
+	if ( !isMultiplayer ) {
+		return;
+	}
+	mpGame.ReceiveAndPlayVoiceData( msg );
+}

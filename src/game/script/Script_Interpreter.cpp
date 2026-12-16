@@ -224,7 +224,10 @@ bool idInterpreter::GetRegisterValue( const char *name, idStr &out, int scopeDep
 	
 	if ( scopeDepth == -1 ) {
 		scopeDepth = callStackDepth;
-	}	
+	}
+	if ( scopeDepth < 0 || scopeDepth > callStackDepth ) {
+		return false;
+	}
 	
 	if ( scopeDepth == callStackDepth ) {
 		func = currentFunction;
@@ -467,7 +470,7 @@ void idInterpreter::Error( char *fmt, ... ) const {
 	char	text[ 1024 ];
 
 	va_start( argptr, fmt );
-	vsprintf( text, fmt, argptr );
+	idStr::vsnPrintf( text, sizeof( text ), fmt, argptr );
 	va_end( argptr );
 
 	StackTrace();
@@ -492,7 +495,7 @@ void idInterpreter::Warning( char *fmt, ... ) const {
 	char	text[ 1024 ];
 
 	va_start( argptr, fmt );
-	vsprintf( text, fmt, argptr );
+	idStr::vsnPrintf( text, sizeof( text ), fmt, argptr );
 	va_end( argptr );
 
 	if ( ( instructionPointer >= 0 ) && ( instructionPointer < gameLocal.program.NumStatements() ) ) {
@@ -547,7 +550,17 @@ Copys the args from the calling thread's stack
 void idInterpreter::ThreadCall( idInterpreter *source, const function_t *func, int args ) {
 	Reset();
 
-	memcpy( localstack, &source->localstack[ source->localstackUsed - args ], args );
+	if ( source == NULL || func == NULL ) {
+		Error( "idInterpreter::ThreadCall: NULL source or function" );
+		return;
+	}
+	if ( args < 0 || args > source->localstackUsed || args > LOCALSTACK_SIZE ) {
+		Error( "idInterpreter::ThreadCall: invalid arg size %d (source used=%d)", args, source->localstackUsed );
+		return;
+	}
+	if ( args > 0 ) {
+		memcpy( localstack, &source->localstack[ source->localstackUsed - args ], args );
+	}
 
 	localstackUsed = args;
 	localstackBase = 0;
@@ -555,7 +568,9 @@ void idInterpreter::ThreadCall( idInterpreter *source, const function_t *func, i
 	maxLocalstackUsed = localstackUsed;
 	EnterFunction( func, false );
 
-	thread->SetThreadName( currentFunction->Name() );
+	if ( thread != NULL && currentFunction != NULL ) {
+		thread->SetThreadName( currentFunction->Name() );
+	}
 }
 
 /*
@@ -600,6 +615,12 @@ void idInterpreter::EnterFunction( const function_t *func, bool clearStack ) {
 		popParms = 0;
 	}
 
+	if ( !func ) {
+		Error( "NULL function" );
+	}
+	if ( func->eventdef ) {
+		Error( "EnterFunction: cannot enter eventdef '%s' directly", func->Name() );
+	}
 	if ( callStackDepth >= MAX_STACK_DEPTH ) {
 		Error( "call stack overflow" );
 	}
@@ -613,10 +634,6 @@ void idInterpreter::EnterFunction( const function_t *func, bool clearStack ) {
 	callStackDepth++;
 	if ( callStackDepth > maxStackDepth ) {
 		maxStackDepth = callStackDepth;
-	}
-
-	if ( !func ) {
-		Error( "NULL function" );
 	}
 
 	if ( debug ) {
@@ -635,7 +652,9 @@ void idInterpreter::EnterFunction( const function_t *func, bool clearStack ) {
 	// allocate space on the stack for locals
 	// parms are already on stack
 	c = func->locals - func->parmTotal;
-	assert( c >= 0 );
+	if ( c < 0 ) {
+		Error( "EnterFunction: invalid local frame size %d for '%s'\n", c, func->Name() );
+	}
 
 	if ( localstackUsed + c > LOCALSTACK_SIZE ) {
 		Error( "EnterFuncton: locals stack overflow\n" );
@@ -788,6 +807,9 @@ void idInterpreter::CallEvent( const function_t *func, int argsize ) {
 
 	format = evdef->GetArgFormat();
 	for( j = 0, i = 0, pos = type_object.Size(); ( pos < argsize ) || ( format[ i ] != 0 ); i++ ) {
+		if ( i >= D_EVENT_MAXARGS ) {
+			Error( "Too many arguments for event '%s'", evdef->GetName() );
+		}
 		switch( format[ i ] ) {
 		case D_EVENT_INTEGER :
 			var.intPtr = ( int * )&localstack[ start + pos ];
@@ -796,6 +818,7 @@ void idInterpreter::CallEvent( const function_t *func, int argsize ) {
 
 		case D_EVENT_FLOAT :
 			var.intPtr = ( int * )&localstack[ start + pos ];
+			data[ i ] = 0;
 			( *( float * )&data[ i ] ) = *var.floatPtr;
 			break;
 
@@ -815,6 +838,7 @@ void idInterpreter::CallEvent( const function_t *func, int argsize ) {
 				Warning( "Entity not found for event '%s'. Terminating thread.", evdef->GetName() );
 				threadDying = true;
 				PopParms( argsize );
+				eventEntity = NULL;
 				return;
 			}
 			break;
@@ -935,14 +959,18 @@ void idInterpreter::CallSysEvent( const function_t *func, int argsize ) {
 
 	format = evdef->GetArgFormat();
 	for( j = 0, i = 0, pos = 0; ( pos < argsize ) || ( format[ i ] != 0 ); i++ ) {
+		if ( i >= D_EVENT_MAXARGS ) {
+			Error( "Too many arguments for sys event '%s'", evdef->GetName() );
+		}
 		switch( format[ i ] ) {
 		case D_EVENT_INTEGER :
 			source.intPtr = ( int * )&localstack[ start + pos ];
-			*( int * )&data[ i ] = int( *source.floatPtr );
+			data[ i ] = int( *source.floatPtr );
 			break;
 
 		case D_EVENT_FLOAT :
 			source.intPtr = ( int * )&localstack[ start + pos ];
+			data[ i ] = 0;
 			*( float * )&data[ i ] = *source.floatPtr;
 			break;
 
@@ -1055,14 +1083,18 @@ bool idInterpreter::Execute( void ) {
 		case OP_OBJTHREAD:
 			var_a = GetVariable( st->a );
 			obj = GetScriptObject( *var_a.entityNumberPtr );
-			if ( obj ) {
+			if ( obj && obj->GetTypeDef() ) {
 				func = obj->GetTypeDef()->GetFunction( st->b->value.virtualFunction );
-				assert( st->c->value.argSize == func->parmTotal );
-				newThread = new idThread( this, GetEntity( *var_a.entityNumberPtr ), func, func->parmTotal );
-				newThread->Start();
+				if ( func != NULL && st->c->value.argSize == func->parmTotal ) {
+					newThread = new idThread( this, GetEntity( *var_a.entityNumberPtr ), func, func->parmTotal );
+					newThread->Start();
 
-				// return the thread number to the script
-				gameLocal.program.ReturnFloat( newThread->GetThreadNum() );
+					// return the thread number to the script
+					gameLocal.program.ReturnFloat( newThread->GetThreadNum() );
+				} else {
+					Error( "OP_OBJTHREAD: invalid virtual function %d on object '%s'", st->b->value.virtualFunction, obj->GetTypeName() );
+					gameLocal.program.ReturnFloat( 0.0f );
+				}
 			} else {
 				// return a null thread to the script
 				gameLocal.program.ReturnFloat( 0.0f );
@@ -1081,9 +1113,15 @@ bool idInterpreter::Execute( void ) {
 		case OP_OBJECTCALL:	
 			var_a = GetVariable( st->a );
 			obj = GetScriptObject( *var_a.entityNumberPtr );
-			if ( obj ) {
+			if ( obj && obj->GetTypeDef() ) {
 				func = obj->GetTypeDef()->GetFunction( st->b->value.virtualFunction );
-				EnterFunction( func, false );
+				if ( !func ) {
+					Error( "NULL function on object '%s'", obj->GetTypeName() );
+				} else if ( st->c->value.argSize != func->parmTotal ) {
+					Error( "Function '%s' arguments don't match definition", func->Name() );
+				} else {
+					EnterFunction( func, false );
+				}
 			} else {
 				// return a 'safe' value
 				gameLocal.program.ReturnVector( vec3_zero );
@@ -1600,11 +1638,16 @@ bool idInterpreter::Execute( void ) {
 			var_a = GetVariable( st->a );
 			var_b = GetVariable( st->b );
 
-			if ( *var_a.floatPtr == 0.0f ) {
-				Warning( "Divide by zero" );
-				*var_b.floatPtr = *var_a.floatPtr;
-			} else {
-				*var_b.floatPtr = static_cast<int>( *var_b.floatPtr ) % static_cast<int>( *var_a.floatPtr );
+			{
+				const int divisor = static_cast<int>( *var_a.floatPtr );
+				if ( divisor == 0 ) {
+					Warning( "Divide by zero" );
+					*var_b.floatPtr = *var_a.floatPtr;
+				} else if ( divisor == -1 ) {
+					*var_b.floatPtr = 0.0f;
+				} else {
+					*var_b.floatPtr = static_cast<int>( *var_b.floatPtr ) % divisor;
+				}
 			}
 
 			//HUMANHEAD rww - float debugging

@@ -49,14 +49,11 @@ LAYER_TREE_MODULES = {
     "mpgame": ("mpgame",),
 }
 MOD_FIELDS = ("name", "version", "releaseDate", "website", "author")
-RESERVED_GAME_DIRS = {"q4base", "baseoq4", "q4mp", "base"}
-# Game directories that packages carry beside baseoq4 when their layer was built. Each holds
-# exactly its two game modules (plus their Windows .pdb files) and the mod.json below.
-# Awakening SP is compiled into the canonical game_sp. Its user-supplied
-# campaign assets and obsolete layer DLLs are never package collateral.
+RESERVED_GAME_DIRS = {"q4base", "baseoq4", "q4mp", "base", "basepr"}
+# Game directories that packages carry beside basepr when their layer was built.
 PACKAGED_LAYER_GAME_DIRS = ()
 RETIRED_LAYER_GAME_DIRS = ("q4xbase",)
-LAYER_MOD_JSON_FIELDS = ("layer", "version", "requiredopenQ4Version")
+LAYER_MOD_JSON_FIELDS = ("layer", "version", "requiredopenPR06Version")
 
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_]*\Z")
 _GAME_DIR = re.compile(r"[a-z0-9][a-z0-9_\-]*\Z")
@@ -141,10 +138,10 @@ def load_layer(layer_root: Path) -> dict:
 
 def render_mod_json(layer: dict, openq4_version: str) -> str:
     if not _VERSION.match(openq4_version):
-        raise LayerError(f"openQ4 version must be major.minor.patch, got '{openq4_version}'")
+        raise LayerError(f"openPR06 version must be major.minor.patch, got '{openq4_version}'")
     manifest = dict(layer["mod"])
     # the layer is rebuilt with each engine, so it needs exactly this engine
-    manifest["requiredopenQ4Version"] = openq4_version
+    manifest["requiredopenPR06Version"] = openq4_version
     manifest["layer"] = layer["id"]
     return json.dumps(manifest, indent=2) + "\n"
 
@@ -152,8 +149,9 @@ def render_mod_json(layer: dict, openq4_version: str) -> str:
 def read_layer_mod_json(path: Path) -> dict:
     """Read the mod.json that render_mod_json wrote into a layer's game directory.
 
-    Its "version" is the layer's own; "requiredopenQ4Version" is the engine the layer was
-    built with. A base game's mod.json, which has no "layer", is not a layer's.
+    Its "version" is the layer's own; "requiredopenPR06Version" (or legacy
+    "requiredopenQ4Version") is the engine the layer was built with. A base
+    game's mod.json, which has no "layer", is not a layer's.
     """
     if path.is_symlink() or not path.is_file():
         raise LayerError(f"{path}: a layer mod.json must be a regular file")
@@ -163,12 +161,15 @@ def read_layer_mod_json(path: Path) -> dict:
         raise LayerError(f"{path}: unreadable layer mod.json") from exc
     if not isinstance(manifest, dict):
         raise LayerError(f"{path}: a layer mod.json must be an object")
+    if "requiredopenPR06Version" not in manifest and "requiredopenQ4Version" in manifest:
+        manifest = dict(manifest)
+        manifest["requiredopenPR06Version"] = manifest["requiredopenQ4Version"]
     for field in LAYER_MOD_JSON_FIELDS:
         value = manifest.get(field)
         if not isinstance(value, str) or not value.strip():
             raise LayerError(f"{path}: a layer mod.json needs a non-empty {field!r}")
-    if not _VERSION.match(manifest["requiredopenQ4Version"]):
-        raise LayerError(f"{path}: requiredopenQ4Version must be major.minor.patch")
+    if not _VERSION.match(manifest["requiredopenPR06Version"]):
+        raise LayerError(f"{path}: requiredopenPR06Version must be major.minor.patch")
     return manifest
 
 

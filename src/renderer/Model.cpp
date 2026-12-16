@@ -1925,10 +1925,12 @@ idRenderModelStatic::MakeDefaultModel
 */
 void idRenderModelStatic::MakeDefaultModel() {
 
-	defaulted = true;
-
 	// throw out any surfaces we already have
 	PurgeModel();
+
+	// after the purge, which clears the flag so that a reload that succeeds
+	// is no longer the default model
+	defaulted = true;
 
 	// create one new surface
 	modelSurface_t	surf = {};
@@ -1972,11 +1974,26 @@ idRenderModelStatic::InitFromFile
 ================
 */
 void idRenderModelStatic::InitFromFile( const char *fileName ) {
+	bool needsFinish = false;
+	idStr cacheSettings;
+	InitEmpty( fileName );
+	LoadModelDeferredFinish( needsFinish, cacheSettings );
+	if ( needsFinish ) {
+		FinishSurfaces();
+		FinishDeferredLoadCacheWrite( cacheSettings );
+	}
+}
+
+void idRenderModelStatic::LoadModelDeferredFinish( bool &outNeedsFinish, idStr &outCacheSettings ) {
 	bool loaded;
 	idStr extension;
 	const bool requestedFastLoad = fastLoad;
+	const idStr fileName = name;
 
-	InitEmpty( fileName );
+	outNeedsFinish = false;
+	outCacheSettings.Clear();
+
+	InitEmpty( fileName.c_str() );
 	char cacheSettingsBuffer[1024];
 	idStr::snPrintf( cacheSettingsBuffer, sizeof( cacheSettingsBuffer ),
 		"static-payload=2;merge=%s;slopv=%s;slopt=%s;slopn=%s;silremap=%s;binary=%s;force-md5r=%s;convert-static=%s;fast=%d;staticbatch=%d",
@@ -1985,14 +2002,14 @@ void idRenderModelStatic::InitFromFile( const char *fileName ) {
 		cvarSystem->GetCVarString( "com_binaryRead" ), cvarSystem->GetCVarString( "r_forceConvertMD5R" ),
 		cvarSystem->GetCVarString( "r_convertStaticToMD5R" ), requestedFastLoad ? 1 : 0, R_StaticBatchingCacheTag( false ) );
 	const idStr cacheSettings = cacheSettingsBuffer;
-	if ( R_TryReadGeneratedRenderModelCache( *this, fileName,
+	if ( R_TryReadGeneratedRenderModelCache( *this, fileName.c_str(),
 			STATIC_MODEL_GENERATED_CACHE_PARSER_VERSION, cacheSettings.c_str() ) ) {
 		if ( name.Icmp( fileName ) == 0 && fastLoad == requestedFastLoad ) {
 			return;
 		}
-		fileSystem->DiscardGeneratedCache( GENERATED_CACHE_RENDER_MODEL, fileName,
+		fileSystem->DiscardGeneratedCache( GENERATED_CACHE_RENDER_MODEL, fileName.c_str(),
 			STATIC_MODEL_GENERATED_CACHE_PARSER_VERSION, cacheSettings.c_str() );
-		InitEmpty( fileName );
+		InitEmpty( fileName.c_str() );
 		fastLoad = requestedFastLoad;
 	}
 
@@ -2025,11 +2042,15 @@ void idRenderModelStatic::InitFromFile( const char *fileName ) {
 
 	// it is now available for use
 	purged = false;
+	outNeedsFinish = true;
+	outCacheSettings = cacheSettings;
+}
 
-	// create the bounds for culling and dynamic surface creation
-	FinishSurfaces();
-	R_WriteGeneratedRenderModelCache( *this, fileName,
-		STATIC_MODEL_GENERATED_CACHE_PARSER_VERSION, cacheSettings.c_str() );
+void idRenderModelStatic::FinishDeferredLoadCacheWrite( const idStr &cacheSettings ) {
+	if ( cacheSettings.Length() > 0 ) {
+		R_WriteGeneratedRenderModelCache( *this, name.c_str(),
+			STATIC_MODEL_GENERATED_CACHE_PARSER_VERSION, cacheSettings.c_str() );
+	}
 }
 
 /*
@@ -2289,6 +2310,9 @@ idRenderModel *idRenderModelStatic::InstantiateDynamicModel( const struct render
 		srfTriangles_t *tri = surf->geometry;
 		if ( tri != NULL && tri->numVerts == sourceTri->numVerts && tri->numIndexes == sourceTri->numIndexes ) {
 			R_FreeStaticTriSurfVertexCaches( tri );
+			if ( tri->verts != NULL ) {
+				R_TemporalPresentation_CapturePreviousPositions( tri );
+			}
 		} else {
 			R_FreeStaticTriSurf( tri );
 			tri = R_AllocStaticTriSurf();
@@ -2322,6 +2346,7 @@ idRenderModel *idRenderModelStatic::InstantiateDynamicModel( const struct render
 		}
 
 		R_BoundTriSurf( tri );
+		R_TemporalPresentation_MarkPositionsDrawn( tri );
 		if ( !r_useDeferredTangents.GetBool() ) {
 			R_DeriveTangents( tri );
 		}
@@ -2418,9 +2443,8 @@ void idRenderModelStatic::FinishSurfaces() {
 	FinishSurfaces( true );
 }
 
-void idRenderModelStatic::FinishSurfaces( bool createBackSides ) {
+bool idRenderModelStatic::PrepareSurfacesForFinish( bool createBackSides ) {
 	int			i;
-	int			totalVerts, totalIndexes;
 
 	purged = false;
 
@@ -2428,7 +2452,7 @@ void idRenderModelStatic::FinishSurfaces( bool createBackSides ) {
 	bounds.Zero();
 
 	if ( surfaces.Num() == 0 ) {
-		return;
+		return false;
 	}
 
 	// renderBump doesn't care about most of this
@@ -2444,12 +2468,8 @@ void idRenderModelStatic::FinishSurfaces( bool createBackSides ) {
 			bounds.AddBounds( surf->geometry->bounds );
 		}
 
-		return;
+		return false;
 	}
-
-	// cleanup all the final surfaces, but don't create sil edges
-	totalVerts = 0;
-	totalIndexes = 0;
 
 	// decide if we are going to merge all the surfaces into one shadower
 	int	numOriginalSurfaces = surfaces.Num();
@@ -2466,6 +2486,7 @@ void idRenderModelStatic::FinishSurfaces( bool createBackSides ) {
 			MakeDefaultModel();
 			common->Error( "Model %s, surface %i had NULL shader", name.c_str(), i );
 		}
+		R_RangeCheckIndexes( surf->geometry );
 	}
 
 	// the surfaces of a material in a cell as one (static batching); not the world's areas, nor surfaces that
@@ -2499,16 +2520,11 @@ void idRenderModelStatic::FinishSurfaces( bool createBackSides ) {
 		}
 	}
 
-	// clean the surfaces
-	for ( i = 0 ; i < surfaces.Num() ; i++ ) {
-		const modelSurface_t	*surf = &surfaces[i];
+	return true;
+}
 
-		R_CleanupTriangles( surf->geometry, surf->geometry->generateNormals, true, surf->shader->UseUnsmoothedTangents() );
-		if ( surf->shader->SurfaceCastsShadow() ) {
-			totalVerts += surf->geometry->numVerts;
-			totalIndexes += surf->geometry->numIndexes;
-		}
-	}
+void idRenderModelStatic::CompleteFinishedSurfaces() {
+	int			i;
 
 	// add up the total surface area for development information
 	for ( i = 0 ; i < surfaces.Num() ; i++ ) {
@@ -2556,6 +2572,44 @@ void idRenderModelStatic::FinishSurfaces( bool createBackSides ) {
 
 		}
 	}
+}
+
+void idRenderModelStatic::FinishSurfaces( bool createBackSides ) {
+	if ( !PrepareSurfacesForFinish( createBackSides ) ) {
+		return;
+	}
+
+	// clean the surfaces
+	if ( surfaces.Num() >= 4 && common->GetParallelWorkerCount() > 0 ) {
+		struct surfCleanupJob_t {
+			const idList<modelSurface_t> *	surfaces;
+			idList<triSurfCleanupResult_t>	results;
+		};
+		surfCleanupJob_t job;
+		job.surfaces = &surfaces;
+		job.results.SetNum( surfaces.Num() );
+		common->RunParallelFor( surfaces.Num(), []( int index, void *userData ) {
+			surfCleanupJob_t *j = static_cast<surfCleanupJob_t *>( userData );
+			const modelSurface_t *surf = &( *j->surfaces )[index];
+			R_CleanupTrianglesWorker(
+				surf->geometry,
+				surf->geometry->generateNormals,
+				true,
+				surf->shader->UseUnsmoothedTangents(),
+				j->results[index] );
+		}, &job, 1, false );
+		for ( int i = 0 ; i < surfaces.Num() ; i++ ) {
+			R_ReportCleanupTrianglesResult( job.results[i] );
+		}
+	} else {
+		for ( int i = 0 ; i < surfaces.Num() ; i++ ) {
+			const modelSurface_t	*surf = &surfaces[i];
+
+			R_CleanupTriangles( surf->geometry, surf->geometry->generateNormals, true, surf->shader->UseUnsmoothedTangents() );
+		}
+	}
+
+	CompleteFinishedSurfaces();
 }
 
 /*
@@ -2701,6 +2755,12 @@ bool idRenderModelStatic::ConvertASEToModelSurfaces( const struct aseModel_s *as
 		// before doing this operation, because we can miss a slop combination
 		// if they are in different surfaces
 
+		if ( mesh->numVertexes <= 0 || mesh->vertexes == NULL || mesh->numFaces <= 0 || mesh->faces == NULL ) {
+			common->Warning( "ConvertASEToModelSurfaces: ASE file %s object %d has missing mesh geometry", name.c_str(), objectNum );
+			continue;
+		}
+		const bool hasTexCoords = ( mesh->numTVFaces == mesh->numFaces && mesh->numTVertexes > 0 && mesh->tvertexes != NULL );
+
 		vRemap = (int *)R_StaticAlloc( mesh->numVertexes * sizeof( vRemap[0] ) );
 
 		if ( fastLoad ) {
@@ -2722,24 +2782,26 @@ bool idRenderModelStatic::ConvertASEToModelSurfaces( const struct aseModel_s *as
 			}
 		}
 
-		tvRemap = (int *)R_StaticAlloc( mesh->numTVertexes * sizeof( tvRemap[0] ) );
+		tvRemap = hasTexCoords ? (int *)R_StaticAlloc( mesh->numTVertexes * sizeof( tvRemap[0] ) ) : NULL;
 
-		if ( fastLoad ) {
-			// renderbump doesn't care about vertex count
-			for ( j = 0; j < mesh->numTVertexes; j++ ) {
-				tvRemap[j] = j;
-			}
-		} else {
-			float texCoordEpsilon = r_slopTexCoord.GetFloat();
-			float expand = 2 * 32 * texCoordEpsilon;
-			idVec2 mins, maxs;
+		if ( hasTexCoords ) {
+			if ( fastLoad ) {
+				// renderbump doesn't care about vertex count
+				for ( j = 0; j < mesh->numTVertexes; j++ ) {
+					tvRemap[j] = j;
+				}
+			} else {
+				float texCoordEpsilon = r_slopTexCoord.GetFloat();
+				float expand = 2 * 32 * texCoordEpsilon;
+				idVec2 mins, maxs;
 
-			SIMDProcessor->MinMax( mins, maxs, mesh->tvertexes, mesh->numTVertexes );
-			mins -= idVec2( expand, expand );
-			maxs += idVec2( expand, expand );
-			texCoordSubset.Init( mins, maxs, 32, 1024 );
-			for ( j = 0; j < mesh->numTVertexes; j++ ) {
-				tvRemap[j] = texCoordSubset.FindVector( mesh->tvertexes, j, texCoordEpsilon );
+				SIMDProcessor->MinMax( mins, maxs, mesh->tvertexes, mesh->numTVertexes );
+				mins -= idVec2( expand, expand );
+				maxs += idVec2( expand, expand );
+				texCoordSubset.Init( mins, maxs, 32, 1024 );
+				for ( j = 0; j < mesh->numTVertexes; j++ ) {
+					tvRemap[j] = texCoordSubset.FindVector( mesh->tvertexes, j, texCoordEpsilon );
+				}
 			}
 		}
 
@@ -2771,6 +2833,11 @@ bool idRenderModelStatic::ConvertASEToModelSurfaces( const struct aseModel_s *as
 				v = mesh->faces[j].vertexNum[k];
 
 				if ( v < 0 || v >= mesh->numVertexes ) {
+					R_FreeStaticTriSurf( tri );
+					R_StaticFree( mvTable );
+					R_StaticFree( mvHash );
+					if ( tvRemap != NULL ) { R_StaticFree( tvRemap ); }
+					R_StaticFree( vRemap );
 					common->Error( "ConvertASEToModelSurfaces: bad vertex index in ASE file %s", name.c_str() );
 				}
 
@@ -2778,9 +2845,14 @@ bool idRenderModelStatic::ConvertASEToModelSurfaces( const struct aseModel_s *as
 				v = vRemap[v];
 
 				// we may or may not have texcoords to compare
-				if ( mesh->numTVFaces == mesh->numFaces && mesh->numTVertexes != 0 ) {
+				if ( hasTexCoords ) {
 					tv = mesh->faces[j].tVertexNum[k];
 					if ( tv < 0 || tv >= mesh->numTVertexes ) {
+						R_FreeStaticTriSurf( tri );
+						R_StaticFree( mvTable );
+						R_StaticFree( mvHash );
+						R_StaticFree( tvRemap );
+						R_StaticFree( vRemap );
 						common->Error( "ConvertASEToModelSurfaces: bad tex coord index in ASE file %s", name.c_str() );
 					}
 					// collapse the tex coord if it was slightly offset
@@ -2867,7 +2939,7 @@ bool idRenderModelStatic::ConvertASEToModelSurfaces( const struct aseModel_s *as
 			tri->verts[ j ].xyz = mesh->vertexes[ mv->v ];
 			tri->verts[ j ].normal = mv->normal;
 			*(unsigned *)tri->verts[j].color = *(unsigned *)mv->color;
-			if ( mesh->numTVFaces == mesh->numFaces && mesh->numTVertexes != 0 ) {
+			if ( hasTexCoords ) {
 				const idVec2 &tv = mesh->tvertexes[ mv->tv ];
 				float u = tv.x * uTiling + uOffset;
 				float v = tv.y * vTiling + vOffset;
@@ -2878,7 +2950,9 @@ bool idRenderModelStatic::ConvertASEToModelSurfaces( const struct aseModel_s *as
 
 		R_StaticFree( mvTable );
 		R_StaticFree( mvHash );
-		R_StaticFree( tvRemap );
+		if ( tvRemap != NULL ) {
+			R_StaticFree( tvRemap );
+		}
 		R_StaticFree( vRemap );
 
 		// see if we need to merge with a previous surface of the same material
@@ -2890,6 +2964,17 @@ bool idRenderModelStatic::ConvertASEToModelSurfaces( const struct aseModel_s *as
 			modelSurf->geometry = R_MergeTriangles( mergeTri, tri );
 			R_FreeStaticTriSurf( tri );
 			R_FreeStaticTriSurf( mergeTri );
+		}
+	}
+
+	// A surface whose objects were all skipped above for having no geometry
+	// still needs a triangle list, or FinishSurfaces drops the map load. It
+	// gets an empty one, as the MA converter gives. Filled here rather than at
+	// the skip, so an empty object never merges into a later object's list.
+	for ( objectNum = 0 ; objectNum < ase->objects.Num() ; objectNum++ ) {
+		modelSurf = &this->surfaces[mergeTo[ objectNum ]];
+		if ( modelSurf->geometry == NULL ) {
+			modelSurf->geometry = R_AllocStaticTriSurf();
 		}
 	}
 
@@ -3398,7 +3483,7 @@ struct aseModel_s *idRenderModelStatic::ConvertLWOToASE( const struct st_lwObjec
 
 		lwLayer *layer = obj->layer;
 
-		aseObject_t *object = (aseObject_t *)Mem_ClearedAlloc( sizeof( *object ) );
+		aseObject_t *object = new aseObject_t;
 		object->materialRef = materialRef++;
 
 		aseMesh_t *mesh = &object->mesh;
@@ -4212,8 +4297,10 @@ void idRenderModelStatic::PurgeModel() {
 	surfaces.Clear();
 
 	purged = true;
+	defaulted = false;
 	procSky = false;
 	generatedCacheContent = false;
+	retainedInLru = false;
 }
 
 /*

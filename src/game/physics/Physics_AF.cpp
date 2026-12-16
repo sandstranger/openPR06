@@ -222,9 +222,11 @@ idAFConstraint::Restore
 ================
 */
 void idAFConstraint::Restore( idRestoreGame *saveFile ) {
-	constraintType_t t;
-	saveFile->ReadInt( (int &)t );
-	assert( t == type );
+	int rawType = 0;
+	saveFile->ReadInt( rawType );
+	if ( rawType != static_cast<int>( type ) ) {
+		saveFile->Error( "idAFConstraint::Restore: constraint type mismatch (%d != %d)", rawType, static_cast<int>( type ) );
+	}
 }
 
 
@@ -453,6 +455,9 @@ idAFConstraint_BallAndSocketJoint::~idAFConstraint_BallAndSocketJoint
 ================
 */
 idAFConstraint_BallAndSocketJoint::~idAFConstraint_BallAndSocketJoint( void ) {
+	if ( fc ) {
+		delete fc;
+	}
 	if ( coneLimit ) {
 		delete coneLimit;
 	}
@@ -493,7 +498,7 @@ idAFConstraint_BallAndSocketJoint::GetAnchor
 */
 idVec3 idAFConstraint_BallAndSocketJoint::GetAnchor( void ) const {
 	if ( body2 ) {
-		return body2->GetWorldOrigin() + body2->GetWorldAxis() * anchor2;
+		return body2->GetWorldOrigin() + anchor2 * body2->GetWorldAxis();
 	}
 	return anchor2;
 }
@@ -884,7 +889,7 @@ bool idAFConstraint_BallAndSocketJointFriction::Add( idPhysics_AF *phys, float i
 	if ( body2 ) {
 
 		J2.Zero( 3, 6 );
-		J2[0][3] = J2[1][4] = J2[2][5] = 1.0f;
+		J2[0][3] = J2[1][4] = J2[2][5] = -1.0f;
 	}
 
 	physics->AddFrameConstraint( this );
@@ -3119,6 +3124,9 @@ void idAFConstraint_Contact::ApplyFriction( float invTimeStep ) {
 
 		forceNumerator = friction * magnitude;
 		forceDenominator = body1->GetInverseMass() + ( ( body1->GetInverseWorldInertia() * r.Cross( normal ) ).Cross( r ) * normal );
+		if ( idMath::Fabs( forceDenominator ) < 1e-8f ) {
+			return;
+		}
 		impulse.SubVec3(0) = (forceNumerator / forceDenominator) * normal;
 		impulse.SubVec3(1) = r.Cross( impulse.SubVec3(0) );
 		body1->InverseWorldSpatialInertiaMultiply( dv, impulse.ToFloatPtr() );
@@ -3245,7 +3253,7 @@ bool idAFConstraint_ContactFriction::Add( idPhysics_AF *phys, float invTimeStep 
 	// if the body only has friction in one direction
 	if ( body1->GetFrictionDirection( dir1 ) ) {
 		// project the friction direction into the contact plane
-		dir1 -= dir1 * cc->GetContact().normal * dir1;
+		dir1 -= ( dir1 * cc->GetContact().normal ) * cc->GetContact().normal;
 		dir1.Normalize();
 
 		r = cc->GetContact().point - body1->GetWorldOrigin();
@@ -3312,7 +3320,7 @@ bool idAFConstraint_ContactFriction::Add( idPhysics_AF *phys, float invTimeStep 
 
 	if ( body1->GetContactMotorDirection( dir1 ) && body1->GetContactMotorForce() > 0.0f ) {
 		// project the motor force direction into the contact plane
-		dir1 -= dir1 * cc->GetContact().normal * dir1;
+		dir1 -= ( dir1 * cc->GetContact().normal ) * cc->GetContact().normal;
 		dir1.Normalize();
 
 		r = cc->GetContact().point - body1->GetWorldOrigin();
@@ -3458,7 +3466,7 @@ bool idAFConstraint_ConeLimit::Add( idPhysics_AF *phys, float invTimeStep ) {
 	idQuat q;
 	idAFBody *master;
 
-	if ( af_skipLimits.GetBool() ) {
+	if ( af_skipLimits.GetBool() || !body1 ) {
 		lm.Zero();	// constraint exerts no force
 		return false;
 	}
@@ -3723,7 +3731,7 @@ bool idAFConstraint_PyramidLimit::Add( idPhysics_AF *phys, float invTimeStep ) {
 	idQuat q;
 	idAFBody *master;
 
-	if ( af_skipLimits.GetBool() ) {
+	if ( af_skipLimits.GetBool() || !body1 ) {
 		lm.Zero();	// constraint exerts no force
 		return false;
 	}
@@ -4349,9 +4357,9 @@ void idAFBody::SetDensity( float density, const idMat3 &inertiaScale ) {
 		inertiaTensor[1][0] = inertiaTensor[1][2] = 0.0f;
 		inertiaTensor[2][0] = inertiaTensor[2][1] = 0.0f;
 		inverseInertiaTensor.Identity();
-		inverseInertiaTensor[0][0] = 1.0f / inertiaTensor[0][0];
-		inverseInertiaTensor[1][1] = 1.0f / inertiaTensor[1][1];
-		inverseInertiaTensor[2][2] = 1.0f / inertiaTensor[2][2];
+		inverseInertiaTensor[0][0] = idMath::Fabs( inertiaTensor[0][0] ) > 1e-8f ? ( 1.0f / inertiaTensor[0][0] ) : 0.0f;
+		inverseInertiaTensor[1][1] = idMath::Fabs( inertiaTensor[1][1] ) > 1e-8f ? ( 1.0f / inertiaTensor[1][1] ) : 0.0f;
+		inverseInertiaTensor[2][2] = idMath::Fabs( inertiaTensor[2][2] ) > 1e-8f ? ( 1.0f / inertiaTensor[2][2] ) : 0.0f;
 	}
 	else {
 		inverseInertiaTensor = inertiaTensor.Inverse();
@@ -4444,7 +4452,10 @@ ID_INLINE void idAFBody::InverseWorldSpatialInertiaMultiply( idVecX &dst, const 
 		dstPtr[4] = mPtr[4*6+3] * vPtr[3] + mPtr[4*6+4] * vPtr[4] + mPtr[4*6+5] * vPtr[5];
 		dstPtr[5] = mPtr[5*6+3] * vPtr[3] + mPtr[5*6+4] * vPtr[4] + mPtr[5*6+5] * vPtr[5];
 	} else {
-		gameLocal.Warning( "spatial inertia is not sparse for body %s", name.c_str() );
+		for ( int row = 0; row < 6; ++row ) {
+			dstPtr[row] = mPtr[row*6+0] * vPtr[0] + mPtr[row*6+1] * vPtr[1] + mPtr[row*6+2] * vPtr[2]
+						+ mPtr[row*6+3] * vPtr[3] + mPtr[row*6+4] * vPtr[4] + mPtr[row*6+5] * vPtr[5];
+		}
 	}
 }
 
@@ -4550,6 +4561,7 @@ void idAFTree::Factor( void ) const {
 				if ( !child->invI.InverseFastSelf() ) {
 					gameLocal.Warning( "idAFTree::Factor: couldn't invert %dx%d matrix for constraint '%s'",
 									child->invI.GetNumRows(), child->invI.GetNumColumns(), child->GetName().c_str() );
+					child->invI.Zero();
 				}
 				child->J = child->invI * child->J;
 
@@ -4559,7 +4571,8 @@ void idAFTree::Factor( void ) const {
 			body->invI = body->I;
 			if ( !body->invI.InverseFastSelf() ) {
 				gameLocal.Warning( "idAFTree::Factor: couldn't invert %dx%d matrix for body %s",
-								child->invI.GetNumRows(), child->invI.GetNumColumns(), body->GetName().c_str() );
+								body->invI.GetNumRows(), body->invI.GetNumColumns(), body->GetName().c_str() );
+				body->invI.Zero();
 			}
 			if ( body->primaryConstraint ) {
 				body->J = body->invI * body->J;
@@ -5168,7 +5181,11 @@ void idPhysics_AF::AuxiliaryForces( float timeStep ) {
 			index = constraint->body1->responseIndex;
 			dstPtr = jmk[k];
 			s = af_useSymmetry.GetBool() ? k + 1 : numAuxConstraints;
-			for ( l = n = 0, m = index[n]; n < constraint->body1->numResponses && m < s; n++, m = index[n] ) {
+			for ( l = n = 0; n < constraint->body1->numResponses; n++ ) {
+				m = index[n];
+				if ( m >= s ) {
+					break;
+				}
 				while( l < m ) {
 					dstPtr[l++] = 0.0f;
 				}
@@ -5186,7 +5203,11 @@ void idPhysics_AF::AuxiliaryForces( float timeStep ) {
 				j2 = tmp.ToFloatPtr();
 				ptr = constraint->body2->response;
 				index = constraint->body2->responseIndex;
-				for ( n = 0, m = index[n]; n < constraint->body2->numResponses && m < s; n++, m = index[n] ) {
+				for ( n = 0; n < constraint->body2->numResponses; n++ ) {
+					m = index[n];
+					if ( m >= s ) {
+						break;
+					}
 					dstPtr[m] += j2[0] * ptr[0] + j2[1] * ptr[1] + j2[2] * ptr[2] +
 										j2[3] * ptr[3] + j2[4] * ptr[4] + j2[5] * ptr[5];
 					ptr += 8;
@@ -5270,6 +5291,11 @@ void idPhysics_AF::AuxiliaryForces( float timeStep ) {
 
 	// calculate lagrange multipliers for auxiliary constraints
 	if ( !lcp->Solve( jmk, lm, rhs, lo, hi, boxIndex ) ) {
+		for ( i = 0; i < bodies.Num(); i++ ) {
+			body = bodies[i];
+			body->response = NULL;
+			body->responseIndex = NULL;
+		}
 		return;		// bad monkey!
 	}
 
@@ -5386,6 +5412,16 @@ void idPhysics_AF::Evolve( float timeStep ) {
 	maxLinearVelocity = af_maxLinearVelocity.GetFloat() / timeStep;
 	maxAngularVelocity = af_maxAngularVelocity.GetFloat() / timeStep;
 
+	auto vec3Finite = []( const idVec3 &v ) -> bool {
+		return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
+	};
+	auto vec6Finite = [&]( const idVec6 &v ) -> bool {
+		return vec3Finite( v.SubVec3( 0 ) ) && vec3Finite( v.SubVec3( 1 ) );
+	};
+	auto mat3Finite = [&]( const idMat3 &m ) -> bool {
+		return vec3Finite( m[0] ) && vec3Finite( m[1] ) && vec3Finite( m[2] );
+	};
+
 	for ( i = 0; i < bodies.Num(); i++ ) {
 		body = bodies[i];
 
@@ -5393,10 +5429,22 @@ void idPhysics_AF::Evolve( float timeStep ) {
 		body->InverseWorldSpatialInertiaMultiply( body->acceleration, body->totalForce.ToFloatPtr() );
 		body->next->spatialVelocity = body->current->spatialVelocity + timeStep * body->acceleration.SubVec6(0);
 
+		if ( !vec6Finite( body->next->spatialVelocity ) ) {
+			static int warnedNonFiniteAFVel = 0;
+			if ( warnedNonFiniteAFVel < 8 ) {
+				++warnedNonFiniteAFVel;
+				gameLocal.Warning( "idPhysics_AF::Evolve: non-finite spatial velocity on '%s' body '%s'; zeroing",
+								self ? self->name.c_str() : "<null>", body->GetName().c_str() );
+			}
+			body->next->spatialVelocity.Zero();
+		}
+
 		if ( maxLinearVelocity > 0.0f ) {
 			// cap the linear velocity
 			vSqr = body->next->spatialVelocity.SubVec3(0).LengthSqr();
-			if ( vSqr > Square( maxLinearVelocity ) ) {
+			if ( !std::isfinite( vSqr ) ) {
+				body->next->spatialVelocity.SubVec3(0).Zero();
+			} else if ( vSqr > Square( maxLinearVelocity ) ) {
 				body->next->spatialVelocity.SubVec3(0) *= idMath::InvSqrt( vSqr ) * maxLinearVelocity;
 			}
 		}
@@ -5404,7 +5452,9 @@ void idPhysics_AF::Evolve( float timeStep ) {
 		if ( maxAngularVelocity > 0.0f ) {
 			// cap the angular velocity
 			vSqr = body->next->spatialVelocity.SubVec3(1).LengthSqr();
-			if ( vSqr > Square( maxAngularVelocity ) ) {
+			if ( !std::isfinite( vSqr ) ) {
+				body->next->spatialVelocity.SubVec3(1).Zero();
+			} else if ( vSqr > Square( maxAngularVelocity ) ) {
 				body->next->spatialVelocity.SubVec3(1) *= idMath::InvSqrt( vSqr ) * maxAngularVelocity;
 			}
 		}
@@ -5416,6 +5466,10 @@ void idPhysics_AF::Evolve( float timeStep ) {
 	// calculate the position of the bodies for the next physics state
 	for ( i = 0; i < bodies.Num(); i++ ) {
 		body = bodies[i];
+
+		if ( !vec6Finite( body->next->spatialVelocity ) ) {
+			body->next->spatialVelocity.Zero();
+		}
 
 		// translate world origin
 		body->next->worldOrigin = body->current->worldOrigin + timeStep * body->next->spatialVelocity.SubVec3( 0 );
@@ -5433,6 +5487,21 @@ void idPhysics_AF::Evolve( float timeStep ) {
 		// linear and angular friction
 		body->next->spatialVelocity.SubVec3(0) -= body->linearFriction * body->next->spatialVelocity.SubVec3(0);
 		body->next->spatialVelocity.SubVec3(1) -= body->angularFriction * body->next->spatialVelocity.SubVec3(1);
+
+		if ( !vec3Finite( body->next->worldOrigin )
+			|| !std::isfinite( body->next->worldOrigin.LengthSqr() )
+			|| !mat3Finite( body->next->worldAxis )
+			|| !vec6Finite( body->next->spatialVelocity ) ) {
+			static int warnedNonFiniteAFPose = 0;
+			if ( warnedNonFiniteAFPose < 8 ) {
+				++warnedNonFiniteAFPose;
+				gameLocal.Warning( "idPhysics_AF::Evolve: non-finite pose on '%s' body '%s'; reverting to previous state",
+								self ? self->name.c_str() : "<null>", body->GetName().c_str() );
+			}
+			body->next->worldOrigin = body->current->worldOrigin;
+			body->next->worldAxis = body->current->worldAxis;
+			body->next->spatialVelocity.Zero();
+		}
 	}
 }
 
@@ -5475,10 +5544,16 @@ bool idPhysics_AF::CollisionImpulse( float timeStep, idAFBody *body, trace_t &co
 	if ( info.invMass ) {
 		impulseDenominator += info.invMass + ( ( info.invInertiaTensor * info.position.Cross( collision.c.normal ) ).Cross( info.position ) * collision.c.normal );
 	}
-	impulse = (impulseNumerator / impulseDenominator) * collision.c.normal;
-
-	// apply impact to other entity
-	ent->ApplyImpulse( self, collision.c.id, collision.c.point, -impulse );
+	if ( std::isfinite( impulseNumerator ) && std::isfinite( impulseDenominator ) && idMath::Fabs( impulseDenominator ) >= 1e-8f ) {
+		impulse = ( impulseNumerator / impulseDenominator ) * collision.c.normal;
+		if ( std::isfinite( impulse.x ) && std::isfinite( impulse.y ) && std::isfinite( impulse.z ) ) {
+			// apply impact to other entity
+			ent->ApplyImpulse( self, collision.c.id, collision.c.point, -impulse );
+		}
+	}
+	if ( !std::isfinite( velocity.x ) || !std::isfinite( velocity.y ) || !std::isfinite( velocity.z ) ) {
+		velocity.Zero();
+	}
 
 	// callback to self to let the entity know about the impact
 	return self->Collide( collision, velocity );
@@ -7413,10 +7488,12 @@ idPhysics_AF::DeleteBody
 void idPhysics_AF::DeleteBody( const int id ) {
 	int j;
 
-	if ( id < 0 || id > bodies.Num() ) {
+	if ( id < 0 || id >= bodies.Num() ) {
 		gameLocal.Error( "DeleteBody: no body with id %d.", id );
 		return;
 	}
+
+	ClearContacts();
 
 	// remove any constraints attached to this body
 	for ( j = 0; j < constraints.Num(); j++ ) {
@@ -8128,43 +8205,81 @@ idPhysics_AF::ReadFromSnapshot
 void idPhysics_AF::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 	int i, num;
 	idCQuat quat;
+	auto isFinite = []( float v ) { return !FLOAT_IS_NAN( v ) && !FLOAT_IS_INF( v ); };
 
-	current.atRest = msg.ReadLong();
-	current.noMoveTime = msg.ReadFloat();
-	current.activateTime = msg.ReadFloat();
-	current.pushVelocity[0] = msg.ReadDeltaFloat( 0.0f, AF_VELOCITY_EXPONENT_BITS, AF_VELOCITY_MANTISSA_BITS );
-	current.pushVelocity[1] = msg.ReadDeltaFloat( 0.0f, AF_VELOCITY_EXPONENT_BITS, AF_VELOCITY_MANTISSA_BITS );
-	current.pushVelocity[2] = msg.ReadDeltaFloat( 0.0f, AF_VELOCITY_EXPONENT_BITS, AF_VELOCITY_MANTISSA_BITS );
-	current.pushVelocity[3] = msg.ReadDeltaFloat( 0.0f, AF_VELOCITY_EXPONENT_BITS, AF_VELOCITY_MANTISSA_BITS );
-	current.pushVelocity[4] = msg.ReadDeltaFloat( 0.0f, AF_VELOCITY_EXPONENT_BITS, AF_VELOCITY_MANTISSA_BITS );
-	current.pushVelocity[5] = msg.ReadDeltaFloat( 0.0f, AF_VELOCITY_EXPONENT_BITS, AF_VELOCITY_MANTISSA_BITS );
+	const int nextAtRest = msg.ReadLong();
+	const float nextNoMoveTime = msg.ReadFloat();
+	const float nextActivateTime = msg.ReadFloat();
+	idVec6 nextPushVel;
+	for ( int k = 0; k < 6; ++k ) {
+		nextPushVel[k] = msg.ReadDeltaFloat( 0.0f, AF_VELOCITY_EXPONENT_BITS, AF_VELOCITY_MANTISSA_BITS );
+	}
 
 	num = msg.ReadByte();
-	assert( num == bodies.Num() );
+	if ( msg.IsReadOverflowed() || num != bodies.Num() ) {
+		return;
+	}
+
+	current.atRest = nextAtRest;
+	if ( isFinite( nextNoMoveTime ) ) {
+		current.noMoveTime = nextNoMoveTime;
+	}
+	if ( isFinite( nextActivateTime ) ) {
+		current.activateTime = nextActivateTime;
+	}
+	bool pushFinite = true;
+	for ( int k = 0; k < 6; ++k ) {
+		if ( !isFinite( nextPushVel[k] ) ) {
+			pushFinite = false;
+			break;
+		}
+	}
+	if ( pushFinite ) {
+		current.pushVelocity = nextPushVel;
+	}
 
 	for ( i = 0; i < bodies.Num(); i++ ) {
 		AFBodyPState_t *state = bodies[i]->current;
+		idVec3 nextOrigin;
+		idVec6 nextSpatialVel;
 
-		state->worldOrigin[0] = msg.ReadFloat();
-		state->worldOrigin[1] = msg.ReadFloat();
-		state->worldOrigin[2] = msg.ReadFloat();
+		nextOrigin[0] = msg.ReadFloat();
+		nextOrigin[1] = msg.ReadFloat();
+		nextOrigin[2] = msg.ReadFloat();
 		quat.x = msg.ReadFloat();
 		quat.y = msg.ReadFloat();
 		quat.z = msg.ReadFloat();
-		state->spatialVelocity[0] = msg.ReadDeltaFloat( 0.0f, AF_VELOCITY_EXPONENT_BITS, AF_VELOCITY_MANTISSA_BITS );
-		state->spatialVelocity[1] = msg.ReadDeltaFloat( 0.0f, AF_VELOCITY_EXPONENT_BITS, AF_VELOCITY_MANTISSA_BITS );
-		state->spatialVelocity[2] = msg.ReadDeltaFloat( 0.0f, AF_VELOCITY_EXPONENT_BITS, AF_VELOCITY_MANTISSA_BITS );
-		state->spatialVelocity[3] = msg.ReadDeltaFloat( 0.0f, AF_VELOCITY_EXPONENT_BITS, AF_VELOCITY_MANTISSA_BITS );
-		state->spatialVelocity[4] = msg.ReadDeltaFloat( 0.0f, AF_VELOCITY_EXPONENT_BITS, AF_VELOCITY_MANTISSA_BITS );
-		state->spatialVelocity[5] = msg.ReadDeltaFloat( 0.0f, AF_VELOCITY_EXPONENT_BITS, AF_VELOCITY_MANTISSA_BITS );
-/*		state->externalForce[0] = msg.ReadDeltaFloat( 0.0f, AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
-		state->externalForce[1] = msg.ReadDeltaFloat( 0.0f, AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
-		state->externalForce[2] = msg.ReadDeltaFloat( 0.0f, AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
-		state->externalForce[3] = msg.ReadDeltaFloat( 0.0f, AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
-		state->externalForce[4] = msg.ReadDeltaFloat( 0.0f, AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
-		state->externalForce[5] = msg.ReadDeltaFloat( 0.0f, AF_FORCE_EXPONENT_BITS, AF_FORCE_MANTISSA_BITS );
-*/
-		state->worldAxis = quat.ToMat3();
+		for ( int k = 0; k < 6; ++k ) {
+			nextSpatialVel[k] = msg.ReadDeltaFloat( 0.0f, AF_VELOCITY_EXPONENT_BITS, AF_VELOCITY_MANTISSA_BITS );
+		}
+		if ( msg.IsReadOverflowed() ) {
+			break;
+		}
+		if ( isFinite( nextOrigin[0] ) && isFinite( nextOrigin[1] ) && isFinite( nextOrigin[2] ) ) {
+			state->worldOrigin = nextOrigin;
+		}
+		bool velFinite = true;
+		for ( int k = 0; k < 6; ++k ) {
+			if ( !isFinite( nextSpatialVel[k] ) ) {
+				velFinite = false;
+				break;
+			}
+		}
+		if ( velFinite ) {
+			state->spatialVelocity = nextSpatialVel;
+		}
+		if ( isFinite( quat.x ) && isFinite( quat.y ) && isFinite( quat.z ) ) {
+			const float lenSqr = quat.x * quat.x + quat.y * quat.y + quat.z * quat.z;
+			if ( lenSqr > 1.0f ) {
+				const float invLen = idMath::InvSqrt( lenSqr );
+				quat.x *= invLen;
+				quat.y *= invLen;
+				quat.z *= invLen;
+			}
+			state->worldAxis = quat.ToMat3();
+		} else {
+			state->worldAxis.Identity();
+		}
 	}
 
 	UpdateClipModels();

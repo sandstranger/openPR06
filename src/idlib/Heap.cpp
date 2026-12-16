@@ -291,6 +291,7 @@ public:
 //RAVEN END
 	void			Free16( void *p );				// free 16 byte aligned memory
 	dword			Msize( void *p );				// return size of data block
+	dword			Msize16( void *p );				// return size of 16 byte aligned data block
 	void			Dump( void  );
 
 	void 			AllocDefragBlock( void );		// hack for huge renderbumps
@@ -653,6 +654,9 @@ idHeap::Free16
 ================
 */
 void idHeap::Free16( void *p ) {
+	if ( !p ) {
+		return;
+	}
 //RAVEN BEGIN
 //amccarthy: allocation tag
 #ifdef _DEBUG
@@ -666,16 +670,33 @@ void idHeap::Free16( void *p ) {
 //RAVEN END
 }
 
-#if USE_LIBC_MALLOC && defined( _WINDOWS )
+dword idHeap::Msize16( void *p ) {
+	if ( !p ) {
+		return 0;
+	}
+#ifdef _DEBUG
+	byte *ptr = (byte *)p;
+	const int padSize = *( ptr - 1 );
+	return Msize( ptr - padSize );
+#else
+	void *raw = (void *)( *( (uintptr_t *)( ( (byte *)p ) - sizeof( uintptr_t ) ) ) );
+	return static_cast<dword>( local_msize( raw ) );
+#endif
+}
+
+#if USE_LIBC_MALLOC
 /*
 ================
 HeapSizeToDword
 ================
 */
 static dword HeapSizeToDword( size_t allocationSize ) {
-	if ( allocationSize > static_cast<size_t>( UINT_MAX ) ) {
+	// Not UINT_MAX: idlib/math/Math.h undefines INT_MAX for idMath::INT_MAX,
+	// and glibc's <limits.h> spells UINT_MAX as (INT_MAX * 2U + 1U).
+	const dword dwordMax = static_cast<dword>( ~static_cast<dword>( 0 ) );
+	if ( allocationSize > static_cast<size_t>( dwordMax ) ) {
 		idLib::Error( "idHeap::Msize: allocation exceeds the supported dword range" );
-		return UINT_MAX;
+		return dwordMax;
 	}
 
 	return static_cast<dword>( allocationSize );
@@ -700,26 +721,14 @@ dword idHeap::Msize( void *p ) {
 
 #if USE_LIBC_MALLOC
 	#ifdef _WINDOWS
-//RAVEN BEGIN
-//amccarthy:  allocation tracking
-		#ifdef _DEBUG
-			byte *ptr = ((byte *)p) - MALLOC_HEADER_SIZE;
-// jsinger: attempt to eliminate cross-DLL allocation issues
-			#ifdef RV_UNIFIED_ALLOCATOR
-						return HeapSizeToDword( Memory::MSize( ptr ) );
-			#else
-						return HeapSizeToDword( _msize( ptr ) );
-			#endif  // RV_UNIFIED_ALLOCATOR
+		// idHeap::Allocate returns local_malloc(bytes) directly without a prefix header.
+		#ifdef RV_UNIFIED_ALLOCATOR
+			return HeapSizeToDword( Memory::MSize( p ) );
 		#else
-			#ifdef RV_UNIFIED_ALLOCATOR
-						return HeapSizeToDword( Memory::MSize( p ) );
-			#else
-						return HeapSizeToDword( _msize( p ) );
-			#endif  // RV_UNIFIED_ALLOCATOR
-		#endif
-//RAVEN END
+			return HeapSizeToDword( _msize( p ) );
+		#endif  // RV_UNIFIED_ALLOCATOR
 	#else
-		return 0;
+		return HeapSizeToDword( local_msize( p ) );
 	#endif
 #else
 	switch( ((byte *)(p))[-1] ) {
@@ -1502,12 +1511,15 @@ static void Mem_ReadCounters( const memoryStatsCounters_t &counters, memoryStats
 	stats.totalSize = counters.totalSize.load( std::memory_order_relaxed );
 }
 
+static std::atomic<bool>	mem_trackFrameStats{ false };
+
 /*
 ==================
 Mem_ClearFrameStats
 ==================
 */
 void Mem_ClearFrameStats( void ) {
+	mem_trackFrameStats.store( true, std::memory_order_relaxed );
 	Mem_ResetCounters( mem_frame_allocs );
 	Mem_ResetCounters( mem_frame_frees );
 }
@@ -1518,6 +1530,7 @@ Mem_GetFrameStats
 ==================
 */
 void Mem_GetFrameStats( memoryStats_t &allocs, memoryStats_t &frees ) {
+	mem_trackFrameStats.store( true, std::memory_order_relaxed );
 	Mem_ReadCounters( mem_frame_allocs, allocs );
 	Mem_ReadCounters( mem_frame_frees, frees );
 }
@@ -1670,7 +1683,9 @@ Mem_UpdateAllocStats
 ==================
 */
 void Mem_UpdateAllocStats( int size ) {
-	Mem_UpdateStats( mem_frame_allocs, size );
+	if ( mem_trackFrameStats.load( std::memory_order_relaxed ) ) {
+		Mem_UpdateStats( mem_frame_allocs, size );
+	}
 	Mem_UpdateStats( mem_total_allocs, size );
 }
 
@@ -1680,7 +1695,9 @@ Mem_UpdateFreeStats
 ==================
 */
 void Mem_UpdateFreeStats( int size ) {
-	Mem_UpdateStats( mem_frame_frees, size );
+	if ( mem_trackFrameStats.load( std::memory_order_relaxed ) ) {
+		Mem_UpdateStats( mem_frame_frees, size );
+	}
 	mem_total_allocs.num.fetch_sub( 1, std::memory_order_relaxed );
 	mem_total_allocs.totalSize.fetch_sub( size, std::memory_order_relaxed );
 }
@@ -1729,6 +1746,9 @@ void *Mem_Alloc( const size_t size, byte tag ) {
 #endif
 // jnewquist: send all allocations through one place on the Xenon
 		void *mem = local_malloc( size );
+		if ( !mem ) {
+			return NULL;
+		}
 		Mem_UpdateAllocStats( static_cast<int>( local_msize( mem ) ) );
 		return mem;
 	}
@@ -1784,16 +1804,21 @@ void *Mem_Alloc16( const size_t size, byte tag ) {
 		*((int*)0x0) = 1;
 #endif
 // jnewquist: send all allocations through one place on the Xenon
-		void *mem = local_malloc( size );
-		Mem_UpdateAllocStats( static_cast<int>( local_msize( mem ) ) );
-		return mem;
+		byte *raw = (byte *) local_malloc( size + 16 + sizeof( uintptr_t ) );
+		if ( !raw ) {
+			return NULL;
+		}
+		byte *aligned = (byte *)( ( (uintptr_t)raw + sizeof( uintptr_t ) + 15 ) & ~(uintptr_t)15 );
+		*( (uintptr_t *)( aligned - sizeof( uintptr_t ) ) ) = (uintptr_t)raw;
+		Mem_UpdateAllocStats( static_cast<int>( local_msize( raw ) ) );
+		return aligned;
 	}
 
 // amccarthy: Added allocation tag
 	void *mem = mem_heap->Allocate16( static_cast<dword>( heapSize ), tag );
 	// make sure the memory is 16 byte aligned
 	assert( ( ((uintptr_t)mem) & 15 ) == 0 );
-	Mem_UpdateAllocStats( mem_heap->Msize( mem ) );
+	Mem_UpdateAllocStats( mem_heap->Msize16( mem ) );
 	return mem;
 }
 // RAVEN END
@@ -1807,6 +1832,8 @@ void Mem_Free16( void *ptr ) {
 	if ( !ptr ) {
 		return;
 	}
+	// make sure the memory is 16 byte aligned
+	assert( ( ((uintptr_t)ptr) & 15 ) == 0 );
 	if ( !mem_heap ) {
 #ifdef CRASH_ON_STATIC_ALLOCATION
 		*((int*)0x0) = 1;
@@ -1814,14 +1841,13 @@ void Mem_Free16( void *ptr ) {
 // RAVEN BEGIN
 // jnewquist: send all allocations through one place on the Xenon
 		// measure before the free: the pointer is not queryable afterwards
-		Mem_UpdateFreeStats( static_cast<int>( local_msize( ptr ) ) );
-		local_free( ptr );
+		void *raw = (void *)( *( (uintptr_t *)( (byte *)ptr - sizeof( uintptr_t ) ) ) );
+		Mem_UpdateFreeStats( static_cast<int>( local_msize( raw ) ) );
+		local_free( raw );
 // RAVEN END
 		return;
 	}
-	// make sure the memory is 16 byte aligned
-	assert( ( ((uintptr_t)ptr) & 15 ) == 0 );
-	Mem_UpdateFreeStats( mem_heap->Msize( ptr ) );
+	Mem_UpdateFreeStats( mem_heap->Msize16( ptr ) );
  	mem_heap->Free16( ptr );
 }
 
@@ -1850,7 +1876,9 @@ Mem_ClearedAlloc
 ==================
 */
 void Mem_AllocDefragBlock( void ) {
-	mem_heap->AllocDefragBlock();
+	if ( mem_heap ) {
+		mem_heap->AllocDefragBlock();
+	}
 }
 
 /*

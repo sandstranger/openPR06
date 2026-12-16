@@ -271,6 +271,84 @@ def validate_collision_contents_names() -> None:
     require(files, "CM_GENERATED_CACHE_PAYLOAD_VERSION = 2;", "generated collision cache")
 
 
+def validate_merge_tree_integrity() -> None:
+    bsp = read("src/tools/compilers/aas/BrushBSP.cpp")
+
+    # A cell thinner than idWinding::IsTiny keeps loses its side portals, so a
+    # separating winding clipped only by the node's portals ran to the edge of
+    # the world: splits succeeded whether or not the plane crossed the cell and
+    # left leaves whose portals lay outside their place in the tree.
+    split = function_body(bsp, "bool idBrushBSPNode::Split( const idPlane &splitPlane, int splitPlaneNum )", "leaf split")
+    ancestors = split.find("for ( idBrushBSPNode *n = parent; n && mid; child = n, n = n->parent ) {")
+    if ancestors < 0 or ancestors > split.find("if ( !mid ) {"):
+        raise AssertionError("idBrushBSPNode::Split must clip the separating winding by the planes above the node before using it")
+    require(split, "mid = mid->Clip( n->plane, 0.1f, false );", "leaf split")
+    require(split, "mid = mid->Clip( -n->plane, 0.1f, false );", "leaf split")
+
+    constructor = function_body(bsp, "idBrushBSPNode::idBrushBSPNode( void )", "BSP node constructor")
+    require(constructor, "parent = NULL;", "BSP node constructor")
+    require(constructor, "mergedInto = NULL;", "BSP node constructor")
+
+    # TryMergeLeafNodes finds references to the merged-away node through portal
+    # bounds; a reference it misses must lead to the surviving node, never to
+    # freed memory (Horde aasEnsure on q4dm7/q4dm8/q4dm10 crashed in
+    # RemoveFlagRecurse with heap corruption).
+    merge = function_body(bsp, "bool idBrushBSP::TryMergeLeafNodes( idBrushBSPPortal *portal, int side )", "leaf merge")
+    forbid(merge, "delete node2;", "leaf merge")
+    require(merge, "node2->mergedInto = node1;", "leaf merge")
+    require(merge, "mergedLeafNodes.Append( node2 );", "leaf merge")
+    redirect = function_body(
+        bsp, "void idBrushBSP::RedirectMergedLeafNodes_r( idBrushBSPNode *node, int &numRedirected )", "merge redirect"
+    )
+    require(redirect, "while ( leafNode->mergedInto ) {", "merge redirect")
+    finish = function_body(bsp, "int idBrushBSP::FinishLeafNodeMerges( void )", "merge finish")
+    if not 0 <= finish.find("RedirectMergedLeafNodes_r( root, numRedirected );") < finish.find("mergedLeafNodes.DeleteContents( true );"):
+        raise AssertionError("FinishLeafNodeMerges must repoint the tree before freeing merged nodes")
+    destructor = function_body(bsp, "idBrushBSP::~idBrushBSP( void )", "BSP destructor")
+    if not 0 <= destructor.find("FinishLeafNodeMerges();") < destructor.find("RemoveMultipleLeafNodeReferences_r( root );"):
+        raise AssertionError("idBrushBSP must finish pending merges before freeing the tree")
+
+    caller = function_body(
+        read("src/tools/compilers/aas/AASBuild_merge.cpp"), "void idAASBuild::MergeLeafNodes( idBrushBSP &bsp )", "AAS merge"
+    )
+    walk = caller.find("MergeLeafNodes_r( bsp, bsp.GetRootNode() );")
+    finish_call = caller.find("bsp.FinishLeafNodeMerges();")
+    first_tree_use = caller.find("RemoveFlagRecurse( NODE_DONE );")
+    if not 0 <= walk < finish_call < first_tree_use:
+        raise AssertionError("idAASBuild::MergeLeafNodes must finish the merges before walking the tree again")
+    require(caller, "were missed by the merge", "AAS merge")
+
+
+def validate_cluster_flood_order() -> None:
+    cluster = read("src/tools/compilers/aas/AASCluster.cpp")
+
+    # The flood appends each portal to file->portalIndex when it first reaches
+    # it, which orders every cluster's portals and their clusterAreaNum in the
+    # .aas file and decides which portal a third cluster demotes. A stack that
+    # pops its last entry and reverses each area's neighbors keeps the order of
+    # the original recursion without its depth; a FIFO queue does not.
+    flood = function_body(
+        cluster,
+        "bool idAASCluster::FloodClusterAreas_r( int startAreaNum, int clusterNum, idList<int> &clusterAreas )",
+        "cluster flood",
+    )
+    forbid(flood, "FloodClusterAreas_r(", "cluster flood")
+    require(flood, "const int areaNum = stack[stack.Num() - 1];", "cluster flood")
+    require(flood, "stack.RemoveIndex( stack.Num() - 1 );", "cluster flood")
+    # Reverse only the neighbors of the area just flooded, after all of them are pushed.
+    first_neighbor = flood.find("const int firstNeighbor = stack.Num();")
+    if not 0 <= flood.find("clusterAreas.Append( areaNum );") < first_neighbor < flood.find("stack.Append( otherArea );"):
+        raise AssertionError("The cluster flood must note where an area's neighbors start before pushing them")
+    reverse = flood.find("for ( int low = firstNeighbor, high = stack.Num() - 1; low < high; low++, high-- ) {")
+    if not 0 <= flood.find("reach = reach->rev_next") < reverse < flood.find("idSwap( stack[low], stack[high] );"):
+        raise AssertionError("The cluster flood must reverse an area's neighbors after collecting all of them")
+
+    # Area clusterAreaNum follows ascending area numbers, as the original scan did.
+    find = function_body(cluster, "bool idAASCluster::FindClusters( void )", "cluster search")
+    if not 0 <= find.find("clusterAreas.Sort();") < find.find("NumberClusterAreas( clusterNum, clusterAreas );"):
+        raise AssertionError("FindClusters must sort a cluster's areas before numbering them")
+
+
 def validate_ci_wiring() -> None:
     validator = read("tools/validation/openq4_validate.py")
     if validator.count("aas_compiler_contract.py") != 1:
@@ -288,6 +366,8 @@ def main() -> None:
     validate_output_paths_are_reported()
     validate_tactical_features()
     validate_collision_contents_names()
+    validate_merge_tree_integrity()
+    validate_cluster_flood_order()
     validate_ci_wiring()
     print("aas_compiler_contract: ok")
 

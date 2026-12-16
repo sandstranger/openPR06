@@ -52,8 +52,8 @@ static constexpr const char *DOWNLOAD_DIRECTORY = "download";
 static constexpr const char *PLAN_FILE = "plan.txt";
 static constexpr const char *RESULT_FILE = "result.txt";
 static constexpr const char *HELPER_LOG_FILE = "updater.log";
-static constexpr const char *PLAN_FORMAT = "openq4-update-plan 1";
-static constexpr const char *RESULT_FORMAT = "openq4-update-result 1";
+static constexpr const char *PLAN_FORMAT = "openpr06-update-plan 1";
+static constexpr const char *RESULT_FORMAT = "openpr06-update-result 1";
 
 struct UpdatePlan {
 	std::string					version;		// the release being installed, "0.15.0"

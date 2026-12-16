@@ -104,6 +104,10 @@ const idEventDef EV_GetEntitySpawnId( "getEntitySpawnId", "e", 'd' ); //rww
 const idEventDef EV_KillMonsters( "killMonsters", "s" ); // mdl
 const idEventDef EV_SpawnProjectile( "spawnProjectile", "svv"  ); // jsh
 // HUMANHEAD END
+const idEventDef EV_Thread_SetDepthOfField( "setDepthOfField", "fff" );
+const idEventDef EV_Thread_SetDepthOfFieldFocus( "setDepthOfFieldFocus", "Eff" );
+const idEventDef EV_Thread_SetDepthOfFieldLens( "setDepthOfFieldLens", "fff" );
+const idEventDef EV_Thread_ClearDepthOfField( "clearDepthOfField", "f" );
 
 CLASS_DECLARATION( idClass, idThread )
 	EVENT( EV_Thread_Execute,				idThread::Event_Execute )
@@ -181,6 +185,10 @@ CLASS_DECLARATION( idClass, idThread )
 	EVENT( EV_KillMonsters,					idThread::Event_KillMonsters )		// mdl
 	EVENT( EV_SpawnProjectile,				idThread::Event_SpawnProjectile )	// jsh
 	// HUMANHEAD END
+	EVENT( EV_Thread_SetDepthOfField,		idThread::Event_SetDepthOfField )
+	EVENT( EV_Thread_SetDepthOfFieldFocus,	idThread::Event_SetDepthOfFieldFocus )
+	EVENT( EV_Thread_SetDepthOfFieldLens,	idThread::Event_SetDepthOfFieldLens )
+	EVENT( EV_Thread_ClearDepthOfField,		idThread::Event_ClearDepthOfField )
 	EVENT( EV_Thread_Warning,				idThread::Event_Warning )
 	EVENT( EV_Thread_Error,					idThread::Event_Error )
 	EVENT( EV_Thread_StrLen,				idThread::Event_StrLen )
@@ -1770,7 +1778,7 @@ idThread::Event_GetTraceEntity
 ================
 */
 void idThread::Event_GetTraceEntity( void ) {
-	if ( trace.fraction < 1.0f ) {
+	if ( trace.fraction < 1.0f && trace.c.entityNum >= 0 && trace.c.entityNum < MAX_GENTITIES ) {
 		ReturnEntity( gameLocal.entities[ trace.c.entityNum ] );
 	} else {
 		ReturnEntity( ( idEntity * )NULL );
@@ -1783,9 +1791,9 @@ idThread::Event_GetTraceJoint
 ================
 */
 void idThread::Event_GetTraceJoint( void ) {
-	if ( trace.fraction < 1.0f && trace.c.id < 0 ) {
+	if ( trace.fraction < 1.0f && trace.c.id < 0 && trace.c.entityNum >= 0 && trace.c.entityNum < MAX_GENTITIES ) {
 		idAFEntity_Base *af = static_cast<idAFEntity_Base *>( gameLocal.entities[ trace.c.entityNum ] );
-		if ( af && af->IsType( idAFEntity_Base::Type ) && af->IsActiveAF() ) {
+		if ( af && af->IsType( idAFEntity_Base::Type ) && af->IsActiveAF() && af->GetAnimator() ) {
 			ReturnString( af->GetAnimator()->GetJointName( CLIPMODEL_ID_TO_JOINT_HANDLE( trace.c.id ) ) );
 			return;
 		}
@@ -1799,9 +1807,9 @@ idThread::Event_GetTraceBody
 ================
 */
 void idThread::Event_GetTraceBody( void ) {
-	if ( trace.fraction < 1.0f && trace.c.id < 0 ) {
+	if ( trace.fraction < 1.0f && trace.c.id < 0 && trace.c.entityNum >= 0 && trace.c.entityNum < MAX_GENTITIES ) {
 		idAFEntity_Base *af = static_cast<idAFEntity_Base *>( gameLocal.entities[ trace.c.entityNum ] );
-		if ( af && af->IsType( idAFEntity_Base::Type ) && af->IsActiveAF() ) {
+		if ( af && af->IsType( idAFEntity_Base::Type ) && af->IsActiveAF() && af->GetAFPhysics() ) {
 			int bodyId = af->BodyForClipModelId( trace.c.id );
 			idAFBody *body = af->GetAFPhysics()->GetBody( bodyId );
 			if ( body ) {
@@ -2081,7 +2089,9 @@ idThread::Event_DebugLine
 ================
 */
 void idThread::Event_DebugLine( const idVec3 &color, const idVec3 &start, const idVec3 &end, const float lifetime ) {
-	gameRenderWorld->DebugLine( idVec4( color.x, color.y, color.z, 0.0f ), start, end, SEC2MS( lifetime ) );
+	if ( gameRenderWorld ) {
+		gameRenderWorld->DebugLine( idVec4( color.x, color.y, color.z, 0.0f ), start, end, SEC2MS( lifetime ) );
+	}
 }
 
 /*
@@ -2090,7 +2100,9 @@ idThread::Event_DebugArrow
 ================
 */
 void idThread::Event_DebugArrow( const idVec3 &color, const idVec3 &start, const idVec3 &end, const int size, const float lifetime ) {
-	gameRenderWorld->DebugArrow( idVec4( color.x, color.y, color.z, 0.0f ), start, end, size, SEC2MS( lifetime ) );
+	if ( gameRenderWorld ) {
+		gameRenderWorld->DebugArrow( idVec4( color.x, color.y, color.z, 0.0f ), start, end, size, SEC2MS( lifetime ) );
+	}
 }
 
 /*
@@ -2099,7 +2111,9 @@ idThread::Event_DebugCircle
 ================
 */
 void idThread::Event_DebugCircle( const idVec3 &color, const idVec3 &origin, const idVec3 &dir, const float radius, const int numSteps, const float lifetime ) {
-	gameRenderWorld->DebugCircle( idVec4( color.x, color.y, color.z, 0.0f ), origin, dir, radius, numSteps, SEC2MS( lifetime ) );
+	if ( gameRenderWorld ) {
+		gameRenderWorld->DebugCircle( idVec4( color.x, color.y, color.z, 0.0f ), origin, dir, radius, numSteps, SEC2MS( lifetime ) );
+	}
 }
 
 /*
@@ -2108,7 +2122,9 @@ idThread::Event_DebugBounds
 ================
 */
 void idThread::Event_DebugBounds( const idVec3 &color, const idVec3 &mins, const idVec3 &maxs, const float lifetime ) {
-	gameRenderWorld->DebugBounds( idVec4( color.x, color.y, color.z, 0.0f ), idBounds( mins, maxs ), vec3_origin, SEC2MS( lifetime ) );
+	if ( gameRenderWorld ) {
+		gameRenderWorld->DebugBounds( idVec4( color.x, color.y, color.z, 0.0f ), idBounds( mins, maxs ), vec3_origin, SEC2MS( lifetime ) );
+	}
 }
 
 /*
@@ -2117,7 +2133,10 @@ idThread::Event_DrawText
 ================
 */
 void idThread::Event_DrawText( const char *text, const idVec3 &origin, float scale, const idVec3 &color, const int align, const float lifetime ) {
-	gameRenderWorld->DrawText( text, origin, scale, idVec4( color.x, color.y, color.z, 0.0f ), gameLocal.GetLocalPlayer()->viewAngles.ToMat3(), align, SEC2MS( lifetime ) );
+	idPlayer *localPlayer = gameLocal.GetLocalPlayer();
+	if ( gameRenderWorld && localPlayer ) {
+		gameRenderWorld->DrawText( text, origin, scale, idVec4( color.x, color.y, color.z, 0.0f ), localPlayer->viewAngles.ToMat3(), align, SEC2MS( lifetime ) );
+	}
 }
 
 /*
@@ -2191,3 +2210,22 @@ void idThread::Event_GetEntitySpawnId( idEntity *ent ) {
 	idThread::ReturnInt(gameLocal.GetSpawnId(ent));
 }
 //HUMANHEAD END
+
+#include "../gamesys/ScriptedDepthOfField.h"
+#include "../gamesys/ScriptedDepthOfField.inl"
+
+void idThread::Event_SetDepthOfField( float focusDistance, float fStop, float blendTime ) {
+	ScriptedDepthOfField::Set( focusDistance, "", fStop, blendTime );
+}
+
+void idThread::Event_SetDepthOfFieldFocus( idEntity *focus, float fStop, float blendTime ) {
+	ScriptedDepthOfField::Set( 0.0f, focus != NULL ? focus->GetName() : "", fStop, blendTime );
+}
+
+void idThread::Event_SetDepthOfFieldLens( float focalLength, float focusRange, float maxBlur ) {
+	ScriptedDepthOfField::SetLens( focalLength, focusRange, maxBlur );
+}
+
+void idThread::Event_ClearDepthOfField( float blendTime ) {
+	ScriptedDepthOfField::Clear( blendTime );
+}

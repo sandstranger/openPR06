@@ -1465,6 +1465,7 @@ bool hhHunterSimple::CanSee( idEntity *ent, bool useFov ) {
 
 void hhHunterSimple::Event_SaySound( const char *soundName ) {
 	if ( AI_DEAD || ai_skipSpeech.GetBool() || gameLocal.time < nextVoiceTime ) {
+		idThread::ReturnFloat( 0.0f );
 		return;
 	}
 	//if we've got an ally, clear out this sound so that he won't say it

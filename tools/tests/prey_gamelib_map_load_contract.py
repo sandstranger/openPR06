@@ -129,21 +129,44 @@ def validate_player_animation_contract() -> None:
         require(play_anim, token, "optional unprefixed Tommy lower animation")
 
 
+def switch_case_body(body: str, label: str) -> str:
+    """Return one `case 'x':` arm of a switch, up to its terminating break."""
+    start = body.find(label)
+    if start == -1:
+        raise AssertionError(f"Missing {label!r} arm in entityDef dependency precache")
+    end = body.find("break;", start)
+    if end == -1:
+        raise AssertionError(f"Unterminated {label!r} arm in entityDef dependency precache")
+    return body[start:end]
+
+
 def validate_decl_precache_contract() -> None:
     game_source = read(GAME_LIBS_ROOT, "src/game/Game_local.cpp")
     cache = cxx_function_body(game_source, "void idGameLocal::CacheDictionaryMedia(")
+    # CacheDictionaryMedia walks every key/value once and dispatches on the
+    # key's first (lower-cased) character, so each dependency key must be
+    # matched, and resolved, inside its own switch arm.
     for token in (
-        'dict->FindKey( "ragdoll" )',
-        "declManager->FindType( DECL_AF",
-        'dict->FindKey( "hud" )',
-        'dict->FindKey( "cursor" )',
-        "uiManager->FindGui",
-        'dict->FindKey( "item" )',
-        "hhUtils::SplitString",
-        'dict->MatchPrefix( "doorobject", NULL )',
-        "FindEntityDef",
+        "dict->GetNumKeyVals()",
+        "dict->GetKeyVal( kvIndex )",
+        "if ( !valStr.Length() ) {",
+        "idStr::ToLower( key[ 0 ] )",
+        "switch ( firstChar ) {",
     ):
-        require(cache, token, "entityDef dependency precache")
+        require(cache, token, "single-pass entityDef dependency precache")
+    for label, key_test, resolve in (
+        ("case 'r':", '!idStr::Icmp( key, "ragdoll" )', "declManager->FindType( DECL_AF, valStr )"),
+        ("case 'h':", '!idStr::Icmp( key, "hud" )', "uiManager->FindGui( valStr.c_str(), true, false, false )"),
+        ("case 'c':", '!idStr::Icmp( key, "cursor" )', "uiManager->FindGui( valStr.c_str(), true, false, false )"),
+        ("case 'i':", '!idStr::Icmp( key, "item" )', "hhUtils::SplitString( valStr, strList, ',' )"),
+        ("case 'i':", "hhUtils::SplitString( valStr, strList, ',' )", "FindEntityDef( strList[ i ].c_str(), false )"),
+        ("case 'd':", '!idStr::Icmpn( key, "doorobject", 10 )', "FindEntityDef( valStr.c_str(), false )"),
+        ("case 'd':", '!idStr::Icmpn( key, "def", 3 )', "FindEntityDef( valStr.c_str(), false )"),
+    ):
+        arm = switch_case_body(cache, label)
+        require(arm, key_test, f"entityDef dependency precache {label}")
+        require(arm, resolve, f"entityDef dependency precache {label}")
+        require_order(arm, key_test, resolve, f"entityDef dependency precache {label}")
 
     multiplayer_source = read(GAME_LIBS_ROOT, "src/game/MultiplayerGame.cpp")
     multiplayer = cxx_function_body(multiplayer_source, "void idMultiplayerGame::Precache(")

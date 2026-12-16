@@ -30,8 +30,8 @@ SAFE_LINK_SCHEMES = {
     "https",
     "mailto",
 }
-REPOSITORY_BLOB_BASE = "https://github.com/themuffinator/openQ4/blob/main/"
-REPOSITORY_TREE_BASE = "https://github.com/themuffinator/openQ4/tree/main/"
+REPOSITORY_BLOB_BASE = "https://github.com/themuffinator/openPR06/blob/main/"
+REPOSITORY_TREE_BASE = "https://github.com/themuffinator/openPR06/tree/main/"
 DEVELOPMENT_ROADMAP = Path("docs/dev/roadmap.md")
 
 
@@ -910,6 +910,7 @@ def rewrite_markdown_links(
     *,
     source_relative: Path | None = None,
     rendered_sources: set[str] | None = None,
+    output_root: Path | None = None,
 ) -> str:
     pattern = re.compile(r"(!?\[(?:[^\[\]]|!\[[^\]]*\]\([^)]+\))+\]\()([^)]+)(\))")
 
@@ -949,6 +950,14 @@ def rewrite_markdown_links(
             resolved = resolve_site_relative(source_relative, stripped_target)
             if resolved is not None:
                 return prefix + REPOSITORY_TREE_BASE + resolved + hash_suffix + suffix
+
+        elif output_root is not None and source_relative is not None:
+            # Repository source files linked from developer notes that are not
+            # packaged into the offline HTML site point at the repository copy
+            # instead of producing dead local links.
+            resolved = resolve_site_relative(source_relative, stripped_target)
+            if resolved is not None and not (output_root / resolved).exists():
+                return prefix + REPOSITORY_BLOB_BASE + resolved + hash_suffix + suffix
 
         return prefix + stripped_target + hash_suffix + suffix
 
@@ -1037,6 +1046,7 @@ def prepare_markdown(
     *,
     source_relative: Path | None = None,
     rendered_sources: set[str] | None = None,
+    output_root: Path | None = None,
 ) -> str:
     normalized = text.replace("\r\n", "\n")
     normalized = re.sub(
@@ -1053,6 +1063,7 @@ def prepare_markdown(
         normalized,
         source_relative=source_relative,
         rendered_sources=rendered_sources,
+        output_root=output_root,
     )
     normalized = convert_task_lists(normalized)
     normalized = convert_github_callouts(normalized)
@@ -1479,6 +1490,7 @@ def generate_release_docs_site(
             raw_text,
             source_relative=spec.source_relative,
             rendered_sources=rendered_sources,
+            output_root=output_root,
         )
         markdown_engine = markdown_lib.Markdown(
             extensions=[

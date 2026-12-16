@@ -83,7 +83,7 @@ def main() -> int:
     require(visibility, r"VK_Exec_ShadowVisibilityPipeline\( interPass\.shadowMode == 2 \)", "the visibility pipeline")
     require(visibility, r"interPass\.programVisibility = true;\s*VK_DrawSingleInteractionMode\( &din, false, 0\.0f, 0\.0f, false \);\s*"
             r"interPass\.programVisibility = false;", "the visibility draw goes through the shadowed interaction")
-    require(visibility, r"vkCmdBindPipeline\([^;]*interPass\.pipelinePointShadowed : interPass\.pipelineShadowed \);",
+    require(visibility, r"(?:VK_Exec_CmdBindPipeline|vkCmdBindPipeline)\([^;]*interPass\.pipelinePointShadowed : interPass\.pipelineShadowed \);",
             "the stock shadowed pipeline is bound again after the visibility draw")
     require(visibility, r"return interPass\.drawCount > drawsBefore;", "false when the visibility did not draw")
     stage = body(interactions, "static void VK_DrawPreyInteractionProgramStage(")
@@ -92,14 +92,24 @@ def main() -> int:
     require(stage, r"stateBits \| GLS_DEPTHMASK \)", "the stage binds the modulated state")
     walk = require(interactions, r"case SL_INTERACTION: \{(.*?)break;\s*\}\s*\}\s*\}",
                    "the SL_INTERACTION case").group(1)
-    require(walk, r"const bool modulate = interPass\.shadowActive;\s*"
-            r"if \( modulate && !VK_DrawProgramReceiverVisibility\( &inter \) \) \{\s*break;\s*\}\s*"
+    # Without the visibility the stage is skipped, unless the RT shadow ring
+    # overflowed: then it draws unshadowed (06d4fdb01).
+    require(walk, r"bool modulate = interPass\.shadowActive;\s*"
+            r"if \( modulate \) \{\s*bool rtOverflow = false;\s*"
+            r"if \( !VK_DrawProgramReceiverVisibility\( &inter, lightColor, &rtOverflow \) \) \{\s*"
+            r"if \( !rtOverflow \) \{\s*break;\s*\}\s*modulate = false;\s*\}\s*\}\s*"
             r"VK_DrawPreyInteractionProgramStage\( &inter, surfaceStage, surfaceRegs, lightColor, modulate \);",
-            "a mapped light must draw the visibility before the program stage and skip the stage without it")
+            "a mapped light must draw the visibility before the program stage and skip the stage without it, "
+            "unless the RT shadow ring overflowed")
     chain = body(interactions, "static void VK_DrawInteractionChain(")
-    require(chain, r"\|\| \( interPass\.rtShadowsActive && surf->material != NULL\s*"
-            r"&& surf->material->HasActiveInteractionProgramStage\( surf->shaderRegisters \) \);",
-            "ray-traced receivers have no visibility pass, so program receivers keep the stencil chain there")
+    # Ray-traced shadows have their own visibility pass (06d4fdb01), so program
+    # receivers no longer keep the stencil chain under them.
+    require(visibility, r"\( interPass\.shadowMode == 3 \)\s*\?\s*VK_RayTracing_ShadowVisibilityPipeline\(\)",
+            "ray-traced lights must draw the RT shadow visibility")
+    require(visibility, r"if \( interPass\.shadowMode == 3 && interPass\.shadowSliceOffset < 0 \) \{[^}]*\*rtOverflowFallback = true;",
+            "an overflowed RT shadow ring must report the unshadowed fallback")
+    if re.search(r"interPass\.rtShadowsActive && surf->material != NULL\s*&& surf->material->HasActiveInteractionProgramStage", chain):
+        raise AssertionError("ray-traced program receivers must use the RT visibility, not the stencil chain")
 
     programs = read(VK / "vk_MaterialPrograms.cpp")
     maskable = body(programs, "bool VK_MaterialPrograms_ProgramReceiverMaskable(")
@@ -115,7 +125,7 @@ def main() -> int:
 
     material = read(ROOT / "src/renderer/Material.cpp")
     level = body(material, "static int R_EffectiveShaderLevel( void )")
-    require(level, r"#ifdef OPENQ4_RENDERER_VK_MODULE\s*if \( VK_Exec_ARBTranslationMode\(\) == 0 \) \{\s*return 0;",
+    require(level, r"#(?:ifdef OPENQ4_RENDERER_VK_MODULE|elif defined\( OPENQ4_RENDERER_VK_MODULE \))\s*if \( VK_Exec_ARBTranslationMode\(\) == 0 \) \{\s*return 0;",
             "with the ARB translation off Vulkan must parse at level 0 so the fallback stages load")
 
     print("vk_program_receiver_visibility_contract: ok")

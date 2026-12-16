@@ -118,7 +118,7 @@ static void DrawCinematicUnderlay( idDeviceContext *dc ) {
 }
 
 static void DrawSplashUnderlay( idDeviceContext *dc ) {
-	const idVec4 underlayColor( 24.0f / 255.0f, 26.0f / 255.0f, 8.0f / 255.0f, 1.0f );
+	const idVec4 underlayColor( 13.0f / 255.0f, 18.0f / 255.0f, 24.0f / 255.0f, 1.0f );
 	dc->DrawFilledRect( 0.0f, 0.0f, 640.0f, 480.0f, underlayColor );
 }
 
@@ -534,15 +534,12 @@ static bool NavigateFocus( idWindow *window, int direction, bool runHoverScripts
 	return true;
 }
 
-static const idMaterial *FindWindowBackgroundSlice( idWindow *window, const char *materialVarName ) {
-	if ( window == NULL || materialVarName == NULL ) {
+static const idMaterial *FindWindowBackgroundSliceMaterial( const idWinBackground &materialVar ) {
+	const char *name = materialVar.c_str();
+	if ( name == NULL || name[0] == '\0' ) {
 		return NULL;
 	}
-	idWinVar *materialVar = window->GetWinVarByName( materialVarName, false );
-	if ( materialVar == NULL || materialVar->c_str() == NULL || materialVar->c_str()[0] == '\0' ) {
-		return NULL;
-	}
-	return declManager->FindMaterial( materialVar->c_str() );
+	return declManager->FindMaterial( name );
 }
 
 struct retailTabLayout_t {
@@ -591,7 +588,7 @@ static const idMaterial *FindRetailWindowMaterial( idWindow *window, const char 
 	if ( window == NULL ) {
 		return NULL;
 	}
-	idWinVar *var = window->GetWinVarByName( name, false );
+	idWinVar *var = window->FindDefinedVarByNameNoCreate( name );
 	if ( var == NULL || var->c_str() == NULL || var->c_str()[0] == '\0' ) {
 		return NULL;
 	}
@@ -600,7 +597,7 @@ static const idMaterial *FindRetailWindowMaterial( idWindow *window, const char 
 
 static idRectangle GetRetailMarginsInsetRect( idWindow *window, const idRectangle &rect ) {
 	idRectangle inset = rect;
-	idWinVar *var = window != NULL ? window->GetWinVarByName( "margins", false ) : NULL;
+	idWinVar *var = window != NULL ? window->FindDefinedVarByNameNoCreate( "margins" ) : NULL;
 	float left = 0.0f;
 	float right = 0.0f;
 	float top = 0.0f;
@@ -1665,8 +1662,13 @@ void idWindow::ClearMouseHover() {
 	hover = false;
 	if ( overChild != NULL ) {
 		overChild->MouseExit();
-		gui->GetPendingCmd() += overChild->cmd;
-		gui->GetPendingCmd() += " ; ";
+		if ( overChild->cmd.Length() > 0 ) {
+			idStr &pendingCmd = gui->GetPendingCmd();
+			if ( pendingCmd.Length() > 0 ) {
+				pendingCmd += " ; ";
+			}
+			pendingCmd += overChild->cmd;
+		}
 		overChild->cmd.Clear();
 		overChild = NULL;
 	}
@@ -2556,7 +2558,9 @@ idWindow::DrawBackground
 ================
 */
 void idWindow::DrawBackground(const idRectangle &drawRect) {
-	const bool hasFrameDecoration = GetWinVarByName( "cornermat", false ) != NULL || GetWinVarByName( "topmat", false ) != NULL;
+	const bool hasDefinedVars = definedVars.Num() > 0;
+	const bool hasFrameDecoration = hasDefinedVars
+		&& ( FindDefinedVarByNameNoCreate( "cornermat" ) != NULL || FindDefinedVarByNameNoCreate( "topmat" ) != NULL );
 	const bool usesRetailSuperWindowFrame = hasFrameDecoration && windowDefType.Icmp( "superWindowDef" ) == 0;
 	const idRectangle backgroundRect = usesRetailSuperWindowFrame ? GetRetailMarginsInsetRect( this, drawRect ) : drawRect;
 	if ( backColor.w() && backgroundRect.w > 0.0f && backgroundRect.h > 0.0f ) {
@@ -2577,15 +2581,15 @@ void idWindow::DrawBackground(const idRectangle &drawRect) {
 		if ( xExpand > 0.0f ) {
 			const float baseWidth = forceAspectWidth > 0.0f ? forceAspectWidth : backgroundRect.w;
 			DrawBackgroundExpansionSlice( dc, backgroundRect, xExpand, baseWidth,
-				FindWindowBackgroundSlice( this, "backgroundLeft" ), matColor, BACKGROUND_EXPANSION_LEFT );
+				FindWindowBackgroundSliceMaterial( backgroundLeft ), matColor, BACKGROUND_EXPANSION_LEFT );
 			DrawBackgroundExpansionSlice( dc, backgroundRect, xExpand, baseWidth,
-				FindWindowBackgroundSlice( this, "backgroundRight" ), matColor, BACKGROUND_EXPANSION_RIGHT );
+				FindWindowBackgroundSliceMaterial( backgroundRight ), matColor, BACKGROUND_EXPANSION_RIGHT );
 		} else if ( yExpand > 0.0f ) {
 			const float baseHeight = forceAspectHeight > 0.0f ? forceAspectHeight : backgroundRect.h;
 			DrawBackgroundExpansionSlice( dc, backgroundRect, yExpand, baseHeight,
-				FindWindowBackgroundSlice( this, "backgroundTop" ), matColor, BACKGROUND_EXPANSION_TOP );
+				FindWindowBackgroundSliceMaterial( backgroundTop ), matColor, BACKGROUND_EXPANSION_TOP );
 			DrawBackgroundExpansionSlice( dc, backgroundRect, yExpand, baseHeight,
-				FindWindowBackgroundSlice( this, "backgroundBottom" ), matColor, BACKGROUND_EXPANSION_BOTTOM );
+				FindWindowBackgroundSliceMaterial( backgroundBottom ), matColor, BACKGROUND_EXPANSION_BOTTOM );
 		}
 	}
 
@@ -2743,7 +2747,7 @@ void idWindow::DrawBackground(const idRectangle &drawRect) {
 		dc->DrawMaterial( backgroundRect.x, backgroundRect.y, backgroundRect.w, backgroundRect.h, background, matColor, scalex, scaley );
 	}
 
-	if ( hasFrameDecoration ) {
+	if ( hasFrameDecoration || !hasDefinedVars ) {
 		return;
 	}
 	const bool isHovered = parent != NULL && parent->overChild == this && !noEvents;
@@ -2757,13 +2761,13 @@ void idWindow::DrawBackground(const idRectangle &drawRect) {
 		return;
 	}
 	float edgeWidth = drawRect.h * 0.5f;
-	idWinVar *edgeVar = GetWinVarByName( "edgewidth", false );
+	idWinVar *edgeVar = FindDefinedVarByNameNoCreate( "edgewidth" );
 	if ( edgeVar != NULL && atof( edgeVar->c_str() ) >= 0.0f ) {
 		edgeWidth = static_cast<float>( atof( edgeVar->c_str() ) );
 	}
 	idVec4 materialColor = matColor;
 	if ( isHovered ) {
-		idWinVar *hoverColorVar = GetWinVarByName( "hovermatcolor", false );
+		idWinVar *hoverColorVar = FindDefinedVarByNameNoCreate( "hovermatcolor" );
 		if ( hoverColorVar != NULL ) ParseRetailVec4( hoverColorVar->c_str(), materialColor );
 	}
 	DrawRetailSegments( dc, drawRect, false, edgeWidth, leftMat, middleMat, rightMat, materialColor, backColor );
@@ -2778,29 +2782,29 @@ void idWindow::DrawBorderAndCaption(const idRectangle &drawRect) {
 	if ( flags & WIN_BORDER && borderSize && borderColor.w() ) {
 		dc->DrawRect(drawRect.x, drawRect.y, drawRect.w, drawRect.h, borderSize, borderColor);
 	}
-	if ( windowDefType.Icmp( "superWindowDef" ) == 0 &&
-		 ( GetWinVarByName( "cornermat", false ) != NULL || GetWinVarByName( "topmat", false ) != NULL ) ) {
+	if ( definedVars.Num() > 0 && windowDefType.Icmp( "superWindowDef" ) == 0 &&
+		 ( FindDefinedVarByNameNoCreate( "cornermat" ) != NULL || FindDefinedVarByNameNoCreate( "topmat" ) != NULL ) ) {
 		const idMaterial *cornerMat = FindRetailWindowMaterial( this, "cornermat" );
 		const idMaterial *topMat = FindRetailWindowMaterial( this, "topmat" );
 		const idMaterial *sideMat = FindRetailWindowMaterial( this, "leftmat" );
 		float cornerWidth = cornerMat != NULL ? static_cast<float>( cornerMat->GetImageWidth() ) : 16.0f;
 		float cornerHeight = cornerMat != NULL ? static_cast<float>( cornerMat->GetImageHeight() ) : 16.0f;
-		idWinVar *cornerSize = GetWinVarByName( "cornersize", false );
+		idWinVar *cornerSize = FindDefinedVarByNameNoCreate( "cornersize" );
 		if ( cornerSize != NULL ) ParseRetailFloatPair( cornerSize->c_str(), cornerWidth, cornerHeight );
 		float edgeSizeX = 4.0f;
 		float edgeSizeY = 4.0f;
-		idWinVar *edgeSize = GetWinVarByName( "edgesize", false );
+		idWinVar *edgeSize = FindDefinedVarByNameNoCreate( "edgesize" );
 		if ( edgeSize != NULL ) ParseRetailFloatPair( edgeSize->c_str(), edgeSizeX, edgeSizeY );
 		DrawRetailSuperWindowFrame( dc, drawRect, cornerMat, sideMat, topMat, cornerWidth, cornerHeight, edgeSizeX, edgeSizeY, matColor );
 	}
 	if ( IsTabDef() && parent != NULL && parent->IsTabContainerDef() ) {
 		idVec4 separatorColor( 0.74f, 0.81f, 0.88f, 1.0f );
-		idWinVar *separatorVar = GetWinVarByName( "sepcolor", false );
-		if ( separatorVar == NULL ) separatorVar = parent->GetWinVarByName( "sepcolor", false );
+		idWinVar *separatorVar = FindDefinedVarByNameNoCreate( "sepcolor" );
+		if ( separatorVar == NULL ) separatorVar = parent->FindDefinedVarByNameNoCreate( "sepcolor" );
 		if ( separatorVar != NULL ) ParseRetailVec4( separatorVar->c_str(), separatorColor );
 		idVec4 lines( 1.0f, 1.0f, 1.0f, 1.0f );
-		idWinVar *linesVar = GetWinVarByName( "seperatorlines", false );
-		if ( linesVar == NULL ) linesVar = GetWinVarByName( "separatorlines", false );
+		idWinVar *linesVar = FindDefinedVarByNameNoCreate( "seperatorlines" );
+		if ( linesVar == NULL ) linesVar = FindDefinedVarByNameNoCreate( "separatorlines" );
 		if ( linesVar != NULL ) ParseRetailVec4( linesVar->c_str(), lines );
 		// An active tab and its page are one surface (prey-ui-visual-design.md,
 		// section 6): the outline breaks across the active tab's span on the
@@ -3250,7 +3254,7 @@ bool idWindow::CanKeepForLevelLoad() const {
     const auto& type = typeid(*this);
     if (type != typeid(idWindow) && type != typeid(idBindWindow) && type != typeid(idChoiceWindow) &&
         type != typeid(idEditWindow) && type != typeid(idFieldWindow) && type != typeid(idListWindow) &&
-        type != typeid(idSliderWindow) && type != typeid(idRenderWindow)) return false;
+        type != typeid(idSliderWindow) && type != typeid(idRenderWindow) && type != typeid(idObituaryWindow)) return false;
     for (int i = 0; i < children.Num(); ++i) {
         // Prey GUIs can hand a child to another window (tab and list
         // containers). The defaults snapshot is a savegame stream, which
@@ -4552,6 +4556,7 @@ void idWindow::UpdateTabContainerState( bool runActivateScript ) {
 				desktop->captureChild = NULL;
 			}
 			if ( desktop->focusedChild != NULL && IsRetailWindowDescendantOf( desktop->focusedChild, tab ) ) {
+				desktop->focusedChild->flags &= ~WIN_FOCUS;
 				desktop->focusedChild->LoseFocus();
 				desktop->focusedChild = NULL;
 			}
@@ -4605,12 +4610,12 @@ void idWindow::DrawTabContainerTabs() {
 		}
 		idVec4 textColor = active ? tab->foreColor : ( hoverTab ? tab->hoverColor : tab->foreColor );
 		if ( active ) {
-			idWinVar *var = tab->GetWinVarByName( "activecolor", false );
+			idWinVar *var = tab->FindDefinedVarByNameNoCreate( "activecolor" );
 			if ( var != NULL ) ParseRetailVec4( var->c_str(), textColor );
 		}
 		idVec4 materialColor = tab->matColor;
 		if ( hoverTab && !active ) {
-			idWinVar *var = tab->GetWinVarByName( "hovermatcolor", false );
+			idWinVar *var = tab->FindDefinedVarByNameNoCreate( "hovermatcolor" );
 			if ( var != NULL ) ParseRetailVec4( var->c_str(), materialColor );
 		}
 		const idMaterial *startMat = NULL;
@@ -4632,7 +4637,7 @@ void idWindow::DrawTabContainerTabs() {
 			middleMat = declManager->FindMaterial( active ? "guis/assets/menu/tabstripactive.tga" : "guis/assets/menu/tabstrip.tga" );
 		}
 		float edgeWidth = 8.0f;
-		idWinVar *edgeVar = tab->GetWinVarByName( "buttonedgewidth", false );
+		idWinVar *edgeVar = tab->FindDefinedVarByNameNoCreate( "buttonedgewidth" );
 		if ( edgeVar != NULL && atof( edgeVar->c_str() ) >= 0.0f ) {
 			edgeWidth = static_cast<float>( atof( edgeVar->c_str() ) );
 		}

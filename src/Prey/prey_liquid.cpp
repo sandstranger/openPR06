@@ -72,15 +72,19 @@ void hhLiquid::Disturb( const idVec3 &point, const idBounds &bounds, const float
 
 void hhLiquid::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &dir, const char *damageDefName, const float damageScale, const int location ) {
 	idBounds bounds(idVec3(-1,-1,-1), idVec3(1,1,1));
-	if (inflictor) {
+	idVec3 disturbOrigin = GetOrigin();
+	if ( inflictor && inflictor->GetPhysics() ) {
 		bounds = inflictor->GetPhysics()->GetBounds();
+		disturbOrigin = inflictor->GetPhysics()->GetOrigin();
+	} else if ( attacker && attacker->GetPhysics() ) {
+		disturbOrigin = attacker->GetPhysics()->GetOrigin();
 	}
 
 	const idDict *damageDef = gameLocal.FindEntityDefDict( damageDefName );
 	if (damageDef) {
 		float disturbance = damageDef->GetFloat("liquid_disturbance");
 		float boundsfactor = damageDef->GetFloat("liquid_bounds_expand");
-		Disturb(inflictor->GetPhysics()->GetOrigin(), bounds.Expand(boundsfactor), disturbance);
+		Disturb(disturbOrigin, bounds.Expand(boundsfactor), disturbance);
 	}
 }
 

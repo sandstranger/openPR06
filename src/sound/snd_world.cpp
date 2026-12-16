@@ -375,6 +375,7 @@ idSoundWorldLocal::idSoundWorldLocal()
 	enviroSuitActive = false;
 	underwaterActive = false;
 	spiritWalkActive = false;
+	hasOpenSoundGamePortals = false;
 	liquidTest = NULL;
 }
 
@@ -840,6 +841,18 @@ void idSoundWorldLocal::Update()
 	float accumulatedShakeAmp = 0.0f;
 
 	int currentTime = GetSoundTime();
+	hasOpenSoundGamePortals = false;
+	if( renderWorld != NULL )
+	{
+		for( qhandle_t h = renderWorld->NumPortals(); h > 0 && renderWorld->IsGamePortal( h ); --h )
+		{
+			if( ( renderWorld->GetPortalState( h ) & PS_BLOCK_SOUND ) == 0 )
+			{
+				hasOpenSoundGamePortals = true;
+				break;
+			}
+		}
+	}
 	for( int e = emitters.Num() - 1; e >= 0; e-- )
 	{
 		idSoundEmitterLocal* emitter = emitters[e];
@@ -1380,13 +1393,17 @@ void idSoundWorldLocal::ResolveOrigin( const int stackDepth, const soundPortalTr
 	}
 
 	// Triangle-inequality branch-and-bound: when closed-door penalties are
-	// non-negative, any remaining path to the listener adds at least the
-	// straight-line distance from soundOrigin to listener.pos (scaled slightly
-	// below 1.0 to cover LengthFast's reciprocal-sqrt approximation error).
+	// non-negative and no Prey non-Euclidean game portal can teleport the path,
+	// any remaining path to the listener adds at least the straight-line
+	// distance from soundOrigin to listener.pos. Every leg the search adds up
+	// uses LengthFast, which reads up to 0.175% short (one Newton step of the
+	// reciprocal square root never overshoots), so the bound must stay below
+	// 0.99825 of that distance; 0.997 keeps a margin for float rounding.
 	const float doorDistanceAdd = s_doorDistanceAdd.GetFloat();
 	const idVec3 dirToListener = listener.pos - soundOrigin;
-	const float minRemaining = ( doorDistanceAdd >= 0.0f ) ? ( dirToListener.LengthFast() * 0.999f ) : 0.0f;
-	if( doorDistanceAdd >= 0.0f && dist + minRemaining >= def->spatializedDistance )
+	const bool useEuclideanLowerBound = doorDistanceAdd >= 0.0f && !( hasOpenSoundGamePortals && def->FlowsThroughGamePortals() );
+	const float minRemaining = useEuclideanLowerBound ? ( dirToListener.LengthFast() * 0.997f ) : 0.0f;
+	if( useEuclideanLowerBound && dist + minRemaining >= def->spatializedDistance )
 	{
 		return;
 	}

@@ -74,8 +74,9 @@ void hhEntityFx::CleanUpSingleAction( const idFXSingleAction& fxaction, idFXLoca
 
 	// HUMANHEAD pdm: sound "duration" support
 	if ( fxaction.type == FX_SOUND && fxaction.sibling == -1 && laction.soundStarted ) {
-		const idSoundShader *def = declManager->FindSound( fxaction.data );
-		refSound.referenceSound->StopSound( SND_CHANNEL_ANY );
+		if ( refSound.referenceSound ) {
+			refSound.referenceSound->StopSound( SND_CHANNEL_ANY );
+		}
 	}
 
 	if ( fxaction.type == FX_PARTICLE && fxaction.sibling == -1 ) {
@@ -91,6 +92,7 @@ hhEntityFx::Hide
 ================
 */
 void hhEntityFx::Hide() {
+	idEntity::Hide();
 	CleanUp();
 }
 
@@ -134,7 +136,9 @@ void hhEntityFx::Run( int time ) {
 		// each event can have it's own delay and restart
 		//
 		int actualStart = laction.delay ? laction.start + (int)( laction.delay * 1000 ) : laction.start;
-		float pct = (float)( time - actualStart ) / (1000 * fxaction.duration );
+		float pct = ( fxaction.duration > 0.0f )
+			? (float)( time - actualStart ) / ( 1000.0f * fxaction.duration )
+			: ( ( time > actualStart ) ? 1.0f : 0.0f );
 		if ( pct >= 1.0f ) {
 			laction.start = -1;
 			float totalDelay = 0.0f;
@@ -541,15 +545,20 @@ hhEntityFx *hhEntityFx::StartFx( const char *fx, const idVec3 *useOrigin, const 
 	args.SetBool( "start", true );
 	args.Set( "fx", fx );
 	hhEntityFx *nfx = static_cast<hhEntityFx *>( gameLocal.SpawnEntityType( hhEntityFx::Type, &args ) );
-	if ( nfx->Joint() && *nfx->Joint() ) {
+	if ( !nfx ) {
+		return NULL;
+	}
+	if ( nfx->Joint() && *nfx->Joint() && ent ) {
 		nfx->BindToJoint( ent, nfx->Joint(), true );
 		nfx->SetOrigin( vec3_origin );
 	} else {
-		nfx->SetOrigin( (useOrigin) ? *useOrigin : ent->GetPhysics()->GetOrigin() );
-		nfx->SetAxis( (useAxis) ? *useAxis : ent->GetPhysics()->GetAxis() );
+		const idVec3 origin = useOrigin ? *useOrigin : ( ent ? ent->GetPhysics()->GetOrigin() : vec3_origin );
+		const idMat3 axis = useAxis ? *useAxis : ( ent ? ent->GetPhysics()->GetAxis() : mat3_identity );
+		nfx->SetOrigin( origin );
+		nfx->SetAxis( axis );
 	}
 
-	if ( bind ) {
+	if ( bind && ent ) {
 		// never bind to world spawn
 		if ( ent != gameLocal.world ) {
 			nfx->Bind( ent, true );
@@ -574,13 +583,17 @@ void hhEntityFx::SetParticleShaderParm( int parmnum, float value ) {
 		return;
 	}
 
-	for( int ieff = 0; ieff < fxEffect->events.Num(); ieff++ ) {
+	if ( !fxEffect ) {
+		return;
+	}
+
+	for( int ieff = 0; ieff < fxEffect->events.Num() && ieff < actions.Num(); ieff++ ) {
 		const idFXSingleAction& fxaction = fxEffect->events[ieff];
 		idFXLocalAction *useAction = NULL;
 		idFXLocalAction& laction = actions[ieff];
 		if ( fxaction.sibling == -1 ) {
 			useAction = &laction;
-		} else {
+		} else if ( fxaction.sibling >= 0 && fxaction.sibling < actions.Num() ) {
 			useAction = &actions[fxaction.sibling];
 		}
 		if ( !useAction ) {

@@ -17,6 +17,7 @@ public:
 					idHashTable( int newtablesize = 256 );
 					idHashTable( const idHashTable<Type> &map );
 					~idHashTable( void );
+	idHashTable<Type> &operator=( const idHashTable<Type> &map );
 
 					// returns total size of allocated memory
 	size_t			Allocated( void ) const;
@@ -153,6 +154,42 @@ template< class Type >
 ID_INLINE idHashTable<Type>::~idHashTable( void ) {
 	Clear();
 	delete[] heads;
+}
+
+/*
+================
+idHashTable<Type>::operator=
+================
+*/
+template< class Type >
+ID_INLINE idHashTable<Type> &idHashTable<Type>::operator=( const idHashTable<Type> &map ) {
+	if ( this == &map ) {
+		return *this;
+	}
+
+	assert( map.tablesize > 0 );
+	Clear();
+	if ( tablesize != map.tablesize ) {
+		delete[] heads;
+		tablesize = map.tablesize;
+		tablesizemask = map.tablesizemask;
+		heads = new hashnode_s *[ tablesize ];
+	}
+	numentries = map.numentries;
+
+	for ( int i = 0; i < tablesize; i++ ) {
+		if ( !map.heads[ i ] ) {
+			heads[ i ] = NULL;
+			continue;
+		}
+		hashnode_s **prev = &heads[ i ];
+		for ( const hashnode_s *node = map.heads[ i ]; node != NULL; node = node->next ) {
+			*prev = new hashnode_s( node->key, node->value, NULL );
+			prev = &( *prev )->next;
+		}
+	}
+
+	return *this;
 }
 
 /*

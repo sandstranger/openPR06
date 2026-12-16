@@ -78,6 +78,14 @@ void idPhysics_RigidBody::Integrate( float deltaTime, rigidBodyPState_t &next ) 
 	next.atRest = current.atRest;
 }
 
+static bool RB_Vec3IsFinite( const idVec3 &v ) {
+	return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
+}
+
+static bool RB_Mat3IsFinite( const idMat3 &m ) {
+	return RB_Vec3IsFinite( m[0] ) && RB_Vec3IsFinite( m[1] ) && RB_Vec3IsFinite( m[2] );
+}
+
 /*
 ================
 idPhysics_RigidBody::CollisionImpulse
@@ -121,7 +129,14 @@ bool idPhysics_RigidBody::CollisionImpulse( const trace_t &collision, idVec3 &im
 	if ( info.invMass ) {
 		impulseDenominator += info.invMass + ( ( info.invInertiaTensor * info.position.Cross( collision.c.normal ) ).Cross( info.position ) * collision.c.normal );
 	}
-	impulse = (impulseNumerator / impulseDenominator) * collision.c.normal;
+	if ( std::isfinite( impulseNumerator ) && std::isfinite( impulseDenominator ) && idMath::Fabs( impulseDenominator ) >= 1e-8f ) {
+		impulse = ( impulseNumerator / impulseDenominator ) * collision.c.normal;
+		if ( !RB_Vec3IsFinite( impulse ) ) {
+			impulse.Zero();
+		}
+	} else {
+		impulse.Zero();
+	}
 
 	// update linear and angular momentum with impulse
 	current.i.linearMomentum += impulse;
@@ -263,11 +278,14 @@ void idPhysics_RigidBody::ContactFriction( float deltaTime ) {
 		magnitude = normal.Normalize();
 		impulseNumerator = contactFriction * magnitude;
 		impulseDenominator = inverseMass + ( ( inverseWorldInertiaTensor * r.Cross( normal ) ).Cross( r ) * normal );
-		impulse = (impulseNumerator / impulseDenominator) * normal;
-
-		// apply friction impulse
-		current.i.linearMomentum += impulse;
-		current.i.angularMomentum += r.Cross(impulse);
+		if ( std::isfinite( impulseNumerator ) && std::isfinite( impulseDenominator ) && idMath::Fabs( impulseDenominator ) >= 1e-8f ) {
+			impulse = ( impulseNumerator / impulseDenominator ) * normal;
+			if ( RB_Vec3IsFinite( impulse ) ) {
+				// apply friction impulse
+				current.i.linearMomentum += impulse;
+				current.i.angularMomentum += r.Cross( impulse );
+			}
+		}
 
 		// if moving towards the surface at the contact point
 		if ( normalVelocity * contacts[i].normal < 0.0f ) {
@@ -275,11 +293,14 @@ void idPhysics_RigidBody::ContactFriction( float deltaTime ) {
 			normal = -normalVelocity;
 			impulseNumerator = normal.Normalize();
 			impulseDenominator = inverseMass + ( ( inverseWorldInertiaTensor * r.Cross( normal ) ).Cross( r ) * normal );
-			impulse = (impulseNumerator / impulseDenominator) * normal;
-
-			// apply impulse
-			current.i.linearMomentum += impulse;
-			current.i.angularMomentum += r.Cross( impulse );
+			if ( std::isfinite( impulseNumerator ) && std::isfinite( impulseDenominator ) && idMath::Fabs( impulseDenominator ) >= 1e-8f ) {
+				impulse = ( impulseNumerator / impulseDenominator ) * normal;
+				if ( RB_Vec3IsFinite( impulse ) ) {
+					// apply impulse
+					current.i.linearMomentum += impulse;
+					current.i.angularMomentum += r.Cross( impulse );
+				}
+			}
 		}
 	}
 }
@@ -913,8 +934,13 @@ bool idPhysics_RigidBody::Evaluate( int timeStepMSec, int endTimeMSec ) {
 			}
 		}
 
-		current.i.linearMomentum = mass * ( ( current.i.position - oldOrigin ) / timeStep );
-		current.i.angularMomentum = inertiaTensor * ( ( current.i.orientation * oldAxis.Transpose() ).ToAngularVelocity() / timeStep );
+		if ( timeStep > 0.0f ) {
+			current.i.linearMomentum = mass * ( ( current.i.position - oldOrigin ) / timeStep );
+			current.i.angularMomentum = inertiaTensor * ( ( current.i.orientation * oldAxis.Transpose() ).ToAngularVelocity() / timeStep );
+		} else {
+			current.i.linearMomentum.Zero();
+			current.i.angularMomentum.Zero();
+		}
 		current.externalForce.Zero();
 		current.externalTorque.Zero();
 
@@ -956,9 +982,16 @@ bool idPhysics_RigidBody::Evaluate( int timeStepMSec, int endTimeMSec ) {
 	// tripping the huge-translation assert in debug builds. Absorb the motion instead and
 	// name the body, so whatever launched it can be found.
 	const float stepDistSqr = ( next.i.position - current.i.position ).LengthSqr();
-	if ( stepDistSqr > Square( CM_MAX_TRACE_DIST ) ) {
-		gameLocal.Warning( "rigid body step of %.0f units for entity '%s' type '%s' (mass %.4f, speed %.0f) at (%s); stopping it",
-							idMath::Sqrt( stepDistSqr ), self->name.c_str(), self->GetType()->classname,
+	const bool nextFinite = RB_Vec3IsFinite( next.i.position )
+		&& RB_Mat3IsFinite( next.i.orientation )
+		&& RB_Vec3IsFinite( next.i.linearMomentum )
+		&& RB_Vec3IsFinite( next.i.angularMomentum )
+		&& std::isfinite( stepDistSqr );
+	if ( !nextFinite || stepDistSqr > Square( CM_MAX_TRACE_DIST ) ) {
+		gameLocal.Warning( "rigid body %s step (%.0f units) for entity '%s' type '%s' (mass %.4f, speed %.0f) at (%s); stopping it",
+							nextFinite ? "oversized" : "non-finite",
+							nextFinite ? idMath::Sqrt( stepDistSqr ) : 0.0f,
+							self->name.c_str(), self->GetType()->classname,
 							mass, ( inverseMass * current.i.linearMomentum ).Length(), current.i.position.ToString( 0 ) );
 		next = current;
 		next.i.linearMomentum.Zero();
@@ -1466,9 +1499,12 @@ idPhysics_RigidBody::SetPushed
 ================
 */
 void idPhysics_RigidBody::SetPushed( int deltaTime ) {
+	if ( deltaTime <= 0 ) {
+		return;
+	}
 	idRotation rotation;
 
-	rotation = ( saved.i.orientation * current.i.orientation ).ToRotation();
+	rotation = ( saved.i.orientation.Transpose() * current.i.orientation ).ToRotation();
 
 	// velocity with which the af is pushed
 	current.pushVelocity.SubVec3(0) += ( current.i.position - saved.i.position ) / ( deltaTime * idMath::M_MS2SEC );
@@ -1596,48 +1632,65 @@ idPhysics_RigidBody::ReadFromSnapshot
 void idPhysics_RigidBody::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 	idCQuat quat, localQuat;
 
-	//HUMANHEAD rww - we need to gravity direction on the client now
+	// Read all fields into temporaries first to keep the bit stream aligned
+	// even if a corrupt packet contains non-finite values or overflows.
 	idVec3 newGrav;
 	newGrav.x = msg.ReadFloat();
 	newGrav.y = msg.ReadFloat();
 	newGrav.z = msg.ReadFloat();
 
-	SetGravity(newGrav);
-	//HUMANHEAD END
-
-	dropToFloor = !!msg.ReadBits(1); //HUMANHEAD rww
-
-	current.atRest = msg.ReadLong();
-	current.i.position[0] = msg.ReadFloat();
-	current.i.position[1] = msg.ReadFloat();
-	current.i.position[2] = msg.ReadFloat();
+	const bool newDropToFloor = !!msg.ReadBits(1);
+	rigidBodyPState_t next = current;
+	next.atRest = msg.ReadLong();
+	next.i.position[0] = msg.ReadFloat();
+	next.i.position[1] = msg.ReadFloat();
+	next.i.position[2] = msg.ReadFloat();
 	quat.x = msg.ReadFloat();
 	quat.y = msg.ReadFloat();
 	quat.z = msg.ReadFloat();
-	current.i.linearMomentum[0] = msg.ReadFloat( RB_MOMENTUM_EXPONENT_BITS, RB_MOMENTUM_MANTISSA_BITS );
-	current.i.linearMomentum[1] = msg.ReadFloat( RB_MOMENTUM_EXPONENT_BITS, RB_MOMENTUM_MANTISSA_BITS );
-	current.i.linearMomentum[2] = msg.ReadFloat( RB_MOMENTUM_EXPONENT_BITS, RB_MOMENTUM_MANTISSA_BITS );
-	current.i.angularMomentum[0] = msg.ReadFloat( RB_MOMENTUM_EXPONENT_BITS, RB_MOMENTUM_MANTISSA_BITS );
-	current.i.angularMomentum[1] = msg.ReadFloat( RB_MOMENTUM_EXPONENT_BITS, RB_MOMENTUM_MANTISSA_BITS );
-	current.i.angularMomentum[2] = msg.ReadFloat( RB_MOMENTUM_EXPONENT_BITS, RB_MOMENTUM_MANTISSA_BITS );
-	current.localOrigin[0] = msg.ReadDeltaFloat( current.i.position[0] );
-	current.localOrigin[1] = msg.ReadDeltaFloat( current.i.position[1] );
-	current.localOrigin[2] = msg.ReadDeltaFloat( current.i.position[2] );
+	next.i.linearMomentum[0] = msg.ReadFloat( RB_MOMENTUM_EXPONENT_BITS, RB_MOMENTUM_MANTISSA_BITS );
+	next.i.linearMomentum[1] = msg.ReadFloat( RB_MOMENTUM_EXPONENT_BITS, RB_MOMENTUM_MANTISSA_BITS );
+	next.i.linearMomentum[2] = msg.ReadFloat( RB_MOMENTUM_EXPONENT_BITS, RB_MOMENTUM_MANTISSA_BITS );
+	next.i.angularMomentum[0] = msg.ReadFloat( RB_MOMENTUM_EXPONENT_BITS, RB_MOMENTUM_MANTISSA_BITS );
+	next.i.angularMomentum[1] = msg.ReadFloat( RB_MOMENTUM_EXPONENT_BITS, RB_MOMENTUM_MANTISSA_BITS );
+	next.i.angularMomentum[2] = msg.ReadFloat( RB_MOMENTUM_EXPONENT_BITS, RB_MOMENTUM_MANTISSA_BITS );
+	next.localOrigin[0] = msg.ReadDeltaFloat( next.i.position[0] );
+	next.localOrigin[1] = msg.ReadDeltaFloat( next.i.position[1] );
+	next.localOrigin[2] = msg.ReadDeltaFloat( next.i.position[2] );
 	localQuat.x = msg.ReadDeltaFloat( quat.x );
 	localQuat.y = msg.ReadDeltaFloat( quat.y );
 	localQuat.z = msg.ReadDeltaFloat( quat.z );
-	current.pushVelocity[0] = msg.ReadDeltaFloat( 0.0f, RB_VELOCITY_EXPONENT_BITS, RB_VELOCITY_MANTISSA_BITS );
-	current.pushVelocity[1] = msg.ReadDeltaFloat( 0.0f, RB_VELOCITY_EXPONENT_BITS, RB_VELOCITY_MANTISSA_BITS );
-	current.pushVelocity[2] = msg.ReadDeltaFloat( 0.0f, RB_VELOCITY_EXPONENT_BITS, RB_VELOCITY_MANTISSA_BITS );
-	current.externalForce[0] = msg.ReadDeltaFloat( 0.0f, RB_FORCE_EXPONENT_BITS, RB_FORCE_MANTISSA_BITS );
-	current.externalForce[1] = msg.ReadDeltaFloat( 0.0f, RB_FORCE_EXPONENT_BITS, RB_FORCE_MANTISSA_BITS );
-	current.externalForce[2] = msg.ReadDeltaFloat( 0.0f, RB_FORCE_EXPONENT_BITS, RB_FORCE_MANTISSA_BITS );
-	current.externalTorque[0] = msg.ReadDeltaFloat( 0.0f, RB_FORCE_EXPONENT_BITS, RB_FORCE_MANTISSA_BITS );
-	current.externalTorque[1] = msg.ReadDeltaFloat( 0.0f, RB_FORCE_EXPONENT_BITS, RB_FORCE_MANTISSA_BITS );
-	current.externalTorque[2] = msg.ReadDeltaFloat( 0.0f, RB_FORCE_EXPONENT_BITS, RB_FORCE_MANTISSA_BITS );
+	next.pushVelocity[0] = msg.ReadDeltaFloat( 0.0f, RB_VELOCITY_EXPONENT_BITS, RB_VELOCITY_MANTISSA_BITS );
+	next.pushVelocity[1] = msg.ReadDeltaFloat( 0.0f, RB_VELOCITY_EXPONENT_BITS, RB_VELOCITY_MANTISSA_BITS );
+	next.pushVelocity[2] = msg.ReadDeltaFloat( 0.0f, RB_VELOCITY_EXPONENT_BITS, RB_VELOCITY_MANTISSA_BITS );
+	next.externalForce[0] = msg.ReadDeltaFloat( 0.0f, RB_FORCE_EXPONENT_BITS, RB_FORCE_MANTISSA_BITS );
+	next.externalForce[1] = msg.ReadDeltaFloat( 0.0f, RB_FORCE_EXPONENT_BITS, RB_FORCE_MANTISSA_BITS );
+	next.externalForce[2] = msg.ReadDeltaFloat( 0.0f, RB_FORCE_EXPONENT_BITS, RB_FORCE_MANTISSA_BITS );
+	next.externalTorque[0] = msg.ReadDeltaFloat( 0.0f, RB_FORCE_EXPONENT_BITS, RB_FORCE_MANTISSA_BITS );
+	next.externalTorque[1] = msg.ReadDeltaFloat( 0.0f, RB_FORCE_EXPONENT_BITS, RB_FORCE_MANTISSA_BITS );
+	next.externalTorque[2] = msg.ReadDeltaFloat( 0.0f, RB_FORCE_EXPONENT_BITS, RB_FORCE_MANTISSA_BITS );
 
-	current.i.orientation = quat.ToMat3();
-	current.localAxis = localQuat.ToMat3();
+	auto vecFinite = []( const idVec3 &v ) {
+		return !FLOAT_IS_NAN( v.x ) && !FLOAT_IS_INF( v.x )
+			&& !FLOAT_IS_NAN( v.y ) && !FLOAT_IS_INF( v.y )
+			&& !FLOAT_IS_NAN( v.z ) && !FLOAT_IS_INF( v.z );
+	};
+	if ( msg.IsReadOverflowed() || !vecFinite( newGrav ) || !vecFinite( next.i.position )
+			|| !vecFinite( next.i.linearMomentum ) || !vecFinite( next.i.angularMomentum )
+			|| !vecFinite( next.localOrigin ) || !vecFinite( next.pushVelocity.SubVec3( 0 ) )
+			|| !vecFinite( next.externalForce ) || !vecFinite( next.externalTorque )
+			|| FLOAT_IS_NAN( quat.x ) || FLOAT_IS_NAN( quat.y ) || FLOAT_IS_NAN( quat.z )
+			|| FLOAT_IS_NAN( localQuat.x ) || FLOAT_IS_NAN( localQuat.y ) || FLOAT_IS_NAN( localQuat.z ) ) {
+		return;
+	}
+
+	SetGravity( newGrav );
+	dropToFloor = newDropToFloor;
+	current = next;
+	idQuat q = quat.ToQuat(); q.Normalize();
+	idQuat lq = localQuat.ToQuat(); lq.Normalize();
+	current.i.orientation = q.ToMat3();
+	current.localAxis = lq.ToMat3();
 
 	if ( clipModel ) {
 		clipModel->Link( gameLocal.clip, self, clipModel->GetId(), current.i.position, current.i.orientation );

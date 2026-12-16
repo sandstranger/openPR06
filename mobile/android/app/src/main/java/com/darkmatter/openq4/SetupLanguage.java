@@ -4,8 +4,8 @@ package com.darkmatter.openq4;
 import java.util.Locale;
 
 final class SetupLanguage {
-    static final String[] TAGS = {"en", "de", "es", "fr"};
-    private static final String[] ENGINE = {"english", "german", "spanish", "french"};
+    static final String[] TAGS = {"en", "de", "es", "fr", "it"};
+    private static final String[] ENGINE = {"english", "german", "spanish", "french", "italian"};
     static int index(String tag) {
         for (int i = 0; i < TAGS.length; ++i) if (TAGS[i].equals(tag)) return i;
         return 0;

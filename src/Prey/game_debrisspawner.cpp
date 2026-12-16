@@ -161,8 +161,9 @@ void hhDebrisSpawner::SpawnDebris() {
 	// Optimization: if player is far away, don't spawn the chunks
 	if (!gameLocal.isMultiplayer) {
 		float maxDistance = spawnArgs.GetFloat("max_debris_distance");
-		if (maxDistance > 0.0f) {
-			float distSquared = (gameLocal.GetLocalPlayer()->GetOrigin() - origin).LengthSqr();
+		idPlayer *localPlayer = gameLocal.GetLocalPlayer();
+		if (maxDistance > 0.0f && localPlayer != NULL) {
+			float distSquared = (localPlayer->GetOrigin() - origin).LengthSqr();
 			if (distSquared > maxDistance*maxDistance) {
 				return;
 			}

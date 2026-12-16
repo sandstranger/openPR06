@@ -24,7 +24,7 @@ For installation and a feature overview, see the [README](README.md). For buildi
 
 ## Compatibility
 
-openPR06 runs the official PREY (2006) game data from your own install with its own engine and its own build of the PREY SDK game code. Compatibility here means compatibility with the official assets, not binary interchangeability with the proprietary retail DLLs. openPR06 has no release yet; the April 2026 nightlies on the Releases page predate the move onto the current openQ4 engine.
+openPR06 runs the official PREY (2006) game data from your own install with its own engine and its own build of the PREY SDK game code. Compatibility here means compatibility with the official assets, not binary interchangeability with the proprietary retail DLLs. Its first release was [0.15.0, the First Contact Edition](https://github.com/themuffinator/openPR06/releases/tag/v0.15.0) and the latest is [0.16.0, the Talon Edition](https://github.com/themuffinator/openPR06/releases/tag/v0.16.0); the April 2026 nightlies on the Releases page predate the move onto the current openQ4 engine.
 
 ### Landed
 
@@ -33,7 +33,7 @@ openPR06 runs the official PREY (2006) game data from your own install with its 
 - **Unified game module loader** — the engine builds and stages one `game_<arch>` module under `basepr/` for both single-player and multiplayer.
 - **In-tree game library** — the PREY SDK-derived game sources live in `src/game/`, `src/Prey/` and `src/preyengine/` and build into that one module.
 - **Official PK4 layout validation** — startup rejects missing or modified required base packs while `fs_validateOfficialPaks 1` is set. See [Asset Validation](#asset-validation).
-- **Windows and Linux x64 CI** — active CI (`openpr06-validation.yml`) builds and stages the engine, dedicated server, OpenGL and Vulkan renderers and the unified game module on Windows x64 and Linux x64. The macOS and ARM64 build files are inherited from openQ4, but nothing builds them and they aren't supported.
+- **Cross-platform CI** — active CI (`openpr06-validation.yml`) builds and stages the engine, dedicated server, OpenGL and Vulkan renderers and the unified game module on Windows x64 and ARM64, Linux x64 and ARM64, and macOS Apple silicon (OpenGL and Metal bridge) and Intel x64, plus Android host checks. Releases are packaged by `manual-release.yml` (Windows x64/ARM64, Linux x64/ARM64, macOS Apple silicon preview). Only Windows x64 has had real PREY play-testing so far.
 - **Precomputed light-grid irradiance** — portal-area light grids can be baked, loaded, visualized and applied as an indirect-diffuse pass. See [Light Grids](#light-grids).
 
 ### In Progress
@@ -71,6 +71,7 @@ Local builds stage this layout into `.install/`, the runtime package root.
     ├── game_x64             # Unified game module (.dll / .so)
     ├── pak0.pk4             # openPR06 core runtime content: GLSL programs, fonts, strings, menus, scripts
     ├── pak1.pk4             # openPR06 interface artwork (clients only)
+    ├── pak2.pk4             # openPR06 recaptured level loadscreens (bulk, clients only)
     └── mod.json             # Game-directory manifest
 ```
 
@@ -88,6 +89,7 @@ Local builds stage this layout into `.install/`, the runtime package root.
 | [libogg](https://xiph.org/ogg/) | 1.3.6 | Ogg bitstream support |
 | [libvorbis](https://xiph.org/vorbis/) | 1.3.7 | Ogg Vorbis audio decoding and file access |
 | [stb_vorbis](https://github.com/nothings/stb) | vendored | Ogg Vorbis decoding |
+| [zlib-ng](https://github.com/zlib-ng/zlib-ng) | 2.3.3 | SIMD-accelerated inflate and CRC-32 for reading PK4 archives |
 | [glslang](https://github.com/KhronosGroup/glslang) | 16.6.0 | GLSL-to-SPIR-V compilation for the Vulkan renderer |
 | [RmlUi](https://github.com/mikke89/RmlUi) | 6.3 | Layout library behind the retained interface |
 | [JsonCpp](https://github.com/open-source-parsers/jsoncpp) | 1.9.8 | JSON parsing for the retained interface |
@@ -110,7 +112,7 @@ openPR06 checks at startup that your PREY installation has the required official
 
 `fs_validateOfficialPaks 1` (the default, set at startup) enables these checks. The [official PK4 checksum reference](docs/dev/prey-rebase/official-pk4-checksums.md) lists the expected files.
 
-openPR06 also checks its own `basepr/pak0.pk4` and `pak1.pk4` against checksums built into the executable, and refuses to start if one is missing or modified. A dedicated server needs only `pak0.pk4`; `pak1.pk4` is client-only. A pack that passed is remembered in `generated/packs/verified.txt` under `fs_cachepath` and hashed again only after the file changes. `+set fs_cacheVerifiedPaks 0` hashes every pack at every launch. See [Content Pack Distribution](docs/dev/content-pack-distribution.md).
+openPR06 also checks its own `basepr/pak0.pk4`, `pak1.pk4` and `pak2.pk4` against checksums built into the executable, and refuses to start if one is missing or modified. A dedicated server needs only `pak0.pk4`; `pak1.pk4` and `pak2.pk4` (bulk loadscreens) are client-only. A pack that passed is remembered in `generated/packs/verified.txt` under `fs_cachepath` and hashed again only after the file changes. `+set fs_cacheVerifiedPaks 0` hashes every pack at every launch. See [Content Pack Distribution](docs/dev/content-pack-distribution.md) and [Runtime Pack Verification](docs/dev/runtime-pack-verification.md).
 
 ---
 
@@ -139,7 +141,7 @@ See [Display Settings](docs/user/display-settings.md).
 
 ### Renderer
 
-- `r_renderApi best|gl|vulkan|gl-module|gles` selects the renderer and takes effect on engine restart, not `vid_restart`. `best` (the default) picks OpenGL on desktop, the only renderer that runs PREY's own ARB interaction stages. Vulkan is opt-in and not at PREY parity yet; if it can't start, openPR06 falls back to OpenGL and `r_actualRenderApi` reports `gl`.
+- `r_renderApi best|gl|vulkan|gl-module|gles` selects the renderer and takes effect on engine restart, not `vid_restart`. `best` (the default) picks OpenGL on desktop, which runs PREY's original ARB interaction stages natively. Vulkan (`r_renderApi vulkan`) is opt-in and supports ARB-to-SPIR-V translation, experimental PBR, HDR output, and hardware ray tracing (`r_rayTracing 1|2`), though full campaign parity is still in progress; if Vulkan cannot start, openPR06 falls back to OpenGL and `r_actualRenderApi` reports `gl`.
 - `r_renderDevice auto|<id>` selects the GPU for Vulkan; `rendererDevices` lists the stable device IDs.
 
 See [Rendering Backend and Device](docs/user/display-settings.md#rendering-backend-and-device) and [Performance Presets](docs/user/display-settings.md#performance-presets).
@@ -276,10 +278,14 @@ The registry and known-root candidates are written to the log, which helps when 
 
 - `fs_basepath` — PREY installation directory, the folder that contains `base/` (detected automatically).
 - `fs_homepath` — writable user directory.
-- `fs_savepath` — saves, configuration and logs (defaults to `fs_homepath`): `%LOCALAPPDATA%\openPR06` on Windows, `$XDG_DATA_HOME/openpr06` or `~/.local/share/openpr06` on Linux. Each game directory keeps its own folder here, so openPR06 uses `basepr`.
-- `fs_cachepath` — regenerable `generated/` caches (defaults to `fs_savepath`). Safe to delete.
+- `fs_savepath` — saves, configuration, demos, logs and crash dumps (defaults to `fs_homepath`): `%LOCALAPPDATA%\openPR06` on Windows, `$XDG_DATA_HOME/openpr06` or `~/.local/share/openpr06` on Linux. Each game directory keeps its own folder here, so openPR06 uses `basepr`.
+- `fs_cachepath` — regenerable image, shader and audio caches (`generated/`). On standard installs this defaults to the operating system cache root (`%LOCALAPPDATA%\openPR06\Cache` on Windows, `$XDG_CACHE_HOME/openpr06` / `~/.cache/openpr06` on Linux), in portable mode to `<install>/user/cache`, and when `+set fs_savepath` is passed on the command line it stays inside `fs_savepath`. Safe to delete.
+- `fs_screenshotPath` / `fs_videoPath` — interactive screenshot and video destinations (`system` default routes to the OS `Pictures/openPR06` and `Videos/openPR06` folders, or `user/screenshots` and `user/videos` in portable mode; `savepath` keeps them under `<fs_savepath>/<gamedir>/`; an absolute OS directory path routes them to a custom folder). Explicit CLI `+set fs_savepath` overrides keep `system` isolated inside `fs_savepath`.
+- `fs_portable` / `--portable` / `portable.txt` — enables portable mode when `portable.txt` exists beside the executable or `--portable` / `+set fs_portable 1` is passed, storing user data under `<exeDir>/user/` and caches under `<exeDir>/user/cache/` (`fs_portableActive` reports active state).
 - `fs_game` — active game directory (`basepr`, or a mod).
 - `fs_cdpath` — extra read-only search root, set at startup only; used for local `.install/` overlays, so launch from `.install/` when testing.
+
+Run `paths` in the console to print all active storage paths, or `openSaveFolder`, `openConfigFolder`, `openScreenshotsFolder`, `openVideosFolder`, `openDemosFolder`, `openLogsFolder` and `openCrashesFolder` to open them in the desktop file manager (suppressed on dedicated servers and SteamOS Gaming Mode).
 
 If your PREY installation is not found automatically, launch with:
 
@@ -293,7 +299,7 @@ Point it at the folder that contains `base/`, not at `base/` itself.
 
 ## Crash Reports
 
-On Windows, a crash writes `openpr06_crash_*.log` and `openpr06_crash_*.dmp` files to a `crashes/` folder beside the executable. Please attach both files when [reporting a crash](https://github.com/themuffinator/openPR06/issues). On Linux, a fatal signal prints the signal and the last renderer and game-module startup phases to the terminal and appends the same line to `logs/fatal.txt` under `fs_savepath/basepr/`. macOS isn't supported; if you build it anyway, follow the [macOS support-data guide](docs/user/macos-support-data.md).
+On Windows, a crash writes `openpr06_crash_*.log` and `openpr06_crash_*.dmp` files to `basepr/crashes/` inside your active `fs_savepath` (reachable via `openCrashesFolder`, with automatic fallback to `crashes/` beside the executable or `%TEMP%\openPR06_crashes` if startup has not initialized the save path yet or the install folder is read-only). Release packages include matching debug symbols, so please attach both files when [reporting a crash](https://github.com/themuffinator/openPR06/issues). On Linux, a fatal signal prints the signal and the last renderer and game-module startup phases to the terminal and appends the same line to `logs/fatal.txt` under `fs_savepath/basepr/`. macOS isn't supported; if you build it anyway, follow the [macOS support-data guide](docs/user/macos-support-data.md).
 
 <a id="debugging-and-local-validation"></a>
 

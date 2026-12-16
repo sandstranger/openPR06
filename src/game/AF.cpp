@@ -82,8 +82,7 @@ void idAF::Restore( idRestoreGame *savefile ) {
 
 	if ( self ) {
 		SetAnimator( self->GetAnimator() );
-		Load( self, name );
-		if ( hasBindConstraints ) {
+		if ( Load( self, name ) && hasBindConstraints ) {
 			AddBindConstraints();
 		}
 	}
@@ -93,8 +92,10 @@ void idAF::Restore( idRestoreGame *savefile ) {
 	if ( self ) {
 		if ( isActive ) {
 			// clear all animations
-			animator->ClearAllAnims( gameLocal.time, 0 );
-			animator->ClearAllJoints();
+			if ( animator ) {
+				animator->ClearAllAnims( gameLocal.time, 0 );
+				animator->ClearAllJoints();
+			}
 
 			// switch to articulated figure physics
 			self->RestorePhysics( &physicsObj );
@@ -162,6 +163,19 @@ bool idAF::UpdateAnimation( void ) {
 	return true;
 }
 
+static bool AF_Vec3IsFinite( const idVec3 &v ) {
+	return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
+}
+
+static bool AF_Mat3IsFinite( const idMat3 &m ) {
+	return AF_Vec3IsFinite( m[0] ) && AF_Vec3IsFinite( m[1] ) && AF_Vec3IsFinite( m[2] );
+}
+
+static bool AF_BoundsIsFinite( const idBounds &b ) {
+	return !b.IsCleared() && AF_Vec3IsFinite( b[0] ) && AF_Vec3IsFinite( b[1] )
+		&& b[0].x <= b[1].x && b[0].y <= b[1].y && b[0].z <= b[1].z;
+}
+
 /*
 ================
 idAF::GetBounds
@@ -181,16 +195,37 @@ idBounds idAF::GetBounds( void ) const {
 	// get model base transform
 	origin = physicsObj.GetOrigin( 0 );
 	axis = physicsObj.GetAxis( 0 );
+	if ( !AF_Vec3IsFinite( origin ) || !AF_Mat3IsFinite( axis ) ) {
+		return bounds;
+	}
 
 	entityAxis = baseAxis.Transpose() * axis;
 	entityOrigin = origin - baseOrigin * entityAxis;
+	if ( !AF_Vec3IsFinite( entityOrigin ) || !AF_Mat3IsFinite( entityAxis ) ) {
+		return bounds;
+	}
 
 	// get bounds relative to base
 	for ( i = 0; i < jointMods.Num(); i++ ) {
 		body = physicsObj.GetBody( jointMods[i].bodyId );
-		origin = ( body->GetWorldOrigin() - entityOrigin ) * entityAxis.Transpose();
-		axis = body->GetWorldAxis() * entityAxis.Transpose();
-		b.FromTransformedBounds( body->GetClipModel()->GetBounds(), origin, axis );
+		if ( body == NULL || body->GetClipModel() == NULL ) {
+			continue;
+		}
+		const idVec3 &bodyOrigin = body->GetWorldOrigin();
+		const idMat3 &bodyAxis = body->GetWorldAxis();
+		const idBounds &clipBounds = body->GetClipModel()->GetBounds();
+		if ( !AF_Vec3IsFinite( bodyOrigin ) || !AF_Mat3IsFinite( bodyAxis ) || !AF_BoundsIsFinite( clipBounds ) ) {
+			continue;
+		}
+		origin = ( bodyOrigin - entityOrigin ) * entityAxis.Transpose();
+		axis = bodyAxis * entityAxis.Transpose();
+		if ( !AF_Vec3IsFinite( origin ) || !AF_Mat3IsFinite( axis ) ) {
+			continue;
+		}
+		b.FromTransformedBounds( clipBounds, origin, axis );
+		if ( !AF_BoundsIsFinite( b ) ) {
+			continue;
+		}
 
 		bounds += b;
 	}

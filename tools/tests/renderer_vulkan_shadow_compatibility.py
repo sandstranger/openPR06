@@ -1697,10 +1697,12 @@ def validate_shadow_descriptor_abi() -> None:
             "shadowBindings[ 2 ].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;",
             "for ( int momentBinding = 3; momentBinding < 6; momentBinding++ ) {",
             "shadowBindings[ momentBinding ].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;",
-            "dslci.bindingCount = 6;",
-            # five samplers a shadow set, plus the HDR output pass's
-            # one-sampler composition set of each frame slot (5579220b5)
-            "VK_MAX_DESCRIPTOR_SETS + 5 * shadowSetBudget + retiredSetBudget + VK_FRAMES_IN_FLIGHT;",
+            "shadowBindings[ 6 ].binding = 6;",
+            "shadowBindings[ 6 ].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;",
+            "dslci.bindingCount = 7;",
+            # six samplers a shadow set (compare, raw, three moment maps, blue noise),
+            # plus the HDR output pass's one-sampler composition set of each frame slot (5579220b5)
+            "VK_MAX_DESCRIPTOR_SETS + 6 * shadowSetBudget + retiredSetBudget + VK_FRAMES_IN_FLIGHT;",
             "poolSizes[ 1 ].descriptorCount = VK_FRAMES_IN_FLIGHT + shadowSetBudget;",
             "dpci.maxSets = VK_MAX_DESCRIPTOR_SETS + 3 * VK_FRAMES_IN_FLIGHT + shadowSetBudget + retiredSetBudget;",
             "interactionSetLayouts[ 7 ] = vkExec.shadowSetLayout;",
@@ -2035,7 +2037,7 @@ def validate_shadow_filtering_contract() -> None:
             "r_shadowMapDistantFilterScale.GetFloat()",
             "settings.filterRadius = Max( 0.0f, r_shadowMapFilterRadius.GetFloat() ) * settings.filterScale;",
             "settings.filterTaps = idMath::ClampInt( 1, 13, r_shadowMapFilterTaps.GetInteger() );",
-            "settings.filterMode = idMath::ClampInt( 0, 2, r_shadowMapFilterMode.GetInteger() );",
+            "settings.filterMode = idMath::ClampInt( 0, 3, r_shadowMapFilterMode.GetInteger() );",
             "settings.pcssLightRadius = Max( 0.0f, r_shadowMapPCSSLightRadius.GetFloat() ) * settings.filterScale;",
             "settings.pcssMaxRadius = Max( 0.0f, r_shadowMapPCSSMaxRadius.GetFloat() ) * settings.filterScale;",
             "if ( settings.filterMode == 2 )",
@@ -2106,7 +2108,7 @@ def validate_shadow_filtering_contract() -> None:
         (
             "r_shadowMapPointFilterRadius.GetFloat()",
             "idMath::ClampInt( 1, 13, r_shadowMapPointFilterTaps.GetInteger() )",
-            "idMath::ClampInt( 0, 1, r_shadowMapPointFilterMode.GetInteger() )",
+            "idMath::ClampInt( 0, 2, r_shadowMapPointFilterMode.GetInteger() )",
             "r_shadowMapPointDepthCompare.GetBool() ? 1.0f : 0.0f",
             "R_ShadowMapProjectedFilterSettings( state->vLight )",
             "block.filterParams[ 0 ] = filterSettings.filterRadius;",
@@ -2335,7 +2337,7 @@ def validate_shadow_filtering_contract() -> None:
         blocker_search,
         (
             """ShadowDebugModeIs(kShadowDebugPCFOff)
-                || shadow.filterParams.z < 1.5
+                || abs(shadow.filterParams.z - 2.0) > 0.5
                 || (shadow.filterParams.w > 0.5 && shadow.filterParams.w < 1.5)""",
             "float searchBias = footprintBias * searchRadius;",
             "float blockerDepth = 0.0;",
@@ -2539,10 +2541,19 @@ def validate_shadow_filtering_contract() -> None:
             "direction - tapTangent * o2.x - tapBitangent * o2.y",
         ),
     )
-    if point_samples.count("depth, bias, texelScale, hardwareCompare)") != 17:
+    if point_samples.count("depth, bias, texelScale, hardwareCompare)") != 19:
         raise AssertionError(
-            "Every point PCF sample (centre, ring and twelve Poisson taps) must take the hoisted compare inputs"
+            "Every point PCF sample (centre, ring, twelve Poisson taps, and the REN-17 Vogel-disk branch) must take the hoisted compare inputs"
         )
+    require_order(
+        point_samples,
+        (
+            "if (shadow.filterParams.z > 1.5)",
+            "textureLod(shadowBlueNoiseMap, gl_FragCoord.xy * (1.0 / 64.0), 0.0).r",
+            "PointShadowFilteredCompare(",
+        ),
+        "Vulkan point blue-noise Vogel-disk filter mode (REN-17)",
+    )
     if point_samples.count("ShadowOffsetRotation(") != 1:
         raise AssertionError("Point PCF taps must share one stable rotation")
 
@@ -2674,10 +2685,37 @@ def validate_shadow_filtering_contract() -> None:
         # One early unfiltered return; the tiered kernel compares with the
         # same inputs, hoisted.
         raise AssertionError("OpenGL point receiver must preserve its one direct sample")
-    if gl_point_samples.count("depth, bias, uPointShadowTexelScale, hardwareCompare )") != 17:
+    if gl_point_samples.count("depth, bias, uPointShadowTexelScale, hardwareCompare )") != 19:
         raise AssertionError(
-            "OpenGL point receiver must preserve the complete 13-sample tiered kernel and its five-tap ring"
+            "OpenGL point receiver must preserve the complete 13-sample tiered kernel, five-tap ring, and REN-17 Vogel-disk branch"
         )
+    require_order(
+        gl_point_samples,
+        (
+            "if ( uShadowFilterMode > 1.5 )",
+            "ShadowBlueNoiseAngle(",
+            "PointShadowFilteredCompare(",
+        ),
+        "OpenGL point blue-noise Vogel-disk filter mode (REN-17)",
+    )
+    require_order(
+        gl_projected_samples,
+        (
+            "if ( uShadowFilterMode > 2.5 )",
+            "ShadowBlueNoiseAngle(",
+            "SampleShadowCompareBiased(",
+        ),
+        "OpenGL projected blue-noise Vogel-disk filter mode (REN-17)",
+    )
+    require_order(
+        projected_samples,
+        (
+            "if (shadow.filterParams.z > 2.5)",
+            "ShadowBlueNoiseAngle(",
+            "SampleShadowCompareBiased(",
+        ),
+        "Vulkan projected blue-noise Vogel-disk filter mode (REN-17)",
+    )
     validate_ring_then_poisson_tiers(
         gl_point_samples,
         "PointShadowFilteredCompare(",
@@ -2888,8 +2926,8 @@ def validate_projected_footprint_bias_contract() -> None:
         ),
         "Vulkan projected Poisson shadow filter",
     )
-    if vulkan_samples.count("SampleShadowCompareBiased(uv, baseCompareDepth, atlasSize, hasUnion);") != 1:
-        raise AssertionError("Vulkan projected centre samples must keep the plain receiver bias")
+    if vulkan_samples.count("SampleShadowCompareBiased(uv, baseCompareDepth, atlasSize, hasUnion);") != 2:
+        raise AssertionError("Vulkan projected centre samples (Poisson/PCSS and REN-17 1-tap Vogel fallback) must keep the plain receiver bias")
     require(
         vulkan_samples,
         "float ringCompareDepth = baseCompareDepth - kShadowLenFiveTapRing * tapBias;",
@@ -3192,9 +3230,10 @@ def validate_point_receiver_world_bias_contract() -> None:
             "g_activePointShadowMapCache",
             "entry == &g_pointShadowMapCache[i]",
             "RB_ShadowMapPointCacheSlotLimit()",
+            "const int maxPointSize = RB_ShadowMapPointSizeValue();",
             "entry->passKind != static_cast<int>( SHADOWMAP_PASS_GLOBAL )",
             "entry->lastUpdatedFrame > tr.frameCount",
-            "entry->size != RB_ShadowMapPointSizeValue()",
+            "!sizeMatches",
             "entry->colorImage != g_pointShadowMapColorImage",
             "entry->depthImage != g_pointShadowMapDepthImage",
             "entry->renderTexture != g_pointShadowMapRenderTexture",
@@ -3700,6 +3739,19 @@ def validate_shadow_contact_and_gl_robustness_contract() -> None:
             raise AssertionError(f"{label} must read the culling mode through R_ShadowMapCasterCullingMode")
 
     projected_cpp = read("src/renderer/ShadowMapProjected.cpp")
+    clip_matrix = braced_body(
+        projected_cpp,
+        "void R_ShadowMapClipPlanesToGLMatrix(",
+        "projected shadow clip matrix",
+    )
+    require_order(
+        clip_matrix,
+        (
+            "const float wNormalLen = clipPlanes[3].Normal().Length();",
+            "matrix[14] = ( wNormalLen > idMath::FLOAT_EPSILON ) ? -( LIGHT_CLIP_EPSILON * wNormalLen ) : 0.0f;",
+        ),
+        "perspective shadow maps near-clip at LIGHT_CLIP_EPSILON along w while orthographic maps keep z = 0",
+    )
     mirror = braced_body(
         projected_cpp,
         "bool R_ShadowMapClipPlanesMirrorWinding(",
@@ -3751,9 +3803,10 @@ def validate_shadow_contact_and_gl_robustness_contract() -> None:
         ),
         "cube faces are cameras; projected maps answer from their own planes, the synthesized ones included",
     )
-    # openPR06 corrected the sign in R_ShadowMapClipPlanesMirrorWinding; upstream
-    # openQ4 instead turns the verdict for far-shell lights. Both together store
-    # the light-facing side of open geometry for every sun (lotaa, 28 November).
+    # openPR06 (and later upstream openQ4, REN-03) corrected the sign in
+    # R_ShadowMapClipPlanesMirrorWinding; also turning the verdict for far-shell
+    # lights, as upstream once did, stores the light-facing side of open
+    # geometry for every sun (lotaa, 28 November).
     if "!mirrored" in light_mirror or "R_ShadowMapLightStoresFarShell" in light_mirror:
         raise AssertionError("R_ShadowMapLightMirrorsCasterWinding must not turn the verdict for far-shell lights")
     faces_selftest = braced_body(
@@ -3763,11 +3816,13 @@ def validate_shadow_contact_and_gl_robustness_contract() -> None:
     )
     for token in (
         "R_ShadowMapBuildClipPlanes( lightProject, clipPlanes );",
+        "verifyProjectedAwayTriangle",
+        "R_ShadowMapClipPlanesToGLMatrix( clipPlanes, clipMat );",
         "R_ShadowMapBuildDistantPointClipPlanes( &light, clipPlanes, NULL )",
         "R_ShadowMapBuildParallelClipPlanes( &light, clipPlanes )",
         "R_ShadowMapCasterFaces( c.mode,",
     ):
-        require(faces_selftest, token, "the self-test covers every projection kind and the face table")
+        require(faces_selftest, token, "the self-test covers every projection kind, projected triangle winding, near-clip, and the face table")
     require(
         read("src/renderer/ModernShadowPlanner.cpp"),
         "if ( !R_ShadowMapCasterFacesSelfTest() ) {",
@@ -4032,9 +4087,9 @@ def validate_shadow_contact_and_gl_robustness_contract() -> None:
             )
     for token in (
         "g_activePointShadowMapCache = NULL;",
-        "g_pointShadowMapColorImage = g_pointShadowMapScratchColorImage;",
-        "g_pointShadowMapDepthImage = g_pointShadowMapScratchDepthImage;",
-        "g_pointShadowMapRenderTexture = g_pointShadowMapScratchRenderTexture;",
+        "g_pointShadowMapColorImage = g_pointShadowMapScratchColorImages[tier];",
+        "g_pointShadowMapDepthImage = g_pointShadowMapScratchDepthImages[tier];",
+        "g_pointShadowMapRenderTexture = g_pointShadowMapScratchRenderTextures[tier];",
     ):
         require(point_scratch, token, "point-only scratch selection")
     for forbidden in ("g_activeProjectedShadowMapCache", "g_shadowMapDepthImage"):
@@ -4051,7 +4106,7 @@ def validate_shadow_contact_and_gl_robustness_contract() -> None:
         direct_schedule,
         (
             "if ( pointLight )",
-            "RB_ShadowMapSelectPointScratchResources();",
+            "RB_ShadowMapSelectPointScratchResources( RB_ShadowMapPointSizeForLight( vLight ) );",
             "else",
             "RB_ShadowMapSelectProjectedScratchResources();",
             "schedule.cacheable =",
@@ -4150,7 +4205,7 @@ def validate_shadow_contact_and_gl_robustness_contract() -> None:
     require_order(
         point_history,
         (
-            "requiredSize = RB_ShadowMapPointSizeValue()",
+            "requiredSize = RB_ShadowMapPointSizeForLight( vLight )",
             "requiredHighPrecision = RB_PointShadowMapHighPrecisionEnabled()",
             "requiredDepthCompare = RB_PointShadowMapDepthCompareEnabled()",
             "RB_ShadowMapPointCacheEntryStorageValid( entry )",
@@ -5486,7 +5541,7 @@ def validate_exact_static_cache_and_admission_contract() -> None:
             "selected = i;",
             "entry.lastUsedFrame",
             "vkShadow.pointCache[ selected ].lastUsedFrame",
-            "VK_ShadowMap_EnsurePointCacheCube( selected )",
+            "VK_ShadowMap_EnsurePointCacheCube( selected, targetSize )",
             "VK_ShadowMap_ClearPointEntryMetadata(",
             "vkShadow.pointCache[ selected ].reserved = true;",
             "return selected;",
@@ -5912,12 +5967,12 @@ def validate_exact_static_cache_and_admission_contract() -> None:
     )
     require_compact(
         ensure_point_scratch,
-        "VK_ShadowMap_CreatePointCube( vkShadow.pointCubes[ index ] )",
+        "VK_ShadowMap_CreatePointCube( vkShadow.pointCubes[ index ], wantedSize )",
         "scratch point cube ownership",
     )
     require_compact(
         ensure_point_resident,
-        "VK_ShadowMap_CreatePointCube( vkShadow.pointCache[ index ].cube )",
+        "VK_ShadowMap_CreatePointCube( vkShadow.pointCache[ index ].cube, wantedSize )",
         "identity-resident point cube ownership",
     )
 
@@ -5939,9 +5994,7 @@ def validate_exact_static_cache_and_admission_contract() -> None:
             "if ( schedule.cacheEntry >= 0 )",
             "pass.cacheUpdate = true;",
             "cache.reserved = false;",
-            "vkShadow.pointCubesUsed >= VK_ShadowMap_ScratchCubeLimit()",
-            "VK_ShadowMap_EnsurePointCube(",
-            "vkShadow.pointCubesUsed++;",
+            "VK_ShadowMap_ClaimScratchPointCube( pointSize )",
         ),
         "resident point hit state restore before fresh cache/scratch fallback",
     )
@@ -6521,7 +6574,7 @@ def validate_fail_closed_target_and_stencil_behavior() -> None:
     require_compact(
         gl_backend,
         """static pointShadowMapCacheEntry_t *RB_ShadowMapAllocPointCacheEntry(
-        const bool allowEviction = true )""",
+        const bool allowEviction = true, const int wantedSize = 0 )""",
         "GL point shadow cache non-evicting transaction allocator",
     )
     require_compact(
@@ -6534,7 +6587,7 @@ def validate_fail_closed_target_and_stencil_behavior() -> None:
     )
     require_compact(
         gl_backend,
-        """schedule.pointEntry = RB_ShadowMapAllocPointCacheEntry( false );""",
+        """schedule.pointEntry = RB_ShadowMapAllocPointCacheEntry( false, pass.point.faceSize );""",
         "GL sealed point shadow transaction cache preservation",
     )
     require_compact(
@@ -6960,12 +7013,10 @@ def validate_dynamic_caster_composition_contract() -> None:
     require_order(
         claim,
         (
-            "vkShadow.pointCubesUsed >= VK_ShadowMap_ScratchCubeLimit()",
-            "!VK_ShadowMap_EnsurePointCube( vkShadow.pointCubesUsed )",
+            "VK_ShadowMap_ClaimScratchPointCube( targetSize )",
             "pass.composeDynamic = true;",
             "pass.cubeIndex = cubeIndex;",
             "pass.pointSet = pointSet;",
-            "vkShadow.pointCubesUsed++;",
         ),
         "a composed pass samples a scratch cube and keeps its entry as the static source",
     )
@@ -6982,14 +7033,14 @@ def validate_dynamic_caster_composition_contract() -> None:
                         receiverPass );""",
             "pass.cacheHit = true;",
             """if ( composeDynamic
-                && ( cache.size != vkShadow.pointCubeFaceSize
+                && ( cache.size != cache.cube.faceSize
                     || !VK_ShadowMap_ClaimPointComposeTarget( pass,
-                            frameSlot ) ) ) {""",
+                            frameSlot, cache.size ) ) ) {""",
             "VK_ShadowMap_CancelScheduledPass( schedule, true );",
             "pass.cacheUpdate = true;",
             """if ( !composeDynamic
                 || VK_ShadowMap_ClaimPointComposeTarget( pass,
-                        frameSlot ) ) {""",
+                        frameSlot, light.tileSize ) ) {""",
             "VK_ShadowMap_CancelScheduledPass( schedule, true );",
         ),
         "cached point passes with live casters claim a composed target or fail whole",
@@ -7653,8 +7704,8 @@ def validate_shadow_report_and_storage_honesty() -> None:
         (
             "vkShadow.atlasImage != VK_NULL_HANDLE",
             "projected.image != VK_NULL_HANDLE",
-            "vkShadow.pointCache[ i ].cube.image != VK_NULL_HANDLE",
-            "vkShadow.pointCubes[ i ].image != VK_NULL_HANDLE",
+            "VK_ShadowMap_CubeBytes( vkShadow.pointCache[ i ].cube )",
+            "VK_ShadowMap_ScratchCubeResidentBytes()",
         ),
         "every created shadow image counts toward resident memory",
     )
@@ -8598,6 +8649,17 @@ def validate_live_cutout_and_point_culling_contract() -> None:
     point = braced_body(vk, "static int VK_ShadowMap_DrawPointCasterChain(", "point face rejection")
     require_order(point, ("R_ShadowMapCasterOutsidePointFace", "VK_Exec_BindTriGeometry"),
                   "reject irrelevant faces before geometry binding/upload")
+    # cascade and point-face rejection read the caster's bounds: a deformed surface carries
+    # the bounds of its deformed vertices, not the zero box of its cleared allocation
+    require_order(
+        braced_body(read("src/renderer/tr_deform.cpp"), "static void R_FinishDeform(", "deform finish"),
+        (
+            "if ( !newTri || !ac || newTri->numVerts <= 0 ) {",
+            "SIMDProcessor->MinMax( newTri->bounds[0], newTri->bounds[1], ac, newTri->numVerts );",
+            "drawSurf->geo = newTri;",
+        ),
+        "deformed casters are culled by the bounds of their deformed vertices",
+    )
     for gate_name in ("VK_ShadowMap_StaticCacheable", "VK_ShadowMap_StaticCacheableReadOnly"):
         gate = braced_body(vk, "static bool " + gate_name + "(", gate_name)
         if "shadowMapAlphaCasterCount > 0" in gate:
@@ -8877,7 +8939,7 @@ def validate_point_cache_parity_and_receiver_cost_contract() -> None:
         ("RB_TileOffsetX() + backEnd.viewDef->viewport.x1", "RB_TileOffsetY() + backEnd.viewDef->viewport.y1"),
         "shadow passes restore the tiled-capture offset",
     )
-    if gl.count("RB_ShadowMapRestoreViewViewport();") != 4:
+    if gl.count("RB_ShadowMapRestoreViewViewport();") != 5:
         raise AssertionError("every GL shadow-map pass must restore the view viewport through the shared helper")
 
     # A caster stays live for a quarter second of frames, not one frame.
@@ -9428,7 +9490,9 @@ def validate_atlas_tile_assignment_contract() -> None:
             "if ( classification.ordinaryProjectedLight ) {",
             "extent = 2.0f * Max( parms.right.Length(), parms.up.Length() );",
             "request.minTileSize = R_ShadowMapAtlasMinTileSize( tileSize );",
-            "request.tileSize = interactionsKnown ? tileSize : request.minTileSize;",
+            "const int targetTileSize = interactionsKnown",
+            "R_ShadowMapAdaptiveProjectedTargetSize( viewDef, vLight, tileSize )",
+            "request.tileSize = targetTileSize;",
         ),
         "two blocks at the floor before interactions are known, the real ownerships at full size after",
     )
@@ -9742,7 +9806,7 @@ def validate_depth_only_point_cube_contract() -> None:
             "( *renderTexture )->GetWidth() != shadowMapSize || ( *renderTexture )->GetHeight() != shadowMapSize",
             "tr.ResizeRenderTexture( *renderTexture, shadowMapSize, shadowMapSize );",
             "g_pointShadowMapColorImage = *colorImage;",
-            "const bool resourcesOk = ( !wantColor || g_pointShadowMapColorImage != NULL )",
+            "const bool resourcesOk = ( !wantColor || *colorImage != NULL )",
         ),
         "a cube is built with a colour image only when one is needed, at the current size",
     )
@@ -9754,8 +9818,8 @@ def validate_depth_only_point_cube_contract() -> None:
             "const bool wantColor = RB_PointShadowMapColorCubeNeeded();",
             "g_pointShadowMapCubesHaveColor == wantColor",
             "return;",
-            "RB_PointShadowMapReleaseCube( g_pointShadowMapScratchColorImage,",
-            "g_pointShadowMapScratchDepthImage, g_pointShadowMapScratchRenderTexture );",
+            "RB_PointShadowMapReleaseCube( g_pointShadowMapScratchColorImages[tier],",
+            "g_pointShadowMapScratchDepthImages[tier], g_pointShadowMapScratchRenderTextures[tier] );",
             "RB_PointShadowMapReleaseCube( entry.colorImage, entry.depthImage, entry.renderTexture );",
             "entry.depthStorageGeneration = 0;",
             "entry.valid = false;",
@@ -9800,7 +9864,7 @@ def validate_depth_only_point_cube_contract() -> None:
     require_order(
         braced_body(gl, "bool RB_ModernShadowMapRender(", "modern current shadow map"),
         (
-            "g_pointShadowMapRenderTexture->GetNumColorImages() == 0",
+            "pointCopyTarget->GetNumColorImages() == 0",
             "complete = false;",
             "glReadBuffer( GL_COLOR_ATTACHMENT0 );",
         ),
@@ -10123,6 +10187,39 @@ def validate_second_audit_followups_contract() -> None:
         ("static bool RB_RenderPointTranslucentShadowMap(", "point moment pass"),
     ):
         require(braced_body(gl, marker, context), "IsKnownIncomplete()", f"OpenGL {context} proves its framebuffer")
+    # A cube face that cannot bind abandons the point moment pass, so its
+    # receivers sample no moments rather than another light's faces.
+    point_moments = braced_body(gl, "static bool RB_RenderPointTranslucentShadowMap(", "point moment pass")
+    require_order(
+        point_moments,
+        (
+            "bool allFacesRendered = true;",
+            "if ( !g_pointTranslucentShadowMapRenderTexture->MakeCurrent( cubeFace ) ) {",
+            "allFacesRendered = false;",
+            "break;",
+            "RB_ShadowMapRestoreReceiverTarget();",
+            "g_pointTranslucentShadowPassReady = allFacesRendered;",
+            "return allFacesRendered;",
+        ),
+        "OpenGL point moment pass is ready only when every face rendered",
+    )
+    if "g_pointTranslucentShadowPassReady = true;" in point_moments:
+        raise AssertionError("OpenGL point moment pass must not mark a partial pass ready")
+    # The Modern GL corridor's shadow-mapped batch puts the caller's backEnd
+    # back, but its own draws stay in the counters r_rendererMetrics reports.
+    batch_end = braced_body(gl, "void RB_ARB2_EndModernClassicShadowMappedBatch(", "corridor shadow batch end")
+    require_order(
+        batch_end,
+        (
+            "const backEndCounters_t batchCounters = backEnd.pc;",
+            "backEnd = b.savedBackend;",
+            "backEnd.pc = batchCounters;",
+            "backEnd.pc.maxLightValue = b.savedBackend.pc.maxLightValue;",
+            "backEnd.c_copyFrameBuffer = batchFrameBufferCopies;",
+            "backEnd.c_copyDepthBuffer = batchDepthBufferCopies;",
+        ),
+        "OpenGL corridor shadow batch keeps its draw counters across the backEnd restore",
+    )
 
 
 def validate_point_pool_pressure_contract() -> None:
@@ -10839,14 +10936,14 @@ def validate_shared_static_cube_contract() -> None:
             "!owner.valid",
             "owner.resourcePass != VK_SHADOW_RECEIVER_LOCAL",
             "!( owner.cacheHit || owner.cacheUpdate )",
-            "light.tileSize != vkShadow.pointCubeFaceSize",
+            "light.tileSize != vkShadow.pointCache[ owner.cacheEntry ].cube.faceSize",
             "return false;",
             "pass.resourcePass = VK_SHADOW_RECEIVER_GLOBAL;",
             "pass.sharesStatic = true;",
             "pass.cacheHit = owner.cacheHit;",
             "pass.cacheEntry = owner.cacheEntry;",
             "pass.cacheSignature = owner.cacheSignature;",
-            "if ( !VK_ShadowMap_ClaimPointComposeTarget( pass, frameSlot ) ) {",
+            "if ( !VK_ShadowMap_ClaimPointComposeTarget( pass, frameSlot, light.tileSize ) ) {",
             "return false;",
             "return true;",
         ),
@@ -11245,9 +11342,21 @@ def validate_scratch_cube_pool_contract() -> None:
         ),
         "the pool's ceiling is the cache's memory figure, with its floor",
     )
-    # both places that claim a scratch cube ask the ceiling
-    if vk.count("vkShadow.pointCubesUsed >= VK_ShadowMap_ScratchCubeLimit()") != 2:
-        raise AssertionError("A composed copy and an uncached map must both respect the scratch cube ceiling")
+    # both composed copies and uncached maps route through the bounded scratch claimer
+    claim_scratch = braced_body(vk, "static int VK_ShadowMap_ClaimScratchPointCube(", "scratch cube claimer")
+    require_order(
+        claim_scratch,
+        (
+            "const int scratchLimit = VK_ShadowMap_ScratchCubeLimit();",
+            "if ( vkShadow.pointCubesUsed >= scratchLimit",
+            "VK_ShadowMap_EnsurePointCube( vkShadow.pointCubesUsed, wantedSize )",
+            "R_ShadowMapEffectivePointCacheBudgetMegs( VK_ShadowMap_PointSizeValue() )",
+            "VK_ShadowMap_ScratchCubeResidentBytes()",
+        ),
+        "scratch cube claimer enforces the slot ceiling and adaptive byte budget",
+    )
+    if vk.count("VK_ShadowMap_ClaimScratchPointCube(") < 3:
+        raise AssertionError("Both composed copies and uncached maps must claim scratch cubes through the bounded claimer")
     if "vkShadow.pointCubesUsed >= VK_SHADOW_MAX_POINT_CUBES" in vk:
         raise AssertionError("No scratch cube may be claimed against the array size alone")
 
@@ -11292,6 +11401,45 @@ def validate_scratch_cube_pool_contract() -> None:
     )
     if vk.count("VK_ShadowMap_TrimScratchCubes();") != 1:
         raise AssertionError("Scratch cubes are released at the frame boundary and nowhere else")
+    # a uniform cube above keep may still be named by a frame in flight when
+    # adaptive tiers were on until a frame ago, and its sets are freed at once
+    require_compact(
+        trim,
+        "vkShadow.frameSerial - vkShadow.pointCubes[ i ].lastUsedSerial "
+        "> static_cast<unsigned int>( VK_FRAMES_IN_FLIGHT ) ) {",
+        "the uniform trim waits out the frames in flight",
+    )
+    # compose tiles are given back between frames as well, after the cubes
+    require_order(
+        braced_body(vk, "void VK_ShadowMap_BeginFrame(", "frame begin"),
+        (
+            "if ( vkCtx.device == VK_NULL_HANDLE || VK_GuiExecutor_FrameIsOpen() ) {",
+            "return;",
+            "VK_ShadowMap_TrimScratchCubes();",
+            "VK_ShadowMap_TrimComposeTiles();",
+        ),
+        "the compose tile trim runs between frames",
+    )
+    if vk.count("VK_ShadowMap_TrimComposeTiles();") != 1:
+        raise AssertionError("Compose tiles are released at the frame boundary and nowhere else")
+    require_order(
+        braced_body(vk, "static void VK_ShadowMap_TrimComposeTiles(", "compose tile trim"),
+        (
+            "const bool composeEnabled = r_vkShadowComposeDirtyRect.GetBool()",
+            "&& r_vkShadowSampleResident.GetBool()",
+            "&& !r_shadowMapDebugOverlay.GetBool();",
+            "Max( VK_FRAMES_IN_FLIGHT, R_ShadowMapResidentFrames() ) );",
+            "const unsigned int age = vkShadow.frameSerial - tile.lastUsedSerial;",
+            "if ( age <= static_cast<unsigned int>( VK_FRAMES_IN_FLIGHT )",
+            "|| ( composeEnabled && age <= idleFrames ) ) {",
+            "continue;",
+            "VK_Exec_FreeShadowCubeSets( tile.sets );",
+            "VK_Device_DeferDestroy( tile.image, tile.attachmentView, VK_NULL_HANDLE,",
+            "tile.allocation, tile.sampleView );",
+            "memset( &tile, 0, sizeof( tile ) );",
+        ),
+        "an idle compose tile waits out its frames in flight and its image follows the fence",
+    )
 
     report = braced_body(vk, "static void VK_ShadowMap_ReportViewCache(", "cache report")
     require(report, "scratchCubes=%d/%d", "the report shows the pool against its ceiling")
@@ -11684,7 +11832,8 @@ def validate_prelight_caster_contract() -> None:
                   "return parms.parallel || R_ShadowMapUsesDistantPointProjection( parms );"):
         require(classification_source, token, "distant and parallel lights store the far shell")
     projected_source = read("src/renderer/ShadowMapProjected.cpp")
-    for token in ("Caster face self-test FAILED: parallel light winding",
+    for token in ("return R_ShadowMapClipPlanesMirrorWinding( clipPlanes );",
+                  "Caster face self-test FAILED: parallel light winding",
                   "Caster face self-test FAILED: distant point light winding",
                   "state.receiverBiasScale = scale;", "state.biasScale[cascadeIndex] *= scale;",
                   "state.texelDepthBias[cascadeIndex] *= scale;",
@@ -11846,6 +11995,214 @@ def validate_layered_point_cube_contract() -> None:
         require(roadmap, token, "VK-06 records what landed and what was measured and left out")
 
 
+def validate_depth_compare_cache_and_ase_transform_contract() -> None:
+    """Pin three parity contracts guarding GL/Vulkan authored lighting:
+    1. ModernGLExecutor and draw_arb2 must invalidate ARB2's shadow-map depth
+       sampling cache whenever GL_TEXTURE_COMPARE_MODE is cleared directly.
+    2. ASE *MESH reset in Model_ase.cpp must preserve mesh.transform populated
+       by the preceding *NODE_TM block so vertex/face normals are not zeroed.
+    3. Vulkan level-load material precaching must not warn or install failed
+       program entries ahead of an actual draw.
+    """
+    draw_arb2 = read("src/renderer/draw_arb2.cpp")
+    modern_gl = read("src/renderer/ModernGLExecutor.cpp")
+    gles = read("src/renderer/GLES/gles_Backend.cpp")
+    tr_local = read("src/renderer/tr_local.h")
+    require(tr_local, "void RB_ShadowMapInvalidateDepthSamplingState( unsigned int texnum );",
+            "tr_local declares the shadow-map depth-sampling cache invalidator")
+    require(draw_arb2, "void RB_ShadowMapInvalidateDepthSamplingState( unsigned int texnum ) {",
+            "draw_arb2 defines the shadow-map depth-sampling cache invalidator")
+    require_order(
+        modern_gl,
+        (
+            "glTexParameteri( target, GL_TEXTURE_COMPARE_MODE, GL_NONE );",
+            "RB_ShadowMapInvalidateDepthSamplingState( boundTexture );",
+        ),
+        "ModernGLExecutor invalidates ARB2's shadow depth-sampling cache after clearing compare mode",
+    )
+    require_order(
+        draw_arb2,
+        (
+            "glTexParameteri( GL_TEXTURE_2D, GL_TEXTURE_COMPARE_MODE, GL_NONE );",
+            "RB_ShadowMapInvalidateDepthSamplingState( atlas.image->GetDeviceHandle() );",
+        ),
+        "draw_arb2 invalidates its shadow depth-sampling cache after clearing compare mode on modern receiver atlases",
+    )
+    require(gles, "void RB_ShadowMapInvalidateDepthSamplingState( unsigned int texnum )",
+            "GLES backend stubs RB_ShadowMapInvalidateDepthSamplingState for ModernGLExecutor linkage")
+
+    model_ase = read("src/renderer/Model_ase.cpp")
+    require_order(
+        model_ase,
+        (
+            "memcpy( savedTransform, ase.currentMesh->transform, sizeof( savedTransform ) );",
+            "memset( ase.currentMesh, 0, sizeof( *ase.currentMesh ) );",
+            "memcpy( ase.currentMesh->transform, savedTransform, sizeof( savedTransform ) );",
+        ),
+        "Model_ase preserves *NODE_TM transform across the *MESH reset",
+    )
+
+    vk_mat = read("src/renderer/Vulkan/vk_MaterialPrograms.cpp")
+    require_order(
+        vk_mat,
+        (
+            "Program *Find( const newShaderStage_t *stage, bool precacheOnly = false ) {",
+            "if ( precacheOnly && failedPrecacheKeys.count( key ) != 0 ) { return NULL; }",
+            "if ( precacheOnly && !sourcePairFound ) {",
+            "if ( precacheOnly && !old.valid ) {"
+            " if ( failedPrecacheKeys.size() < MaxProgramNames ) { failedPrecacheKeys.insert( key ); }"
+            " return NULL; }",
+            "currentPrograms[key] = static_cast<int>( i );",
+            'if ( !old.valid ) { common->Warning( "Vulkan authored GLSL',
+            "if ( precacheOnly && !program->valid ) {"
+            " if ( failedPrecacheKeys.size() < MaxProgramNames ) { failedPrecacheKeys.insert( key ); }"
+            " return NULL; }",
+            "Program *installed = Install( std::move( program ), slot );",
+        ),
+        "Vulkan GLSL precache skips installing or warning on invalid/incomplete shaders",
+    )
+    reload = vk_mat[vk_mat.index("void VK_MaterialPrograms_Reload() {"):]
+    reload = reload[: reload.index("\n}\n")]
+    shutdown = vk_mat[vk_mat.index("void VK_MaterialPrograms_Shutdown() {"):]
+    shutdown = shutdown[: shutdown.index("\n}\n")]
+    require(reload, "failedPrecacheKeys.clear();",
+            "Vulkan material reload forgets failed precache keys so fixed shaders recompile")
+    require(shutdown, "failedPrecacheKeys.clear();",
+            "Vulkan material shutdown forgets failed precache keys")
+    require_order(
+        vk_mat,
+        (
+            "const Program *program = Find( newStage, true );",
+            "if ( program == NULL || !program->valid ) { continue; }",
+            "R_ValidateGLSLProgram( newStage );",
+        ),
+        "VK_MaterialPrograms_Precache runs precache-only Find before marking stage valid",
+    )
+    # openPR06: FindARB takes Prey's interaction flag before precacheOnly.
+    require(vk_mat, "const Program *program = FindARB( vertexFile, fragmentFile, false, true );",
+            "VK_MaterialPrograms_Precache passes precacheOnly=true to FindARB")
+    require(vk_mat, "const Program *program = FindARB( vertexFile, fragmentFile, true, true );",
+            "VK_MaterialPrograms_Precache precaches Prey interaction programs precache-only")
+
+
+def validate_adaptive_resolution_and_vram_budget_contract() -> None:
+    """REN-18: adaptive shadow resolution tiers, hysteresis, and VRAM auto-budgeting."""
+    core = read("src/renderer/ShadowMapAdaptiveCore.h")
+    cls = read("src/renderer/ShadowMapClassification.cpp")
+    init = read("src/renderer/RenderSystem_init.cpp")
+    gl = read("src/renderer/draw_arb2.cpp")
+    vk = read("src/renderer/Vulkan/vk_ShadowMap.cpp")
+    vk_img = read("src/renderer/Vulkan/vk_Image.cpp")
+    vk_inter = read("src/renderer/Vulkan/vk_Interactions.cpp")
+    gl_proj = read("content/basepr/pak0/glprogs/shadow_interaction.fs")
+    gl_point = read("content/basepr/pak0/glprogs/shadow_point_interaction.fs")
+    vk_proj = read("src/renderer/Vulkan/shaders/interaction_shadow.frag")
+    vk_point = read("src/renderer/Vulkan/shaders/interaction_shadow_point.frag")
+
+    for cvar in (
+        'idCVar r_shadowMapAdaptiveResolution( "r_shadowMapAdaptiveResolution", "0"',
+        'idCVar r_shadowMapAdaptiveMinSize( "r_shadowMapAdaptiveMinSize", "128"',
+        'idCVar r_shadowMapAdaptiveHysteresisFrames( "r_shadowMapAdaptiveHysteresisFrames", "12"',
+        'idCVar r_shadowMapAutoBudget( "r_shadowMapAutoBudget", "0"',
+        'idCVar r_shadowMapAutoBudgetMegs( "r_shadowMapAutoBudgetMegs", "0"',
+        'idCVar r_shadowMapDistanceFade( "r_shadowMapDistanceFade", "0"',
+    ):
+        require(init, cvar, "REN-18 default-off opt-in cvar")
+
+    for fn in (
+        "ShadowMapAdaptive_ComputeIdealSize",
+        "ShadowMapAdaptive_ApplyHysteresis",
+        "ShadowMapAdaptive_ComputeDistanceFade",
+        "ShadowMapVramBudget_Update",
+        "ShadowMapAdaptive_ApplyPressureStepDown",
+    ):
+        require(core, fn, "backend-neutral adaptive policy helper")
+
+    require(cls, "R_ShadowMapAdaptiveAssignPointLights(", "shared front-end adaptive point tier assignment")
+    require(cls, "R_ShadowMapAdaptiveProjectedTargetSize(", "shared front-end adaptive projected target size")
+    # a freed light's handle can be reused: the light that takes it over starts from its own tier
+    require_order(
+        braced_body(read("src/renderer/RenderWorld.cpp"), "void idRenderWorldLocal::FreeLightDef(", "light free"),
+        (
+            "if ( QueueDefOp( PENDING_FREE_LIGHT, lightHandle ) != NULL ) {",
+            "R_ShadowMapAdaptiveForgetLight( this, lightHandle );",
+            "deferredFreeLightDefs.Append( light );",
+        ),
+        "a light drops its adaptive shadow-map tier when its free is applied, before its handle can be reused",
+    )
+    require(gl, "RB_ShadowMapPublishGLVramSample(", "OpenGL live VRAM telemetry")
+    require(gl, "SM adaptive:", "OpenGL adaptive shadow diagnostics")
+    require(vk_img, "VK_Image_GetDeviceLocalBudget(", "Vulkan device-local memory budget query")
+    require(vk, "VK_ShadowMap_PublishLiveVramSample(", "Vulkan live VRAM telemetry")
+    require(vk, "Vulkan shadow adaptive:", "Vulkan adaptive shadow diagnostics")
+    require(vk, "serialAge <= static_cast<unsigned int>( VK_FRAMES_IN_FLIGHT )",
+            "Vulkan point cube recreation waits strictly past in-flight frames")
+    require(vk_inter, "vLight->shadowMapFade >= 0.999f", "Vulkan full distance fade skips stencil fallback")
+    require(gl_proj, "uniform float uShadowFade;", "OpenGL projected shadow distance fade")
+    require(gl_point, "uniform float uShadowFade;", "OpenGL point shadow distance fade")
+    require(vk_proj, "ApplyShadowFade(", "Vulkan projected shadow distance fade")
+    require(vk_point, "ApplyPointShadowFade(", "Vulkan point shadow distance fade")
+    # The default grid kernel's fast paths read the cube without
+    # PointShadowCompareDepth, so each fades its own result; GL fades every tap.
+    # Only the per-texel loop returns its sum unfaded: its texels are faded.
+    vk_grid = braced_body(vk_point, "float SamplePointShadowGrid(vec3 direction, float depth)",
+                          "Vulkan point grid kernel")
+    if (vk_grid.count("return ApplyPointShadowFade(lit * (1.0 / 9.0));") != 3
+            or vk_grid.count("return lit * (1.0 / 9.0);") != 1):
+        raise AssertionError("Vulkan point grid kernel returns must apply the distance fade")
+    require(vk_grid, "texelLit = ApplyPointShadowFade(texture(shadowCompareMap,",
+            "Vulkan point grid kernel in-face texels apply the distance fade")
+
+
+def validate_blue_noise_and_compose_bounds_contract() -> None:
+    """One blue-noise table per renderer, and dirty rects from real bounds.
+
+    The Void-and-Cluster generator scans the whole tile for every rank, about
+    a tenth of a second per run in an optimized build. The _blueNoise image,
+    the Vulkan shadow tile and the ray tracer read one cached table; only the
+    native determinism test runs the uncached generators. Dirty-rect compose
+    scissors a dynamic caster to its bounds, so deformed geometry carries the
+    bounds of its deformed vertices (pinned with point-face culling), and
+    cleared or single-point bounds dirty the whole cascade.
+    """
+    core = read("src/renderer/BlueNoiseCore.h")
+    require(core, "inline const std::vector<uint16_t> &BlueNoiseCore_CachedRGBA16() {", "cached RGBA16 table")
+    require(core, "inline const std::vector<uint8_t> &BlueNoiseCore_CachedRGBA8() {", "cached RGBA8 table")
+    require(core, "BlueNoiseCore_QuantizeRGBA8( BlueNoiseCore_CachedRGBA16(), rgba8 );",
+            "the RGBA8 table is quantized from the cached RGBA16 table")
+    require(
+        braced_body(read("src/renderer/Image_intrinsic.cpp"), "static void R_BlueNoiseImage(", "_blueNoise generator"),
+        "BlueNoiseCore_CachedRGBA8();",
+        "_blueNoise uploads the cached table",
+    )
+    vk = read("src/renderer/Vulkan/vk_ShadowMap.cpp")
+    require(
+        braced_body(vk, "static bool VK_ShadowMap_EnsureBlueNoise(", "Vulkan blue-noise tile"),
+        "BlueNoiseCore_CachedRGBA8();",
+        "the Vulkan shadow tile uploads the cached table",
+    )
+    require(read("src/renderer/Vulkan/vk_RayTracing.cpp"), "vkRT.blueNoiseCpu = BlueNoiseCore_CachedRGBA16();",
+            "the ray tracer reads the cached table")
+    for path in sorted((ROOT / "src" / "renderer").rglob("*.cpp")):
+        if "BlueNoiseCore_Generate" in path.read_text(encoding="utf-8", errors="ignore"):
+            raise AssertionError(f"{path.relative_to(ROOT).as_posix()} runs the uncached blue-noise generator")
+
+    dirty = braced_body(vk, "static void VK_ShadowMap_ComputeComposeDirtyRects(", "compose dirty rects")
+    if dirty.count("VK_ShadowMap_CasterBoundsUnreliable(") != 2:
+        raise AssertionError("Both caster branches must dirty the whole cascade for bounds that cannot place a caster")
+    require_order(
+        braced_body(vk, "static bool VK_ShadowMap_CasterBoundsUnreliable(", "unreliable caster bounds"),
+        (
+            "if ( boundsMin[ 0 ] > boundsMax[ 0 ] || boundsMin[ 1 ] > boundsMax[ 1 ]",
+            "|| boundsMin[ 2 ] > boundsMax[ 2 ] ) {",
+            "return true;",
+            "return boundsMin[ 0 ] == boundsMax[ 0 ] && boundsMin[ 1 ] == boundsMax[ 1 ]",
+            "&& boundsMin[ 2 ] == boundsMax[ 2 ];",
+        ),
+        "cleared and single-point bounds dirty the whole cascade",
+    )
+
+
 def main() -> None:
     validate_shadow_effectiveness_image_gate()
     validate_shared_interaction_shadow_runtime_contract()
@@ -11898,6 +12255,9 @@ def main() -> None:
     validate_pbr_receiver_reach_contract()
     validate_hybrid_receiver_report_contract()
     validate_sun_penumbra_contract()
+    validate_depth_compare_cache_and_ase_transform_contract()
+    validate_adaptive_resolution_and_vram_budget_contract()
+    validate_blue_noise_and_compose_bounds_contract()
     validate_ci_registration()
     print("renderer_vulkan_shadow_compatibility: ok")
 

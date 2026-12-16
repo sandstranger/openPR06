@@ -96,6 +96,7 @@ int LoadingMusic_Close( void* )
 class idLoadingMusicStream
 {
 public:
+	~idLoadingMusicStream() { Stop(); }
 	bool				Start( const char* oggName, float gain, bool looping, float startFraction, ALint directChannelsMode );
 	void				Stop();
 	bool				IsActive() const
@@ -137,6 +138,8 @@ private:
 	int					numFreeBuffers = 0;
 	int					lastPlayMsec = 0;
 	float				currentGain = -1.0f;
+	std::atomic<float>	requestedGain{ -1.0f };
+	std::atomic<bool>	gainDirty{ false };
 
 	short				pcm[LOADING_MUSIC_BUFFER_FRAMES * 2];
 };
@@ -153,7 +156,12 @@ int idLoadingMusicStream::Decode( short* output, int capacityFrames )
 	while( filled < capacityBytes )
 	{
 		int bitstream = 0;
-		const long got = ov_read( &vorbisFile, reinterpret_cast<char*>( output ) + filled, capacityBytes - filled, 0, 2, 1, &bitstream );
+#ifdef _LITTLE_ENDIAN
+		const int bigEndian = 0;
+#else
+		const int bigEndian = 1;
+#endif
+		const long got = ov_read( &vorbisFile, reinterpret_cast<char*>( output ) + filled, capacityBytes - filled, bigEndian, 2, 1, &bitstream );
 		if( got > 0 )
 		{
 			filled += static_cast<int>( got );
@@ -177,6 +185,20 @@ int idLoadingMusicStream::Decode( short* output, int capacityFrames )
 
 void idLoadingMusicStream::Service()
 {
+	if( source == 0 )
+	{
+		return;
+	}
+	if( gainDirty.exchange( false, std::memory_order_acq_rel ) )
+	{
+		const float gain = requestedGain.load( std::memory_order_acquire );
+		if( gain >= 0.0f && gain != currentGain )
+		{
+			alSourcef( source, AL_GAIN, gain );
+			currentGain = gain;
+		}
+	}
+
 	ALint processed = 0;
 	alGetSourcei( source, AL_BUFFERS_PROCESSED, &processed );
 	ALint state = AL_INITIAL;
@@ -195,7 +217,12 @@ void idLoadingMusicStream::Service()
 	while( processed > 0 && numFreeBuffers < LOADING_MUSIC_BUFFERS )
 	{
 		ALuint buffer = 0;
+		alGetError();
 		alSourceUnqueueBuffers( source, 1, &buffer );
+		if( alGetError() != AL_NO_ERROR || buffer == 0 )
+		{
+			break;
+		}
 		freeBuffers[numFreeBuffers++] = buffer;
 		processed--;
 	}
@@ -325,6 +352,8 @@ bool idLoadingMusicStream::Start( const char* oggName, float gain, bool loop, fl
 	}
 #endif
 	currentGain = -1.0f;
+	requestedGain.store( -1.0f, std::memory_order_relaxed );
+	gainDirty.store( false, std::memory_order_relaxed );
 	SetGain( gain );
 	active = true;
 
@@ -405,19 +434,26 @@ void idLoadingMusicStream::Stop()
 	finished = false;
 	lastPlayMsec = 0;
 	currentGain = -1.0f;
+	requestedGain.store( -1.0f, std::memory_order_relaxed );
+	gainDirty.store( false, std::memory_order_relaxed );
 }
 
 void idLoadingMusicStream::SetGain( float gain )
 {
-	if( source == 0 )
-	{
-		return;
-	}
 	gain = idMath::ClampFloat( 0.0f, 16.0f, FLOAT_IS_NAN( gain ) ? 0.0f : gain );
-	if( gain != currentGain )
+	requestedGain.store( gain, std::memory_order_release );
+	if( !thread.joinable() )
 	{
-		alSourcef( source, AL_GAIN, gain );
-		currentGain = gain;
+		if( source != 0 && gain != currentGain )
+		{
+			alSourcef( source, AL_GAIN, gain );
+			currentGain = gain;
+		}
+		gainDirty.store( false, std::memory_order_release );
+	}
+	else
+	{
+		gainDirty.store( true, std::memory_order_release );
 	}
 }
 

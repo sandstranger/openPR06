@@ -2945,6 +2945,44 @@ static void Cmd_TestWeaponWheel_f( const idCmdArgs &args ) {
 	}
 }
 
+/*
+==================
+Cmd_TestVRHaptics_f
+
+openPR06: drives a directional hit or nearby blast pulse on the local player's
+VR controllers / gamepad motors for headless haptics testing.
+==================
+*/
+static void Cmd_TestVRHaptics_f( const idCmdArgs &args ) {
+	idPlayer *basePlayer = gameLocal.GetLocalPlayer();
+	if ( basePlayer == NULL || !basePlayer->IsType( hhPlayer::Type ) || !gameLocal.CheatsOk( false ) ) {
+		return;
+	}
+	hhPlayer *player = static_cast<hhPlayer *>( basePlayer );
+	const idStr kind = args.Argv( 1 );
+	if ( args.Argc() < 3 || ( kind.Icmp( "hit" ) != 0 && kind.Icmp( "blast" ) != 0 ) ) {
+		gameLocal.Printf( "usage: testVRHaptics hit <degrees right> [damage] [room] | blast <distance> [degrees right]\n" );
+		return;
+	}
+	const float degRight = static_cast<float>( atof( args.Argv( 2 ) ) );
+	if ( kind.Icmp( "hit" ) == 0 ) {
+		const float damage = args.Argc() > 3 ? Max( 1.0f, static_cast<float>( atof( args.Argv( 3 ) ) ) ) : 10.0f;
+		const float direction = idMath::ClampFloat( -1.0f, 1.0f, idMath::Sin( DEG2RAD( degRight ) ) );
+		const float amplitude = idMath::ClampFloat( 0.25f, 1.0f, damage / 40.0f );
+		player->VRVibrate( true, true, amplitude, 120, direction );
+		gameLocal.Printf( "testVRHaptics: hit pulse dir=%.2f amp=%.2f\n", direction, amplitude );
+		return;
+	}
+	const float distance = Max( 0.0f, static_cast<float>( atof( args.Argv( 2 ) ) ) );
+	const float blastDeg = args.Argc() > 3 ? static_cast<float>( atof( args.Argv( 3 ) ) ) : 0.0f;
+	const float direction = idMath::ClampFloat( -1.0f, 1.0f, idMath::Sin( DEG2RAD( blastDeg ) ) );
+	const float falloff = idMath::ClampFloat( 0.0f, 1.0f, 1.0f - distance / 512.0f );
+	if ( falloff > 0.05f ) {
+		player->VRVibrate( true, true, falloff * 0.9f, 180, direction );
+	}
+	gameLocal.Printf( "testVRHaptics: blast pulse dist=%.0f dir=%.2f amp=%.2f\n", distance, direction, falloff * 0.9f );
+}
+
 void idGameLocal::InitConsoleCommands( void ) {
 	cmdSystem->AddCommand( "testEventDispatch", Cmd_TestEventDispatch_f, CMD_FL_GAME | CMD_FL_CHEAT, "tests mixed float/entity event callback marshalling" );
 	cmdSystem->AddCommand( "listEventCallbacks", idClass::ListEventCallbacks_f, CMD_FL_GAME, "lists event definitions and per-class event callbacks" );
@@ -3062,6 +3100,9 @@ void idGameLocal::InitConsoleCommands( void ) {
 	cmdSystem->AddCommand( "serverMapRestart",		idGameLocal::MapRestart_f,	CMD_FL_GAME,				"restart the current game" );
 	cmdSystem->AddCommand( "serverForceReady",	idMultiplayerGame::ForceReady_f,CMD_FL_GAME,				"force all players ready" );
 	cmdSystem->AddCommand( "testWeaponWheel",		Cmd_TestWeaponWheel_f,		CMD_FL_GAME|CMD_FL_CHEAT,	"drive the local weapon wheel: testWeaponWheel open | slot N | cursor X Y | step IMPULSE | release | cancel | empty N | probe" );
+	cmdSystem->AddCommand( "testVRHaptics",			Cmd_TestVRHaptics_f,		CMD_FL_GAME|CMD_FL_CHEAT,	"drives a directional VR/controller hit or nearby blast pulse for haptics testing" );
+	cmdSystem->AddCommand( "serverVoiceMute",		idMultiplayerGame::ServerVoiceMute_f, CMD_FL_GAME,		"server-side voice mute: serverVoiceMute <client> <0|1>" );
+	cmdSystem->AddCommand( "serverVoiceStats",		idMultiplayerGame::ServerVoiceStats_f, CMD_FL_GAME,		"prints server voice admission and forwarding statistics" );
 	cmdSystem->AddCommand( "testObituary",			idMultiplayerGame::TestObituary_f, CMD_FL_GAME|CMD_FL_CHEAT,	"show a death in the obituary feed and chat locally: testObituary <killed|teamkill|suicide|died|telefrag> <victim> [killer] [projectile]" );
 	cmdSystem->AddCommand( "serverNextMap",			idGameLocal::NextMap_f,		CMD_FL_GAME,				"change to the next map" );
 

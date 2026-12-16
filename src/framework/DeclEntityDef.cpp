@@ -265,7 +265,9 @@ bool idDeclEntityDef::Parse( const char *text, const int textLength, bool noCach
 
 	// Keep the retail-style tool-state decision centralized so validation/tool
 	// modes do not drift away from entityDef media-cache behavior.
-	if ( openQ4_ShouldCacheEntityDefMedia( noCaching ) ) {
+	// Skip mapDef metadata declarations: enumerating maps in menus parses
+	// every mapDef outside level loads, and map load music is resolved on demand.
+	if ( GetType() != DECL_MAPDEF && openQ4_ShouldCacheEntityDefMedia( noCaching ) ) {
 		game->CacheDictionaryMedia( &dict );
 	}
 

@@ -1,30 +1,12 @@
-"""The pull-down console's retained presentation (guis/console.rui).
+"""The pull-down console's retained presentation (guis/console.rui), styled to
+Prey's steel-glass interface (docs/dev/prey-ui-visual-design.md).
 
 The console keeps its own model and input (src/framework/Console.cpp): the
 scrollback, the edit line, history, completion and selection. This document
-only presents them. Each frame the console is down it publishes what shows
-(the rows of the log in view, the edit line, the completion list) as state,
-and it reads the laid-out boxes back (UI_RetainedNodeRect) and the carets of
-the text it published (UI_RetainedTextCarets), so a click lands on the column
-this document drew there whatever the view's size or scale.
-
-The panel drops from the view's head: a card's black body over the game,
-Profont for the log and the edit line, the card's rail along its foot with the
-45-degree cut at the leading corner (ui-visual-design.md section 6, panel
-anatomy). Rows are coloured as the console's colour escapes ask, up to
-SEGMENTS runs a row, each run's colour packed 0xRRGGBB in one number. The
-scrollbar, the completion card and a count of the lines below a scrolled-back
-view sit over the log; the keyboard key at the edit line's trailing end shows
-or hides the on-screen keyboard (guis/menu/keyboard.rui), which docks at the
-view's foot with a row of console keys.
-
-The console's notify lines (con_noPrint 0) use the same rows' construction at
-the view's head while the console is up."""
+presents them in cool steel-glass slate (#06090F / #B3C6E2 / #B8C9E6 / #CCDEFA)
+with crisp 1 dp rails and Profont monospace log rows.
+"""
 from __future__ import annotations
-
-from build_retained_screens import (ORANGE, RAIL_CARD, VALUE, Document, absolute, colour, font, group, keyword, label,
-                                    length, number, path, rgb, solid, stroke, typeface, vector)
-from retained_saves import PLACEHOLDER
 
 # The figures src/framework/ConsolePresentation.h holds too
 # (tools/tests/console_presentation_contract.py keeps them equal).
@@ -32,7 +14,7 @@ ROWS = 44                 # log rows: a full-height console at 720 dp
 SEGMENTS = 4              # coloured runs a row draws; the rest take the last run's colour
 NOTIFY_ROWS = 4           # the console's NUM_CON_TIMES
 COMPLETION_ROWS = 8       # the console's CON_COMPLETION_MAX_VISIBLE
-ROW_H = 16.0              # dp: a log row (Profont 13 / 16, the tabular detail of section 5)
+ROW_H = 16.0              # dp: a log row
 LOG_FONT = 13.0
 INPUT_FONT = 14.0
 HEADER_H = 30.0           # dp: the title band
@@ -43,19 +25,99 @@ SIDE = 20.0               # dp: the content's inset from the safe area's sides
 SCROLL_W = 10.0           # dp: the scrollbar's lane at the log's trailing side
 COMP_ROW_H = 20.0         # dp: a completion row
 COMP_PAD = 4.0            # dp: the completion card's inset over and under its rows
-CUT = 12.0                # dp: the panel's 45-degree cut at its leading foot
+COMP_FOOTER_H = 22.0      # dp: the completion card's metadata footer bar
+COMP_DEFAULT_X = SIDE + 22.0  # dp: default left anchor aligned to edit text start
 RULER = 100.0             # dp: the ruler's side, how the console converts its units to dp
 
-TITLE = "#str_233604"     # CONSOLE
+TITLE = "#str_233604"     # Console
+PLACEHOLDER = "#str_20128"
 
-BODY = [0.0, 0.0, 0.0, 0.90]
-RAIL = rgb(RAIL_CARD, 0.85)
-RIM = rgb("#626934", 0.30)
-TEXT_TITLE = [1, 1, 1, 0.5]
-TEXT_TERTIARY = rgb("#8C947A")
-INSET = rgb("#090C08", 0.92)
-SELECTION = rgb("#FF9C00", 0.41)
-CLEAR = [0, 0, 0, 0]
+# Prey steel-glass console palette (docs/dev/prey-ui-visual-design.md).
+ACCENT = [0.702, 0.776, 0.886, 1.0]        # #B3C6E2 steel rail
+ACCENT_BRIGHT = [0.800, 0.871, 0.980, 1.0] # #CCDEFA bright ice-blue
+VALUE = [0.722, 0.788, 0.902, 1.0]         # #B8C9E6 slate value
+BODY_TOP = [0.020, 0.028, 0.042, 0.94]     # dark steel glass top
+BODY_BOT = [0.028, 0.040, 0.058, 0.91]     # dark steel glass foot
+RAIL = [0.702, 0.776, 0.886, 0.88]         # 1 dp bottom rail
+RIM = [0.435, 0.525, 0.631, 0.30]          # #6F86A1 cool drop glow
+RIM_ZERO = [0.435, 0.525, 0.631, 0.0]
+TEXT_TITLE = [0.800, 0.871, 0.980, 0.88]
+TEXT_TERTIARY = [0.680, 0.755, 0.860, 0.78]
+INSET = [0.032, 0.045, 0.068, 0.94]
+SELECTION = [0.435, 0.565, 0.745, 0.44]
+CLEAR = [0.0, 0.0, 0.0, 0.0]
+
+
+def _length(value: float, unit: str = "dp") -> dict:
+    return {"type": "length", "value": value, "unit": unit}
+
+
+def _number(value: float) -> dict:
+    return {"type": "number", "value": value}
+
+
+def _keyword(value: str) -> dict:
+    return {"type": "keyword", "value": value}
+
+
+def _colour(rgba: list[float]) -> dict:
+    return {"type": "color", "value": rgba}
+
+
+def _font(name: str) -> dict:
+    return {"type": "font", "value": name}
+
+
+def _text(value: str) -> dict:
+    return {"type": "text", "value": value}
+
+
+def _absolute(**edges: float) -> dict:
+    return {"position": _keyword("absolute"), **{k: _length(v) for k, v in edges.items()}}
+
+
+def _typeface(face: str, size: float, line: float, tint: list[float]) -> dict:
+    return {"font-family": _font(face), "font-size": _length(size), "line-height": _length(line),
+            "color": _colour(tint)}
+
+
+def _group(ident: str, props: dict, children: list) -> dict:
+    return {"id": ident, "type": "group", "properties": props, "children": children}
+
+
+def _label(ident: str, text_value: str, props: dict) -> dict:
+    return {"id": ident, "type": "text", "properties": {"text": _text(text_value), **props}}
+
+
+def _point(coord) -> dict:
+    if isinstance(coord, dict):
+        return {"fraction": coord.get("fraction", 0), "dp": coord.get("dp", 0)}
+    return {"fraction": 0, "dp": coord}
+
+
+def _path(ident: str, points: list, *, closed: bool = True, fill: dict | None = None, stroke: dict | None = None) -> dict:
+    commands = [{"id": f"p{i}", "op": "move" if i == 0 else "line", "points": [[px, py]]}
+                for i, (px, py) in enumerate(points)]
+    if closed:
+        commands.append({"id": "close", "op": "close"})
+    out = {"id": ident, "commands": commands}
+    if fill is not None:
+        out["fill"] = fill
+    if stroke is not None:
+        out["stroke"] = stroke
+    return out
+
+
+def _solid(rgba: list[float]) -> dict:
+    return {"type": "solid", "color": _colour(rgba)}
+
+
+def _stroke(paint: dict, width: float, *, minimum: float = 1.0) -> dict:
+    return {"paint": paint, "widthDp": round(width, 3), "minimumPixels": minimum, "join": "miter", "cap": "butt"}
+
+
+def _vector(ident: str, props: dict, paths: list) -> dict:
+    return {"id": ident, "type": "vector", "properties": props, "paths": paths}
 
 
 def S(name: str) -> dict:
@@ -71,7 +133,6 @@ def shown(condition) -> dict:
 
 
 def packed_colour(state: str, alpha: float) -> list:
-    """A colour binding's four components from a 0xRRGGBB number."""
     value = S(state)
     red = op("floor", op("/", value, 65536))
     green = op("-", op("floor", op("/", value, 256)), op("*", red, 256))
@@ -79,285 +140,373 @@ def packed_colour(state: str, alpha: float) -> list:
     return [op("/", red, 255), op("/", green, 255), op("/", blue, 255), alpha]
 
 
-def declare(doc: Document, name: str, kind: str, initial) -> str:
-    doc.state[name] = {"type": kind, "initial": initial}
-    return name
+class _ConsoleDoc:
+    def __init__(self, ident: str):
+        self.ident = ident
+        self.state: dict[str, dict] = {}
+        self.bindings: list[dict] = []
+
+    def declare(self, name: str, kind: str, initial) -> str:
+        self.state[name] = {"type": kind, "initial": initial}
+        return name
+
+    def bind(self, ident: str, node: str, prop: str, expr) -> None:
+        self.bindings.append({"id": ident, "node": node, "property": prop, "value": expr})
+
+    def build(self, root: dict) -> dict:
+        for edge in ("safeLeft", "safeTop", "safeRight", "safeBottom"):
+            self.state[f"view.{edge}"] = {"type": "number", "initial": 0, "view": edge}
+        return {
+            "format": "retained-ui",
+            "version": 1,
+            "id": self.ident,
+            "canvas": {"height": 720},
+            "state": self.state,
+            "bindings": self.bindings,
+            "timelines": [],
+            "root": root,
+        }
 
 
-def bound_text(doc: Document, ident: str, state: str, props: dict) -> dict:
-    node = label(ident, PLACEHOLDER, props)
+def bound_text(doc: _ConsoleDoc, ident: str, state: str, props: dict) -> dict:
+    node = _label(ident, PLACEHOLDER, props)
     doc.bind(f"{ident}.text", ident, "text", S(state))
     return node
 
 
-def segments(doc: Document, prefix: str, state: str, size: float, line: float) -> list:
-    """A row's coloured runs, set flush in a row: `<state>s<j>` the text,
-    `<state>c<j>` its colour."""
+def segments(doc: _ConsoleDoc, prefix: str, state: str, size: float, line: float) -> list:
     runs = []
     for j in range(SEGMENTS):
         ident = f"{prefix}-s{j}"
-        declare(doc, f"{state}s{j}", "string", "")
-        declare(doc, f"{state}c{j}", "number", 0xD9D4C3)
-        run = bound_text(doc, ident, f"{state}s{j}", {**typeface("profont", size, line, [1, 1, 1, 0.9]),
-                                                      "white-space": keyword("pre"), "display": keyword("block"),
-                                                      "flex-shrink": number(0), "pointer-events": keyword("none")})
-        doc.bind(f"{ident}.color", ident, "color", packed_colour(f"{state}c{j}", 0.92))
+        doc.declare(f"{state}s{j}", "string", "")
+        doc.declare(f"{state}c{j}", "number", 0xDCE6F5)
+        run = bound_text(doc, ident, f"{state}s{j}", {
+            **_typeface("profont", size, line, [0.86, 0.90, 0.96, 0.94]),
+            "white-space": _keyword("pre"), "display": _keyword("block"),
+            "flex-shrink": _number(0), "pointer-events": _keyword("none"),
+        })
+        doc.bind(f"{ident}.color", ident, "color", packed_colour(f"{state}c{j}", 0.94))
         runs.append(run)
     return runs
 
 
 def flex_row(ident: str, children: list, props: dict) -> dict:
-    return group(ident, {"display": keyword("flex"), "flex-direction": keyword("row"), "align-items": keyword("flex-start"),
-                         **props}, children)
+    return _group(ident, {"display": _keyword("flex"), "flex-direction": _keyword("row"),
+                          "align-items": _keyword("flex-start"), **props}, children)
 
 
-def log_rows(doc: Document) -> dict:
-    """The log: ROWS rows from the foot up, row 0 the newest in view. The rows
-    ride con.scroll dp below their places, the smoothed scrollback's fraction
-    of a row; a row's selection is a band con.r<i>sl dp in, con.r<i>sw wide."""
-    declare(doc, "con.scroll", "number", 0)
+def log_rows(doc: _ConsoleDoc) -> dict:
+    doc.declare("con.scroll", "number", 0)
     rows = []
     for i in range(ROWS):
         ident, state = f"con-row-{i}", f"con.r{i}"
-        declare(doc, f"{state}sl", "number", 0)
-        declare(doc, f"{state}sw", "number", 0)
-        band = group(f"{ident}-sel", {**absolute(left=0, top=1, width=0, height=ROW_H - 2), "display": keyword("none"),
-                                      "background-color": colour(SELECTION), "pointer-events": keyword("none")})
+        doc.declare(f"{state}sl", "number", 0)
+        doc.declare(f"{state}sw", "number", 0)
+        band = _group(f"{ident}-sel", {
+            **_absolute(left=0, top=1, width=0, height=ROW_H - 2),
+            "display": _keyword("none"), "background-color": _colour(SELECTION),
+            "pointer-events": _keyword("none"),
+        }, [])
         doc.bind(f"{ident}-sel.left", f"{ident}-sel", "left", S(f"{state}sl"))
         doc.bind(f"{ident}-sel.width", f"{ident}-sel", "width", S(f"{state}sw"))
         doc.bind(f"{ident}-sel.display", f"{ident}-sel", "display", shown(op(">", S(f"{state}sw"), 0)))
         text = flex_row(f"{ident}-text", segments(doc, ident, state, LOG_FONT, ROW_H),
-                        {**absolute(left=0, top=0, height=ROW_H), "width": length(100, "%"), "pointer-events": keyword("none")})
-        rows.append(group(ident, {**absolute(left=0, bottom=i * ROW_H, height=ROW_H), "width": length(100, "%"),
-                                  "pointer-events": keyword("none")}, [band, text]))
-    stack = group("con-rows", {**absolute(left=0, bottom=0, height=ROWS * ROW_H), "width": length(100, "%"),
-                               "pointer-events": keyword("none")}, rows)
+                        {**_absolute(left=0, top=0, height=ROW_H), "width": _length(100, "%"),
+                         "pointer-events": _keyword("none")})
+        rows.append(_group(ident, {**_absolute(left=0, bottom=i * ROW_H, height=ROW_H), "width": _length(100, "%"),
+                                   "pointer-events": _keyword("none")}, [band, text]))
+    stack = _group("con-rows", {**_absolute(left=0, bottom=0, height=ROWS * ROW_H), "width": _length(100, "%"),
+                                "pointer-events": _keyword("none")}, rows)
     doc.bind("con-rows.bottom", "con-rows", "bottom", op("-", 0, S("con.scroll")))
-    # The log's own font, for the carets the console measures a row's text with.
-    measure = label("con-measure", PLACEHOLDER, {**absolute(left=0, top=0, width=1, height=ROW_H),
-                                                 **typeface("profont", LOG_FONT, ROW_H, CLEAR), "opacity": number(0),
-                                                 "white-space": keyword("pre"), "pointer-events": keyword("none")})
-    return group("con-log", {**absolute(left=SIDE, right=SIDE + SCROLL_W, top=HEADER_H + 4, bottom=FOOTER_H + 2),
-                             "overflow": keyword("hidden"), "pointer-events": keyword("none")}, [stack, measure])
+    measure = _label("con-measure", PLACEHOLDER, {
+        **_absolute(left=0, top=0, width=1, height=ROW_H),
+        **_typeface("profont", LOG_FONT, ROW_H, CLEAR), "opacity": _number(0),
+        "white-space": _keyword("pre"), "pointer-events": _keyword("none"),
+    })
+    return _group("con-log", {**_absolute(left=SIDE, right=SIDE + SCROLL_W, top=HEADER_H + 4, bottom=FOOTER_H + 2),
+                              "overflow": _keyword("hidden"), "pointer-events": _keyword("none")}, [stack, measure])
 
 
-def scrollbar(doc: Document, ident: str, prefix: str, props: dict) -> dict:
-    """A scrollbar over a list the console scrolls: the thumb `<prefix>top` %
-    down the track and `<prefix>size` % of it; `<prefix>hover` (0..1) grows it."""
+def scrollbar(doc: _ConsoleDoc, ident: str, prefix: str, props: dict) -> dict:
     for key, initial in (("top", 0), ("size", 100), ("hover", 0)):
-        declare(doc, f"{prefix}{key}", "number", initial)
-    declare(doc, f"{prefix}shown", "boolean", False)
+        doc.declare(f"{prefix}{key}", "number", initial)
+    doc.declare(f"{prefix}shown", "boolean", False)
     hover = S(f"{prefix}hover")
-    track = group(f"{ident}-track", {**absolute(right=0, top=0, width=2), "height": length(100, "%"),
-                                     "background-color": colour([1, 1, 1, 0.08]), "pointer-events": keyword("none")})
+    track = _group(f"{ident}-track", {**_absolute(right=0, top=0, width=2), "height": _length(100, "%"),
+                                      "background-color": _colour([0.70, 0.78, 0.89, 0.10]),
+                                      "pointer-events": _keyword("none")}, [])
     doc.bind(f"{ident}-track.width", f"{ident}-track", "width", op("+", 2, op("*", hover, 3)))
-    thumb = group(f"{ident}-thumb", {**absolute(right=0, width=2), "top": length(0, "%"), "height": length(100, "%"),
-                                     "background-color": colour(RAIL), "opacity": number(0.65), "pointer-events": keyword("none")})
+    thumb = _group(f"{ident}-thumb", {**_absolute(right=0, width=2), "top": _length(0, "%"), "height": _length(100, "%"),
+                                      "background-color": _colour(RAIL), "opacity": _number(0.68),
+                                      "pointer-events": _keyword("none")}, [])
     doc.bind(f"{ident}-thumb.top", f"{ident}-thumb", "top", S(f"{prefix}top"))
     doc.bind(f"{ident}-thumb.height", f"{ident}-thumb", "height", S(f"{prefix}size"))
     doc.bind(f"{ident}-thumb.width", f"{ident}-thumb", "width", op("+", 2, op("*", hover, 3)))
-    doc.bind(f"{ident}-thumb.opacity", f"{ident}-thumb", "opacity", op("+", 0.65, op("*", hover, 0.3)))
-    node = group(ident, {**props, "display": keyword("none"), "pointer-events": keyword("none")}, [track, thumb])
+    doc.bind(f"{ident}-thumb.opacity", f"{ident}-thumb", "opacity", op("+", 0.68, op("*", hover, 0.3)))
+    node = _group(ident, {**props, "display": _keyword("none"), "pointer-events": _keyword("none")}, [track, thumb])
     doc.bind(f"{ident}.display", ident, "display", shown(S(f"{prefix}shown")))
     return node
 
 
-def below_chip(doc: Document) -> dict:
-    """The count of lines under a scrolled-back view, at the log's trailing foot."""
-    declare(doc, "con.below", "number", 0)
-    chevron = vector("con-below-arrow", {**absolute(left=8, top=7, width=8, height=6), "pointer-events": keyword("none")},
-                     [path("chevron", [(0, 0), (4, 5), (8, 0)], closed=False, stroke=stroke(solid(rgb(VALUE, 0.9)), 1.5, minimum=1))])
-    count = label("con-below-count", PLACEHOLDER, {**absolute(left=22, top=0, height=20), **typeface("lowpixel", 13, 20, rgb(VALUE, 0.9)),
-                                                   "white-space": keyword("pre"), "pointer-events": keyword("none")})
+def below_chip(doc: _ConsoleDoc) -> dict:
+    doc.declare("con.below", "number", 0)
+    chevron = _vector("con-below-arrow", {**_absolute(left=8, top=7, width=8, height=6), "pointer-events": _keyword("none")},
+                      [_path("chevron", [(0, 0), (4, 5), (8, 0)], closed=False, stroke=_stroke(_solid(ACCENT_BRIGHT), 1.5, minimum=1))])
+    count = _label("con-below-count", PLACEHOLDER, {
+        **_absolute(left=22, top=0, height=20), **_typeface("chain", 12, 20, ACCENT_BRIGHT),
+        "white-space": _keyword("pre"), "pointer-events": _keyword("none"),
+    })
     doc.bind("con-below-count.text", "con-below-count", "text", op("numberText", S("con.below")))
-    chip = group("con-below", {**absolute(right=SIDE + SCROLL_W + 6, bottom=FOOTER_H + 8, width=64, height=20),
-                               "background-color": colour([0, 0, 0, 0.85]), "border-width": length(1),
-                               "border-color": colour(rgb(RAIL_CARD, 0.6)), "display": keyword("none"),
-                               "pointer-events": keyword("none")}, [chevron, count])
+    chip = _group("con-below", {
+        **_absolute(right=SIDE + SCROLL_W + 6, bottom=FOOTER_H + 8, width=64, height=20),
+        "background-color": _colour([0.025, 0.036, 0.055, 0.90]), "border-width": _length(1),
+        "border-color": _colour(RAIL), "display": _keyword("none"), "pointer-events": _keyword("none"),
+    }, [chevron, count])
     doc.bind("con-below.display", "con-below", "display", shown(op(">", S("con.below"), 0)))
     return chip
 
 
-def edit_line(doc: Document) -> dict:
-    """The edit line: the field's trough, the orange prompt, the visible slice
-    of the line as the text before the selection, the selection and the text
-    after it, the caret at whichever end holds it, and the keyboard key."""
-    for name in ("con.inBefore", "con.inSel", "con.inAfter"):
-        declare(doc, name, "string", "")
-    for name, initial in (("con.caretStart", False), ("con.caretEnd", True), ("con.caretOn", True), ("con.overstrike", False),
-                          ("con.focusInput", True), ("con.keys", False), ("con.keysHot", False)):
-        declare(doc, name, "boolean", initial)
-    entry = {**typeface("profont", INPUT_FONT, FIELD_H, [1, 1, 1, 0.95]), "white-space": keyword("pre"), "display": keyword("block"),
-             "flex-shrink": number(0), "pointer-events": keyword("none")}
-    before = bound_text(doc, "con-in-before", "con.inBefore", entry)
-    selected = bound_text(doc, "con-in-sel", "con.inSel", {**entry, "background-color": colour(SELECTION)})
-    after = bound_text(doc, "con-in-after", "con.inAfter", entry)
-    advance = 1514 / 2048 * INPUT_FONT
-    carets = []
-    for ident, state in (("con-caret-a", "con.caretStart"), ("con-caret-b", "con.caretEnd")):
-        bar = group(f"{ident}-bar", {**absolute(left=0, top=(FIELD_H - 18) / 2, width=2, height=18),
-                                     "background-color": colour(rgb(ORANGE)), "pointer-events": keyword("none")})
-        overstrike = S("con.overstrike")
-        doc.bind(f"{ident}-bar.width", f"{ident}-bar", "width", op("select", overstrike, round(advance, 3), 2))
-        doc.bind(f"{ident}-bar.height", f"{ident}-bar", "height", op("select", overstrike, 2, 18))
-        doc.bind(f"{ident}-bar.top", f"{ident}-bar", "top", op("select", overstrike, (FIELD_H + 18) / 2 - 2, (FIELD_H - 18) / 2))
-        at = group(ident, {"position": keyword("relative"), "display": keyword("none"), "width": length(0), "height": length(FIELD_H),
-                           "flex-shrink": number(0), "pointer-events": keyword("none")}, [bar])
-        doc.bind(f"{ident}.display", ident, "display", shown(op("&&", S(state), S("con.caretOn"))))
-        carets.append(at)
-    line = flex_row("con-in-line", [before, carets[0], selected, carets[1], after],
-                    {**absolute(left=0, top=0, height=FIELD_H), "width": length(4000), "pointer-events": keyword("none")})
-    measure = label("con-in-measure", PLACEHOLDER, {**absolute(left=0, top=0, width=1, height=FIELD_H),
-                                                    **typeface("profont", INPUT_FONT, FIELD_H, CLEAR), "opacity": number(0),
-                                                    "white-space": keyword("pre"), "pointer-events": keyword("none")})
-    view = group("con-in-view", {**absolute(left=30, right=44, top=0, height=FIELD_H), "overflow": keyword("hidden"),
-                                 "pointer-events": keyword("none")}, [line, measure])
-    focus = S("con.focusInput")
-    trough = vector("con-field-trough", {**absolute(left=0, top=0), "width": length(100, "%"), "height": length(100, "%"),
-                                         "pointer-events": keyword("none")}, [
-        path("fill", [(0, 0), ({"fraction": 1, "dp": -6}, 0), ({"fraction": 1}, 6), ({"fraction": 1}, {"fraction": 1}),
-                      (6, {"fraction": 1}), (0, {"fraction": 1, "dp": -6})], fill=solid(INSET))])
-    frame = vector("con-field-frame", {**absolute(left=0, top=0), "width": length(100, "%"), "height": length(100, "%"),
-                                       "opacity": number(0.8), "pointer-events": keyword("none")}, [
-        path("frame", [(0.5, 0.5), ({"fraction": 1, "dp": -6}, 0.5), ({"fraction": 1, "dp": -0.5}, 6),
-                       ({"fraction": 1, "dp": -0.5}, {"fraction": 1, "dp": -0.5}), (6, {"fraction": 1, "dp": -0.5}),
-                       (0.5, {"fraction": 1, "dp": -6})], stroke=stroke(solid(rgb(ORANGE)), 1, minimum=1))])
-    doc.bind("con-field-frame.opacity", "con-field-frame", "opacity", op("select", focus, 0.8, 0.25))
-    prompt = vector("con-prompt", {**absolute(left=11, top=(FIELD_H - 12) / 2, width=8, height=12), "pointer-events": keyword("none")},
-                    [path("chevron", [(1, 1), (7, 6), (1, 11)], closed=False, stroke=stroke(solid(rgb(ORANGE)), 2, minimum=1))])
-    keys = keyboard_key(doc)
-    return group("con-field", {**absolute(left=SIDE, right=SIDE, bottom=FIELD_GAP, height=FIELD_H), "pointer-events": keyword("none")},
-                 [trough, frame, prompt, view, keys])
-
-
-def keyboard_key(doc: Document) -> dict:
-    """A keyboard at the field's trailing end: it shows or hides the on-screen
-    keyboard, lit while it shows, brighter under the pointer."""
+def keyboard_key(doc: _ConsoleDoc) -> dict:
     lit = S("con.keys")
-    tint = [1, 1, 1, 1]
-    parts = [path("body", [(1, 3), (19, 3), (19, 14), (1, 14)], stroke=stroke(solid(tint), 1.5, minimum=1))]
+    tint = [0.80, 0.87, 0.98, 1.0]
+    parts = [_path("body", [(1, 3), (19, 3), (19, 14), (1, 14)], stroke=_stroke(_solid(tint), 1.5, minimum=1))]
     for row, (y, count) in enumerate(((6, 5), (9, 5))):
         for column in range(count):
             x = 3.5 + column * 3.2
-            parts.append(path(f"k{row}{column}", [(x, y), (x + 1.6, y), (x + 1.6, y + 1.4), (x, y + 1.4)], fill=solid(tint)))
-    parts.append(path("space", [(6, 12), (14, 12)], closed=False, stroke=stroke(solid(tint), 1.2, minimum=1)))
-    glyph = vector("con-keys-glyph", {**absolute(left=6, top=7, width=20, height=17), "opacity": number(0.55),
-                                      "pointer-events": keyword("none")}, parts)
+            parts.append(_path(f"k{row}{column}", [(x, y), (x + 1.6, y), (x + 1.6, y + 1.4), (x, y + 1.4)], fill=_solid(tint)))
+    parts.append(_path("space", [(6, 12), (14, 12)], closed=False, stroke=_stroke(_solid(tint), 1.2, minimum=1)))
+    glyph = _vector("con-keys-glyph", {**_absolute(left=6, top=7, width=20, height=17), "opacity": _number(0.60),
+                                       "pointer-events": _keyword("none")}, parts)
     doc.bind("con-keys-glyph.opacity", "con-keys-glyph", "opacity",
-             op("select", lit, 1, op("select", S("con.keysHot"), 0.85, 0.5)))
-    band = group("con-keys-lit", {**absolute(left=4, top=FIELD_H - 5, width=24, height=2), "background-color": colour(rgb(ORANGE)),
-                                  "display": keyword("none"), "pointer-events": keyword("none")})
+             op("select", lit, 1, op("select", S("con.keysHot"), 0.88, 0.55)))
+    band = _group("con-keys-lit", {**_absolute(left=4, top=FIELD_H - 5, width=24, height=2),
+                                   "background-color": _colour(ACCENT_BRIGHT),
+                                   "display": _keyword("none"), "pointer-events": _keyword("none")}, [])
     doc.bind("con-keys-lit.display", "con-keys-lit", "display", shown(lit))
-    return group("con-keys", {**absolute(right=4, top=0, width=32, height=FIELD_H), "pointer-events": keyword("none")}, [glyph, band])
+    return _group("con-keys", {**_absolute(right=4, top=0, width=32, height=FIELD_H), "pointer-events": _keyword("none")},
+                  [glyph, band])
 
 
-def completion(doc: Document) -> dict:
-    """The completion card over the edit line: COMPLETION_ROWS rows of a match
-    and, for a CVar, its value (orange where it differs from its default); the
-    console's choice in the list's selection band."""
-    for name, initial in (("con.compW", 240), ("con.compH", 0), ("con.compSel", -1)):
-        declare(doc, name, "number", initial)
-    declare(doc, "con.comp", "boolean", False)
+def edit_line(doc: _ConsoleDoc) -> dict:
+    for name in ("con.inBefore", "con.inSel", "con.inAfter", "con.inGhost"):
+        doc.declare(name, "string", "")
+    for name, initial in (("con.caretStart", False), ("con.caretEnd", True), ("con.caretOn", True),
+                          ("con.overstrike", False), ("con.focusInput", True), ("con.keys", False),
+                          ("con.keysHot", False)):
+        doc.declare(name, "boolean", initial)
+    entry = {**_typeface("profont", INPUT_FONT, FIELD_H, [0.95, 0.97, 1.0, 0.96]),
+             "white-space": _keyword("pre"), "display": _keyword("block"),
+             "flex-shrink": _number(0), "pointer-events": _keyword("none")}
+    before = bound_text(doc, "con-in-before", "con.inBefore", entry)
+    selected = bound_text(doc, "con-in-sel", "con.inSel", {**entry, "background-color": _colour(SELECTION)})
+    after = bound_text(doc, "con-in-after", "con.inAfter", entry)
+    ghost = bound_text(doc, "con-in-ghost", "con.inGhost", {**entry, "color": _colour([0.72, 0.79, 0.90, 0.42])})
+    advance = 1514 / 2048 * INPUT_FONT
+    carets = []
+    for ident, state in (("con-caret-a", "con.caretStart"), ("con-caret-b", "con.caretEnd")):
+        bar = _group(f"{ident}-bar", {**_absolute(left=0, top=(FIELD_H - 18) / 2, width=2, height=18),
+                                      "background-color": _colour(ACCENT_BRIGHT), "pointer-events": _keyword("none")}, [])
+        overstrike = S("con.overstrike")
+        doc.bind(f"{ident}-bar.width", f"{ident}-bar", "width", op("select", overstrike, round(advance, 3), 2))
+        doc.bind(f"{ident}-bar.height", f"{ident}-bar", "height", op("select", overstrike, 2, 18))
+        doc.bind(f"{ident}-bar.top", f"{ident}-bar", "top",
+                 op("select", overstrike, (FIELD_H + 18) / 2 - 2, (FIELD_H - 18) / 2))
+        at = _group(ident, {"position": _keyword("relative"), "display": _keyword("none"), "width": _length(0),
+                            "height": _length(FIELD_H), "flex-shrink": _number(0),
+                            "pointer-events": _keyword("none")}, [bar])
+        doc.bind(f"{ident}.display", ident, "display", shown(op("&&", S(state), S("con.caretOn"))))
+        carets.append(at)
+    line = flex_row("con-in-line", [before, carets[0], selected, carets[1], after, ghost],
+                    {**_absolute(left=0, top=0, height=FIELD_H), "width": _length(4000),
+                     "pointer-events": _keyword("none")})
+    measure = _label("con-in-measure", PLACEHOLDER, {
+        **_absolute(left=0, top=0, width=1, height=FIELD_H),
+        **_typeface("profont", INPUT_FONT, FIELD_H, CLEAR), "opacity": _number(0),
+        "white-space": _keyword("pre"), "pointer-events": _keyword("none"),
+    })
+    view = _group("con-in-view", {**_absolute(left=30, right=44, top=0, height=FIELD_H), "overflow": _keyword("hidden"),
+                                  "pointer-events": _keyword("none")}, [line, measure])
+    focus = S("con.focusInput")
+    trough = _group("con-field-trough", {
+        **_absolute(left=0, top=0), "width": _length(100, "%"), "height": _length(100, "%"),
+        "background-color": _colour(INSET), "pointer-events": _keyword("none"),
+    }, [])
+    frame = _group("con-field-frame", {
+        **_absolute(left=0, top=0), "width": _length(100, "%"), "height": _length(100, "%"),
+        "border-width": _length(1), "border-color": _colour(ACCENT), "box-sizing": _keyword("border-box"),
+        "opacity": _number(0.85), "pointer-events": _keyword("none"),
+    }, [])
+    doc.bind("con-field-frame.opacity", "con-field-frame", "opacity", op("select", focus, 0.85, 0.30))
+    prompt = _vector("con-prompt", {**_absolute(left=11, top=(FIELD_H - 12) / 2, width=8, height=12),
+                                    "pointer-events": _keyword("none")},
+                     [_path("chevron", [(1, 1), (7, 6), (1, 11)], closed=False,
+                            stroke=_stroke(_solid(ACCENT_BRIGHT), 2, minimum=1))])
+    keys = keyboard_key(doc)
+    return _group("con-field", {**_absolute(left=SIDE, right=SIDE, bottom=FIELD_GAP, height=FIELD_H),
+                                "pointer-events": _keyword("none")}, [trough, frame, prompt, view, keys])
+
+
+def completion(doc: _ConsoleDoc) -> dict:
+    for name, initial in (("con.compX", COMP_DEFAULT_X), ("con.compW", 240), ("con.compH", 0),
+                          ("con.compSel", -1), ("con.compHover", -1)):
+        doc.declare(name, "number", initial)
+    for name, initial in (("con.comp", False), ("con.compFooter", False)):
+        doc.declare(name, "boolean", initial)
+    for name in ("con.compMeta", "con.compCount"):
+        doc.declare(name, "string", "")
+    run_base = {**_typeface("profont", LOG_FONT, COMP_ROW_H, [0.90, 0.94, 1.0, 0.92]),
+                "white-space": _keyword("pre"), "display": _keyword("block"),
+                "flex-shrink": _number(0), "pointer-events": _keyword("none")}
+    hit_style = {**run_base, "color": _colour(ACCENT_BRIGHT)}
     rows = []
     for i in range(COMPLETION_ROWS):
         ident, state = f"con-comp-row-{i}", f"con.cm{i}"
-        declare(doc, f"{state}n", "string", "")
-        declare(doc, f"{state}v", "string", "")
-        declare(doc, f"{state}m", "boolean", False)
-        band = group(f"{ident}-sel", {**absolute(left=0, top=0, height=COMP_ROW_H), "width": length(100, "%"),
-                                      "background-color": colour(SELECTION), "display": keyword("none"), "pointer-events": keyword("none")})
+        for suffix in ("n", "h", "t", "v"):
+            doc.declare(f"{state}{suffix}", "string", "")
+        doc.declare(f"{state}m", "boolean", False)
+        hover = _group(f"{ident}-hover", {**_absolute(left=0, top=0, height=COMP_ROW_H), "width": _length(100, "%"),
+                                          "background-color": _colour([0.70, 0.78, 0.89, 0.12]),
+                                          "display": _keyword("none"), "pointer-events": _keyword("none")}, [])
+        doc.bind(f"{ident}-hover.display", f"{ident}-hover", "display",
+                 shown(op("&&", op("==", S("con.compHover"), i), op("!=", S("con.compSel"), i))))
+        band = _group(f"{ident}-sel", {**_absolute(left=0, top=0, height=COMP_ROW_H), "width": _length(100, "%"),
+                                       "background-color": _colour(SELECTION), "display": _keyword("none"),
+                                       "pointer-events": _keyword("none")}, [])
         doc.bind(f"{ident}-sel.display", f"{ident}-sel", "display", shown(op("==", S("con.compSel"), i)))
-        name = bound_text(doc, f"{ident}-name", f"{state}n", {**absolute(left=10, top=0, height=COMP_ROW_H),
-                                                              **typeface("profont", LOG_FONT, COMP_ROW_H, [1, 1, 1, 0.9]),
-                                                              "white-space": keyword("pre"), "pointer-events": keyword("none")})
-        value = bound_text(doc, f"{ident}-value", f"{state}v", {**absolute(right=14, top=0, height=COMP_ROW_H),
-                                                                **typeface("profont", LOG_FONT, COMP_ROW_H, rgb(VALUE, 0.8)),
-                                                                "white-space": keyword("pre"), "text-align": keyword("right"),
-                                                                "pointer-events": keyword("none")})
+        name = bound_text(doc, f"{ident}-name", f"{state}n", run_base)
+        hit = bound_text(doc, f"{ident}-hit", f"{state}h", hit_style)
+        tail = bound_text(doc, f"{ident}-tail", f"{state}t", run_base)
+        label_row = flex_row(f"{ident}-label", [name, hit, tail],
+                             {**_absolute(left=10, top=0, height=COMP_ROW_H), "pointer-events": _keyword("none")})
+        value = bound_text(doc, f"{ident}-value", f"{state}v", {
+            **_absolute(right=14, top=0, height=COMP_ROW_H),
+            **_typeface("profont", LOG_FONT, COMP_ROW_H, [0.72, 0.79, 0.90, 0.84]),
+            "white-space": _keyword("pre"), "text-align": _keyword("right"), "pointer-events": _keyword("none"),
+        })
         modified = S(f"{state}m")
         doc.bind(f"{ident}-value.color", f"{ident}-value", "color",
-                 [op("select", modified, c, v) for c, v in zip(rgb(ORANGE), rgb(VALUE, 0.8))])
-        rows.append(group(ident, {**absolute(left=0, top=COMP_PAD + i * COMP_ROW_H, height=COMP_ROW_H), "width": length(100, "%"),
-                                  "pointer-events": keyword("none")}, [band, name, value]))
-    # A card's black body inside its rail, opaque: it stands over the log's
-    # text. The card's height follows the console's list, so the body is a box
-    # rather than vector art of one size.
-    backing = group("con-comp-backing", {**absolute(left=0, top=0), "width": length(100, "%"), "height": length(100, "%"),
-                                         "background-color": colour([0, 0, 0, 1]), "border-width": length(1),
-                                         "border-color": colour(RAIL), "box-sizing": keyword("border-box"),
-                                         "pointer-events": keyword("none")})
-    marker = vector("con-comp-marker", {**absolute(right=0, top=0, width=8, height=8), "pointer-events": keyword("none")},
-                    [path("marker", [(0, 0), (8, 0), (8, 8)], fill=solid(rgb(ORANGE, 0.9)))])
-    bar = scrollbar(doc, "con-comp-scroll", "con.cs", {**absolute(right=4, top=COMP_PAD + 2, bottom=COMP_PAD + 2, width=5)})
-    card = group("con-comp", {**absolute(left=SIDE + 22, bottom=FOOTER_H - FIELD_GAP + 4, width=240, height=0), "display": keyword("none"),
-                              "overflow": keyword("hidden"), "pointer-events": keyword("none")}, [backing, marker, *rows, bar])
+                 [op("select", modified, c, v) for c, v in zip(ACCENT_BRIGHT, [0.72, 0.79, 0.90, 0.84])])
+        rows.append(_group(ident, {**_absolute(left=0, top=COMP_PAD + i * COMP_ROW_H, height=COMP_ROW_H),
+                                   "width": _length(100, "%"), "pointer-events": _keyword("none")},
+                           [hover, band, label_row, value]))
+    backing = _group("con-comp-backing", {
+        **_absolute(left=0, top=0), "width": _length(100, "%"), "height": _length(100, "%"),
+        "background-color": _colour([0.022, 0.030, 0.044, 0.98]), "border-width": _length(1),
+        "border-color": _colour(RAIL), "box-sizing": _keyword("border-box"), "pointer-events": _keyword("none"),
+    }, [])
+    marker = _group("con-comp-marker", {
+        **_absolute(left=0, top=0, width=2.5), "height": _length(100, "%"),
+        "background-color": _colour(ACCENT), "pointer-events": _keyword("none"),
+    }, [])
+    bar = scrollbar(doc, "con-comp-scroll", "con.cs",
+                    {**_absolute(right=4, top=COMP_PAD + 2, bottom=COMP_PAD + 2, width=5)})
+    doc.bind("con-comp-scroll.bottom", "con-comp-scroll", "bottom",
+             op("select", S("con.compFooter"), COMP_FOOTER_H + COMP_PAD + 2, COMP_PAD + 2))
+    footer_rule = _group("con-comp-footer-rule", {**_absolute(left=1, right=1, top=0, height=1),
+                                                  "background-color": _colour([0.70, 0.78, 0.89, 0.16]),
+                                                  "pointer-events": _keyword("none")}, [])
+    footer_meta = bound_text(doc, "con-comp-meta", "con.compMeta", {
+        **_absolute(left=10, right=74, top=1, height=COMP_FOOTER_H - 1),
+        **_typeface("profont", 11.5, COMP_FOOTER_H - 1, [0.74, 0.81, 0.91, 0.92]),
+        "white-space": _keyword("pre"), "overflow": _keyword("hidden"), "pointer-events": _keyword("none"),
+    })
+    footer_count = bound_text(doc, "con-comp-count", "con.compCount", {
+        **_absolute(right=10, top=1, height=COMP_FOOTER_H - 1),
+        **_typeface("chain", 11.5, COMP_FOOTER_H - 1, [0.72, 0.79, 0.90, 0.86]),
+        "white-space": _keyword("pre"), "text-align": _keyword("right"), "pointer-events": _keyword("none"),
+    })
+    footer = _group("con-comp-footer", {
+        **_absolute(left=1, right=1, bottom=1, height=COMP_FOOTER_H),
+        "background-color": _colour([0.018, 0.026, 0.040, 0.98]), "display": _keyword("none"),
+        "pointer-events": _keyword("none"),
+    }, [footer_rule, footer_meta, footer_count])
+    doc.bind("con-comp-footer.display", "con-comp-footer", "display", shown(S("con.compFooter")))
+    card = _group("con-comp", {
+        **_absolute(left=COMP_DEFAULT_X, bottom=FOOTER_H - FIELD_GAP + 4, width=240, height=0),
+        "display": _keyword("none"), "overflow": _keyword("hidden"), "pointer-events": _keyword("none"),
+    }, [backing, marker, *rows, bar, footer])
+    doc.bind("con-comp.left", "con-comp", "left", S("con.compX"))
     doc.bind("con-comp.width", "con-comp", "width", S("con.compW"))
     doc.bind("con-comp.height", "con-comp", "height", S("con.compH"))
     doc.bind("con-comp.display", "con-comp", "display", shown(S("con.comp")))
     return card
 
 
-def panel(doc: Document) -> dict:
-    """The dropped panel: con.panelH dp tall, con.top dp above its rest (0 when
-    fully down, the whole height when away)."""
-    declare(doc, "con.panelH", "number", 360)
-    declare(doc, "con.top", "number", 0)
-    declare(doc, "con.version", "string", "")
+def panel(doc: _ConsoleDoc) -> dict:
+    doc.declare("con.panelH", "number", 360)
+    doc.declare("con.top", "number", 0)
+    doc.declare("con.version", "string", "")
     far = 1400.0
-    # The body reaches past the safe area to the view's sides and head; its
-    # foot is the card's: the cut at the leading corner, the rail along it.
     body = [(-far, -far), ({"fraction": 1, "dp": far}, -far), ({"fraction": 1, "dp": far}, {"fraction": 1}),
-            (CUT, {"fraction": 1}), (0, {"fraction": 1, "dp": -CUT}), (-far, {"fraction": 1, "dp": -CUT})]
-    rail = [({"fraction": 1, "dp": far}, {"fraction": 1, "dp": -0.5}), (CUT, {"fraction": 1, "dp": -0.5}),
-            (0, {"fraction": 1, "dp": -CUT}), (-far, {"fraction": 1, "dp": -CUT})]
-    rim = [({"fraction": 1, "dp": far}, {"fraction": 1}), (CUT, {"fraction": 1}), (CUT + 18, {"fraction": 1, "dp": 18}),
-           ({"fraction": 1, "dp": far}, {"fraction": 1, "dp": 18})]
-    backing = vector("con-backing", {**absolute(left=0, top=0), "width": length(100, "%"), "height": length(100, "%"),
-                                     "pointer-events": keyword("none")}, [
-        path("glow", rim, fill={"type": "linear", "from": [0, {"fraction": 1}], "to": [0, {"fraction": 1, "dp": 18}],
-                                "stops": [{"at": 0, "color": colour(RIM)}, {"at": 1, "color": colour(rgb("#626934", 0))}]}),
-        path("fill", body, fill={"type": "linear", "from": [0, 0], "to": [0, {"fraction": 1}],
-                                 "stops": [{"at": 0, "color": colour([0, 0, 0, 0.94])}, {"at": 1, "color": colour(BODY)}]}),
-        path("rail", rail, closed=False, stroke=stroke(solid(RAIL), 1, minimum=1))])
-    title = label("con-title", TITLE, {**absolute(left=SIDE, top=6, height=20), **typeface("marine", 16, 20, TEXT_TITLE),
-                                       "white-space": keyword("pre"), "pointer-events": keyword("none")})
-    marker = vector("con-title-marker", {**absolute(left=SIDE - 12, top=10, width=7, height=7), "pointer-events": keyword("none")},
-                    [path("marker", [(0, 0), (7, 0), (7, 7)], fill=solid(rgb(ORANGE, 0.9)))])
-    version = bound_text(doc, "con-version", "con.version", {**absolute(right=SIDE, top=7, height=20),
-                                                             **typeface("lowpixel", 13, 20, TEXT_TERTIARY), "text-align": keyword("right"),
-                                                             "white-space": keyword("pre"), "pointer-events": keyword("none")})
-    rule = group("con-rule", {**absolute(left=SIDE, right=SIDE, top=HEADER_H, height=1), "background-color": colour([1, 1, 1, 0.07]),
-                              "pointer-events": keyword("none")})
-    bar = scrollbar(doc, "con-scroll", "con.ls", {**absolute(right=SIDE, top=HEADER_H + 6, bottom=FOOTER_H + 4, width=SCROLL_W)})
-    node = group("con-panel", {**absolute(left=0, top=0, height=360), "width": length(100, "%"), "pointer-events": keyword("none")},
-                 [backing, marker, title, version, rule, log_rows(doc), bar, below_chip(doc), edit_line(doc), completion(doc)])
+            (-far, {"fraction": 1})]
+    rail = [(-far, {"fraction": 1, "dp": -0.5}), ({"fraction": 1, "dp": far}, {"fraction": 1, "dp": -0.5})]
+    rim = [(-far, {"fraction": 1}), ({"fraction": 1, "dp": far}, {"fraction": 1}),
+           ({"fraction": 1, "dp": far}, {"fraction": 1, "dp": 16}), (-far, {"fraction": 1, "dp": 16})]
+    backing = _vector("con-backing", {**_absolute(left=0, top=0), "width": _length(100, "%"), "height": _length(100, "%"),
+                                      "pointer-events": _keyword("none")}, [
+        _path("glow", rim, fill={"type": "linear", "from": [0, {"fraction": 1}], "to": [0, {"fraction": 1, "dp": 16}],
+                                 "stops": [{"at": 0, "color": _colour(RIM)}, {"at": 1, "color": _colour(RIM_ZERO)}]}),
+        _path("fill", body, fill={"type": "linear", "from": [0, 0], "to": [0, {"fraction": 1}],
+                                  "stops": [{"at": 0, "color": _colour(BODY_TOP)}, {"at": 1, "color": _colour(BODY_BOT)}]}),
+        _path("rail", rail, closed=False, stroke=_stroke(_solid(RAIL), 1, minimum=1)),
+    ])
+    marker = _group("con-title-marker", {
+        **_absolute(left=SIDE - 9, top=8, width=2.5, height=14),
+        "background-color": _colour(ACCENT), "pointer-events": _keyword("none"),
+    }, [])
+    title = _label("con-title", TITLE, {
+        **_absolute(left=SIDE, top=5, height=20), **_typeface("menu", 15, 20, TEXT_TITLE),
+        "white-space": _keyword("pre"), "pointer-events": _keyword("none"),
+    })
+    version = bound_text(doc, "con-version", "con.version", {
+        **_absolute(right=SIDE, top=6, height=20), **_typeface("chain", 12, 20, TEXT_TERTIARY),
+        "text-align": _keyword("right"), "white-space": _keyword("pre"), "pointer-events": _keyword("none"),
+    })
+    rule = _group("con-rule", {**_absolute(left=SIDE, right=SIDE, top=HEADER_H, height=1),
+                               "background-color": _colour([0.70, 0.78, 0.89, 0.22]),
+                               "pointer-events": _keyword("none")}, [])
+    bar = scrollbar(doc, "con-scroll", "con.ls",
+                    {**_absolute(right=SIDE, top=HEADER_H + 6, bottom=FOOTER_H + 4, width=SCROLL_W)})
+    node = _group("con-panel", {**_absolute(left=0, top=0, height=360), "width": _length(100, "%"),
+                                "pointer-events": _keyword("none")},
+                  [backing, marker, title, version, rule, log_rows(doc), bar, below_chip(doc), edit_line(doc), completion(doc)])
     doc.bind("con-panel.height", "con-panel", "height", S("con.panelH"))
     doc.bind("con-panel.top", "con-panel", "top", S("con.top"))
     doc.bind("con-panel.display", "con-panel", "display", shown(S("con.open")))
-    node["properties"]["display"] = keyword("none")
+    node["properties"]["display"] = _keyword("none")
     return node
 
 
-def notify(doc: Document) -> dict:
-    """The recent lines at the view's head while the console is up (con_noPrint 0)."""
+def notify(doc: _ConsoleDoc) -> dict:
     rows = []
     for i in range(NOTIFY_ROWS):
         ident, state = f"con-note-{i}", f"con.n{i}"
-        declare(doc, f"{state}on", "boolean", False)
-        row = flex_row(ident, segments(doc, ident, state, LOG_FONT, 18), {"position": keyword("relative"), "display": keyword("none"),
-                       "height": length(18), "padding-left": length(6), "padding-right": length(6),
-                       "background-color": colour([0, 0, 0, 0.55]), "margin-bottom": length(2), "pointer-events": keyword("none")})
+        doc.declare(f"{state}on", "boolean", False)
+        row = flex_row(ident, segments(doc, ident, state, LOG_FONT, 18), {
+            "position": _keyword("relative"), "display": _keyword("none"), "height": _length(18),
+            "padding-left": _length(6), "padding-right": _length(6),
+            "background-color": _colour([0.02, 0.03, 0.045, 0.68]), "margin-bottom": _length(2),
+            "pointer-events": _keyword("none"),
+        })
         doc.bind(f"{ident}.display", ident, "display", op("select", S(f"{state}on"), "flex", "none"))
         rows.append(row)
-    return group("con-notify", {**absolute(left=SIDE - 6, top=10), "display": keyword("flex"), "flex-direction": keyword("column"),
-                                "align-items": keyword("flex-start"), "pointer-events": keyword("none")}, rows)
+    return _group("con-notify", {**_absolute(left=SIDE - 6, top=10), "display": _keyword("flex"),
+                                 "flex-direction": _keyword("column"), "align-items": _keyword("flex-start"),
+                                 "pointer-events": _keyword("none")}, rows)
 
 
 def console_document() -> dict:
-    doc = Document("openq4.console")
-    declare(doc, "con.open", "boolean", False)
-    ruler = group("con-ruler", {**absolute(left=0, top=0, width=RULER, height=RULER), "pointer-events": keyword("none")})
-    root = group("screen", {**absolute(left=0, top=0), "width": length(100, "%"), "height": length(100, "%"),
-                            "font-family": font("profont"), "font-size": length(LOG_FONT), "color": colour([1, 1, 1, 0.9]),
-                            "pointer-events": keyword("none")}, [ruler, notify(doc), panel(doc)])
+    doc = _ConsoleDoc("openpr06.console")
+    doc.declare("con.open", "boolean", False)
+    ruler = _group("con-ruler", {**_absolute(left=0, top=0, width=RULER, height=RULER),
+                                 "pointer-events": _keyword("none")}, [])
+    safe = _group("con-safe", {**_absolute(left=0, top=0, right=0, bottom=0), "pointer-events": _keyword("none")},
+                  [notify(doc), panel(doc)])
+    for edge, prop in (("safeLeft", "left"), ("safeTop", "top"), ("safeRight", "right"), ("safeBottom", "bottom")):
+        doc.bind(f"con-safe.{prop}", "con-safe", prop, S(f"view.{edge}"))
+    root = _group("screen", {
+        **_absolute(left=0, top=0), "width": _length(100, "%"), "height": _length(100, "%"),
+        "font-family": _font("profont"), "font-size": _length(LOG_FONT),
+        "color": _colour([0.86, 0.90, 0.96, 0.94]), "pointer-events": _keyword("none"),
+    }, [ruler, safe])
     return doc.build(root)

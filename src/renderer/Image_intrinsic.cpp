@@ -633,6 +633,25 @@ static void R_SMAASearchImage( idImage *image ) {
 }
 
 
+#include "../renderer/BlueNoiseCore.h"
+
+/*
+================
+R_BlueNoiseImage
+
+Uploads the shared 64x64 periodic Void-and-Cluster RGBA8 blue-noise texture
+used by shadow PCF (REN-17) and output dithering (REN-15). Functional images
+are rebuilt by every reloadImages and video restart; the table itself is
+generated once (BlueNoiseCore_CachedRGBA8).
+================
+*/
+static void R_BlueNoiseImage( idImage *image ) {
+	const std::vector<uint8_t> &data = BlueNoiseCore_CachedRGBA8();
+	image->GenerateImage( data.data(), OPENQ4_BLUE_NOISE_SIZE, OPENQ4_BLUE_NOISE_SIZE,
+		TF_NEAREST, TR_REPEAT, TD_LOOKUP_TABLE_RGBA );
+}
+
+
 /*
 ================
 idImageManager::CreateIntrinsicImages
@@ -672,12 +691,15 @@ void idImageManager::CreateIntrinsicImages() {
 	ImageFromFunction("_reflectionRender", R_RGBA8Image);
 	ImageFromFunction("_refractionRender", R_RGBA8Image);
 	ImageFromFunction("_mirrorRender", R_RGBA8Image);
+	ImageFromFunction("_portalRender", R_RGBA8Image);
+	ImageFromFunction("_skyboxRender", R_RGBA8Image);
 	//scratchCubeMapImage = ImageFromFunction("_scratchCubeMap", makeNormalizeVectorCubeMap);
 
 	currentRenderImage = ImageFromFunction("_currentRender", R_RGBA16FImage);
 	currentDepthImage = ImageFromFunction("_currentDepth", R_DepthImage);
 	ImageFromFunction("_smaaArea", R_SMAAAreaImage);
 	ImageFromFunction("_smaaSearch", R_SMAASearchImage);
+	blueNoiseImage = ImageFromFunction("_blueNoise", R_BlueNoiseImage);
 
 	// placeholders for runtime render targets referenced by materials
 	ImageFromFunction("_forwardRenderResolvedAlbedo", R_RGBA16FImage);

@@ -8,6 +8,7 @@
 class hhArtificialPortal : public idEntity {
 	CLASS_PROTOTYPE( hhArtificialPortal );
 public:
+					hhArtificialPortal( void ) : areaPortal( 0 ) {}
 	void			Spawn();
 	void			SetPortalState(bool openPVS, bool openSound);
 
@@ -122,6 +123,8 @@ private:
 	idList<proximityEntity_t>		proximityEntities;
 
 	idEntityPtr<hhEntityFx>			m_portalIdleFx; //rww - primarily for mp, the effect closed pop-open portals play
+	const idDeclSkin				*onlyWarpSkin;
+	bool							onlyWarpSkinCached;
 };
 
 #endif /* __GAME_PORTAL_H__ */

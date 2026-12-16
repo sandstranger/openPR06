@@ -264,7 +264,7 @@ struct Symbols {
 			const size_t slash = dir.find_last_of( "\\/" );
 			if ( slash != std::string::npos ) {
 				dir = dir.substr( 0, slash );
-				path = dir + ";" + dir + "\\baseoq4";
+				path = dir + ";" + dir + "\\basepr";
 			}
 		}
 		options( SYMOPT_DEFERRED_LOADS | SYMOPT_UNDNAME | SYMOPT_NO_PROMPTS | SYMOPT_FAIL_CRITICAL_ERRORS );

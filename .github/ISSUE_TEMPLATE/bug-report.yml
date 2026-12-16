@@ -7,7 +7,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        openPR06 has no release yet, so please report bugs against a build of the current source, not the April 2026 nightlies on the Releases page. Those predate the move onto the current openQ4 engine.
+        Please report bugs against the [latest release (0.15.0+)](https://github.com/themuffinator/openPR06/releases/latest) or a build of current `main` — not the April 2026 nightlies on the Releases page, which predate the move onto the current openQ4 engine.
 
         Before filing, check the [existing issues](https://github.com/themuffinator/openPR06/issues) and make sure the problem reproduces with your unmodified retail `base/` packs. Paste logs and terminal output as text rather than screenshots.
   - type: input
@@ -23,9 +23,13 @@ body:
       label: Platform
       options:
         - Windows x64
+        - Windows ARM64
         - Linux x64
+        - Linux ARM64
         - Steam Deck / SteamOS
-        - Other (macOS, ARM64 or anything else; not supported yet)
+        - macOS (Apple silicon)
+        - Android
+        - Other
     validations:
       required: true
   - type: input
@@ -94,4 +98,4 @@ body:
     id: crash
     attributes:
       label: Crash files
-      description: For a crash on Windows, attach the log and minidump from the `crashes/` folder beside the executable. On Linux, paste the terminal output or a backtrace.
+      description: For a crash on Windows, attach the log and minidump from `basepr/crashes/` inside your save folder (run `openCrashesFolder` in the console, or check `crashes/` beside the executable if it crashed during early startup). On Linux or macOS, paste the terminal output or a backtrace.

@@ -1,0 +1,168 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name_emulator">openPR06 Emulatore</string>
+    <string name="setup_title">Configurazione openPR06</string>
+    <string name="setup_language">Lingua</string>
+    <string name="setup_sample">Prepara i file di gioco, poi torna sulla Sfera.</string>
+    <string name="setup_continue">Continua</string>
+    <string name="setup_data">Dati di gioco</string>
+    <string name="setup_data_help">Scegli la cartella base dalla tua installazione di PREY. openPR06 copia e verifica gli archivi; i file originali restano dove sono. È adatta una cartella dentro Download o un’unità USB collegata. I dati di gioco non sono inclusi in questa app.</string>
+    <string name="setup_choose">Scegli cartella di gioco</string>
+    <string name="setup_check">Verifica file installati</string>
+    <string name="setup_retry">Riprova ultima operazione</string>
+    <string name="setup_cancel">Annulla</string>
+    <string name="setup_stopping">Arresto sicuro in corso…</string>
+    <string name="setup_cancelled">Interrotto. Gli archivi completati vengono conservati. Riprova per continuare; l’archivio incompleto verrà ricopiato.</string>
+    <string name="setup_interrupted">Configurazione interrotta. Riprova per verificare i file completati e continuare, oppure scegli di nuovo la cartella di gioco.</string>
+    <string name="setup_ready">I file di gioco sono pronti.</string>
+    <string name="setup_needs_data">I file di gioco richiedono attenzione. Segui i dettagli qui sotto, poi verifica di nuovo.</string>
+    <string name="setup_idle">Scegli una cartella da importare, oppure verifica i file già copiati in questa app.</string>
+    <string name="setup_no_data">I file di gioco installati non sono disponibili. Scegli la cartella base di PREY per importarli, oppure ricollega la memoria con i file installati.</string>
+    <string name="setup_size_bytes">%1$,d B</string>
+    <string name="setup_issue_problem">Richiesto: %1$s</string>
+    <string name="setup_issue_warning">Avviso: %1$s</string>
+    <string name="setup_game_active">Il gioco è in esecuzione o in chiusura. Torna subito al gioco; le modifiche ai file saranno disponibili dopo l’uscita.</string>
+    <string name="setup_return">Torna al gioco</string>
+    <string name="setup_play_sp">Giocatore singolo</string>
+    <string name="setup_play_mp">Multigiocatore</string>
+    <string name="setup_change_language">Cambia lingua</string>
+    <string name="setup_no_picker">Il selettore di cartelle di sistema non è disponibile. Attiva l’app File di Android, poi riprova.</string>
+    <string name="setup_no_grant">Impossibile aprire la cartella selezionata. Sceglila di nuovo e consenti l’accesso in lettura.</string>
+    <string name="setup_temporary_grant">Questo provider non ha mantenuto l’accesso alla cartella. L’importazione corrente può continuare; dopo il riavvio dell’app scegli di nuovo la cartella.</string>
+    <string name="setup_picker_cancelled">Nessuna cartella selezionata. I tuoi file non sono cambiati.</string>
+    <string name="setup_checking_data">Verifica degli archivi di gioco…</string>
+    <string name="setup_checking_existing">Verifica dell’archivio installato…</string>
+    <string name="setup_copying_data">Copia dell’archivio di gioco…</string>
+    <string name="setup_verifying_data">Controllo dei dati di gioco…</string>
+    <string name="setup_checking_package">Verifica dei file inclusi…</string>
+    <string name="setup_copying_package">Preparazione dei file inclusi…</string>
+    <string name="setup_exporting">Esportazione…</string>
+    <string name="setup_file_count">Archivi completati: %1$d / %2$d</string>
+    <string name="setup_bytes">%1$s di %2$s</string>
+    <string name="setup_eta">Tempo stimato rimanente in questo passaggio: %1$d s</string>
+    <string name="setup_missing_required">%1$s manca. Copialo dalla tua installazione di PREY.</string>
+    <string name="setup_missing_optional">L’archivio facoltativo %1$s manca. I contenuti correlati potrebbero non essere disponibili.</string>
+    <string name="setup_missing_language">Nessun archivio lingua di base trovato. Copia gli archivi lingua dalla tua installazione per sentire i dialoghi.</string>
+    <string name="setup_wrong_version">%1$s differisce dall’archivio ufficiale. Sostituiscilo con una copia verificata dalla tua installazione di PREY.</string>
+    <string name="setup_unknown_archive">%1$s supera i controlli di integrità, ma non è nel catalogo ufficiale dei checksum.</string>
+    <string name="setup_damaged_archive">%1$s è danneggiato o non supportato. Copia un archivio integro e non modificato, poi riprova.</string>
+    <string name="setup_duplicate">Più di un archivio usa il nome %1$s. Conserva una sola copia verificata, poi riprova.</string>
+    <string name="setup_changed">%1$s è cambiato durante la verifica. Attendi il completamento della copia prima di riprovare.</string>
+    <string name="setup_unreadable">Impossibile leggere %1$s. Ricollega la memoria o scegli una copia accessibile, poi riprova.</string>
+    <string name="setup_limits">La cartella o l’archivio supera i limiti supportati. Scegli una cartella contenente gli archivi originali di PREY.</string>
+    <string name="setup_storage_unavailable">La memoria dell’app non è disponibile. Ricollega la memoria e controlla le impostazioni di archiviazione di Android, poi riprova.</string>
+    <string name="setup_no_space">Serve più spazio: %1$s richiesti, %2$s disponibili per il prossimo file. Libera spazio, poi riprova.</string>
+    <string name="setup_invalid_name">%1$s ha un nome file non supportato. Scegli la cartella base originale.</string>
+    <string name="setup_copy_failed">Impossibile copiare %1$s. Controlla la connessione della sorgente e lo spazio libero, poi riprova.</string>
+    <string name="setup_commit_failed">Impossibile sostituire %1$s. Controlla la memoria dell’app e riprova. L’archivio precedente è stato conservato.</string>
+    <string name="setup_prepare_failed">Impossibile preparare i file inclusi. Libera spazio e riprova. Se il problema persiste, aggiorna l’app con lo stesso programma di installazione o certificato di firma; mantieni l’app installata per conservare i salvataggi.</string>
+    <string name="setup_launch_failed">Impossibile avviare il gioco. Verifica di nuovo i file, poi riprova.</string>
+    <string name="setup_exports">Backup e diagnostica</string>
+    <string name="setup_export_help">Salva un backup ZIP delle partite salvate, incluse descrizioni e anteprime, oppure esporta i log diagnostici. Scegli dove salvare nel selettore file di Android. I file originali restano nell’app. I log possono includere percorsi locali e indirizzi server; controllali prima di condividerli.</string>
+    <string name="setup_export_saves">Esegui backup salvataggi</string>
+    <string name="setup_export_logs">Esporta log</string>
+    <string name="setup_saves_filename">openPR06-saves.zip</string>
+    <string name="setup_logs_filename">openPR06-logs.zip</string>
+    <string name="setup_no_document_picker">Il selettore file di sistema non è disponibile. Attiva l’app File di Android, poi riprova.</string>
+    <string name="setup_export_picker_cancelled">Nessuna destinazione di esportazione selezionata. I tuoi file non sono cambiati.</string>
+    <string name="setup_export_no_grant">Impossibile aprire la destinazione in scrittura. Riprova e scegli una posizione accessibile. I file originali non sono cambiati.</string>
+    <string name="setup_packing_export">Preparazione archivio di esportazione…</string>
+    <string name="setup_export_file_count">File preparati: %1$d / %2$d</string>
+    <string name="setup_export_done">File esportati: %1$d. Dimensione ZIP: %2$s. Se hai scelto l’archiviazione cloud, attendi il completamento del caricamento prima di affidarti al backup.</string>
+    <string name="setup_export_cancelled">Esportazione interrotta. I file originali non sono cambiati. La destinazione scelta potrebbe contenere uno ZIP vuoto o incompleto; rimuovi quella copia in File, poi riprova con una nuova destinazione.</string>
+    <string name="setup_export_interrupted">Esportazione interrotta. I file originali non sono cambiati. La destinazione potrebbe contenere uno ZIP incompleto. Riprova per scegliere una nuova destinazione e ricominciare.</string>
+    <string name="setup_export_empty">Non ci sono ancora file disponibili per questa esportazione.</string>
+    <string name="setup_export_unreadable">Impossibile leggere %1$s. Riavvia l’app e riprova. I file originali non sono cambiati.</string>
+    <string name="setup_export_unsafe">Il percorso %1$s non può essere incluso in un backup portatile. I file non sono cambiati. Esporta i log per la diagnosi se il problema persiste.</string>
+    <string name="setup_export_limit">L’esportazione supera i limiti supportati: 2 GiB, 4.096 elementi, oppure la lunghezza del percorso o la profondità delle cartelle consentite. I file non sono cambiati.</string>
+    <string name="setup_export_changed">I file sono cambiati durante la preparazione dell’archivio. Attendi la fine delle operazioni sui file, poi riprova.</string>
+    <string name="setup_export_cache">Impossibile preparare lo ZIP temporaneo nella memoria dell’app. Libera spazio e riprova. Mantieni installata l’app e i suoi dati per conservare i salvataggi.</string>
+    <string name="setup_export_write">La destinazione non ha accettato lo ZIP completo. Controlla la connessione e lo spazio libero, poi riprova con una nuova destinazione. La copia non riuscita potrebbe essere incompleta; i file originali non sono cambiati.</string>
+    <string name="setup_export_no_space">Lo ZIP temporaneo richiede %1$s di spazio libero nell’app; %2$s disponibili. Libera spazio, poi riprova. I file originali non sono cambiati.</string>
+    <string name="setup_export_failed">Impossibile completare l’esportazione. Riprova con una nuova destinazione. La destinazione precedente potrebbe contenere uno ZIP incompleto; i file originali non sono cambiati.</string>
+    <string name="setup_open_failed">Impossibile aprire la configurazione Android. Torna al gioco e riprova.</string>
+    <string name="setup_controls">Comandi</string>
+    <string name="setup_controls_help">Scegli il layout touch, la dimensione dei pulsanti e la velocità della visuale. Applica salva le scelte per il prossimo avvio o ritorno al gioco.</string>
+    <string name="setup_controller_none">Nessun controller rilevato. I comandi touch restano disponibili.</string>
+    <string name="setup_controller_detected">Controller rilevato: %1$s. Usarlo nasconde i comandi touch; tocca la vista di gioco per mostrarli di nuovo.</string>
+    <string name="setup_touch_preset">Layout touch</string>
+    <string name="setup_touch_default_help">Predefinito: movimento a sinistra; visuale e fuoco a destra.</string>
+    <string name="setup_touch_compact_help">Compatto: comandi più piccoli, con aree touch di almeno 48 dp di larghezza.</string>
+    <string name="setup_touch_left_help">Mancino: movimento a destra; visuale e fuoco a sinistra.</string>
+    <string name="setup_touch_sensitivity">Sensibilità visuale: %1$.1f×</string>
+    <string name="setup_touch_sensitivity_label">Sensibilità visuale</string>
+    <string name="setup_touch_size">Dimensione pulsanti: %1$d%%</string>
+    <string name="setup_touch_size_label">Dimensione pulsanti</string>
+    <string name="setup_look_test_help">Test visuale: trascina qui per ruotare la griglia. Regola la sensibilità sopra; questo test non controlla il gioco.</string>
+    <string name="setup_touch_apply">Applica comandi</string>
+    <string name="setup_touch_discard">Scarta modifiche</string>
+    <string name="setup_touch_applied">Comandi salvati. Si applicano al ritorno o al prossimo avvio del gioco.</string>
+    <string name="setup_touch_save_failed">Impossibile salvare i comandi. Le impostazioni precedenti vengono mantenute; controlla lo spazio libero dell’app e riprova.</string>
+    <string-array name="setup_touch_presets">
+        <item>Predefinito</item>
+        <item>Compatto</item>
+        <item>Mancino</item>
+    </string-array>
+    <string name="setup_layout_edit">Modifica layout</string>
+    <string name="setup_layout">Editor layout touch</string>
+    <string name="setup_layout_help">Trascina un comando per spostarlo. Si aggancia a una griglia di 8 dp e resta lontano dagli altri comandi, dai bordi dello schermo e dal mirino. Scegli un comando per ridimensionarlo, attenuarlo o nasconderlo. Orizzontale e verticale mantengono layout separati. Applica salva il layout per il prossimo avvio o ritorno al gioco.</string>
+    <string name="setup_layout_orientation">Orientamento</string>
+    <string name="setup_layout_control">Comando</string>
+    <string name="setup_layout_size">Dimensione: %1$d%%</string>
+    <string name="setup_layout_size_label">Dimensione comando</string>
+    <string name="setup_layout_opacity">Opacità: %1$d%%</string>
+    <string name="setup_layout_opacity_label">Opacità comando</string>
+    <string name="setup_layout_hide">Nascondi questo comando</string>
+    <string name="setup_layout_pause_note">Pausa resta sempre visibile: salta anche i filmati.</string>
+    <string name="setup_layout_multiplayer_note">Questo comando appare solo in multigiocatore.</string>
+    <string name="setup_layout_reset_control">Ripristina questo comando</string>
+    <string name="setup_layout_reset">Ripristina questo orientamento</string>
+    <string name="setup_layout_no_fit">Non c’è spazio. Prova una dimensione più piccola o un altro punto.</string>
+    <string name="setup_layout_apply">Applica layout</string>
+    <string name="setup_layout_applied">Layout salvato. Si applica al ritorno o al prossimo avvio del gioco.</string>
+    <string name="setup_layout_save_failed">Impossibile salvare il layout. Il layout applicato in precedenza viene mantenuto; controlla lo spazio libero dell’app e riprova.</string>
+    <string name="setup_layout_preview">Anteprima layout. Trascina un comando per spostarlo oppure sceglilo sotto.</string>
+    <string-array name="setup_layout_orientations">
+        <item>Orizzontale</item>
+        <item>Verticale</item>
+    </string-array>
+    <string-array name="setup_layout_controls">
+        <item>Fuoco</item>
+        <item>Salta</item>
+        <item>Accovacciati</item>
+        <item>Arma</item>
+        <item>Ricarica</item>
+        <item>Zoom</item>
+        <item>Pausa</item>
+        <item>Classifica</item>
+        <item>Chat</item>
+    </string-array>
+    <string name="setup_interface">Interfaccia</string>
+    <string name="setup_interface_help">Scegli la dimensione dei menu e del testo nel gioco. Automatico seleziona Telefono o Tablet per questo dispositivo. Il testo su Telefono e Tablet parte dalla dimensione dei caratteri di Android. Applica imposta queste dimensioni una volta, al prossimo avvio o ritorno al gioco; le modifiche successive nelle Impostazioni del gioco vengono mantenute.</string>
+    <string name="setup_viewing_profile">Profilo di visualizzazione</string>
+    <string name="setup_interface_size">Dimensione interfaccia</string>
+    <string name="setup_profile_size">Predefinito profilo</string>
+    <string name="setup_text_size">Dimensione testo</string>
+    <string name="setup_profile_text_size">Predefinito profilo</string>
+    <string name="setup_interface_effective">Menu di gioco: dimensione %1$d%%, testo %2$d%%</string>
+    <string name="setup_interface_sample_title">Obiettivo aggiornato</string>
+    <string name="setup_interface_sample_body">Trova Jen a bordo della Sfera. Questo esempio mostra la dimensione del testo usata nei menu di gioco.</string>
+    <string name="setup_interface_apply">Applica interfaccia</string>
+    <string name="setup_interface_applied">Interfaccia salvata. Si applica al ritorno o al prossimo avvio del gioco.</string>
+    <string name="setup_interface_save_failed">Impossibile salvare le impostazioni dell’interfaccia. Le impostazioni precedenti vengono mantenute; controlla lo spazio libero dell’app e riprova.</string>
+    <string name="setup_interface_percent">%1$d%%</string>
+    <string name="setup_orientation">Orientamento schermo</string>
+    <string name="setup_orientation_help">Orizzontale e verticale ruota il gioco con il dispositivo salvo blocco rotazione di Android. In verticale i comandi touch si raccolgono nella fascia sotto la vista.</string>
+    <string-array name="setup_orientations">
+        <item>Orizzontale</item>
+        <item>Orizzontale e verticale</item>
+    </string-array>
+    <string-array name="setup_viewing_profiles">
+        <item>Automatico (questo dispositivo)</item>
+        <item>Scrivania (monitor)</item>
+        <item>Divano (televisore)</item>
+        <item>Portatile</item>
+        <item>Telefono</item>
+        <item>Tablet</item>
+    </string-array>
+</resources>

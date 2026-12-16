@@ -11,6 +11,9 @@
 namespace oq4material {
 
 constexpr int MaxParameters = 32;
+// Array shaderParm bindings (e.g. stock Quake 4 Gaussian blur offset/weight arrays).
+constexpr int MaxArrayParameters = 8;
+constexpr int MaxArrayElements = 16;
 // Sampler bindings of set 1, one per shaderTexture slot (MAX_SHADER_TEXTURES).
 constexpr int MaxTextures = 16;
 // gl_TextureMatrix entries: the compatibility profile's eight texture
@@ -45,6 +48,17 @@ static_assert(offsetof(UniformBlock, modelView) == 512 && offsetof(UniformBlock,
     offsetof(UniformBlock, modelViewProjectionVulkan) == 1248 && offsetof(UniformBlock, textureOrientation) == 1312,
     "material uniform std140 offsets");
 
+// Extended std140 block bound only for programs that declare array shaderParms
+// (CompileResult::arrayParameterMask != 0), keeping UniformBlock unchanged for
+// all ordinary authored draws.
+struct UniformBlockWithArrays {
+    UniformBlock base;
+    std::array<float, 4> arrayParameters[MaxArrayParameters * MaxArrayElements];
+};
+static_assert(offsetof(UniformBlockWithArrays, arrayParameters) == 1328, "material array uniform std140 offset");
+static_assert(sizeof(UniformBlockWithArrays) == 1328 + MaxArrayParameters * MaxArrayElements * 16,
+    "material array uniform std140 ABI");
+
 enum class AlphaCompare { Disabled, Greater, Less, GreaterEqual, Equal };
 
 struct Binding {
@@ -61,7 +75,11 @@ struct CompileRequest {
     std::string vertexSource;
     std::string fragmentSource;
     std::vector<Binding> parameters;
+    std::vector<Binding> arrayParameters;
     std::vector<Binding> textures;
+    // Set by TranslateARB when the GLSL 1.20 input was synthesized by the
+    // trusted ARB translator (no comments, macros, or authored uniform writes).
+    bool translatedFromARB = false;
 };
 
 struct CompileResult {
@@ -74,8 +92,13 @@ struct CompileResult {
     uint32_t cubeTextureMask = 0;
     uint32_t volumeTextureMask = 0;    // sampler3D slots
     uint32_t arrayTextureMask = 0;     // sampler2DArray slots
+    uint32_t arrayParameterMask = 0;   // vec4[<=16] shaderParm slots
     uint32_t vertexInputMask = 0;
 };
+
+// Performs the one-time glslang process initialization. Thread-safe; may be
+// called from a background startup worker to hide initialization latency.
+bool WarmupGLSLCompiler();
 
 // Compiles a compatibility GLSL 1.10/1.20 pair with named scalar/vector
 // parameters and 2D, cube, 3D and 2D array textures. Does not read files, invoke an SDK, create

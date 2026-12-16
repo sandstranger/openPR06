@@ -196,6 +196,10 @@ protected:
 	void						Event_KillMonsters( const char *className ); // mdl
 	void						Event_SpawnProjectile( const char *projectilename, const idVec3 &org, const idVec3 &dir );
 	// HUMANHEAD END
+	void						Event_SetDepthOfField( float focusDistance, float fStop, float blendTime );
+	void						Event_SetDepthOfFieldFocus( idEntity *focus, float fStop, float blendTime );
+	void						Event_SetDepthOfFieldLens( float focalLength, float focusRange, float maxBlur );
+	void						Event_ClearDepthOfField( float blendTime );
 
 public:							
 								CLASS_PROTOTYPE( idThread );

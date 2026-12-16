@@ -27,6 +27,7 @@ It is a roadmap, not a release-support claim.
 | macOS arm64 (OpenGL, Metal bridge) | Active CI debug lanes for both bridges; release lane (`macos-15`): unsigned `-unsigned.tar.gz` and dSYMs, or signed DMGs when the Apple secrets exist | Prey runtime and package evidence pending | Preview; experimental and gated for first-class |
 | macOS x64/universal2 | Active CI debug lane for Intel x64 OpenGL (`macos-15-intel`); universal2 tooling inherited only | None | Not a release target |
 | Android arm64 | `android-build.yml` builds and verifies the openPR06 APK (CI probe, `signing: ci`, 2026-11-22); active CI runs the Android host, touch and GLES checks; no release lane until the signing secrets exist ([android-build.md](android-build.md#release-signing)) | None: no APK installed on a device; the GLES module does not draw PREY's ARB interaction programs | Not released; experimental |
+| iOS / iPadOS, visionOS | None: openPR06 does not carry openQ4's Apple mobile engine layer or app shells | None | Not supported yet |
 
 The active workflow is `.github/workflows/openpr06-validation.yml`. It validates
 deterministic `pak0.pk4`/`pak1.pk4` inputs, one staged `game_<arch>` module,

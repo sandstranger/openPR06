@@ -593,7 +593,7 @@ void idGameLocal::ServerWriteSnapshot( int clientNum, int sequence, idBitMsg &ms
 	if ( !player ) {
 		return;
 	}
-	if ( player->spectating && player->spectator != clientNum && entities[ player->spectator ] ) {
+	if ( player->spectating && player->spectator >= 0 && player->spectator < MAX_CLIENTS && player->spectator != clientNum && entities[ player->spectator ] && entities[ player->spectator ]->IsType( idPlayer::Type ) ) {
 		spectated = static_cast< idPlayer * >( entities[ player->spectator ] );
 	} else {
 		spectated = player;
@@ -742,7 +742,7 @@ void idGameLocal::ServerWriteSnapshot( int clientNum, int sequence, idBitMsg &ms
 	newBase->state.Init( newBase->stateBuf, sizeof( newBase->stateBuf ) );
 	newBase->state.BeginWriting();
 	deltaMsg.Init( base ? &base->state : NULL, &newBase->state, &msg );
-	if ( player->spectating && player->spectator != player->entityNumber && gameLocal.entities[ player->spectator ] && gameLocal.entities[ player->spectator ]->IsType( idPlayer::Type ) ) {
+	if ( player->spectating && player->spectator >= 0 && player->spectator < MAX_CLIENTS && player->spectator != player->entityNumber && gameLocal.entities[ player->spectator ] && gameLocal.entities[ player->spectator ]->IsType( idPlayer::Type ) ) {
 		static_cast< idPlayer * >( gameLocal.entities[ player->spectator ] )->WritePlayerStateToSnapshot( deltaMsg );
 	} else {
 		player->WritePlayerStateToSnapshot( deltaMsg );
@@ -917,11 +917,20 @@ idGameLocal::ServerProcessReliableMessage
 void idGameLocal::ServerProcessReliableMessage( int clientNum, const idBitMsg &msg ) {
 	int id;
 
+	if ( clientNum < 0 || clientNum >= MAX_CLIENTS ) {
+		Warning( "ServerProcessReliableMessage: invalid clientNum %d", clientNum );
+		return;
+	}
+
 	id = msg.ReadByte();
+	if ( msg.IsReadOverflowed() ) {
+		Warning( "ServerProcessReliableMessage: truncated message from client %d", clientNum );
+		return;
+	}
 	switch( id ) {
 		//HUMANHEAD PCF rww 05/10/06 - "fix" for server-localized join messages (this is dumb).
 		case GAME_RELIABLE_MESSAGE_SPECIAL: {
-			Error("ServerProcessReliableMessage got GAME_RELIABLE_MESSAGE_SPECIAL.");
+			Warning( "ServerProcessReliableMessage: ignoring unexpected GAME_RELIABLE_MESSAGE_SPECIAL from client %d", clientNum );
 			break;
 		}
 		//HUMANHEAD END
@@ -934,7 +943,11 @@ void idGameLocal::ServerProcessReliableMessage( int clientNum, const idBitMsg &m
 			msg.ReadString( name, sizeof( name ) );
 			msg.ReadString( text, sizeof( text ) );
 
-			mpGame.ProcessChatMessage( clientNum, id == GAME_RELIABLE_MESSAGE_TCHAT, name, text, NULL );
+			// Use authoritative server userInfo name instead of client-supplied name to prevent spoofing.
+			const char *authoritativeName = ( clientNum >= 0 && clientNum < MAX_CLIENTS )
+				? userInfo[ clientNum ].GetString( "ui_name", "Player" )
+				: name;
+			mpGame.ProcessChatMessage( clientNum, id == GAME_RELIABLE_MESSAGE_TCHAT, authoritativeName, text, NULL );
 
 			break;
 		}
@@ -969,28 +982,70 @@ void idGameLocal::ServerProcessReliableMessage( int clientNum, const idBitMsg &m
 		}
 #endif
 		case GAME_RELIABLE_MESSAGE_EVENT: {
-			entityNetEvent_t *event;
-
-			// allocate new event
-			event = eventQueue.Alloc();
-			eventQueue.Enqueue( event, idEventQueue::OUTOFORDER_DROP );
-
-			event->spawnId = msg.ReadBits( 32 );
-			event->event = msg.ReadByte();
-			event->time = msg.ReadLong();
-#ifdef _HH_NET_EVENT_TYPE_VALIDATION //HUMANHEAD rww
-			event->entTypeId = msg.ReadBits(idClass::GetTypeNumBits());
-#endif //HUMANHEAD END
-
-			event->paramsSize = msg.ReadBits( idMath::BitsForInteger( MAX_EVENT_PARAM_SIZE ) );
-			if ( event->paramsSize ) {
-				if ( event->paramsSize > MAX_EVENT_PARAM_SIZE ) {
-					NetworkEventWarning( event, "invalid param size" );
+			// Per-client flood throttle and total queue cap to prevent remote
+			// DoS / event-queue exhaustion.
+			static const int MAX_CLIENT_EVENTS_PER_SEC = 48;
+			static const int MAX_CLIENT_QUEUED_EVENTS = 128;
+			static int s_eventWindowStart[ MAX_CLIENTS ];
+			static int s_eventWindowCount[ MAX_CLIENTS ];
+			if ( time < s_eventWindowStart[ clientNum ] || time - s_eventWindowStart[ clientNum ] >= 1000 ) {
+				s_eventWindowStart[ clientNum ] = time;
+				s_eventWindowCount[ clientNum ] = 0;
+			}
+			if ( ++s_eventWindowCount[ clientNum ] > MAX_CLIENT_EVENTS_PER_SEC ) {
+				common->DPrintf( "ServerProcessReliableMessage: throttled event flood from client %d\n", clientNum );
+				return;
+			}
+			int queuedCount = 0;
+			for ( entityNetEvent_t *queued = eventQueue.Start(); queued != NULL; queued = queued->next ) {
+				if ( ++queuedCount >= MAX_CLIENT_QUEUED_EVENTS ) {
+					common->DPrintf( "ServerProcessReliableMessage: event queue cap reached for client %d\n", clientNum );
 					return;
 				}
+			}
+
+			const int rawSpawnId = msg.ReadBits( 32 );
+			const int rawEvent = msg.ReadByte();
+			(void)msg.ReadLong(); // ignore client-supplied timestamp; stamp authoritatively below
+#ifdef _HH_NET_EVENT_TYPE_VALIDATION //HUMANHEAD rww
+			const int rawEntTypeId = msg.ReadBits( idClass::GetTypeNumBits() );
+#endif //HUMANHEAD END
+			const int rawParamsSize = msg.ReadBits( idMath::BitsForInteger( MAX_EVENT_PARAM_SIZE ) );
+			if ( msg.IsReadOverflowed() || rawParamsSize < 0 || rawParamsSize > MAX_EVENT_PARAM_SIZE ) {
+				Warning( "ServerProcessReliableMessage: invalid event header from client %d", clientNum );
+				return;
+			}
+
+			// Clients may only emit network events for their own player entity.
+			idEntity *senderEnt = entities[ clientNum ];
+			if ( senderEnt == NULL || rawSpawnId != GetSpawnId( senderEnt ) ) {
+				common->DPrintf( "ServerProcessReliableMessage: rejected spoofed event spawnId from client %d\n", clientNum );
+				return;
+			}
+
+			entityNetEvent_t *event = eventQueue.Alloc();
+			event->spawnId = rawSpawnId;
+			event->event = rawEvent;
+			event->time = time;
+#ifdef _HH_NET_EVENT_TYPE_VALIDATION //HUMANHEAD rww
+			event->entTypeId = rawEntTypeId;
+#endif //HUMANHEAD END
+			event->paramsSize = rawParamsSize;
+			if ( event->paramsSize > 0 ) {
 				msg.ReadByteAlign();
+				if ( event->paramsSize > msg.GetRemainingData() ) {
+					NetworkEventWarning( event, "truncated event payload" );
+					eventQueue.Free( event );
+					return;
+				}
 				msg.ReadData( event->paramsBuf, event->paramsSize );
 			}
+			if ( msg.IsReadOverflowed() || msg.IsOverflowed() ) {
+				NetworkEventWarning( event, "truncated event message" );
+				eventQueue.Free( event );
+				return;
+			}
+			eventQueue.Enqueue( event, idEventQueue::OUTOFORDER_DROP );
 			break;
 		}
 		default: {
@@ -1146,6 +1201,19 @@ void idGameLocal::ClientReadSnapshot( int clientNum, int sequence, const int gam
 	snapshot->next = clientSnapshots[clientNum];
 	clientSnapshots[clientNum] = snapshot;
 
+	auto freePendingSnapshot = [&]() {
+		if ( clientSnapshots[clientNum] == snapshot ) {
+			clientSnapshots[clientNum] = snapshot->next;
+		}
+		entityState_t *state = snapshot->firstEntityState;
+		while ( state != NULL ) {
+			entityState_t *nextState = state->next;
+			entityStateAllocator.Free( state );
+			state = nextState;
+		}
+		snapshotAllocator.Free( snapshot );
+	};
+
 #if ASYNC_WRITE_TAGS
 	idRandom tagRandom;
 	tagRandom.SetSeed( msg.ReadLong() );
@@ -1155,7 +1223,12 @@ void idGameLocal::ClientReadSnapshot( int clientNum, int sequence, const int gam
 	ClientReadUnreliableSnapMessages(clientNum, msg);
 
 	// read all entities from the snapshot
-	for ( i = msg.ReadBits( GENTITYNUM_BITS ); i != ENTITYNUM_NONE; i = msg.ReadBits( GENTITYNUM_BITS ) ) {
+	for ( i = msg.ReadBits( GENTITYNUM_BITS ); i != ENTITYNUM_NONE && !msg.IsReadOverflowed() && !msg.IsOverflowed(); i = msg.ReadBits( GENTITYNUM_BITS ) ) {
+		if ( i < 0 || i >= ENTITYNUM_WORLD ) {
+			common->Warning( "ClientReadSnapshot: invalid entity index %d", i );
+			freePendingSnapshot();
+			return;
+		}
 
 		base = clientEntityStates[clientNum][i];
 		if ( base ) {
@@ -1175,6 +1248,11 @@ void idGameLocal::ClientReadSnapshot( int clientNum, int sequence, const int gam
 		spawnId = deltaMsg.ReadBits( 32 - GENTITYNUM_BITS_PLUSCENT ); //HUMANHEAD rww cent bits
 		typeNum = deltaMsg.ReadBits( idClass::GetTypeNumBits() );
 		entityDefNumber = ClientRemapDecl( DECL_ENTITYDEF, deltaMsg.ReadBits( entityDefBits ) );
+
+		if ( msg.IsReadOverflowed() ) {
+			common->Warning( "ClientReadSnapshot: truncated entity %d header", i );
+			break;
+		}
 
 		typeInfo = idClass::GetType( typeNum );
 		if ( !typeInfo ) {
@@ -1272,13 +1350,14 @@ void idGameLocal::ClientReadSnapshot( int clientNum, int sequence, const int gam
 
 	player = static_cast<idPlayer *>( entities[clientNum] );
 	if ( !player ) {
+		memset( snapshot->pvs, 0, sizeof( snapshot->pvs ) );
 		return;
 	}
 
 	// if prediction is off, enable local client smoothing
 	player->SetSelfSmooth( dupeUsercmds > 2 );
 
-	if ( player->spectating && player->spectator != clientNum && entities[ player->spectator ] ) {
+	if ( player->spectating && player->spectator >= 0 && player->spectator < MAX_CLIENTS && player->spectator != clientNum && entities[ player->spectator ] && entities[ player->spectator ]->IsType( idPlayer::Type ) ) {
 		spectated = static_cast< idPlayer * >( entities[ player->spectator ] );
 	} else {
 		spectated = player;
@@ -1417,14 +1496,16 @@ void idGameLocal::ClientReadSnapshot( int clientNum, int sequence, const int gam
 
 		assert(!ent->fl.clientEntity); //HUMANHEAD rww
 
-		// if the entity is not the right type
-		if ( !typeInfo || ent->GetType()->typeNum != typeNum || ent->entityDefNumber != entityDefNumber ) {
-			// should never happen - it does though. with != entityDefNumber only?
+		// if the entity is not the right type or spawn instance
+		if ( deltaMsg.IsReadOverflowed() || !typeInfo || spawnId != spawnIds[ ent->entityNumber ] || ent->GetType()->typeNum != typeNum || ent->entityDefNumber != entityDefNumber ) {
+			if ( clientBaselineMismatchSpawnId[ ent->entityNumber ] != spawnIds[ ent->entityNumber ] ) {
+				clientBaselineMismatchSpawnId[ ent->entityNumber ] = spawnIds[ ent->entityNumber ];
 #ifdef _HH_NET_DEBUGGING //HUMANHEAD rww
-			common->Warning( "entity '%s' is not the right type %p 0x%d 0x%x 0x%x 0x%x", ent->GetName(), typeInfo, ent->GetType()->typeNum, typeNum, ent->entityDefNumber, entityDefNumber );
+				common->Warning( "entity '%s' is not the right type %p 0x%d 0x%x 0x%x 0x%x", ent->GetName(), typeInfo, ent->GetType()->typeNum, typeNum, ent->entityDefNumber, entityDefNumber );
 #else
-			common->DWarning( "entity '%s' is not the right type %p 0x%d 0x%x 0x%x 0x%x", ent->GetName(), typeInfo, ent->GetType()->typeNum, typeNum, ent->entityDefNumber, entityDefNumber );
+				common->DWarning( "entity '%s' is not the right type %p 0x%d 0x%x 0x%x 0x%x", ent->GetName(), typeInfo, ent->GetType()->typeNum, typeNum, ent->entityDefNumber, entityDefNumber );
 #endif
+			}
 			continue;
 		}
 
@@ -1456,7 +1537,7 @@ void idGameLocal::ClientReadSnapshot( int clientNum, int sequence, const int gam
 	newBase->state.Init( newBase->stateBuf, sizeof( newBase->stateBuf ) );
 	newBase->state.BeginWriting();
 	deltaMsg.Init( base ? &base->state : NULL, &newBase->state, &msg );
-	if ( player->spectating && player->spectator != player->entityNumber && gameLocal.entities[ player->spectator ] && gameLocal.entities[ player->spectator ]->IsType( idPlayer::Type ) ) {
+	if ( player->spectating && player->spectator >= 0 && player->spectator < MAX_CLIENTS && player->spectator != player->entityNumber && gameLocal.entities[ player->spectator ] && gameLocal.entities[ player->spectator ]->IsType( idPlayer::Type ) ) {
 		static_cast< idPlayer * >( gameLocal.entities[ player->spectator ] )->ReadPlayerStateFromSnapshot( deltaMsg );
 		weap = static_cast< idPlayer * >( gameLocal.entities[ player->spectator ] )->weapon.GetEntity();
 		if ( weap && ( weap->GetRenderEntity()->bounds[0] == weap->GetRenderEntity()->bounds[1] ) ) {
@@ -1555,6 +1636,10 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 			index = msg.ReadLong();
 			msg.ReadString( name, sizeof( name ) );
 
+			if ( type < 0 || type >= DECL_MAX_TYPES || type >= declManager->GetNumDeclTypes() || index < 0 || index >= 65536 ) {
+				common->Warning( "GAME_RELIABLE_MESSAGE_REMAP_DECL: invalid type %d or index %d", type, index );
+				break;
+			}
 			const idDecl *decl = declManager->FindType( (declType_t)type, name, false );
 			if ( decl != NULL ) {
 				if ( index >= clientDeclRemap[clientNum][type].Num() ) {
@@ -1567,9 +1652,15 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 		case GAME_RELIABLE_MESSAGE_SPAWN_PLAYER: {
 			int client = msg.ReadByte();
 			int spawnId = msg.ReadLong();
+			if ( client < 0 || client >= MAX_CLIENTS ) {
+				common->Warning( "GAME_RELIABLE_MESSAGE_SPAWN_PLAYER: invalid client %d", client );
+				break;
+			}
 			if ( !entities[ client ] ) {
 				SpawnPlayer( client );
-				entities[ client ]->FreeModelDef();
+				if ( entities[ client ] ) {
+					entities[ client ]->FreeModelDef();
+				}
 			}
 			// fix up the spawnId to match what the server says
 			// otherwise there is going to be a bogus delete/new of the client entity in the first ClientReadFromSnapshot
@@ -1587,24 +1678,47 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 		}
 		//HUMANHEAD PCF rww 05/10/06 - "fix" for server-localized join messages (this is dumb).
 		case GAME_RELIABLE_MESSAGE_SPECIAL: {
-			char name[128];
-			char text[8][128];
+			char name[128] = {};
+			char text[8][128] = {};
 			msg.ReadString( name, sizeof( name ) );
 			serverSpecialMsg_e msgType = (serverSpecialMsg_e)msg.ReadBits(4);
 			int numTextPtrs = msg.ReadBits(8);
+			if ( numTextPtrs < 0 || numTextPtrs > 8 ) {
+				common->Warning( "GAME_RELIABLE_MESSAGE_SPECIAL: invalid numTextPtrs %d", numTextPtrs );
+				break;
+			}
 			for (int i = 0; i < numTextPtrs; i++) {
 				msg.ReadString( text[i], sizeof(text[i]) );
 			}
+			const char *sender = common->GetLanguageDict()->GetString( name );
 			switch (msgType) {
 				//HUMANHEAD PCF rww 05/17/06
 				case SPECIALMSG_ALREADYRUNNINGMAP:
 				//HUMANHEAD END
-				case SPECIALMSG_JOINED:
-					mpGame.AddChatLine( "%s^0: %s\n", common->GetLanguageDict()->GetString(name), va(common->GetLanguageDict()->GetString(text[0]), text[1]) );
+				case SPECIALMSG_JOINED: {
+					if ( numTextPtrs < 2 ) {
+						break;
+					}
+					// Only allow known #str_* keys to format with a single %s so untrusted
+					// wire strings cannot inject arbitrary printf format specifiers.
+					const char *fmt = ( idStr::Icmpn( text[0], "#str_", 5 ) == 0 )
+						? common->GetLanguageDict()->GetString( text[0] )
+						: NULL;
+					char formatted[ 512 ];
+					if ( fmt != NULL && strstr( fmt, "%s" ) != NULL && strstr( strstr( fmt, "%s" ) + 2, "%" ) == NULL ) {
+						idStr::snPrintf( formatted, sizeof( formatted ), fmt, text[1] );
+					} else {
+						idStr::snPrintf( formatted, sizeof( formatted ), "%s %s", text[0], text[1] );
+					}
+					mpGame.AddChatLine( "%s^0: %s\n", sender, formatted );
 					break;
+				}
 				//HUMANHEAD PCF rww 05/17/06
 				case SPECIALMSG_JUSTONE:
-					mpGame.AddChatLine( "%s^0: %s\n", common->GetLanguageDict()->GetString(name), common->GetLanguageDict()->GetString(text[0]) );
+					if ( numTextPtrs < 1 ) {
+						break;
+					}
+					mpGame.AddChatLine( "%s^0: %s\n", sender, common->GetLanguageDict()->GetString(text[0]) );
 					break;
 				//HUMANHEAD END
 				default:
@@ -1623,8 +1737,10 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 			break;
 		}
 		case GAME_RELIABLE_MESSAGE_SOUND_EVENT: {
-			snd_evt_t snd_evt = (snd_evt_t)msg.ReadByte();
-			mpGame.PlayGlobalSound( -1, snd_evt );
+			int rawEvt = msg.ReadByte();
+			if ( rawEvt >= 0 && rawEvt < SND_COUNT ) {
+				mpGame.PlayGlobalSound( -1, (snd_evt_t)rawEvt );
+			}
 			break;
 		}
 		case GAME_RELIABLE_MESSAGE_SOUND_INDEX: {
@@ -1657,10 +1773,9 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 		case GAME_RELIABLE_MESSAGE_EVENT: {
 			entityNetEvent_t *event;
 
-			// allocate new event
+			// Validate parameters before enqueuing so malformed packets never
+			// leave an uninitialized event in eventQueue.
 			event = eventQueue.Alloc();
-			eventQueue.Enqueue( event, idEventQueue::OUTOFORDER_IGNORE );
-
 			event->spawnId = msg.ReadBits( 32 );
 			event->event = msg.ReadByte();
 			event->time = msg.ReadLong();
@@ -1670,18 +1785,34 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 
 			event->paramsSize = msg.ReadBits( idMath::BitsForInteger( MAX_EVENT_PARAM_SIZE ) );
 			if ( event->paramsSize ) {
-				if ( event->paramsSize > MAX_EVENT_PARAM_SIZE ) {
+				if ( event->paramsSize > MAX_EVENT_PARAM_SIZE || msg.IsReadOverflowed() ) {
 					NetworkEventWarning( event, "invalid param size" );
+					eventQueue.Free( event );
 					return;
 				}
 				msg.ReadByteAlign();
+				if ( event->paramsSize > msg.GetRemainingData() ) {
+					NetworkEventWarning( event, "truncated event payload" );
+					eventQueue.Free( event );
+					return;
+				}
 				msg.ReadData( event->paramsBuf, event->paramsSize );
 			}
+			if ( msg.IsReadOverflowed() ) {
+				NetworkEventWarning( event, "truncated event message" );
+				eventQueue.Free( event );
+				return;
+			}
+			eventQueue.Enqueue( event, idEventQueue::OUTOFORDER_IGNORE );
 			break;
 		}
 		case GAME_RELIABLE_MESSAGE_SERVERINFO: {
 			idDict info;
 			msg.ReadDeltaDict( info, NULL );
+			if ( msg.IsReadOverflowed() ) {
+				common->Warning( "idGameLocal::ClientProcessReliableMessage: truncated serverinfo message" );
+				return;
+			}
 			gameLocal.SetServerInfo( info );
 			break;
 		}
@@ -1727,17 +1858,26 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 		}
 		case GAME_RELIABLE_MESSAGE_PORTALSTATES: {
 			int numPortals = msg.ReadLong();
-			assert( numPortals == gameRenderWorld->NumPortals() );
-			for ( int i = 0; i < numPortals; i++ ) {
-				gameRenderWorld->SetPortalState( (qhandle_t) (i+1), msg.ReadBits( NUM_RENDER_PORTAL_BITS ) );
+			const int worldPortals = gameRenderWorld ? gameRenderWorld->NumPortals() : 0;
+			if ( numPortals < 0 || numPortals > worldPortals ) {
+				common->Warning( "GAME_RELIABLE_MESSAGE_PORTALSTATES: invalid numPortals %d (world has %d)", numPortals, worldPortals );
+				break;
+			}
+			for ( int i = 0; i < numPortals && !msg.IsReadOverflowed(); i++ ) {
+				const int bits = msg.ReadBits( NUM_RENDER_PORTAL_BITS );
+				if ( msg.IsReadOverflowed() ) {
+					break;
+				}
+				gameRenderWorld->SetPortalState( (qhandle_t) (i+1), bits );
 			}
 			break;
 		}
 		case GAME_RELIABLE_MESSAGE_PORTAL: {
 			qhandle_t portal = msg.ReadLong();
 			int blockingBits = msg.ReadBits( NUM_RENDER_PORTAL_BITS );
-			assert( portal > 0 && portal <= gameRenderWorld->NumPortals() );
-			gameRenderWorld->SetPortalState( portal, blockingBits );
+			if ( gameRenderWorld && portal > 0 && portal <= gameRenderWorld->NumPortals() ) {
+				gameRenderWorld->SetPortalState( portal, blockingBits );
+			}
 			break;
 		}
 		case GAME_RELIABLE_MESSAGE_STARTSTATE: {
@@ -1837,6 +1977,10 @@ gameReturn_t idGameLocal::ClientPrediction( int clientNum, const usercmd_t *clie
 	// service any pending events
 	idEvent::ServiceEvents();
 
+	if ( isMultiplayer && isNewFrame ) {
+		mpGame.XmitVoiceData();
+	}
+
 	//HUMANHEAD rww - do this for portals
 	FreePlayerPVS();
 	//HUMANHEAD END
@@ -1848,7 +1992,7 @@ gameReturn_t idGameLocal::ClientPrediction( int clientNum, const usercmd_t *clie
 	}
 
 	if ( sessionCommand.Length() ) {
-		strncpy( ret.sessionCommand, sessionCommand, sizeof( ret.sessionCommand ) );
+		idStr::Copynz( ret.sessionCommand, sessionCommand, sizeof( ret.sessionCommand ) );
 	}
 
 	//HUMANHEAD rww
@@ -1888,7 +2032,7 @@ void idGameLocal::ClientReadUnreliableSnapMessages(int clientNum, const idBitMsg
 	localQueue.ReadFromMsg( msg );
 
 	localMsg.Init( msgBuf, sizeof( msgBuf ) );
-	while ( localQueue.GetDirect( localMsg.GetData(), size ) ) {
+	while ( localQueue.Get( localMsg.GetData(), localMsg.GetMaxSize(), size, false ) ) {
 		localMsg.SetSize( size );
 		localMsg.BeginReading();
 		ClientProcessReliableMessage(clientNum, localMsg); //feed them in as reliable messages.

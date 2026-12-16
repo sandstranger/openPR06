@@ -1022,7 +1022,7 @@ struct Translator {
         else if (opcode == "EXP") { Helper("exp"); value = "arbExp(" + Scalar(a) + ")"; }
         else if (opcode == "FLR") { value = "floor(" + A + ")"; }
         else if (opcode == "FRC") { value = "fract(" + A + ")"; }
-        else if (opcode == "LG2") { value = "vec4(log2(abs(" + Scalar(a) + ")))"; }
+        else if (opcode == "LG2") { Helper("lg2"); value = "vec4(arbLg2(" + Scalar(a) + "))"; }
         else if (opcode == "LIT") { Helper("lit"); value = "arbLit(" + A + ")"; }
         else if (opcode == "LOG") { Helper("log"); value = "arbLog(" + Scalar(a) + ")"; }
         else if (opcode == "LRP") { value = "(" + A + " * " + B + " + (vec4(1.0) - " + A + ") * " + C + ")"; }
@@ -1032,8 +1032,8 @@ struct Translator {
         else if (opcode == "MOV") { value = A; }
         else if (opcode == "MUL") { value = "(" + A + " * " + B + ")"; }
         else if (opcode == "POW") { Helper("pow"); value = "vec4(arbPow(" + Scalar(a) + ", " + Scalar(b) + "))"; }
-        else if (opcode == "RCP") { value = "vec4(1.0 / " + Scalar(a) + ")"; }
-        else if (opcode == "RSQ") { value = "vec4(inversesqrt(abs(" + Scalar(a) + ")))"; }
+        else if (opcode == "RCP") { Helper("rcp"); value = "vec4(arbRcp(" + Scalar(a) + "))"; }
+        else if (opcode == "RSQ") { Helper("rsq"); value = "vec4(arbRsq(" + Scalar(a) + "))"; }
         else if (opcode == "SCS") { value = "vec4(cos(" + Scalar(a) + "), sin(" + Scalar(a) + "), 0.0, 0.0)"; }
         else if (opcode == "SGE") { value = "vec4(greaterThanEqual(" + A + ", " + B + "))"; }
         else if (opcode == "SIN") { value = "vec4(sin(" + Scalar(a) + "))"; }
@@ -1102,6 +1102,15 @@ struct Translator {
                       "    float a = max(abs(s), 1e-30);\n"
                       "    float e = floor(log2(a));\n"
                       "    return vec4(e, a / exp2(e), log2(a), 1.0);\n}\n";
+        }
+        if (helpers.count("lg2")) {
+            result += "float arbLg2(float s) { return log2(max(abs(s), 1e-30)); }\n";
+        }
+        if (helpers.count("rcp")) {
+            result += "float arbRcp(float s) { return abs(s) > 1e-30 ? (1.0 / s) : (s < 0.0 ? -1e30 : 1e30); }\n";
+        }
+        if (helpers.count("rsq")) {
+            result += "float arbRsq(float s) { return inversesqrt(max(abs(s), 1e-30)); }\n";
         }
         if (helpers.count("inverse")) {
             result += R"(mat4 arbInverse(mat4 m) {
@@ -1206,6 +1215,11 @@ std::string FragmentShader(const Translator *fragment, const std::vector<ARBPara
     source += "    vec4 arbOutColor = vec4(0.0, 0.0, 0.0, 1.0);\n";
     if (fragment->outputs.count("arbOutDepth")) { source += "    vec4 arbOutDepth = vec4(gl_FragCoord.z);\n"; }
     source += fragment->body;
+    if (fragment->interaction) {
+        // Clamp negative N.L light contributions before additive blending into
+        // RGBA16F HDR scene targets (matching RB_ARBProgramNeedsColorZeroFloor).
+        source += "    arbOutColor.rgb = max(arbOutColor.rgb, vec3(0.0));\n";
+    }
     source += "    gl_FragColor = arbOutColor;\n";
     if (fragment->outputs.count("arbOutDepth")) { source += "    gl_FragDepth = arbOutDepth.z;\n"; }
     return source + "}\n";
@@ -1275,6 +1289,25 @@ bool TranslateARB(const ARBTranslateRequest &request, ARBTranslation &result) {
             result.diagnostic = request.vertexName + ": " + result.diagnostic;
             return false;
         }
+        // Prey's distortion programs (heathaze*, refraction, distort, liquid, membrane)
+        // scale deform magnitude via DP4 R1, R0, state.matrix.projection.row[0];
+        // rewrite to MUL R1, R0.x, state.matrix.projection.row[0].x; so off-axis
+        // projections (VR asymmetric frustums, TAA jitter, tiled captures) don't smear.
+        static const std::string deformScaleLine = "R1, R0, state.matrix.projection.row[0];";
+        const size_t scaleAt = section.find(deformScaleLine);
+        if (scaleAt != std::string::npos && section.find("state.matrix.modelview.row[2]") != std::string::npos) {
+            size_t opAt = scaleAt;
+            while (opAt > 0 && (section[opAt - 1] == ' ' || section[opAt - 1] == '\t')) {
+                --opAt;
+            }
+            if (opAt >= 3) {
+                const std::string op = section.substr(opAt - 3, 3);
+                if ((op[0] == 'D' || op[0] == 'd') && (op[1] == 'P' || op[1] == 'p') && op[2] == '4') {
+                    section.replace(opAt - 3, (scaleAt + deformScaleLine.size()) - (opAt - 3),
+                                    "MUL R1, R0.x, state.matrix.projection.row[0].x;");
+                }
+            }
+        }
         if (!vertex.Parse(section)) { result.diagnostic = vertex.error; result.parameters.clear(); return false; }
     }
     if (hasFragment) {
@@ -1290,6 +1323,7 @@ bool TranslateARB(const ARBTranslateRequest &request, ARBTranslation &result) {
     result.cubeTextureMask = hasFragment ? fragment.cubeMask : 0;
 
     CompileRequest &compile = result.request;
+    compile.translatedFromARB = true;
     compile.vertexName = hasVertex ? request.vertexName : request.fragmentName + " (fixed-function vertex)";
     compile.fragmentName = hasFragment ? request.fragmentName : request.vertexName + " (fixed-function fragment)";
     compile.vertexSource = VertexShader(hasVertex ? &vertex : nullptr, result.parameters,

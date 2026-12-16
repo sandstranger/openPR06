@@ -10,7 +10,7 @@
 	Vulkan Hardware Ray Tracing Subsystem (RT-02 .. RT-06).
 
 	Manages:
-	- Bindless 2D image descriptor array (generation-tracked, UPDATE_AFTER_BIND)
+	- Bindless 2D image descriptor array (generation-tracked, PARTIALLY_BOUND)
 	- Persistent device-local static geometry pool & per-frame dynamic pool
 	- Static BLAS cache with asynchronous compaction & LRU memory budgeting
 	- Dynamic/skinned BLAS pool with refit/rebuild selection
@@ -32,15 +32,20 @@ struct viewLight_s;
 struct drawSurf_s;
 
 // Instance visibility masks (must match rt_common.glsl)
-static const uint32_t RT_MASK_WORLD_OPAQUE   = 0x01u;
-static const uint32_t RT_MASK_ALPHA_TEST     = 0x02u;
-static const uint32_t RT_MASK_DYNAMIC_ENTITY = 0x04u;
-static const uint32_t RT_MASK_TRANSLUCENT    = 0x08u;
-static const uint32_t RT_MASK_PLAYER_BODY    = 0x10u;
-static const uint32_t RT_MASK_VIEW_WEAPON    = 0x20u;
-static const uint32_t RT_MASK_EMISSIVE       = 0x40u;
-static const uint32_t RT_MASK_NO_SHADOW      = 0x80u;
-static const uint32_t RT_SHADOW_MASK         = RT_MASK_WORLD_OPAQUE | RT_MASK_ALPHA_TEST | RT_MASK_DYNAMIC_ENTITY | RT_MASK_PLAYER_BODY;
+// Hardware 8-bit TLAS masks filter invisible shadow-proxy brushes and
+// noSelfShadow casters directly in BVH traversal with zero shader any-hit cost.
+static const uint32_t RT_MASK_OPAQUE_CASTER      = 0x01u;
+static const uint32_t RT_MASK_NOSELF_CASTER      = 0x02u;
+static const uint32_t RT_MASK_SHADOW_ONLY        = 0x04u;
+static const uint32_t RT_MASK_SHADOW_ONLY_NOSELF = 0x08u;
+static const uint32_t RT_MASK_PLAYER_BODY        = 0x10u;
+static const uint32_t RT_MASK_VIEW_WEAPON        = 0x20u;
+static const uint32_t RT_MASK_EMISSIVE           = 0x40u;
+static const uint32_t RT_MASK_NO_SHADOW          = 0x80u;
+static const uint32_t RT_SHADOW_MASK             = RT_MASK_OPAQUE_CASTER | RT_MASK_NOSELF_CASTER
+	| RT_MASK_SHADOW_ONLY | RT_MASK_SHADOW_ONLY_NOSELF | RT_MASK_PLAYER_BODY;
+static const uint32_t RT_SHADOW_MASK_SKIP_NOSELF = RT_MASK_OPAQUE_CASTER
+	| RT_MASK_SHADOW_ONLY | RT_MASK_PLAYER_BODY;
 
 // Instance flags (RTInstanceDesc.geo.w bits 16..23)
 static const uint32_t RT_INST_DYNAMIC        = 1u << 0u;
@@ -64,12 +69,20 @@ static const uint32_t RT_MAT_EMISSIVE        = 1u << 7u;
 static const uint32_t RT_MAT_REFLECTIVE      = 1u << 8u;
 static const uint32_t RT_MAT_TRANSLUCENT     = 1u << 9u;
 static const uint32_t RT_MAT_ORM_PACKED      = 1u << 10u;
+static const uint32_t RT_MAT_SHADOW_ONLY     = 1u << 11u;
+static const uint32_t RT_MAT_SVC_MODULATE      = 1u << 12u;
+static const uint32_t RT_MAT_SVC_INVERSE       = 1u << 13u;
+static const uint32_t RT_MAT_MIRROR            = 1u << 14u;
+static const uint32_t RT_MAT_ALBEDO_LINEAR_TEX       = 1u << 15u;
+static const uint32_t RT_MAT_EMIS_LINEAR_TEX         = 1u << 16u;
+static const uint32_t RT_MAT_BLEND_ALBEDO_LINEAR_TEX = 1u << 17u;
 
 // Light flags (RTLight.colorFlags.w)
 static const uint32_t RT_LIGHT_POINT         = 1u << 0u;
 static const uint32_t RT_LIGHT_PARALLEL      = 1u << 1u;
 static const uint32_t RT_LIGHT_AMBIENT       = 1u << 2u;
 static const uint32_t RT_LIGHT_NO_SHADOWS    = 1u << 3u;
+static const uint32_t RT_LIGHT_OFFSCREEN     = 1u << 4u;
 
 // Frame flags (RTFrameParams.counts.w)
 static const uint32_t RT_FLAG_HYBRID         = 1u << 0u;
@@ -84,8 +97,23 @@ static const uint32_t RT_FLAG_HAS_MOTION     = 1u << 8u;
 static const uint32_t RT_FLAG_SHADOWS        = 1u << 9u;
 static const uint32_t RT_FLAG_AO             = 1u << 10u;
 static const uint32_t RT_FLAG_REFLECTIONS    = 1u << 11u;
+static const uint32_t RT_FLAG_LIGHT_GRID     = 1u << 12u;
+static const uint32_t RT_FLAG_IRRAD_CACHE    = 1u << 13u;
+static const uint32_t RT_FLAG_SH1_DETAIL     = 1u << 14u;
+static const uint32_t RT_FLAG_HYBRID_GI      = 1u << 15u;
 
 static const uint32_t RT_TEX_INVALID         = 0xFFFFFFFFu;
+
+// Cascaded GPU spatial light grid (RT-09): 3 cascades x 16 x 16 x 8 = 6144 cells
+static const uint32_t RT_LIGHT_GRID_CASCADES = 3u;
+static const uint32_t RT_LIGHT_GRID_DIM_X    = 16u;
+static const uint32_t RT_LIGHT_GRID_DIM_Y    = 16u;
+static const uint32_t RT_LIGHT_GRID_DIM_Z    = 8u;
+static const uint32_t RT_LIGHT_GRID_CELLS    = RT_LIGHT_GRID_CASCADES * RT_LIGHT_GRID_DIM_X * RT_LIGHT_GRID_DIM_Y * RT_LIGHT_GRID_DIM_Z;
+static const uint32_t RT_LIGHT_GRID_CELL_BYTES = 128u; // header(16) + 16 lightIdx(64) + 12 emissiveIdx(48)
+
+// Camera-adaptive hashed world-space irradiance cache (RT-10, SHARC-style clean-room)
+static const uint32_t RT_IRRAD_CACHE_ENTRIES = 262144u; // 2^18 entries: 4 MiB accum + 8 MiB resolved = 12 MiB
 
 // Exact GPU-matching structs (verified by static_assert in vk_RayTracing.cpp)
 struct vkRTVertex_t {
@@ -122,6 +150,8 @@ struct vkRTLight_t {
 	float lightProj1[ 4 ];
 	float lightProj2[ 4 ];
 	float lightProj3[ 4 ];
+	float projUvS[ 4 ]; // xy, z=offset, w=hasStageMatrix (>0.5)
+	float projUvT[ 4 ]; // xy, z=offset, w=reserved
 };
 
 struct vkRTEmissiveTri_t {
@@ -140,12 +170,31 @@ struct vkRTFrameParams_t {
 	float    cameraForward[ 4 ];
 	float    cameraRight[ 4 ];
 	float    cameraUp[ 4 ];
-	uint32_t viewportInfo[ 4 ];
-	uint32_t counts[ 4 ];
-	float    calibration[ 4 ];
-	float    skyInfo[ 4 ];
-	float    tuning[ 4 ];
-	float    vpRect[ 4 ];
+	uint32_t viewportInfo[ 4 ]; // x=rtW, y=rtH, z=frameIndex, w=accumFrame
+	uint32_t counts[ 4 ];       // x=(numDirect)|(numTotal<<16), y=numEmissives, z=numInstances, w=flags
+	float    calibration[ 4 ];  // x=indirectGain, y=emissiveGain, z=ambientCarry, w=lightRadiusScale
+	float    skyInfo[ 4 ];      // rgb=skyColor, w=hasSkyCube
+	float    tuning[ 4 ];       // x=bounces, y=spp, z=debugMode, w=rngSeed
+	float    vpRect[ 4 ];       // xy=vpOrigin, zw=nativeW, nativeH
+	float    gridCenter[ 4 ];   // xyz=snapped cascade0 center, w=baseCellSize (RT-09)
+	float    cacheInfo[ 4 ];    // x=voxelBaseSize, y=frameCount, z=giScale, w=rtScale (RT-10/11)
+	float    jitterInfo[ 4 ];   // xy=curJitterPx, zw=prevJitterPx (in trace pixels, top-down; 0 when TAAU inactive)
+};
+
+// Cascaded GPU spatial light grid cell (128 bytes, matches GLSL RTLightGridCell)
+struct vkRTLightGridCell_t {
+	uint32_t header[ 4 ];       // x=numLights(<=16), y=numEmissives(<=12), z=totalOverlappingLights, w=reserved
+	uint32_t lightIdx[ 16 ];
+	uint32_t emissiveIdx[ 12 ];
+};
+
+// World-space irradiance cache resolved entry (32 bytes, matches GLSL RTIrradCacheCell)
+struct vkRTIrradCacheCell_t {
+	uint32_t keyLo;
+	uint32_t keyHi;
+	uint32_t ageCooldown;       // low 16=lastFrameAge, high 16=resetCooldown
+	uint32_t sampleCount;
+	float    radiance[ 4 ];     // rgb=resolved linear irradiance, a=variance/confidence
 };
 
 struct vkRTShadowDrawBlock_t {
@@ -160,11 +209,58 @@ struct vkRTShadowDrawBlock_t {
 	float    lightProjF[ 4 ];
 };
 
+// Per-frame immutable snapshot of RT CVars and main-thread tr.* flags captured
+// before threaded execution so mid-frame console edits never tear layouts or modes.
+struct vkRTFrameSnapshot_t {
+	int    rayTracing;
+	bool   forceFallback;
+	bool   shadows;
+	bool   ao;
+	bool   reflections;
+	bool   gi;
+	bool   restir;
+	bool   denoise;
+	bool   primaryRays;
+	bool   referenceAccumulate;
+	bool   lightGrid;
+	bool   irradianceCache;
+	bool   sh1Detail;
+	bool   upscale;
+	int    taau;
+	bool   litParticles;
+	bool   halfResEffects;
+	bool   deterministic;
+	bool   pbrMaterials;
+	bool   rShadows;
+	bool   skipDecals;
+	bool   skipDynamicTextures;
+	bool   stereoActive;
+	bool   takingScreenshot;
+	bool   tiledScreenshot;
+	int    bounces;
+	int    samplesPerPixel;
+	int    debug;
+	int    memoryBudgetMB;
+	float  scale;
+	float  lightRadius;
+	float  indirectScale;
+	float  emissiveScale;
+	float  lightScale;
+	float  znear;
+	float  offsetUnits;
+	float  offsetFactor;
+};
+
 // Lifecycle & availability
 void	VK_RayTracing_Init( void );
 void	VK_RayTracing_Shutdown( void );
+void	VK_RayTracing_PrebuildWorldBLAS( const class idRenderWorldLocal *world );
+void	VK_RayTracing_SnapshotFrameState( void );
+const vkRTFrameSnapshot_t &VK_RT_FrameSnapshot( void );
+bool	VK_RayTracing_HasPendingRetirements( void );
 void	VK_RayTracing_BeginFrame( int slot );
 void	VK_RayTracing_OnWorldChanged( void );
+void	VK_RayTracing_OnImagesReloaded( void );
 void	VK_RayTracing_ResetAccumulation( void );
 bool	VK_RayTracing_IsAvailable( void );
 int		VK_RayTracing_ActiveMode( void );
@@ -175,13 +271,19 @@ void	VK_RayTracing_MarkPortalSkyDrawn( void );
 // A sky the raster draws over the RT composite: the `sky` keyword, or the
 // skybox and wobblesky cube texgens that stock Quake 4 skies use without it.
 bool	VK_RayTracing_MaterialIsSky( const class idMaterial *material );
+bool	VK_RayTracing_SurfaceOwnedByPathTracer( const struct drawSurf_s *surf );
 bool	VK_RayTracing_PrepareView( const struct viewDef_s *viewDef );
 bool	VK_RayTracing_ViewReady( const struct viewDef_s *viewDef );
 
-// RT-03 Hybrid Shadows hooks (consumed by vk_Interactions.cpp)
+// RT-03 Hybrid Shadows, RT-13 Volumetrics & RT Lit Particles hooks (consumed by vk_Interactions.cpp / vk_PostProcess.cpp / vk_GuiExecutor.cpp)
 bool				VK_RayTracing_HybridShadowsActive( const struct viewDef_s *viewDef );
-VkPipelineLayout	VK_RayTracing_ShadowInteractionPipelineLayout( void );
-VkPipeline			VK_RayTracing_ShadowInteractionPipeline( bool transparent );
+VkPipelineLayout	VK_RayTracing_ShadowInteractionPipelineLayout( bool pbrBlend = false );
+VkPipeline			VK_RayTracing_ShadowInteractionPipeline( bool transparent, bool pbrBlend = false );
+VkPipeline			VK_RayTracing_ShadowVisibilityPipeline( void );
+bool				VK_RayTracing_VolumetricReady( void );
+VkPipeline			VK_RayTracing_VolumetricPipeline( VkShaderModule vertModule );
+bool				VK_RayTracing_LitParticlesActive( const struct viewDef_s *viewDef );
+VkPipeline			VK_RayTracing_LitParticlePipeline( int drawStateBits );
 VkDescriptorSet		VK_RayTracing_SceneDescriptorSet( int slot );
 int					VK_RayTracing_AllocShadowDrawBlock( const struct viewDef_s *viewDef,
 						const struct viewLight_s *vLight, const struct drawSurf_s *surf, bool localReceiver );
@@ -198,18 +300,47 @@ void	VK_RayTracing_PrintInfo( void );
 static const uint8_t RT_CLASS_GLASS          = 1u << 0u;
 static const uint8_t RT_CLASS_WATER          = 1u << 1u;
 static const uint8_t RT_CLASS_METAL          = 1u << 2u;
+static const uint8_t RT_CLASS_MIRROR         = 1u << 3u;
+static const uint8_t RT_CLASS_LIT_DECAL         = 1u << 4u;
+static const uint8_t RT_CLASS_LIVE_SCREEN       = 1u << 5u;
+static const uint8_t RT_CLASS_NON_MIRROR_SUBVIEW = 1u << 6u;
 
 // Internal pass-layer hooks shared between vk_RayTracing.cpp and vk_RayTracingPasses.cpp
 VkDescriptorSetLayout	VK_RT_GetSceneSetLayout( void );
 const vkRTFrameParams_t &VK_RT_GetLastFrameParams( void );
 bool					VK_RT_GetViewCameraChanged( void );
 bool					VK_RT_ViewHasPortalSky( void );
+int						VK_RT_ActiveEye( void );
+bool					VK_RT_EyeReusedSharedScene( void );
+uint64_t				VK_RT_FrameCounter( void );
+void					VK_RT_RequestIrradCacheClear( void );
 uint8_t					VK_RT_ClassifyMaterial( const class idMaterial *material );
-void					VK_RT_InitPasses( void );
+bool					VK_RT_InitPasses( void );
 void					VK_RT_ShutdownPasses( void );
+void					VK_RT_BeginPassFrame( int slot );
 bool					VK_RT_RenderGBuffer( const struct viewDef_s *viewDef );
+bool					VK_RT_HasMotionHistory( const struct viewDef_s *viewDef );
+void					VK_RT_GetTraceExtent( const struct viewDef_s *viewDef, uint32_t &outW, uint32_t &outH, float &outScale );
+bool					VK_RT_WantTaau( const struct viewDef_s *viewDef );
+void					VK_RT_BeginViewJitter( const struct viewDef_s *viewDef, int eyeIdx );
+void					VK_RT_GetJitterPx( int eyeIdx, float outCur[ 2 ], float outPrev[ 2 ] );
 void					VK_RT_ResetPassHistory( void );
+bool					VK_RT_HasPendingPassRetirements( void );
 void					VK_RT_GetPassMemoryBytes( uint64_t &outImageBytes, uint64_t &outReservoirBytes );
 void					VK_RT_InvalidateShadowPipelines( void );
+struct vkRTGpuPackJob_t {
+	uint32_t srcWordOffset; // uint32 offset into vkExec.vertexRings[slot] (idDrawVert = 16 uints)
+	uint32_t dstVertOffset; // vkRTVertex_t element offset into vkRT.dynVertBufs[slot]
+	uint32_t numVerts;
+};
+
+void					VK_RT_RunLightGridBuild( VkCommandBuffer cmd, int slot, bool emitBarrier = true );
+void					VK_RT_RunIrradianceCacheResolve( VkCommandBuffer cmd, int slot, bool emitTrailingBarrier = true, bool emitLeadingBarrier = true );
+bool					VK_RT_LightGridAvailable( void );
+bool					VK_RT_IrradianceCacheAvailable( void );
+bool					VK_RT_LightGridBuiltInPrepare( void );
+void					VK_RT_RunSkinPackJobs( VkCommandBuffer cmd, int slot, VkBuffer srcVertexRing,
+							uint32_t srcRingGen, VkBuffer dstDynVertBuf,
+							const vkRTGpuPackJob_t *jobs, uint32_t count );
 
 #endif /* !__VK_RAY_TRACING_H__ */

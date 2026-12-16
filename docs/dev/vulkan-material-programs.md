@@ -1,13 +1,16 @@
 # Authored Vulkan material programs
 
-Status: native drawing is implemented for authored GLSL ambient and per-light
-stages and for authored ARB assembly material stages, which are translated to
-GLSL. Unknown program names now load and compile their actual source
-pair. Stock-name overrides also use their actual source; an embedded stock
+Status: **VK-04 closed** on Windows x64 NVIDIA/Intel. Native drawing is
+implemented and qualified for authored GLSL ambient and per-light stages and
+for authored ARB assembly material stages translated to GLSL. Unknown program
+names load and compile their actual source pair. Stock-name overrides for both
+GLSL and ARB programs also use their actual source; an embedded stock
 implementation requires a reviewed source fingerprint or a canonical name with
-no source files. Windows x64 NVIDIA/Intel support is qualified; the remaining
-work below covers broader language and state coverage, including authored mod
-content. Other hardware/platform qualification remains under VK-01.
+no source files. All five paired GL/Vulkan laboratories (98/98 strict controls
+on NVIDIA, plus independent Intel and 4x MSAA controls) and stock-map live
+translated ARB validation pass with zero validation or GL debug errors.
+Physical AMD, Linux and MoltenVK driver breadth remains under VK-01, and 4x
+MSAA lit-geometry silhouette edge parity remains under VK-07.
 
 ## Compiler contract
 
@@ -30,16 +33,24 @@ before emitting SPIR-V 1.3 for Vulkan 1.1. Failed compilation clears both output
 modules and returns a diagnostic, with the shader filename for source failures.
 
 The initial language subset covers GLSL 1.10/1.20 scalar/vector float uniforms,
-2D/cube samplers, named varyings, the engine's explicitly bound vertex attribute
-names, common legacy vertex/color/texture-coordinate inputs, model-view,
-projection, normal and texture matrices, fragment color and coordinates, and
-the supported 2D/cube explicit-LOD/gradient functions. Material names are not a
-shader-family whitelist. Uniform and interface arrays, authored matrix/int/bool
+bound `vec4[<=16]` sample-array uniforms for the five stock Gaussian blur
+`shaderParm` bindings (`gaussianSampleOffsets`, `gaussianSampleOffsetsHorizontal`,
+`gaussianSampleOffsetsVertical`, `gaussianSampleWeights`,
+`gaussianSampleWeights2`), 2D/cube/3D/2D-array samplers, named varyings, the
+engine's explicitly bound vertex attribute names, common legacy
+vertex/color/texture-coordinate inputs, model-view, projection, MVP, normal and
+texture matrices (including their `Inverse`, `Transpose` and `InverseTranspose`
+built-in forms), fragment color and coordinates, and the supported 2D/cube
+explicit-LOD/gradient functions. Material names are not a shader-family
+whitelist. Unbound uniform arrays, interface arrays, authored matrix/int/bool
 uniforms, other sampler types, newer GLSL versions and other extensions remain
 unsupported and receive diagnostics. Unrecognized legacy built-ins must pass the
 Vulkan compiler; they are not silently replaced with dummy values.
 
-The parameter capacity is the engine's 32 slots; the texture capacity is eight.
+The parameter capacity is the engine's 32 scalar/vector slots plus up to eight
+`vec4[<=16]` bound array slots (using an opt-in 3,376-byte
+`UniformBlockWithArrays` only for programs that declare them, while ordinary
+programs keep the 1,328-byte `UniformBlock`); the texture capacity is 16 slots.
 Active scalar/vector parameters must match the material's upload width. The
 runtime draw interface is:
 
@@ -53,11 +64,12 @@ The uniform block contains 32 parameter vectors, model-view and projection
 matrices, eight texture matrices, stage color, four draw controls, two
 CPU-composed model-view-projection matrices and a texture-orientation word
 (1,328 bytes). Matrices are column-major. Images that Vulkan rendered keep
-top-down rows; every authored 2D lookup on a declared sampler goes through a
-generated helper that flips the coordinate (and the Y gradients) for the
-slots the orientation word marks, so render targets sample the way OpenGL's
-bottom-up rows do. A sampler passed through a function parameter keeps the
-plain lookup. Authored
+top-down rows; every authored 2D lookup on a declared sampler — including
+samplers passed through user-defined or chained helper functions (with two-pass
+overload analysis rejecting ambiguous same-arity mixed overloads so non-sampler
+calls stay intact) — goes through a generated helper that flips the coordinate
+(and the Y gradients) for the slots the orientation word marks, so render
+targets sample the way OpenGL's bottom-up rows do. Authored
 matrix operations retain GL clip coordinates; the generated vertex entry point
 converts clip depth to Vulkan's range. Unmodified `ftransform()` or legacy MVP
 positions use the same CPU-converted matrix as depth fill, preserving equal-depth
@@ -66,9 +78,6 @@ Window Y and `dFdy` select
 the target's orientation through a pipeline specialization constant. In the authored GLSL
 path, vertex color arrays are exposed directly, matching `draw_common.cpp`;
 the wrapper does not invent stage tint or inverse modulation for those arrays.
-The first native comparison covers texture coordinates, model-view/projection,
-authored vertex offsets, fragment coordinates and derivatives in the ordinary
-display path. Other target, color and geometry combinations remain unqualified.
 
 ## Runtime ownership
 
@@ -85,17 +94,20 @@ retired version may be evicted at either the version or compiler-storage limit;
 its shader modules and pipelines are released before the slot is reused.
 
 Native stock selection uses `material_program_sources.json` and the generated
-`vk_MaterialSourceSignatures.h`. Both source files must match one reviewed pair;
-only CRLF line endings are normalized. The table contains hashes, not retail
-shader text. `tools/build/vulkan_material_sources.py --check` is registered in
-the native Meson tests and script CI. It compares the generated table with the
-reviewed manifest and never automatically approves changed shader source.
-Different directories with the same basename are authored programs. Modified,
-empty and incomplete pairs cannot silently select a stock implementation.
-Some retail guide families have no GLSL source files; their canonical names
-retain the existing built-in default only while every candidate source is
-absent. Source selection is cached until an explicit shader reload or device
-shutdown. A complete pair retains the shared filesystem search order.
+`vk_MaterialSourceSignatures.h` for both stock GLSL pairs and stock ARB `.vfp`
+programs (`VK_MaterialPrograms_NativeARBFamily`). Source files must match one
+reviewed digest; only CRLF line endings are normalized. The table contains
+hashes, not retail shader text. `tools/build/vulkan_material_sources.py --check`
+is registered in the native Meson tests and script CI. It compares the
+generated table with the reviewed manifest and never automatically approves
+changed shader source. Different directories with the same basename are
+authored programs. Modified, empty and incomplete pairs cannot silently select
+a stock implementation — VFS overrides of stock GLSL or ARB names fail closed
+to authored compilation/translation. Some retail families have no source files;
+their canonical names retain the existing built-in default only while every
+candidate source is absent. Source selection is cached until an explicit shader
+reload or device shutdown. A complete pair retains the shared filesystem search
+order.
 
 Programs compile at level load, not on first draw. At the end of
 `idRenderSystemLocal::EndLevelLoad`, `R_PrecacheLevelMaterialPrograms` passes
@@ -137,12 +149,13 @@ texture transforms remain material-controlled. Draws accumulate with ONE/ONE
 blending and inherit the receiver's geometry, depth, cull, bias and stencil state.
 
 Arbitrary authored shaders do not have the engine's native shadow-map sampler
-contract. When mapped shadows are requested, only affected receivers run through
-a separate stencil-filtered interaction walk; other surfaces retain their mapped
-shadows. This matches OpenGL's retail stencil caster policy and does not add
+contract. When mapped shadows are requested, affected opaque and translucent
+(`r_shadowMapTranslucentReceivers 1`) receivers run through a separate
+stencil-filtered interaction walk (`VK_DrawAuthoredStencilReceivers`); other
+surfaces retain their mapped shadows. This matches OpenGL's
+`RB_ShadowMapDrawReceiverFallbacks` stencil caster policy and does not add
 support for expanded map-only casters. The front end conservatively retains
 volumes for custom or unresolved interactions before submitting any receiver.
-The cost of that conservative retention still needs performance qualification.
 The two verified native lighting families keep their existing mapped path.
 
 Explicit linear/nearest image filters now select the base mip level even when
@@ -413,7 +426,8 @@ failures; the older mapped-shadow pass is not promoted to this driver/build.
 Reports, source/runtime hashes and engine captures are retained in
 `.tmp/vk-roadmap/lighting-gl/`, `lighting-vk/` and `lighting-comparison/`.
 
-Remaining work includes:
+Remaining work tracked at the 3 November checkpoint (closed on 11 December 2026
+in [Expanded parity, ARB VFS override verification and VK-04 closure](#expanded-parity-arb-vfs-override-verification-and-vk-04-closure-11-december-2026-vk-04)):
 
 - Extend source-selection qualification to additional retail/mod source pairs,
   filesystem overlays, and long repeated-edit sessions.
@@ -710,6 +724,177 @@ validation messages:
 - The 29-map stock single-player sweep (OpenGL, NVIDIA and Intel Vulkan, Balanced preset with 2x MSAA, validation on) passes 84 of 87 runs and all 58 warning comparisons. The two failures are `mcc_2` captures on Vulkan taken 120 frames in, which land on the map's scripted fade to black. At 240 and 600 frames both renderers pass, and an older build failed the same capture on OpenGL instead.
 
 Reports and engine images: `.tmp/vk-roadmap/nov6/depthclip/`.
+
+## Authored lighting strict parity and regression fixes (9 December 2026, VK-04)
+
+Re-running all four VK-04 laboratories (`renderer_vulkan_material_lighting.py`,
+`renderer_vulkan_material_programs.py`, `renderer_vulkan_arb_programs.py`,
+`renderer_vulkan_material_reload.py`) exposed and resolved three cross-cutting
+regressions and closed the strict NVIDIA full-frame lighting gate:
+
+- **ASE normal transform preservation (`src/renderer/Model_ase.cpp`)**: the
+  `*MESH` block reset in `ASE_KeyGEOMOBJECT` zeroed the entire `aseMesh_t`,
+  wiping `mesh.transform[0..3]` just populated by the preceding `*NODE_TM` block
+  and leaving every ASE model with zeroed vertex and face normals on both
+  backends. Preserving `mesh.transform` across the reset restores full diffuse
+  and specular shading on all ASE models.
+- **OpenGL shadow depth-sampling cache invalidation (`src/renderer/draw_arb2.cpp`,
+  `src/renderer/ModernGLExecutor.cpp`, `src/renderer/tr_local.h`,
+  `src/renderer/GLES/gles_Backend.cpp`)**: `ModernGLExecutor` cleared
+  `GL_TEXTURE_COMPARE_MODE` to `GL_NONE` on shared shadow depth textures without
+  invalidating ARB2's `g_shadowMapDepthTexParamCache`, causing subsequent
+  `sampler2DShadow` draws to skip restoring `GL_COMPARE_R_TO_TEXTURE` (81x
+  NVIDIA `GL debug id=131222` undefined-behavior warnings and 739,077 corrupted
+  pixels on `authored-lighting-projected_mapped`). Adding
+  `RB_ShadowMapInvalidateDepthSamplingState` eliminates the stale state.
+- **Vulkan level-load material precache diagnostics
+  (`src/renderer/Vulkan/vk_MaterialPrograms.cpp`)**: `VK_MaterialPrograms_Precache`
+  now runs `Find(..., precacheOnly = true)` / `FindARB(..., precacheOnly = true)`
+  before `R_ValidateGLSLProgram` so unrendered materials with incomplete or
+  invalid shader sources do not emit level-load warnings or poison the failure
+  cache ahead of first draw, matching OpenGL's draw-time diagnostic contract.
+
+Results on Windows x64 (`r_vkValidation 1`, `--gl-debug`, zero validation or GL
+debug errors):
+
+- **Authored lighting (26 controls)**: NVIDIA RTX 4060 Laptop passes all 26/26
+  strict full-frame GL/Vulkan comparisons (`status: pass`, `maximumError <= 2`,
+  `overTolerancePixels = 0`; `mapped` max 2 / 5 differing pixels,
+  `projected_mapped` max 1 / 5 differing pixels), closing the two remaining
+  6 November NVIDIA shadow-filter pixels. Intel Iris Xe (`--device 2`, with the
+  harness pinning `com_performancePreset='enhanced'` so cross-adapter comparisons
+  share identical shadow-filter settings) passes all 26 independent controls and
+  closes `projected_mapped` (`maximumError = 1`, `overTolerancePixels = 0`),
+  leaving 1 background stencil-edge pixel (`max = 30`) and 9 background
+  point-cube filter pixels (`max = 4`) against the NVIDIA OpenGL reference.
+- **Authored GLSL programs (20 controls), translated ARB programs (15 controls),
+  and live reload/repair (16 controls)**: all pass strict GL/Vulkan comparison
+  (`maximumError <= 1`, `overTolerancePixels = 0`).
+- **Native compiler/translator tests**: `openq4-material-compiler` and
+  `openq4-arb-translator` pass, and `renderer_vulkan_shadow_compatibility.py`
+  pins all three regression fixes.
+
+## Expanded parity, ARB VFS override verification and VK-04 closure (11 December 2026, VK-04)
+
+The remaining VK-04 gaps — hardware MSAA `alphaToCoverage`, exact `alphaTest`
+semantics, translucent authored shadow fallbacks, texgen/decals/subview/HDR/post
+`_currentRender`+`_currentDepth` parity, animated MD5 CPU/GPU skinning,
+chained `sampler2D` helper Y-flip, ARB source-signature VFS override
+verification, and OpenGL reference parity under default
+`r_rendererModernVisible 1` — are implemented and qualified:
+
+- **Authored pipeline state, texgen and translucent shadow parity
+  (`src/renderer/Vulkan/vk_GuiExecutor.cpp`, `vk_Interactions.cpp`,
+  `vk_MaterialPrograms.cpp`, `vk_ExecutorHooks.h`, `draw_common.cpp`)**:
+  enforced OpenGL's exact `GL_GREATER` (`alpha <= ref` discard) `alphaTest`
+  threshold, wired hardware `alphaToCoverageEnable` on multisampled authored
+  pipelines, fixed authored texgen normal/skybox/POT matrix handling, routed
+  translucent authored `customLighting` receivers through stencil-shadow
+  fallback (`VK_DrawAuthoredStencilReceivers`) when `r_useShadowMap 1 &&
+  r_shadowMapTranslucentReceivers 1` (matching OpenGL's
+  `RB_ShadowMapDrawReceiverFallbacks`), and gave `VK_GuiExecutor_StartAsyncPipelineWarmup`'s
+  `skyVertModule` its own two-attribute sky vertex input (eliminating the
+  startup Vulkan validation error at location 2).
+- **GLSL compiler and ARB translator extensions
+  (`src/renderer/materialprogram/GLSLCompiler.cpp`, `ARBTranslator.cpp`,
+  `tools/tests/native/MaterialCompilerTest.cpp`, `ARBTranslatorTest.cpp`)**:
+  added orientation-bit propagation into user-defined and chained `sampler2D`
+  helper functions with two-pass `ScanSamplerHelpers` overload analysis so
+  same-arity mixed overloads (`sampler2D` vs non-sampler) are rejected cleanly
+  without corrupting non-sampler calls (`helper_same_arity_overload_safe`),
+  added built-in `*Inverse`, `*Transpose` and `*InverseTranspose` matrix forms,
+  and guarded ARB `RCP`/`RSQ`/`LG2` edge inputs.
+- **ARB source-signature VFS override verification
+  (`src/renderer/Vulkan/material_program_sources.json`,
+  `vk_MaterialSourceSignatures.h`, `tools/build/vulkan_material_sources.py`,
+  `vk_MaterialPrograms.h/.cpp`, `vk_Backend.cpp`)**: added `"arbPrograms"` with
+  CRLF-normalized retail `pak001.pk4` SHA-256 hashes (`bumpyenvironment.vfp`,
+  `heathaze.vfp`, `heathazewithmask.vfp`) plus source-less built-ins
+  (`heathazegraywithmask.vfp`, `heathazewithmaskandvertex.vfp`,
+  `monochrome.vfp`, `arbfp1_glass`, `nvfp20_glass`).
+  `VK_MaterialPrograms_NativeARBFamily` normalizes paths, verifies VFS bytes
+  against the reviewed digests, fails closed to authored ARB translation on any
+  mod/VFS override or basename collision, and invalidates its cache on shader
+  reload and shutdown.
+- **OpenGL reference parity under default `r_rendererModernVisible 1`
+  (`src/renderer/draw_arb2.cpp`, `src/renderer/MaterialResourceTable.cpp`,
+  `src/renderer/ModernGLExecutor.cpp`)**:
+  - `R_LoadARBProgram` now assigns `prog.ident = PROG_USER + progIndex` before
+    the `!glConfig.isInitialized` early return so ARB materials parsed ahead of
+    GL init retain `ss->newStage`.
+  - Shadow-map unit 5 teardown explicitly detaches `GL_TEXTURE_2D` and
+    `GL_TEXTURE_CUBE_MAP` to `0` after `globalImages->BindNull()` (and
+    `ModernGLExecutor` binds 2D placeholders for unused non-table
+    `uMaterialTextures[7..11]` slots while unbinding unit-5 cubemaps),
+    eliminating compatibility-profile `GL debug id=131222` warnings from
+    comparison-enabled point-shadow depth cubemaps leaking into downstream
+    GLSL passes.
+  - `R_MaterialResourceTable_ClassicUnlitAmbientMaterial` excludes `MC_OPAQUE`
+    unlit materials carrying `stage->newStage != NULL` from ModernGL's GLSL
+    depth prepass, preventing `GL_EQUAL` depth-invariance Z-fighting against
+    ARB2's `ftransform()`/`ARB_position_invariant`.
+  - `R_ModernGLExecutor_DrawPacketUsesLegacyFeedbackSurface` checks
+    `R_ModernGLExecutor_ViewDefUsesLegacySidecar(draw.viewDef)` before the
+    `RENDER_PASS_AMBIENT` bypass so main-view `REMOTE_CAMERA`/`SUBVIEW` quads
+    retain depth-pass ownership instead of disappearing under `GL_EQUAL`.
+
+Final-build qualification results on Windows x64 (`r_vkValidation 1`,
+`--gl-debug`, zero Vulkan validation errors, zero GL debug warnings):
+
+- **Expanded 21-case parity laboratory (`tools/tests/renderer_vulkan_material_parity.py`,
+  default `r_rendererModernVisible 1`)**: exercises `clear`,
+  `translucent_stencil_noshadow/shadow`, `translucent_mapped_noshadow/shadow`,
+  `mixed_classic_custom`, `perforated_glsl_exact`, `perforated_arb_cutout`,
+  `decal_glsl`, `decal_arb`, `texgen_diffuse_cube`, `texgen_skybox`,
+  `post_glsl_helper_depth`, `post_arb_currentrender`, `subview_remote_helper`,
+  `hdr_authored_glsl`, `mod_vfs_arb_override`, `animated_md5_cpu`,
+  `animated_md5_gpu`, `shader_reload` and `partial_restart`.
+  - **0x MSAA NVIDIA RTX 4060 Laptop (591.74)**: **21/21 strict full-frame
+    pass** (`maximumError <= 2`, `overTolerancePixels = 0` on all 21 cases;
+    bit-identical `max = 0` on `clear`, `post_glsl_helper_depth`,
+    `subview_remote_helper` and `hdr_authored_glsl`; exact `19,330` shadowed
+    pixels on both stencil and mapped translucent receivers; `maxDiffVsCpu = 0`
+    on `animated_md5_gpu`; `maxDiffVsPreReload = 0` on `shader_reload` and
+    `partial_restart`).
+  - **4x MSAA NVIDIA RTX 4060 Laptop**: **21/21 independent controls pass** on
+    both GL and Vulkan; hardware MSAA `alphaToCoverage` reduces
+    `perforated_glsl_exact` `orangePixels` from `18,818` (0x) to `9,102` on
+    both backends, with both `perforated_glsl_exact` and
+    `perforated_arb_cutout` passing strict GL/Vulkan comparison (`max = 1`,
+    `overTolerancePixels = 0`). 16/21 cases pass strict full-frame comparison
+    (`<= 2`); the remaining 5 differ on 1–2 single-subsample MSAA silhouette
+    pixels (4x MSAA edge parity stays tracked under VK-07).
+  - **0x MSAA Intel Iris Xe (101.5590, `--device 2`)**: **21/21 independent
+    Vulkan controls pass** with zero validation errors; 11/21 pass strict
+    comparison against the NVIDIA GL reference (`overTolerancePixels = 0`),
+    with the remaining 10 differing only on cross-vendor background stencil,
+    point-cube and cutout boundary pixels (1 stencil-edge pixel `max = 30`, 9
+    point-cube pixels `max = 4`, 26 mixed classic pixels `max = 8`, 1 cutout
+    boundary pixel).
+- **All four core VK-04 laboratories on the final build (NVIDIA RTX 4060
+  Laptop)**: authored lighting (`26/26`, `max <= 2`), authored GLSL programs
+  (`20/20`, `max <= 1`), live reload and repair (`16/16`, `max <= 1`, exact
+  expected diagnostics and recovery), and translated ARB programs (`15/15`,
+  `max <= 1`) — **98/98 strict paired controls passing** across all five
+  laboratories.
+- **Native and contract suites**: `openq4-material-compiler-test` (`42/42`),
+  `openq4-arb-translator-test --arb-dir` (`33/33` plus `4/4` stock installed
+  material `.vfp` files), `vulkan_material_sources.py --check`,
+  `renderer_vulkan_material_cache.py`, `renderer_vulkan_material_resources.py`,
+  `renderer_vulkan_shadow_compatibility.py` and `repository_path_portability.py`
+  all pass.
+- **Stock-map live validation (`.install/openQ4-client_x64.exe`,
+  `r_renderApi vulkan`, `r_vkValidation 1`, `r_vkARBTranslation 2`,
+  `r_shadowMapReceiverScanIncremental 2`)**: `game/airdefense1` and
+  `game/airdefense2` match the retail `heatHazeWithMask.vfp` SHA-256 digest
+  (`ARB source selection 'heatHazeWithMask.vfp': verified native source`),
+  translate cleanly, and execute **91 live `heatHazeWithMask.vfp` draws
+  (`0` skipped)** in `game/airdefense2` with zero validation errors, zero
+  warnings and zero incremental receiver-scan mismatches.
+
+VK-04 closes on the Windows x64 NVIDIA/Intel baseline. Physical AMD, Linux and
+MoltenVK driver breadth remains under VK-01, and 4x MSAA lit-geometry
+silhouette edge parity remains under VK-07.
 
 ## Dependency provenance
 

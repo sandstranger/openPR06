@@ -79,10 +79,18 @@ void R_ShadowMapClipPlanesToGLMatrix( const idPlane clipPlanes[4], float matrix[
 	matrix[9] = clipPlanes[1][2];
 	matrix[13] = clipPlanes[1][3];
 
+	// Perspective projections store distance along the light axis in w = dot(clipPlanes[3], p).
+	// Stencil shadow frustum culling drops caster geometry within LIGHT_CLIP_EPSILON (0.1 world
+	// units) of the near plane; setting clip z = -nearClip gives hardware clipping -w <= z <= w
+	// on OpenGL and 0 <= 0.5 * (w - nearClip) <= w after VK_FixupClipSpaceZ on Vulkan, i.e.
+	// w >= nearClip, preventing surfaces mounted flush on a spotlight's apex (e.g. hub2
+	// light_7984, storage2 spinnyLight_1) from filling the map at w ~ 1e-4. Orthographic maps
+	// have clipPlanes[3].Normal == 0 (w == 1) and keep z = 0.
+	const float wNormalLen = clipPlanes[3].Normal().Length();
 	matrix[2] = 0.0f;
 	matrix[6] = 0.0f;
 	matrix[10] = 0.0f;
-	matrix[14] = 0.0f;
+	matrix[14] = ( wNormalLen > idMath::FLOAT_EPSILON ) ? -( LIGHT_CLIP_EPSILON * wNormalLen ) : 0.0f;
 
 	matrix[3] = clipPlanes[3][0];
 	matrix[7] = clipPlanes[3][1];
@@ -481,8 +489,8 @@ bool R_ShadowMapClipPlanesMirrorWinding( const idPlane clipPlanes[4] ) {
 // has the sign the rasterizer has, which R_ShadowMapCasterFacesSelfTest checks
 // with a light-facing triangle through each kind of map.
 //
-// OPENPR06: upstream openQ4 keeps the earlier sign in
-// R_ShadowMapClipPlanesMirrorWinding (determinant < 0) and turns the verdict
+// OPENPR06: upstream openQ4 kept the earlier sign in
+// R_ShadowMapClipPlanesMirrorWinding (determinant < 0) and turned the verdict
 // here for a light that stores the far shell (parallel and distant point).
 // openPR06 corrected the sign itself (ba6d681c0), so the turn here undid the
 // correction for exactly those lights: a sun stored the light-facing
@@ -492,7 +500,8 @@ bool R_ShadowMapClipPlanesMirrorWinding( const idPlane clipPlanes[4] ) {
 // from behind. Measured in lotaa with a parallel and a distant point light
 // under the one-sided ground: 23.8% and 26.7% of the frame lit where stencil
 // shadows with the turn, 0.1% without; an authored projector 0.3% either way.
-// When merging upstream, keep this function without the turn while
+// Upstream openQ4 has since made the same correction (REN-03), so both
+// agree. When merging upstream, keep this function without the turn while
 // R_ShadowMapClipPlanesMirrorWinding returns determinant > 0.
 bool R_ShadowMapLightMirrorsCasterWinding( const viewLight_t *vLight ) {
 	if ( vLight == NULL || R_ClassifyShadowMapLight( vLight ).pointLight ) {
@@ -1817,8 +1826,8 @@ bool R_ShadowMapDistantPointProjectionSelfTest( void ) {
 			}
 			wideRays++;
 		}
-		// the same handedness as every other distant source
-		if ( !R_ShadowMapClipPlanesMirrorWinding( planes ) ) {
+		// NormalVectors produces an unmirrored 180-degree rotation of (right, up)
+		if ( R_ShadowMapClipPlanesMirrorWinding( planes ) ) {
 			return false;
 		}
 	}
@@ -2098,11 +2107,51 @@ bool R_ShadowMapCasterFacesSelfTest( void ) {
 			|| !R_ShadowMapLightFacingTriangleDrawsFront( clipPlanes, floorPoint, floorToLight ) ) {
 		return false;
 	}
+	// Verify directly on an away-facing triangle (DeriveTriPlanes normal points
+	// away from the apex at origin): projected GL NDC signed area must be
+	// negative (GL_BACK, kept by SHADOWMAP_CASTER_FACES_NEAR / GL_FRONT) when
+	// mirrored, and positive (GL_FRONT, kept by SHADOWMAP_CASTER_FACES_FAR /
+	// GL_BACK) when unmirrored.
+	auto verifyProjectedAwayTriangle = []( const idPlane planes[4], const idVec3 &center, const idVec3 &awayDir, const bool expectMirrored ) -> bool {
+		idVec3 uAxis, vAxis;
+		awayDir.NormalVectors( uAxis, vAxis );
+		// Build (a, b, c) with DeriveTriPlanes normal (c - a) x (b - a) along +awayDir
+		const idVec3 a = center;
+		const idVec3 b = center + uAxis * 4.0f;
+		const idVec3 c = center + vAxis * 4.0f;
+		const idVec3 n = ( c - a ).Cross( b - a );
+		const idVec3 p0 = a, p1 = ( n * awayDir >= 0.0f ) ? b : c, p2 = ( n * awayDir >= 0.0f ) ? c : b;
+		idVec4 c0, c1, c2;
+		R_ShadowMapTransformPointToClip( p0, planes, c0 );
+		R_ShadowMapTransformPointToClip( p1, planes, c1 );
+		R_ShadowMapTransformPointToClip( p2, planes, c2 );
+		if ( c0.w <= 0.0f || c1.w <= 0.0f || c2.w <= 0.0f ) {
+			return false;
+		}
+		const float x0 = c0.x / c0.w, y0 = c0.y / c0.w;
+		const float x1 = c1.x / c1.w, y1 = c1.y / c1.w;
+		const float x2 = c2.x / c2.w, y2 = c2.y / c2.w;
+		const float ndcArea = ( x1 - x0 ) * ( y2 - y0 ) - ( y1 - y0 ) * ( x2 - x0 );
+		return expectMirrored ? ( ndcArea < 0.0f ) : ( ndcArea > 0.0f );
+	};
+	const idVec3 spotAway = clipPlanes[3].Normal();
+	if ( !verifyProjectedAwayTriangle( clipPlanes, spotAway * 100.0f, spotAway, true ) ) {
+		return false;
+	}
+	// Verify perspective near-clip plane rejects apex-coplanar geometry (w < LIGHT_CLIP_EPSILON)
+	// while keeping casters past the epsilon and leaving orthographic maps untouched.
+	float clipMat[16];
+	R_ShadowMapClipPlanesToGLMatrix( clipPlanes, clipMat );
+	const float nearClip = -clipMat[14];
+	if ( nearClip <= 0.0f || !( 0.01f < nearClip && 1.0f > nearClip ) ) {
+		return false;
+	}
 	// the same projector authored with its right vector the other way round
 	lightProject[0].SetNormal( idVec3( 1.1245f, 0.0f, 0.0f ) );
 	R_ShadowMapBuildClipPlanes( lightProject, clipPlanes );
 	if ( R_ShadowMapClipPlanesMirrorWinding( clipPlanes )
-			|| R_ShadowMapLightFacingTriangleDrawsFront( clipPlanes, floorPoint, floorToLight ) ) {
+			|| R_ShadowMapLightFacingTriangleDrawsFront( clipPlanes, floorPoint, floorToLight )
+			|| !verifyProjectedAwayTriangle( clipPlanes, spotAway * 100.0f, spotAway, false ) ) {
 		return false;
 	}
 
@@ -2129,7 +2178,8 @@ bool R_ShadowMapCasterFacesSelfTest( void ) {
 		toDistantLight.Normalize();
 		if ( !R_ShadowMapBuildDistantPointClipPlanes( &light, clipPlanes, NULL )
 				|| R_ShadowMapClipPlanesMirrorWinding( clipPlanes )
-				|| R_ShadowMapLightFacingTriangleDrawsFront( clipPlanes, parms.origin, toDistantLight ) ) {
+				|| R_ShadowMapLightFacingTriangleDrawsFront( clipPlanes, parms.origin, toDistantLight )
+				|| !verifyProjectedAwayTriangle( clipPlanes, parms.origin, clipPlanes[3].Normal(), false ) ) {
 			return false;
 		}
 		// what a caster pass is told about the light is what the rasterizer
@@ -2148,6 +2198,17 @@ bool R_ShadowMapCasterFacesSelfTest( void ) {
 		if ( !R_ShadowMapBuildParallelClipPlanes( &light, clipPlanes )
 				|| R_ShadowMapClipPlanesMirrorWinding( clipPlanes )
 				|| R_ShadowMapLightFacingTriangleDrawsFront( clipPlanes, parms.origin, toParallelLight ) ) {
+			return false;
+		}
+		idVec3 parAway = clipPlanes[2].Normal();
+		parAway.Normalize();
+		if ( !verifyProjectedAwayTriangle( clipPlanes, parms.origin, parAway, false ) ) {
+			return false;
+		}
+		// an orthographic map keeps clip z = 0: no apex to clip
+		float orthoMat[16];
+		R_ShadowMapClipPlanesToGLMatrix( clipPlanes, orthoMat );
+		if ( orthoMat[14] != 0.0f ) {
 			return false;
 		}
 		if ( R_ShadowMapLightMirrorsCasterWinding( &light )

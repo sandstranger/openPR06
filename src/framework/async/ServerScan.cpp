@@ -507,7 +507,7 @@ int idServerScan::InfoResponse( networkServer_t &server ) {
 					++revision;
 				}
 				common->DPrintf( "idServerScan::InfoResponse LAN_SCAN: %s is a listed server on another link\n", serv.c_str() );
-				return true;
+				return i;
 			}
 		}
 	}

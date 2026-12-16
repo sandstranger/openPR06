@@ -34,10 +34,11 @@ void hhRenderEntity::Save(idSaveGame *savefile) const {
 void hhRenderEntity::Restore( idRestoreGame *savefile ) {
 	savefile->ReadClipModel( combatModel );
 
-	if( combatModel ) {
-		const renderEntity_t *renderEntity = gameRenderWorld->GetRenderEntity( GetModelDefHandle() );
+	const int renderModelHandle = GetModelDefHandle();
+	if( combatModel && renderModelHandle != -1 ) {
+		const renderEntity_t *renderEntity = gameRenderWorld->GetRenderEntity( renderModelHandle );
 		if( renderEntity ) {
-			combatModel->Link( gameLocal.clip, this, 0, renderEntity->origin, renderEntity->axis, GetModelDefHandle() );
+			combatModel->Link( gameLocal.clip, this, 0, renderEntity->origin, renderEntity->axis, renderModelHandle );
 		}
 	}
 }

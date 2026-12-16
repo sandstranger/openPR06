@@ -7,10 +7,11 @@
         <item>Deutsch</item>
         <item>Español</item>
         <item>Français</item>
+        <item>Italiano</item>
     </string-array>
     <string name="setup_title">openPR06 setup</string>
     <string name="setup_language">Language</string>
-    <string name="setup_sample">Prepare your game files, then return to the front line.</string>
+    <string name="setup_sample">Prepare your game files, then return to the Sphere.</string>
     <string name="setup_continue">Continue</string>
     <string name="setup_data">Game data</string>
     <string name="setup_data_help">Choose the base folder from your own PREY installation. openPR06 copies and checks the archives; the original files stay where they are. A folder inside Downloads or a connected USB drive is suitable. Game data is not included in this app.</string>
@@ -153,7 +154,7 @@
     <string name="setup_profile_text_size">Profile default</string>
     <string name="setup_interface_effective">Game menus: %1$d%% size, %2$d%% text</string>
     <string name="setup_interface_sample_title">Objective updated</string>
-    <string name="setup_interface_sample_body">Rendezvous with Rhino Squad at the hangar. This sample shows the text size the game menus will use.</string>
+    <string name="setup_interface_sample_body">Find Jen aboard the Sphere. This sample shows the text size the game menus will use.</string>
     <string name="setup_interface_apply">Apply interface</string>
     <string name="setup_interface_applied">Interface saved. It applies when you return to or launch the game.</string>
     <string name="setup_interface_save_failed">Could not save interface settings. Your previous applied settings are retained; check free app storage and retry.</string>

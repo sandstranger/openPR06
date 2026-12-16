@@ -38,6 +38,7 @@ If you have questions concerning this license or the applicable additional terms
 #include <conio.h>
 #include <mutex>
 #include <string>
+#include <vector>
 
 #include "win_local.h"
 #include "../sys_console_theme.h"
@@ -130,22 +131,76 @@ typedef struct {
 
 static WinConData s_wcd;
 static std::mutex s_conPendingMutex;
+// Log text held while the window is hidden or printed from another thread.
+// Past CONSOLE_PENDING_MAX_BYTES it is cut back to the last
+// CONSOLE_PENDING_KEEP_BYTES from a line start, so the trim runs once per
+// 16 KB of output rather than on every line.
 static std::string s_conPendingText;
-static unsigned long s_conTotalChars = 0;
 static const size_t CONSOLE_PENDING_MAX_BYTES = 65536;
+static const size_t CONSOLE_PENDING_KEEP_BYTES = 49152;
+// The log window holds at most this much text. Past it the oldest lines are
+// dropped down to CONSOLE_WINDOW_KEEP_CHARS, rather than the whole log.
+static const size_t CONSOLE_WINDOW_MAX_CHARS = 0x7000;
+static const size_t CONSOLE_WINDOW_KEEP_CHARS = 0x3800;
+
+/*
+** Conbuf_TailStart
+**
+** Offset of the last keepBytes of text, moved on to the next line start so the
+** kept text opens on a whole line. A tail without a line break starts on a
+** character boundary instead, never inside a UTF-8 sequence.
+*/
+static size_t Conbuf_TailStart(const char* text, size_t len, size_t keepBytes) {
+	if (len <= keepBytes) {
+		return 0;
+	}
+	size_t start = len - keepBytes;
+	if (text[start - 1] == '\n') {
+		return start;
+	}
+	const char* lineEnd = static_cast<const char*>(memchr(text + start, '\n', len - start));
+	if (lineEnd != NULL && static_cast<size_t>(lineEnd - text) + 1 < len) {
+		return static_cast<size_t>(lineEnd - text) + 1;
+	}
+	while (start < len && (static_cast<unsigned char>(text[start]) & 0xC0) == 0x80) {
+		start++;
+	}
+	return start;
+}
 
 static void Conbuf_CommitFormattedOnOwnerThread(const char* text, size_t len) {
 	if (s_wcd.hwndBuffer == NULL || text == NULL || len == 0) {
 		return;
 	}
-	s_conTotalChars += static_cast<unsigned long>(len);
-	if (s_conTotalChars > 0x7000) {
-		SendMessage(s_wcd.hwndBuffer, EM_SETSEL, 0, -1);
-		s_conTotalChars = static_cast<unsigned long>(len);
-	} else {
-		const LRESULT endPos = SendMessage(s_wcd.hwndBuffer, WM_GETTEXTLENGTH, 0, 0);
-		SendMessage(s_wcd.hwndBuffer, EM_SETSEL, (WPARAM)endPos, (LPARAM)endPos);
+	// A backlog flushed when the window is shown can exceed the whole window.
+	const size_t tailStart = Conbuf_TailStart(text, len, CONSOLE_WINDOW_MAX_CHARS);
+	text += tailStart;
+	len -= tailStart;
+	if (len == 0) {
+		return;
 	}
+
+	LRESULT endPos = SendMessage(s_wcd.hwndBuffer, WM_GETTEXTLENGTH, 0, 0);
+	if (endPos > 0 && static_cast<size_t>(endPos) + len > CONSOLE_WINDOW_MAX_CHARS) {
+		// Drop the oldest lines, keeping about CONSOLE_WINDOW_KEEP_CHARS with
+		// this text in, so a backlog just flushed on show survives the next
+		// line printed.
+		LRESULT cutEnd = endPos;
+		if (len < CONSOLE_WINDOW_KEEP_CHARS) {
+			const LRESULT cut = endPos - static_cast<LRESULT>(CONSOLE_WINDOW_KEEP_CHARS - len);
+			if (cut > 0) {
+				const LRESULT line = SendMessage(s_wcd.hwndBuffer, EM_LINEFROMCHAR, (WPARAM)cut, 0);
+				const LRESULT nextLineStart = SendMessage(s_wcd.hwndBuffer, EM_LINEINDEX, (WPARAM)(line + 1), 0);
+				if (nextLineStart > 0 && nextLineStart < endPos) {
+					cutEnd = nextLineStart;
+				}
+			}
+		}
+		SendMessage(s_wcd.hwndBuffer, EM_SETSEL, 0, (LPARAM)cutEnd);
+		SendMessage(s_wcd.hwndBuffer, EM_REPLACESEL, FALSE, (LPARAM)"");
+		endPos = SendMessage(s_wcd.hwndBuffer, WM_GETTEXTLENGTH, 0, 0);
+	}
+	SendMessage(s_wcd.hwndBuffer, EM_SETSEL, (WPARAM)endPos, (LPARAM)endPos);
 	SendMessage(s_wcd.hwndBuffer, EM_REPLACESEL, 0, (LPARAM)text);
 	SendMessage(s_wcd.hwndBuffer, EM_LINESCROLL, 0, 0xffff);
 	SendMessage(s_wcd.hwndBuffer, EM_SCROLLCARET, 0, 0);
@@ -405,20 +460,29 @@ static void SysCon_LayoutChildren(void) {
 	InvalidateRect(s_wcd.hWnd, NULL, TRUE);
 }
 
-// The splash's activity bar (Sys_UpdateSplash): while long work runs before
-// the first frame (a cold driver shader cache can take minutes), a segment
-// sweeps through the bitmap's bottom frame, rising into its three tabs, so the
-// start does not read as hung. It shows only once the work has run for
-// SPLASH_ACTIVITY_DELAY_MSEC. The frame's shape is in sys_splash_frame.h.
-static DWORD s_splashActivityStart = 0;
-static DWORD s_splashActivityLast = 0;
-static const DWORD SPLASH_ACTIVITY_DELAY_MSEC = 500;
-static const DWORD SPLASH_ACTIVITY_PERIOD_MSEC = 1600;
-static const DWORD SPLASH_ACTIVITY_INTERVAL_MSEC = 33;
+// The splash's teal sweeping scroller (sys_splash_frame.h): composites a
+// dynamic-length energy beam along the bottom of the startup splash into a
+// 32-bit DIB strip and presents it at ~60 Hz on a lightweight worker thread so
+// the sweep stays fluid even while the main thread blocks inside filesystem,
+// decl, or graphics-driver initialization.
+static std::recursive_mutex s_splashMutex;
+static DWORD s_splashStartTick = 0;
+static DWORD s_splashLastPumpTick = 0;
+static const DWORD SPLASH_ACTIVITY_INTERVAL_MSEC = 16;
 
-static bool SplashActivityVisible(DWORD now) {
-	return s_splashActivityStart != 0 && now - s_splashActivityStart >= SPLASH_ACTIVITY_DELAY_MSEC;
-}
+static HDC s_splashStripDC = NULL;
+static HBITMAP s_splashStripDib = NULL;
+static HGDIOBJ s_splashStripOldBitmap = NULL;
+static uint8_t *s_splashStripPixels = NULL;
+static std::vector<uint8_t> s_splashStripBase;
+static int s_splashStripW = 0;
+static int s_splashStripH = 0;
+static int s_splashStripY = 0;
+static int s_splashDrawX = 0;
+static int s_splashDrawY = 0;
+
+static HANDLE s_splashStopEvent = NULL;
+static HANDLE s_splashAnimThread = NULL;
 
 // Where WM_PAINT puts the bitmap: centred when the client is larger.
 static void SplashBitmapOrigin(HWND hWnd, const BITMAP &bitmapInfo, int &drawX, int &drawY) {
@@ -430,64 +494,137 @@ static void SplashBitmapOrigin(HWND hWnd, const BITMAP &bitmapInfo, int &drawX, 
 	drawY = clientHeight > bitmapInfo.bmHeight ? (clientHeight - bitmapInfo.bmHeight) / 2 : 0;
 }
 
-static void SplashDrawActivity(HWND hWnd, HDC hdc, DWORD now) {
+static void SplashFreeStripBuffersLocked(void) {
+	if (s_splashStripDC) {
+		if (s_splashStripOldBitmap) {
+			SelectObject(s_splashStripDC, s_splashStripOldBitmap);
+			s_splashStripOldBitmap = NULL;
+		}
+		DeleteDC(s_splashStripDC);
+		s_splashStripDC = NULL;
+	}
+	if (s_splashStripDib) {
+		DeleteObject(s_splashStripDib);
+		s_splashStripDib = NULL;
+	}
+	s_splashStripPixels = NULL;
+	s_splashStripBase.clear();
+	s_splashStripW = 0;
+	s_splashStripH = 0;
+	s_splashStripY = 0;
+}
+
+static void SplashInitStripBuffersLocked(HWND hWnd) {
+	SplashFreeStripBuffersLocked();
 	if (!s_wcd.hbmLogo) {
 		return;
 	}
 	BITMAP bitmapInfo;
-	if (GetObject(s_wcd.hbmLogo, sizeof(bitmapInfo), &bitmapInfo) != sizeof(bitmapInfo) || bitmapInfo.bmWidth <= 0 || bitmapInfo.bmHeight <= 0) {
+	if (GetObject(s_wcd.hbmLogo, sizeof(bitmapInfo), &bitmapInfo) != sizeof(bitmapInfo) ||
+		bitmapInfo.bmWidth <= 0 || bitmapInfo.bmHeight <= 0) {
 		return;
 	}
-	int drawX;
-	int drawY;
-	SplashBitmapOrigin(hWnd, bitmapInfo, drawX, drawY);
-	const int width = bitmapInfo.bmWidth;
-	const int height = bitmapInfo.bmHeight;
-	auto mapX = [&](float x) { return drawX + static_cast<int>(x * width / SYS_SPLASH_FRAME_REF_WIDTH + 0.5f); };
-	auto mapY = [&](int y) { return drawY + (y * height + SYS_SPLASH_FRAME_REF_HEIGHT / 2) / SYS_SPLASH_FRAME_REF_HEIGHT; };
-
-	// the frame from the bitmap itself is the bar's track: put it back over
-	// the segment's last position, which this draw moves on from
-	const int stripTop = mapY(SYS_SPLASH_FRAME_TAB_TOP);
-	HDC hdcBitmap = CreateCompatibleDC(hdc);
-	if (hdcBitmap) {
-		HGDIOBJ oldBitmap = SelectObject(hdcBitmap, s_wcd.hbmLogo);
-		if (oldBitmap) {
-			BitBlt(hdc, drawX, stripTop, width, drawY + height - stripTop, hdcBitmap, 0, stripTop - drawY, SRCCOPY);
-			SelectObject(hdcBitmap, oldBitmap);
-		}
-		DeleteDC(hdcBitmap);
+	SplashBitmapOrigin(hWnd, bitmapInfo, s_splashDrawX, s_splashDrawY);
+	const int stripTop = (SYS_SPLASH_STRIP_TOP * bitmapInfo.bmHeight + SYS_SPLASH_FRAME_REF_HEIGHT / 2) / SYS_SPLASH_FRAME_REF_HEIGHT;
+	const int stripW = bitmapInfo.bmWidth;
+	const int stripH = bitmapInfo.bmHeight - stripTop;
+	if (stripW <= 0 || stripH <= 0) {
+		return;
 	}
 
-	// the loading text's orange, sweeping in at the band's left end and out
-	// at the right, filling the frame (tabs included) where it passes
-	const float phase = static_cast<float>((now - s_splashActivityStart) % SPLASH_ACTIVITY_PERIOD_MSEC) / static_cast<float>(SPLASH_ACTIVITY_PERIOD_MSEC);
-	float sweepLeft;
-	float sweepRight;
-	Sys_SplashFrameSweep(phase, sweepLeft, sweepRight);
-	if (sweepRight <= sweepLeft) {
+	HDC stripDC = CreateCompatibleDC(NULL);
+	if (!stripDC) {
 		return;
 	}
-	HBRUSH barBrush = CreateSolidBrush(RGB(240, 158, 13));
-	if (!barBrush) {
-		return;
-	}
-	for (int row = SYS_SPLASH_FRAME_TAB_TOP; row < SYS_SPLASH_FRAME_REF_HEIGHT; ++row) {
-		int spans[SYS_SPLASH_FRAME_MAX_SPANS][2];
-		const int spanCount = Sys_SplashFrameRowSpans(row, spans);
-		for (int i = 0; i < spanCount; ++i) {
-			const float left = spans[i][0] > sweepLeft ? static_cast<float>(spans[i][0]) : sweepLeft;
-			const float right = spans[i][1] < sweepRight ? static_cast<float>(spans[i][1]) : sweepRight;
-			if (right <= left) {
-				continue;
-			}
-			RECT bar = { mapX(left), mapY(row), mapX(right), mapY(row + 1) };
-			if (bar.right > bar.left && bar.bottom > bar.top) {
-				FillRect(hdc, &bar, barBrush);
-			}
+	BITMAPINFO bmi;
+	memset(&bmi, 0, sizeof(bmi));
+	bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+	bmi.bmiHeader.biWidth = stripW;
+	bmi.bmiHeader.biHeight = -stripH; // top-down 32-bit BGRA
+	bmi.bmiHeader.biPlanes = 1;
+	bmi.bmiHeader.biBitCount = 32;
+	bmi.bmiHeader.biCompression = BI_RGB;
+
+	void *bits = NULL;
+	HBITMAP dib = CreateDIBSection(stripDC, &bmi, DIB_RGB_COLORS, &bits, NULL, 0);
+	if (!dib || !bits) {
+		if (dib) {
+			DeleteObject(dib);
 		}
+		DeleteDC(stripDC);
+		return;
 	}
-	DeleteObject(barBrush);
+	HGDIOBJ oldBitmap = SelectObject(stripDC, dib);
+
+	// Capture the original bottom strip of the splash bitmap once as our clean
+	// backing pixels so every animated frame composites without flicker.
+	HDC srcDC = CreateCompatibleDC(stripDC);
+	if (srcDC) {
+		HGDIOBJ oldSrc = SelectObject(srcDC, s_wcd.hbmLogo);
+		if (oldSrc) {
+			BitBlt(stripDC, 0, 0, stripW, stripH, srcDC, 0, stripTop, SRCCOPY);
+			SelectObject(srcDC, oldSrc);
+		}
+		DeleteDC(srcDC);
+	}
+	GdiFlush();
+
+	s_splashStripDC = stripDC;
+	s_splashStripDib = dib;
+	s_splashStripOldBitmap = oldBitmap;
+	s_splashStripPixels = static_cast<uint8_t *>(bits);
+	s_splashStripW = stripW;
+	s_splashStripH = stripH;
+	s_splashStripY = stripTop;
+	const size_t byteCount = static_cast<size_t>(stripW) * static_cast<size_t>(stripH) * 4u;
+	s_splashStripBase.assign(s_splashStripPixels, s_splashStripPixels + byteCount);
+}
+
+static void SplashPresentStripLocked(HWND hWnd, HDC targetDC, DWORD now) {
+	if (!s_splashStripDC || !s_splashStripPixels || s_splashStripBase.empty()) {
+		return;
+	}
+	const float elapsedSec = s_splashStartTick != 0 ? static_cast<float>(now - s_splashStartTick) * 0.001f : 0.0f;
+	Sys_SplashCompositeStrip(s_splashStripBase.data(), s_splashStripPixels, s_splashStripW, s_splashStripH, elapsedSec, true);
+
+	if (targetDC != NULL) {
+		BitBlt(targetDC, s_splashDrawX, s_splashDrawY + s_splashStripY, s_splashStripW, s_splashStripH, s_splashStripDC, 0, 0, SRCCOPY);
+		return;
+	}
+	HDC hdc = GetDC(hWnd);
+	if (hdc) {
+		BitBlt(hdc, s_splashDrawX, s_splashDrawY + s_splashStripY, s_splashStripW, s_splashStripH, s_splashStripDC, 0, 0, SRCCOPY);
+		ReleaseDC(hWnd, hdc);
+	}
+}
+
+static DWORD WINAPI SplashAnimThreadProc(LPVOID) {
+	for (;;) {
+		if (WaitForSingleObject(s_splashStopEvent, SPLASH_ACTIVITY_INTERVAL_MSEC) != WAIT_TIMEOUT) {
+			break;
+		}
+		std::lock_guard<std::recursive_mutex> lock(s_splashMutex);
+		if (!s_wcd.hWndSplash || !IsWindow(s_wcd.hWndSplash)) {
+			break;
+		}
+		SplashPresentStripLocked(s_wcd.hWndSplash, NULL, GetTickCount());
+	}
+	return 0;
+}
+
+static void SplashStopAnimThread(void) {
+	if (s_splashStopEvent) {
+		SetEvent(s_splashStopEvent);
+	}
+	if (s_splashAnimThread) {
+		WaitForSingleObject(s_splashAnimThread, INFINITE);
+		CloseHandle(s_splashAnimThread);
+		s_splashAnimThread = NULL;
+	}
+	if (s_splashStopEvent) {
+		CloseHandle(s_splashStopEvent);
+		s_splashStopEvent = NULL;
+	}
 }
 
 // The name and version in the bottom-right corner, above the activity bar.
@@ -565,9 +702,9 @@ static LRESULT CALLBACK SplashWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARA
 			}
 		}
 		SplashDrawLabel(hWnd, hdc);
-		const DWORD now = GetTickCount();
-		if (SplashActivityVisible(now)) {
-			SplashDrawActivity(hWnd, hdc, now);
+		{
+			std::lock_guard<std::recursive_mutex> lock(s_splashMutex);
+			SplashPresentStripLocked(hWnd, hdc, GetTickCount());
 		}
 		EndPaint(hWnd, &ps);
 		return 0;
@@ -648,8 +785,21 @@ void Sys_ShowSplash(void) {
 		return;
 	}
 
+	{
+		std::lock_guard<std::recursive_mutex> lock(s_splashMutex);
+		const DWORD now = GetTickCount();
+		s_splashStartTick = now != 0 ? now : 1;
+		s_splashLastPumpTick = 0;
+		SplashInitStripBuffersLocked(s_wcd.hWndSplash);
+	}
+
 	ShowWindow(s_wcd.hWndSplash, SW_SHOWNORMAL);
 	UpdateWindow(s_wcd.hWndSplash);
+
+	s_splashStopEvent = CreateEvent(NULL, TRUE, FALSE, NULL);
+	if (s_splashStopEvent) {
+		s_splashAnimThread = CreateThread(NULL, 0, SplashAnimThreadProc, NULL, 0, NULL);
+	}
 }
 
 // The game window is shown while the splash still holds the foreground, so the
@@ -658,6 +808,7 @@ void Sys_ShowSplash(void) {
 // above its owner, so the splash stays visible over the not yet drawn game
 // window without being raised above other programs.
 void Sys_KeepSplashAboveWindow(void *nativeWindow) {
+	std::lock_guard<std::recursive_mutex> lock(s_splashMutex);
 	if (!s_wcd.hWndSplash || !IsWindow(s_wcd.hWndSplash)) {
 		return;
 	}
@@ -676,13 +827,10 @@ void Sys_UpdateSplash(void) {
 		return;
 	}
 	const DWORD now = GetTickCount();
-	if (s_splashActivityStart == 0) {
-		s_splashActivityStart = now != 0 ? now : 1;
-	}
-	if (s_splashActivityLast != 0 && now - s_splashActivityLast < SPLASH_ACTIVITY_INTERVAL_MSEC) {
+	if (s_splashLastPumpTick != 0 && now - s_splashLastPumpTick < SPLASH_ACTIVITY_INTERVAL_MSEC) {
 		return;
 	}
-	s_splashActivityLast = now != 0 ? now : 1;
+	s_splashLastPumpTick = now != 0 ? now : 1;
 	// The splash paints itself again where it was covered or moved, and
 	// messages sent to this thread are answered. The game window's posted
 	// messages stay queued for its own pump (SDL's, behind the native input
@@ -692,19 +840,22 @@ void Sys_UpdateSplash(void) {
 		TranslateMessage(&msg);
 		DispatchMessage(&msg);
 	}
-	if (!s_wcd.hWndSplash || !SplashActivityVisible(now)) {
+	if (!s_wcd.hWndSplash) {
 		return;
 	}
-	HDC hdc = GetDC(s_wcd.hWndSplash);
-	if (hdc) {
-		SplashDrawActivity(s_wcd.hWndSplash, hdc, now);
-		ReleaseDC(s_wcd.hWndSplash, hdc);
+	if (!s_splashAnimThread) {
+		std::lock_guard<std::recursive_mutex> lock(s_splashMutex);
+		if (s_wcd.hWndSplash && IsWindow(s_wcd.hWndSplash)) {
+			SplashPresentStripLocked(s_wcd.hWndSplash, NULL, now);
+		}
 	}
 }
 
 void Sys_DestroySplash(void) {
-	s_splashActivityStart = 0;
-	s_splashActivityLast = 0;
+	SplashStopAnimThread();
+	std::lock_guard<std::recursive_mutex> lock(s_splashMutex);
+	s_splashStartTick = 0;
+	s_splashLastPumpTick = 0;
 	if (s_wcd.hWndSplash) {
 		// Windows destroys an owned splash along with its owner.
 		if (IsWindow(s_wcd.hWndSplash)) {
@@ -713,6 +864,7 @@ void Sys_DestroySplash(void) {
 		}
 		s_wcd.hWndSplash = NULL;
 	}
+	SplashFreeStripBuffersLocked();
 }
 
 /*
@@ -825,7 +977,12 @@ static LRESULT CALLBACK ConWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 		}
 		break;
 	case WM_CLOSE:
-		if (cvarSystem->IsInitialized() && com_skipRenderer.GetBool()) {
+		// Sys_Error's fatal console pumps only for WM_QUIT; nothing there reads
+		// a queued quit command.
+		if (s_wcd.errorIsFatal) {
+			PostQuitMessage(0);
+		}
+		else if (cvarSystem->IsInitialized() && com_skipRenderer.GetBool()) {
 			cmdString = Mem_CopyString("quit");
 			Sys_QueEvent(0, SE_CONSOLE, 0, 0,
 				idLib::SizeToInt( strlen( cmdString ) + 1, "ConWndProc quit command" ), cmdString);
@@ -940,7 +1097,6 @@ static LRESULT CALLBACK ConWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM l
 				std::lock_guard<std::mutex> lock(s_conPendingMutex);
 				s_conPendingText.clear();
 			}
-			s_conTotalChars = 0;
 			SendMessage(s_wcd.hwndBuffer, EM_SETSEL, 0, -1);
 			SendMessage(s_wcd.hwndBuffer, EM_REPLACESEL, FALSE, (LPARAM)"");
 			UpdateWindow(s_wcd.hwndBuffer);
@@ -1295,7 +1451,6 @@ void Sys_DestroyConsole(void) {
 		s_wcd.hwndButtonQuit = NULL;
 	}
 	s_wcd.ownerThreadId = 0;
-	s_conTotalChars = 0;
 	{
 		std::lock_guard<std::mutex> lock(s_conPendingMutex);
 		s_conPendingText.clear();
@@ -1482,7 +1637,7 @@ void Conbuf_AppendText(const char* pMsg)
 		std::lock_guard<std::mutex> lock(s_conPendingMutex);
 		s_conPendingText.append(buffer, bufLen);
 		if (s_conPendingText.size() > CONSOLE_PENDING_MAX_BYTES) {
-			s_conPendingText.erase(0, s_conPendingText.size() - CONSOLE_PENDING_MAX_BYTES);
+			s_conPendingText.erase(0, Conbuf_TailStart(s_conPendingText.data(), s_conPendingText.size(), CONSOLE_PENDING_KEEP_BYTES));
 		}
 		return;
 	}
@@ -1538,8 +1693,9 @@ bool Conbuf_WriteText(HANDLE file) {
 void Win_SetErrorText(const char* buf) {
 	idStr::Copynz(s_wcd.errorString, buf != NULL ? buf : "", sizeof(s_wcd.errorString));
 	// Repaints the strip in the alert palette, matching the fatal status strip
-	// the SDL console draws on Linux and macOS.
-	s_wcd.errorIsFatal = ( s_wcd.errorString[0] != '\0' );
+	// the SDL console draws on Linux and macOS. Only Sys_Error calls this, so
+	// an empty formatted message is still fatal.
+	s_wcd.errorIsFatal = ( buf != NULL );
 	if (s_wcd.hWnd == NULL) {
 		return;
 	}

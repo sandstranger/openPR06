@@ -120,17 +120,26 @@ follow from it:
 - **A camera on the visible side keeps the ordinary projection.** Retail's gate
   admits a viewer up to 16 units behind a portal, which puts its camera in
   front of the exit plane.
-- **Material stages draw with depth clamp.** Retail binds the notch only in
-  `RB_STD_FillDepthBuffer`; `RB_STD_DrawShaderPasses` binds nothing to that
-  unit, so ambient, decal, particle and translucent stages were never clipped
-  (the 1.4 Mac build). Under the oblique plane a particle on it was cut into
-  hard-edged pieces: the energy cores in the Thin Thing's slot in `game/salvage`
-  showed as torn shards in the office portal. `RB_STD_DrawShaderPasses` enables
-  `GL_DEPTH_CLAMP`, and Vulkan's `VK_Exec_DrawAmbientStages` picks pipelines
-  with `depthClampEnable` (a bit of `vkPipelineTarget_t`). What lies on the
-  camera side of the plane then gets the nearest depth instead of being cut,
-  and draws over the view as it did in retail. An opaque stage tests `EQUAL`
-  against a depth fill that stayed clipped, so it still draws nothing there.
+- **Material stages that do not test `EQUAL` draw with depth clamp.** Retail
+  binds the notch only in `RB_STD_FillDepthBuffer`; `RB_STD_DrawShaderPasses`
+  binds nothing to that unit, so ambient, decal, particle and translucent
+  stages were never clipped (the 1.4 Mac build). Under the oblique plane a
+  particle on it was cut into hard-edged pieces: the energy cores in the Thin
+  Thing's slot in `game/salvage` showed as torn shards in the office portal.
+  On OpenGL, `RB_SetObliqueStageDepthClamp` turns `GL_DEPTH_CLAMP` on for
+  each such stage; Vulkan's `VK_Exec_DrawAmbientStages` picks pipelines with
+  `depthClampEnable` (a bit of `vkPipelineTarget_t`) per stage. What lies on
+  the camera side of the plane then gets the nearest depth instead of being
+  cut, and draws over the view as it did in retail.
+- **A stage that tests `EQUAL` stays clipped.** Opaque and perforated stages
+  test `EQUAL` against the depth fill, which the oblique plane clips. Drawn
+  unclipped, such a stage's depth can differ from the fill by a rounding step
+  where a triangle crosses the plane, and it fails the test in patches that
+  move with the view. Through the inverted-lift portal in `game/harvesterb`
+  (`hrvInvLiftExit`), `func_wallwalk_18`'s glow strips were missing on the far
+  side, so the walkway's glow stopped at the portal's edge. Clipped like the
+  fill, such a stage draws nothing on the camera side and matches the fill
+  everywhere else.
 
 `r_skipSubviewClip 1` (cheat) draws both views unclipped, for comparisons.
 Unclipped, the glow portal in `game/shuttlea` showed a body standing behind its

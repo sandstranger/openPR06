@@ -161,8 +161,8 @@ void hhZone::ApplyToEncroachers() {
 		}
 	}
 
-	// Call all encroachers and rebuild list
-	zoneList.Clear();	//fixme: could make a version of clear() that doesn't deallocate the memory
+	// Call all encroachers and rebuild list (keep backing capacity across ticks)
+	zoneList.SetNum( 0, false );
 	for (i = 0; i < num; i++ ) {
 		encroacher = touch[i];
 		if (ValidEntity(encroacher)) {
@@ -236,7 +236,7 @@ void hhTriggerZone::Restore( idRestoreGame *savefile ) {
 }
 
 bool hhTriggerZone::ValidEntity(idEntity *ent) {
-	return (hhZone::ValidEntity(ent) && !IsType(hhProjectile::Type));
+	return (hhZone::ValidEntity(ent) && !ent->IsType(hhProjectile::Type));
 }
 
 void hhTriggerZone::EntityEntered(idEntity *ent) {
@@ -264,7 +264,14 @@ void hhTriggerZone::EntityEncroaching( idEntity *ent ) {
 ABSTRACT_DECLARATION(hhZone, hhGravityZoneBase)
 END_CLASS
 
+idList<hhGravityZoneBase*> hhGravityZoneBase::allGravityZones;
+
+hhGravityZoneBase::~hhGravityZoneBase(void) {
+	allGravityZones.Remove( this );
+}
+
 void hhGravityZoneBase::Spawn(void) {
+	allGravityZones.AddUnique( this );
 	bReorient = spawnArgs.GetBool("reorient");
 	bShowVector = spawnArgs.GetBool("showVector");
 	bKillsMonsters = spawnArgs.GetBool("killmonsters");
@@ -287,6 +294,7 @@ void hhGravityZoneBase::Save(idSaveGame *savefile) const {
 }
 
 void hhGravityZoneBase::Restore( idRestoreGame *savefile ) {
+	allGravityZones.AddUnique( this );
 	savefile->ReadBool(bReorient);
 	savefile->ReadBool(bKillsMonsters);
 	savefile->ReadBool(bShowVector);
@@ -360,57 +368,71 @@ bool hhGravityZoneBase::TouchingOtherZones(idEntity *ent, bool traceCheck, idVec
 		return false;
 	}
 
-	bool hitAny = false;
-
 	otherInfluence.Zero();
+	if ( allGravityZones.Num() <= 1 ) {
+		return false;
+	}
 
+	bool hitAny = false;
+	const int myContents = GetPhysics()->GetContents();
 	idBounds clipBounds;
-
-	idEntity		*touch[ MAX_GENTITIES ];
 	clipBounds.FromTransformedBounds( ent->GetPhysics()->GetBounds(), ent->GetOrigin(), ent->GetAxis() );
-	int num = gameLocal.clip.EntitiesTouchingBounds( clipBounds, GetPhysics()->GetContents(), touch, MAX_GENTITIES );
-	for (int i = 0; i < num; i++) {
-		if (touch[i] && touch[i]->entityNumber != entityNumber && touch[i]->IsType(hhGravityZoneBase::Type)) {
-			//touching the object, isn't me, and seems to be another gravity zone
-			bool touchValid = false;
 
-			if (traceCheck) { //let's perform a trace from the ent's origin to see which zone is hit first. (this is not an ideal solution, but it works)
-				trace_t tr;
-				const int checkContents = GetPhysics()->GetContents();
-				const idVec3 &start = ent->GetOrigin();
-				const float testLength = 512.0f;
-				idVec3 end;
+	for ( int i = 0; i < allGravityZones.Num(); i++ ) {
+		hhGravityZoneBase *zone = allGravityZones[i];
+		if ( zone == NULL || zone->entityNumber == entityNumber ) {
+			continue;
+		}
+		idPhysics *zonePhys = zone->GetPhysics();
+		if ( zonePhys == NULL || ( zonePhys->GetContents() & myContents ) == 0 ) {
+			continue;
+		}
+		idClipModel *zoneClip = zonePhys->GetClipModel();
+		if ( zoneClip == NULL || !zoneClip->IsLinked() ) {
+			continue;
+		}
+		if ( !zoneClip->GetAbsBounds().IntersectsBounds( clipBounds ) ) {
+			continue;
+		}
 
-				//first trace against the other
-				end = (touch[i]->GetPhysics()->GetBounds().GetCenter()-start).Normalize()*testLength;
-				gameLocal.clip.TracePoint(tr, start, end, checkContents, ent);
-				if (tr.c.entityNum == touch[i]->entityNumber) { //if the trace actually hit the other one
-					float otherFrac = tr.fraction;
+		//touching the object, isn't me, and seems to be another gravity zone
+		bool touchValid = false;
 
-					//now trace against me
-					end = (GetPhysics()->GetBounds().GetCenter()-start).Normalize()*testLength;
-					gameLocal.clip.TracePoint(tr, start, GetPhysics()->GetBounds().GetCenter(), checkContents, ent);
-					if (tr.c.entityNum != entityNumber || tr.fraction >= otherFrac) { //if the impact was further away (or same, don't want fighting), i lose.
-						touchValid = true;
-					}
+		if (traceCheck) { //let's perform a trace from the ent's origin to see which zone is hit first. (this is not an ideal solution, but it works)
+			trace_t tr;
+			const int checkContents = myContents;
+			const idVec3 &start = ent->GetOrigin();
+			const float testLength = 512.0f;
+			idVec3 end;
+
+			//first trace against the other
+			end = (zonePhys->GetBounds().GetCenter()-start).Normalize()*testLength;
+			gameLocal.clip.TracePoint(tr, start, end, checkContents, ent);
+			if (tr.c.entityNum == zone->entityNumber) { //if the trace actually hit the other one
+				float otherFrac = tr.fraction;
+
+				//now trace against me
+				end = (GetPhysics()->GetBounds().GetCenter()-start).Normalize()*testLength;
+				gameLocal.clip.TracePoint(tr, start, GetPhysics()->GetBounds().GetCenter(), checkContents, ent);
+				if (tr.c.entityNum != entityNumber || tr.fraction >= otherFrac) { //if the impact was further away (or same, don't want fighting), i lose.
+					touchValid = true;
 				}
 			}
-			else {
-				touchValid = true;
-			}
+		}
+		else {
+			touchValid = true;
+		}
 
-			if (touchValid) {
-				//accumulate force from other zones
-				hhGravityZoneBase *zone = static_cast<hhGravityZoneBase *>(touch[i]);
-				if (zone->isSimpleBox || ent->GetPhysics()->ClipContents(zone->GetPhysics()->GetClipModel())) { //if not simple box perform a clip check
-					idVec3 grav = zone->GetCurrentGravity(ent->GetOrigin());
-					hitAny = true;
+		if (touchValid) {
+			//accumulate force from other zones
+			if (zone->isSimpleBox || ent->GetPhysics()->ClipContents(zoneClip)) { //if not simple box perform a clip check
+				idVec3 grav = zone->GetCurrentGravity(ent->GetOrigin());
+				hitAny = true;
 
-					grav.Normalize();
-					otherInfluence += grav;
+				grav.Normalize();
+				otherInfluence += grav;
 
-					otherInfluence.Normalize();
-				}
+				otherInfluence.Normalize();
 			}
 		}
 	}
@@ -712,7 +734,7 @@ void hhGravityZoneInward::EntityEncroaching( idEntity *ent ) {
 	else {
 		ent->SetGravity( curGravity );
 	}
-	if (ent->IsType( idAI::Type )) {
+	if (ent->IsType( hhMonsterAI::Type )) {
 		if (bKillsMonsters && ent->health > 0 &&
 			!ent->IsType(hhCrawler::Type) &&
 			(curGravity.x != 0.0f || curGravity.y != 0.0f || curGravity.z >= 0.0f) &&
@@ -767,7 +789,7 @@ END_CLASS
 
 bool hhAIWallwalkZone::ValidEntity(idEntity *ent) {
 	// allow AI that isnt dead
-	return ent->IsType(idAI::Type) && ent->health > 0;
+	return ent != NULL && ent->IsType(idAI::Type) && ent->health > 0;
 }
 
 void hhAIWallwalkZone::EntityEncroaching( idEntity *ent ) {

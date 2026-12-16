@@ -30,6 +30,8 @@ public:
 	// openPR06 VR (src/framework/VRSystem.h): true when this frame's eyes
 	// marked the weapon hand's aim, which then stands in for the crosshair
 	bool				VRAimMarked( void ) const { return vrAimMarked; }
+	// openPR06 VR: clear comfort vignette history across portals / teleports
+	void				ResetVRComfort( void );
 
 protected:
 	virtual void		SingleView(idUserInterface *hud, const renderView_t *view);
@@ -42,14 +44,16 @@ protected:
 	// openPR06 VR: the world once per headset eye (game_playerview.cpp)
 	bool				GetVRView( vrFrameState_t &frame, float &trackingYaw );
 	bool				VRView( idUserInterface *hud, const renderView_t *view, const vrFrameState_t &frame, float trackingYaw );
+	// openPR06: desktop stereoscopic 3D (r_stereo3D / r_stereoExternalPanel)
+	bool				StereoView( idUserInterface *hud, const renderView_t *view );
 	bool				GetVRAimMarker( const vrFrameState_t &frame, const idVec3 &headOrigin, bool weaponHeld, const idVec3 &weaponOrigin, const idMat3 &weaponAxis, vrAimMarker_t &marker );
 	float				VRZoomScale( void );
 	float				VRComfortVignette( float trackingYaw );
 	void				UpdateViewOverlays( void );
 	void				DrawViewOverlays( bool allowCapture );
 	void				DrawScreenBlobs( void );
-	// openPR06: depth of field while Tommy examines a newly acquired weapon
-	void				UpdateWeaponExamineFocus( void );
+	// openPR06: depth of field (scripted, interactive console, weapon examine, weapon wheel)
+	void				UpdateDepthOfField( const renderView_t *view );
 
 protected:
 	bool				bLetterBox;				// HUMANHEAD pdm: whether we are in letterbox mode
@@ -80,10 +84,12 @@ protected:
 	int					vrComfortGameTime;
 	bool				vrAimMarked;
 
-	// openPR06, never saved: the eased weapon-examine focus pull and the game
-	// time it last advanced at
+	// openPR06, never saved: the eased weapon-examine and world-console focus pulls
 	float				weaponExamineFocus;
 	int					weaponExamineFocusTime;
+	float				guiFocusBlend;
+	float				guiFocusDistance;
+	int					guiFocusTime;
 };
 
 //HUMANHEAD rww - render demo madness

@@ -62,7 +62,7 @@ typedef struct {
 	int			currentVertex;
 } ase_t;
 
-static ase_t ase;
+static thread_local ase_t ase;
 
 
 static aseMesh_t *ASE_GetCurrentMesh( void )
@@ -897,19 +897,19 @@ static void ASE_KeyGEOMOBJECT( const char *token )
 	else if ( !strcmp( token, "*MESH" ) )
 	{
 		ase.currentMesh = &ase.currentObject->mesh;
+		// *NODE_TM appears before *MESH in ASE files and populates
+		// mesh.transform[0..3] used to rotate parsed normals; preserve it
+		// when resetting mesh arrays/counts. openPR06: clearing it zeroed every
+		// normal of every ASE model (normalsParsed stops them being
+		// regenerated), so lotaa's sand and rock models went black under the sun.
+		idVec3 savedTransform[4];
+		memcpy( savedTransform, ase.currentMesh->transform, sizeof( savedTransform ) );
 		if ( ase.currentMesh->vertexes ) { Mem_Free( ase.currentMesh->vertexes ); }
 		if ( ase.currentMesh->tvertexes ) { Mem_Free( ase.currentMesh->tvertexes ); }
 		if ( ase.currentMesh->cvertexes ) { Mem_Free( ase.currentMesh->cvertexes ); }
 		if ( ase.currentMesh->faces ) { Mem_Free( ase.currentMesh->faces ); }
-		// openPR06: *NODE_TM comes before *MESH in a GEOMOBJECT and leaves its
-		// rows in mesh.transform, which ASE_KeyMESH_NORMALS turns every normal
-		// by. Clearing the whole mesh here zeroed every normal of every ASE
-		// model (normalsParsed stops them being regenerated), so lotaa's sand
-		// and rock models went black under the sun. Keep the transform.
-		idVec3 nodeTransform[4];
-		memcpy( nodeTransform, ase.currentMesh->transform, sizeof( nodeTransform ) );
 		memset( ase.currentMesh, 0, sizeof( *ase.currentMesh ) );
-		memcpy( ase.currentMesh->transform, nodeTransform, sizeof( nodeTransform ) );
+		memcpy( ase.currentMesh->transform, savedTransform, sizeof( savedTransform ) );
 
 		ASE_ParseBracedBlock( ASE_KeyMESH );
 	}

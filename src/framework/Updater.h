@@ -29,6 +29,8 @@ version.
 
 // Registers the update commands.
 void	Updater_Init( void );
+// Joins any active background check before engine teardown.
+void	Updater_Shutdown( void );
 // Runs from the common frame: reports a finished check, an update the helper
 // just installed, or the startup check's result, once the title is idle.
 void	Updater_Frame( void );

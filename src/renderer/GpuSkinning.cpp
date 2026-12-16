@@ -4,6 +4,7 @@
 #include "tr_local.h"
 #include "GpuSkinning.h"
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -13,6 +14,8 @@
 namespace {
 	std::recursive_mutex rg_gpuSkinningStatsMutex;
 	gpuSkinningStats_t rg_gpuSkinningStats;
+	std::atomic<uint64> rg_gpuSkinningPackedVertices( 0 );
+	std::atomic<uint64> rg_gpuSkinningExactVertices( 0 );
 	uint32 rg_gpuSkinningGeneration = 1;
 	bool rg_gpuSkinningInitialized = false;
 
@@ -71,7 +74,7 @@ bool R_GpuSkinning_PackVertexExact( const gpuSkinningInfluence_t *influences,
 	memset( &result, 0, sizeof( result ) );
 	result.reason = GPU_SKINNING_FALLBACK_NONE;
 
-	R_GpuSkinning_SaturatingAdd( rg_gpuSkinningStats.packedVertices, 1 );
+	rg_gpuSkinningPackedVertices.fetch_add( 1, std::memory_order_relaxed );
 	if ( influences == NULL || numInfluences <= 0 ) {
 		result.reason = GPU_SKINNING_FALLBACK_MALFORMED_WEIGHTS;
 		return false;
@@ -118,7 +121,7 @@ bool R_GpuSkinning_PackVertexExact( const gpuSkinningInfluence_t *influences,
 		return false;
 	}
 
-	R_GpuSkinning_SaturatingAdd( rg_gpuSkinningStats.exactVertices, 1 );
+	rg_gpuSkinningExactVertices.fetch_add( 1, std::memory_order_relaxed );
 	return true;
 }
 
@@ -393,6 +396,8 @@ const gpuSkinningStats_t &R_GpuSkinning_GetStats( void ) {
 	std::lock_guard<std::recursive_mutex> lock( rg_gpuSkinningStatsMutex );
 	static thread_local gpuSkinningStats_t snapshot;
 	snapshot = rg_gpuSkinningStats;
+	snapshot.packedVertices = rg_gpuSkinningPackedVertices.load( std::memory_order_relaxed );
+	snapshot.exactVertices = rg_gpuSkinningExactVertices.load( std::memory_order_relaxed );
 	return snapshot;
 }
 
@@ -400,6 +405,8 @@ void R_GpuSkinning_ContractInit( const renderBackendCaps_t &caps ) {
 	{
 		std::lock_guard<std::recursive_mutex> lock( rg_gpuSkinningStatsMutex );
 		memset( &rg_gpuSkinningStats, 0, sizeof( rg_gpuSkinningStats ) );
+		rg_gpuSkinningPackedVertices.store( 0, std::memory_order_relaxed );
+		rg_gpuSkinningExactVertices.store( 0, std::memory_order_relaxed );
 	}
 	if ( ++rg_gpuSkinningGeneration == 0 ) {
 		rg_gpuSkinningGeneration = 1;
@@ -454,7 +461,8 @@ void R_GpuSkinning_PrintGfxInfo( void ) {
 	common->Printf(
 		"GPU skinning: enabled=%d generation=%u packed=%llu exact=%llu attempts=%llu admitted=%llu prepared=%llu cpuSkinVerts=%llu cpuSkinUs=%llu positionOnlyVerts=%llu positionOnlyUs=%llu preparedVertices=%llu paletteUploads=%llu paletteJoints=%llu paletteBytes=%llu cumulative=1\n",
 		r_gpuSkinning.GetBool() ? 1 : 0, rg_gpuSkinningGeneration,
-		rg_gpuSkinningStats.packedVertices, rg_gpuSkinningStats.exactVertices,
+		rg_gpuSkinningPackedVertices.load( std::memory_order_relaxed ),
+		rg_gpuSkinningExactVertices.load( std::memory_order_relaxed ),
 		rg_gpuSkinningStats.surfaceAttempts, rg_gpuSkinningStats.surfacesAdmitted,
 		rg_gpuSkinningStats.backendPrepared, rg_gpuSkinningStats.cpuSkinVertices,
 		rg_gpuSkinningStats.cpuSkinMicroseconds, rg_gpuSkinningStats.cpuPositionOnlyVertices,

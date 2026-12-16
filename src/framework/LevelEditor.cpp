@@ -249,11 +249,26 @@ std::vector<std::string> ChildBaseArguments( const std::string &executable ) {
 	std::vector<std::string> args = { executable };
 	const char *basepath = cvarSystem->GetCVarString( "fs_basepath" );
 	if ( basepath && *basepath ) { args.insert( args.end(), { "+set", "fs_basepath", basepath } ); }
-	for ( const char *name : { "fs_game", "fs_game_base" } ) {
+	for ( const char *name : { "fs_cdpath", "fs_game", "fs_game_base" } ) {
 		const char *value = cvarSystem->GetCVarString( name );
 		if ( value && *value ) { args.insert( args.end(), { "+set", name, value } ); }
 	}
 	return args;
+}
+
+bool IsMultiplayerMapName( const std::string &name ) {
+	std::string lower = name;
+	for ( char &c : lower ) {
+		if ( c == '\\' ) { c = '/'; }
+		else if ( c >= 'A' && c <= 'Z' ) { c = static_cast<char>( c - 'A' + 'a' ); }
+	}
+	if ( lower.compare( 0, 5, "maps/" ) == 0 ) {
+		lower.erase( 0, 5 );
+	}
+	if ( lower.compare( 0, 3, "mp/" ) == 0 || lower.compare( 0, 2, "dm" ) == 0 ) {
+		return true;
+	}
+	return lower.compare( 0, 7, "game/dm" ) == 0;
 }
 
 std::string LowerCopy( std::string text ) {
@@ -426,7 +441,7 @@ ValidatorOptions idLevelEditorSession::ValidationOptions() {
 		};
 	}
 	const std::string path = Workspace().Path();
-	options.requirePlayerStart = path.compare( 0, 8, "maps/mp/" ) != 0;
+	options.requirePlayerStart = !IsMultiplayerMapName( path );
 	return options;
 }
 
@@ -503,10 +518,10 @@ bool idLevelEditorSession::Play( std::string &error ) {
 		current += c; any = true;
 	}
 	if ( any ) { args.push_back( current ); }
-	if ( name.compare( 0, 3, "mp/" ) == 0 ) {
+	if ( IsMultiplayerMapName( name ) ) {
 		args.insert( args.end(), { "+set", "si_map", name, "+spawnServer" } );
 	} else {
-		args.insert( args.end(), { "+devmap", name } );
+		args.insert( args.end(), { "+set", "si_gameType", "singleplayer", "+devmap", name } );
 	}
 	SaveViewState();
 	play = std::make_unique<idLevelEditorChild>();
@@ -1042,7 +1057,7 @@ void EditorComplete( const idCmdArgs &args, void( *callback )( const char *s ) )
 		idCmdArgs mapArgs;
 		mapArgs.AppendArg( va( "%s open", args.Argv(0) ) );
 		mapArgs.AppendArg( args.Argv(2) );
-		cmdSystem->ArgCompletion_FolderExtension( mapArgs, callback, "maps/", true, ".map", NULL );
+		cmdSystem->ArgCompletion_FolderExtension( mapArgs, callback, "maps/", true, ".map", nullptr );
 	}
 }
 

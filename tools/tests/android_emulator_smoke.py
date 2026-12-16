@@ -749,7 +749,7 @@ class Probe:
         """Memory: background the app mid-load, send TRIM_MEMORY_COMPLETE, require the answer while away, return."""
         loaded = f"msec to load {MEMORY_SECOND_MAP}".encode()
         time.sleep(self.args.load_delay)
-        data = self.read("logs/openq4.log") or b""
+        data = self.read("logs/openpr06.log") or b""
         if loaded in data:
             raise ValueError("The second map finished loading before the background trip; lower --load-delay")
         before = data.count(b"AUDIO_TRIM ")
@@ -760,7 +760,7 @@ class Probe:
         deadline = time.monotonic() + 40
         answered = None
         while time.monotonic() < deadline:
-            data = self.read("logs/openq4.log") or b""
+            data = self.read("logs/openpr06.log") or b""
             lines = re.findall(rb"AUDIO_TRIM [^\n]*", data)[before:]
             answered = next((l.decode() for l in lines if b" level=80 " in l), None)
             if answered:
@@ -1025,7 +1025,7 @@ class Probe:
                         self.away_and_return()
             after = data.split(b"EMULATOR_BACKGROUND_REQUEST", 1)[1] if b"EMULATOR_BACKGROUND_REQUEST" in data else b""
             done = (b"Network: the connection survived the background" in after if self.args.away < 40 else
-                    b"Network: reconnecting after the background" in after and re.search(rb"msec to load mp/", after.split(
+                    b"Network: reconnecting after the background" in after and re.search(rb"msec to load (?:mp/|dm|game/dm)", after.split(
                         b"Network: reconnecting after the background", 1)[1])) if self.mode == "resume" and "returned_utc" in self.lifecycle else False
             if done:
                 # The pass condition is in the log (g_autoExecAfterMapLoad fires once a

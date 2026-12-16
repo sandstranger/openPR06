@@ -48,10 +48,10 @@ protected:
 	void					Event_SetFOV( float fieldOfView, float accelTime, float decelTime, float duration );				// HUMANHEAD pdm
 	void					Event_Activate( idEntity *activator );
 	void					Event_SetAttachments();
-	void					SetAttachment( idEntity **e, const char *p );
+	void					SetAttachment( idEntityPtr<idEntity> *e, const char *p );
 	idInterpolateAccelDecelSine<float>	fov;
-	idEntity				*attachedTo;
-	idEntity				*attachedView;
+	idEntityPtr<idEntity>	attachedTo;
+	idEntityPtr<idEntity>	attachedView;
 	bool					bPlayerBoundCamera;
 };
 

@@ -78,6 +78,7 @@ static classicDeformKind_t KindForMaterial( const idMaterial *material ) {
 	case DFRM_RECTSPRITE: return CLASSIC_DEFORM_KIND_RECTSPRITE;
 	case DFRM_TUBE: return CLASSIC_DEFORM_KIND_TUBE;
 	case DFRM_FLARE: return CLASSIC_DEFORM_KIND_FLARE;
+	case DFRM_CORONA: return CLASSIC_DEFORM_KIND_CORONA;
 	case DFRM_EXPAND: return CLASSIC_DEFORM_KIND_EXPAND;
 	case DFRM_MOVE: return CLASSIC_DEFORM_KIND_MOVE;
 	case DFRM_TURB: return CLASSIC_DEFORM_KIND_TURBULENT;
@@ -104,6 +105,7 @@ static bool KindIsUnsupported( classicDeformKind_t kind ) {
 static int ParameterCountForKind( classicDeformKind_t kind ) {
 	switch ( kind ) {
 	case CLASSIC_DEFORM_KIND_FLARE:
+	case CLASSIC_DEFORM_KIND_CORONA:
 	case CLASSIC_DEFORM_KIND_EXPAND:
 	case CLASSIC_DEFORM_KIND_MOVE:
 	case CLASSIC_DEFORM_KIND_JITTER:
@@ -781,6 +783,7 @@ const char *ClassicDeformKind_Name( classicDeformKind_t kind ) {
 	case CLASSIC_DEFORM_KIND_RECTSPRITE: return "rectsprite";
 	case CLASSIC_DEFORM_KIND_TUBE: return "tube";
 	case CLASSIC_DEFORM_KIND_FLARE: return "flare";
+	case CLASSIC_DEFORM_KIND_CORONA: return "corona";
 	case CLASSIC_DEFORM_KIND_EXPAND: return "expand";
 	case CLASSIC_DEFORM_KIND_MOVE: return "move";
 	case CLASSIC_DEFORM_KIND_TURBULENT: return "turbulent";

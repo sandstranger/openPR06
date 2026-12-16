@@ -219,6 +219,13 @@ static bool VK_Image_GetFormatInfo( const idImageOpts &opts,
 		case FMT_DEPTH:
 			info.format = VK_FORMAT_D32_SFLOAT;
 			info.bytesPerBlock = 4;
+			// Match OpenGL's default GL_DEPTH_TEXTURE_MODE = GL_LUMINANCE
+			// (d, d, d, 1) when sampled in colour material stages (e.g.
+			// _currentDepth). Attachment views keep identity swizzle below.
+			info.swizzle.r = VK_COMPONENT_SWIZZLE_R;
+			info.swizzle.g = VK_COMPONENT_SWIZZLE_R;
+			info.swizzle.b = VK_COMPONENT_SWIZZLE_R;
+			info.swizzle.a = VK_COMPONENT_SWIZZLE_ONE;
 			break;
 		case FMT_DEPTH_STENCIL:
 			// Match the device-selected attachment format. Some Vulkan
@@ -227,6 +234,10 @@ static bool VK_Image_GetFormatInfo( const idImageOpts &opts,
 			info.format = vkCtx.depthFormat != VK_FORMAT_UNDEFINED
 					? vkCtx.depthFormat : VK_FORMAT_D24_UNORM_S8_UINT;
 			info.bytesPerBlock = 4;
+			info.swizzle.r = VK_COMPONENT_SWIZZLE_R;
+			info.swizzle.g = VK_COMPONENT_SWIZZLE_R;
+			info.swizzle.b = VK_COMPONENT_SWIZZLE_R;
+			info.swizzle.a = VK_COMPONENT_SWIZZLE_ONE;
 			break;
 		case FMT_RGB565:
 			// CPU packs big-endian byte pairs (GL compensates with
@@ -480,11 +491,16 @@ static void VK_Image_ReleaseResolveScratch( bool deferred ) {
 	if ( vkResolveScratch.image != VK_NULL_HANDLE ) {
 		if ( deferred ) {
 			// an in-flight frame may still be reading it
-			VK_Device_DeferDestroy( vkResolveScratch.image, VK_NULL_HANDLE,
+			VK_Device_DeferDestroy( vkResolveScratch.image, vkResolveScratch.attachmentView,
 					VK_NULL_HANDLE, vkResolveScratch.allocation );
-		} else if ( vkCtx.allocator != NULL ) {
-			vmaDestroyImage( vkCtx.allocator, vkResolveScratch.image,
-					vkResolveScratch.allocation );
+		} else {
+			if ( vkResolveScratch.attachmentView != VK_NULL_HANDLE && vkCtx.device != VK_NULL_HANDLE ) {
+				vkDestroyImageView( vkCtx.device, vkResolveScratch.attachmentView, NULL );
+			}
+			if ( vkCtx.allocator != NULL ) {
+				vmaDestroyImage( vkCtx.allocator, vkResolveScratch.image,
+						vkResolveScratch.allocation );
+			}
 		}
 	}
 	memset( &vkResolveScratch, 0, sizeof( vkResolveScratch ) );
@@ -611,6 +627,8 @@ vkImageEntry_t *VK_Image_AcquireDepthResolveScratch( int width, int height,
 	vkDepthResolveScratch.everUploaded = false;
 	vkDepthResolveScratch.inUse = false;
 	vkDepthResolveScratch.generation = 0;
+	VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE, (uint64_t)newImage, "vk.depthResolveScratch" );
+	VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE_VIEW, (uint64_t)attachmentView, "vk.depthResolveScratch.view" );
 	return &vkDepthResolveScratch;
 }
 
@@ -628,8 +646,12 @@ vkImageEntry_t *VK_Image_AcquireResolveScratch( int width, int height,
 	}
 	VK_Image_ReleaseResolveScratch( true );
 
-	const VkImageUsageFlags usage =
+	VkImageUsageFlags usage =
 			VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+	const bool wantAttachmentView = ( format == VK_FORMAT_R8G8B8A8_UNORM );
+	if ( wantAttachmentView ) {
+		usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+	}
 
 	VkImageCreateInfo ici;
 	memset( &ici, 0, sizeof( ici ) );
@@ -664,10 +686,26 @@ vkImageEntry_t *VK_Image_AcquireResolveScratch( int width, int height,
 		return NULL;
 	}
 
+	VkImageView newAttachmentView = VK_NULL_HANDLE;
+	if ( wantAttachmentView ) {
+		VkImageViewCreateInfo vci;
+		memset( &vci, 0, sizeof( vci ) );
+		vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+		vci.image = newImage;
+		vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+		vci.format = format;
+		vci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		vci.subresourceRange.levelCount = 1;
+		vci.subresourceRange.layerCount = 1;
+		if ( vkCreateImageView( vkCtx.device, &vci, NULL, &newAttachmentView ) != VK_SUCCESS ) {
+			newAttachmentView = VK_NULL_HANDLE;
+		}
+	}
+
 	vkResolveScratch.image = newImage;
 	vkResolveScratch.allocation = newAllocation;
 	vkResolveScratch.view = VK_NULL_HANDLE;
-	vkResolveScratch.attachmentView = VK_NULL_HANDLE;
+	vkResolveScratch.attachmentView = newAttachmentView;
 	vkResolveScratch.sampler = VK_NULL_HANDLE;
 	vkResolveScratch.format = format;
 	vkResolveScratch.usage = usage;
@@ -1004,6 +1042,11 @@ static bool VK_Image_DeviceLocalBudget( VkDeviceSize &usage, VkDeviceSize &limit
 	return true;
 }
 
+bool VK_Image_GetDeviceLocalBudget( VkDeviceSize &usage, VkDeviceSize &limit, VkDeviceSize &budget, bool &explicitLimit ) {
+	explicitLimit = r_vkTextureMemoryLimit.GetInteger() > 0;
+	return VK_Image_DeviceLocalBudget( usage, limit, budget );
+}
+
 static int VK_Image_BudgetDroppedLevels( const vkFormatInfo_t &info, int width, int height, int levels, int layers ) {
 	VkDeviceSize usage = 0, limit = 0, budget = 0;
 	if ( !VK_Image_DeviceLocalBudget( usage, limit, budget ) ) {
@@ -1261,12 +1304,19 @@ void idImage::AllocImage( void ) {
 		return;
 	}
 	entry.attachmentView = entry.view;
-	if ( attachmentAspect != sampledAspect ) {
+	const bool nonIdentitySwizzle = info.swizzle.r != VK_COMPONENT_SWIZZLE_IDENTITY
+			|| info.swizzle.g != VK_COMPONENT_SWIZZLE_IDENTITY
+			|| info.swizzle.b != VK_COMPONENT_SWIZZLE_IDENTITY
+			|| info.swizzle.a != VK_COMPONENT_SWIZZLE_IDENTITY;
+	const bool canBeAttachment = ( ici.usage
+			& ( VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT ) ) != 0;
+	if ( attachmentAspect != sampledAspect || ( nonIdentitySwizzle && canBeAttachment ) ) {
+		ivci.components = VK_SWIZZLE_IDENTITY;
 		ivci.subresourceRange.aspectMask = attachmentAspect;
 		const VkResult attachmentResult = vkCreateImageView( vkCtx.device, &ivci, NULL, &entry.attachmentView );
-	if ( attachmentResult != VK_SUCCESS ) {
-		R_ImagePolicyObserveError( "Vulkan image resource creation failed", attachmentResult );
-			common->Warning( "Vulkan: depth/stencil attachment view creation failed" );
+		if ( attachmentResult != VK_SUCCESS ) {
+			R_ImagePolicyObserveError( "Vulkan image resource creation failed", attachmentResult );
+			common->Warning( "Vulkan: attachment view creation failed" );
 			vkDestroyImageView( vkCtx.device, entry.view, NULL );
 			vmaDestroyImage( vkCtx.allocator, entry.image, entry.allocation );
 			memset( &entry, 0, sizeof( entry ) );
@@ -1288,6 +1338,13 @@ void idImage::AllocImage( void ) {
 	entry.isCube = isCube;
 	entry.viewType = viewType;
 	entry.depth = isVolume ? layeredDepth : 1;
+	if ( vkCtx.debugUtilsEnabled && imgName.Length() > 0 ) {
+		VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE, (uint64_t)entry.image, va( "img:%s", imgName.c_str() ) );
+		VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE_VIEW, (uint64_t)entry.view, va( "view:%s", imgName.c_str() ) );
+		if ( entry.attachmentView != entry.view ) {
+			VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE_VIEW, (uint64_t)entry.attachmentView, va( "attach:%s", imgName.c_str() ) );
+		}
+	}
 	entry.everUploaded = false;
 	entry.generation = vkImageGenerationCounter++;
 	entry.sampler = VK_Image_GetSampler( filter, repeat, entry.numMips > 1, false, SamplerLodBiasStep() );
@@ -1400,7 +1457,11 @@ bool VK_Image_MakeDepthCopyTarget( idImage *image, int width, int height,
 	ivci.image = newImage;
 	ivci.viewType = isCube ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_2D;
 	ivci.format = depthFormat;
-	ivci.components = VK_SWIZZLE_IDENTITY;
+	// Match OpenGL's default GL_DEPTH_TEXTURE_MODE = GL_LUMINANCE when sampled.
+	ivci.components.r = VK_COMPONENT_SWIZZLE_R;
+	ivci.components.g = VK_COMPONENT_SWIZZLE_R;
+	ivci.components.b = VK_COMPONENT_SWIZZLE_R;
+	ivci.components.a = VK_COMPONENT_SWIZZLE_ONE;
 	ivci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
 	ivci.subresourceRange.levelCount = 1;
 	ivci.subresourceRange.layerCount = numLayers;
@@ -1412,10 +1473,14 @@ bool VK_Image_MakeDepthCopyTarget( idImage *image, int width, int height,
 		return false;
 	}
 
+	// Dynamic rendering requires identity component swizzle on attachment views.
 	VkImageView newAttachmentView = newView;
-	if ( canResolveAttachment && hasStencil ) {
+	if ( canResolveAttachment ) {
 		VkImageViewCreateInfo avci = ivci;
-		avci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+		avci.components = VK_SWIZZLE_IDENTITY;
+		avci.subresourceRange.aspectMask = hasStencil
+				? ( VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT )
+				: VK_IMAGE_ASPECT_DEPTH_BIT;
 		if ( vkCreateImageView( vkCtx.device, &avci, NULL, &newAttachmentView ) != VK_SUCCESS ) {
 			common->Warning( "Vulkan: depth-copy attachment view creation failed" );
 			vkDestroyImageView( vkCtx.device, newView, NULL );
@@ -1448,6 +1513,13 @@ bool VK_Image_MakeDepthCopyTarget( idImage *image, int width, int height,
 	entry->depth = 1;
 	entry->everUploaded = false;
 	entry->generation = vkImageGenerationCounter++;
+	if ( vkCtx.debugUtilsEnabled && image->GetName() != NULL && image->GetName()[ 0 ] != '\0' ) {
+		VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE, (uint64_t)newImage, va( "img:%s", image->GetName() ) );
+		VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE_VIEW, (uint64_t)newView, va( "view:%s", image->GetName() ) );
+		if ( newAttachmentView != newView ) {
+			VK_Debug_SetObjectName( VK_OBJECT_TYPE_IMAGE_VIEW, (uint64_t)newAttachmentView, va( "attach:%s", image->GetName() ) );
+		}
+	}
 	return true;
 }
 
@@ -1462,6 +1534,7 @@ is resident before the recording frame is submitted.
 typedef struct vkUploadContext_s {
 	vkImageEntry_t *entry;
 	VkBuffer		staging;
+	VkDeviceSize	bufferOffset;
 	int				mipLevel;
 	int				layer;
 	int				z;				// a volume's slice; 0 otherwise
@@ -1527,6 +1600,7 @@ static void VK_Image_RecordUpload( VkCommandBuffer cmd, void *user ) {
 
 	VkBufferImageCopy region;
 	memset( &region, 0, sizeof( region ) );
+	region.bufferOffset = ctx->bufferOffset;
 	region.bufferRowLength = ctx->bufferRowLengthTexels;
 	region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
 	region.imageSubresource.mipLevel = (uint32_t)ctx->mipLevel;
@@ -1632,25 +1706,41 @@ void idImage::SubImageUpload( int mipLevel, int x, int y, int z, int width, int 
 		dataBytes = (size_t)width * height * info.bytesPerBlock;
 	}
 
-	// transient staging buffer; on success the upload batch takes ownership
-	VkBufferCreateInfo bci;
-	memset( &bci, 0, sizeof( bci ) );
-	bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-	bci.size = dataBytes;
-	bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-	VmaAllocationCreateInfo vaci;
-	memset( &vaci, 0, sizeof( vaci ) );
-	vaci.usage = VMA_MEMORY_USAGE_AUTO;
-	vaci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+	VkDeviceSize align = Max( (VkDeviceSize)16, (VkDeviceSize)info.bytesPerBlock );
+	const VkDeviceSize optimalAlign = vkCtx.deviceProperties.limits.optimalBufferCopyOffsetAlignment;
+	if ( optimalAlign > align ) {
+		const VkDeviceSize bpb = (VkDeviceSize)info.bytesPerBlock;
+		align = ( ( optimalAlign + bpb - 1 ) / bpb ) * bpb;
+	}
 
+	// Prefer the persistent upload staging ring to avoid per-upload VMA
+	// allocation/deallocation churn; fall back to a transient buffer if the
+	// payload does not fit.
 	VkBuffer staging = VK_NULL_HANDLE;
 	VmaAllocation stagingAlloc = NULL;
-	VmaAllocationInfo stagingInfo;
-	const VkResult stagingResult = vmaCreateBuffer( vkCtx.allocator, &bci, &vaci, &staging, &stagingAlloc, &stagingInfo );
-	if ( stagingResult != VK_SUCCESS ) {
-		R_ImagePolicyObserveError( "Vulkan image resource creation failed", stagingResult );
-		common->Warning( "Vulkan: staging buffer creation failed (%d bytes)", (int)dataBytes );
-		return;
+	VkDeviceSize stagingBaseOffset = 0;
+	void *stagingMapped = NULL;
+	const bool usedRing = VK_Device_AllocUploadStaging( (VkDeviceSize)dataBytes, align, staging, stagingBaseOffset, stagingMapped );
+	if ( !usedRing ) {
+		VkBufferCreateInfo bci;
+		memset( &bci, 0, sizeof( bci ) );
+		bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+		bci.size = dataBytes;
+		bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+		VmaAllocationCreateInfo vaci;
+		memset( &vaci, 0, sizeof( vaci ) );
+		vaci.usage = VMA_MEMORY_USAGE_AUTO;
+		vaci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+
+		VmaAllocationInfo stagingInfo;
+		const VkResult stagingResult = vmaCreateBuffer( vkCtx.allocator, &bci, &vaci, &staging, &stagingAlloc, &stagingInfo );
+		if ( stagingResult != VK_SUCCESS ) {
+			R_ImagePolicyObserveError( "Vulkan image resource creation failed", stagingResult );
+			common->Warning( "Vulkan: staging buffer creation failed (%d bytes)", (int)dataBytes );
+			return;
+		}
+		stagingMapped = stagingInfo.pMappedData;
+		stagingBaseOffset = 0;
 	}
 	// Uncompressed sources are read row by row at their pitch; compressed ones
 	// (never pitched) are one run of whole blocks.
@@ -1660,7 +1750,7 @@ void idImage::SubImageUpload( int mipLevel, int x, int y, int z, int width, int 
 	const size_t stagedRowBytes = dataBytes / (size_t)stagedRows;
 	for ( int row = 0; row < stagedRows; row++ ) {
 		const uint8_t *src = (const uint8_t *)pic + row * sourcePitch;
-		uint8_t *dst = (uint8_t *)stagingInfo.pMappedData + row * stagedRowBytes;
+		uint8_t *dst = (uint8_t *)stagingMapped + row * stagedRowBytes;
 		if ( opts.format == FMT_RGB565 && info.expandRgb565 ) {
 			// No packed 16-bit format on this implementation: widen to RGBA8 with
 			// the same big-endian source unpacking, replicating the high bits into
@@ -1689,20 +1779,23 @@ void idImage::SubImageUpload( int mipLevel, int x, int y, int z, int width, int 
 			memcpy( dst, src, stagedRowBytes );
 		}
 	}
-	const VkResult flushResult = vmaFlushAllocation(
-			vkCtx.allocator, stagingAlloc, 0, (VkDeviceSize)dataBytes );
-	if ( flushResult != VK_SUCCESS ) {
-		R_ImagePolicyObserveError( "Vulkan image staging flush failed", flushResult );
-		common->Warning( "Vulkan: staging buffer flush failed (%d)",
-				(int)flushResult );
-		VK_Device_DeferDestroy(
-				VK_NULL_HANDLE, VK_NULL_HANDLE, staging, stagingAlloc );
-		return;
+	if ( !usedRing ) {
+		const VkResult flushResult = vmaFlushAllocation(
+				vkCtx.allocator, stagingAlloc, 0, (VkDeviceSize)dataBytes );
+		if ( flushResult != VK_SUCCESS ) {
+			R_ImagePolicyObserveError( "Vulkan image staging flush failed", flushResult );
+			common->Warning( "Vulkan: staging buffer flush failed (%d)",
+					(int)flushResult );
+			VK_Device_DeferDestroy(
+					VK_NULL_HANDLE, VK_NULL_HANDLE, staging, stagingAlloc );
+			return;
+		}
 	}
 
 	vkUploadContext_t ctx;
 	ctx.entry = entry;
 	ctx.staging = staging;
+	ctx.bufferOffset = stagingBaseOffset;
 	ctx.mipLevel = mipLevel;
 	const bool volumeSlice = entry->viewType == VK_IMAGE_VIEW_TYPE_3D;
 	ctx.layer = ( entry->isCube || entry->viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY ) ? z : 0;
@@ -1715,8 +1808,10 @@ void idImage::SubImageUpload( int mipLevel, int x, int y, int z, int width, int 
 	ctx.oldLayout = entry->layout;
 
 	uint64_t consumedBatch = 0;
-	if ( VK_Device_BatchedUpload( VK_Image_RecordUpload, &ctx, staging, stagingAlloc,
-			(VkDeviceSize)dataBytes, &consumedBatch ) ) {
+	const bool recorded = usedRing
+		? VK_Device_RecordUpload( VK_Image_RecordUpload, &ctx, &consumedBatch )
+		: VK_Device_BatchedUpload( VK_Image_RecordUpload, &ctx, staging, stagingAlloc, (VkDeviceSize)dataBytes, &consumedBatch );
+	if ( recorded ) {
 		entry->everUploaded = true;
 		entry->lastUploadSucceeded = true;
 		entry->materialSampleFlipY = false;
@@ -1731,11 +1826,401 @@ void idImage::SubImageUpload( int mipLevel, int x, int y, int z, int width, int 
 		// release it now. The deferred queue only drains when a frame slot
 		// retires, and none does while presentation is blocked, so every
 		// refused upload's staging buffer used to stay until the restart.
-		vmaDestroyBuffer( vkCtx.allocator, staging, stagingAlloc );
+		if ( !usedRing ) {
+			vmaDestroyBuffer( vkCtx.allocator, staging, stagingAlloc );
+		}
 		return;
 	}
 
 	imageOperation.Succeeded(consumedBatch);
+}
+
+typedef struct vkUploadMultiContext_s {
+	vkImageEntry_t *			entry;
+	VkBuffer					staging;
+	VkImageLayout				oldLayout;
+	uint32_t					regionCount;
+	const VkBufferImageCopy *	regions;
+} vkUploadMultiContext_t;
+
+static void VK_Image_RecordMultiUpload( VkCommandBuffer cmd, void *user ) {
+	const vkUploadMultiContext_t *ctx = (const vkUploadMultiContext_t *)user;
+
+	VkImageMemoryBarrier2 toTransfer;
+	memset( &toTransfer, 0, sizeof( toTransfer ) );
+	toTransfer.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+	switch ( ctx->oldLayout ) {
+		case VK_IMAGE_LAYOUT_UNDEFINED:
+			toTransfer.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+			toTransfer.srcAccessMask = 0;
+			break;
+		case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+			toTransfer.srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+				| VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
+				| VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+			toTransfer.srcAccessMask = 0;
+			break;
+		case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
+			toTransfer.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+			toTransfer.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+			break;
+		case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
+			toTransfer.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+			toTransfer.srcAccessMask = 0;
+			break;
+		case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
+			toTransfer.srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
+			toTransfer.srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
+			break;
+		default:
+			toTransfer.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+			toTransfer.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+			break;
+	}
+	toTransfer.dstStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+	toTransfer.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	toTransfer.oldLayout = ctx->oldLayout;
+	toTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	toTransfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	toTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	toTransfer.image = ctx->entry->image;
+	toTransfer.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	toTransfer.subresourceRange.baseMipLevel = 0;
+	toTransfer.subresourceRange.levelCount = (uint32_t)ctx->entry->numMips;
+	toTransfer.subresourceRange.baseArrayLayer = 0;
+	toTransfer.subresourceRange.layerCount = (uint32_t)ctx->entry->numLayers;
+
+	VkDependencyInfo dep;
+	memset( &dep, 0, sizeof( dep ) );
+	dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+	dep.imageMemoryBarrierCount = 1;
+	dep.pImageMemoryBarriers = &toTransfer;
+	vkCmdPipelineBarrier2( cmd, &dep );
+
+	vkCmdCopyBufferToImage( cmd, ctx->staging, ctx->entry->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+			ctx->regionCount, ctx->regions );
+
+	VkImageMemoryBarrier2 toShader = toTransfer;
+	toShader.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT;
+	toShader.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	toShader.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+		| VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
+		| VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	toShader.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+	toShader.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	toShader.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	dep.pImageMemoryBarriers = &toShader;
+	vkCmdPipelineBarrier2( cmd, &dep );
+}
+
+static void VK_Image_RecordWholeTransferCopy( VkCommandBuffer cmd, void *user ) {
+	const vkUploadMultiContext_t *ctx = (const vkUploadMultiContext_t *)user;
+
+	VkImageMemoryBarrier2 toTransfer;
+	memset( &toTransfer, 0, sizeof( toTransfer ) );
+	toTransfer.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+	toTransfer.srcStageMask = VK_PIPELINE_STAGE_2_NONE;
+	toTransfer.srcAccessMask = 0;
+	toTransfer.dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+	toTransfer.dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	toTransfer.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+	toTransfer.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	toTransfer.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	toTransfer.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+	toTransfer.image = ctx->entry->image;
+	toTransfer.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	toTransfer.subresourceRange.baseMipLevel = 0;
+	toTransfer.subresourceRange.levelCount = (uint32_t)ctx->entry->numMips;
+	toTransfer.subresourceRange.baseArrayLayer = 0;
+	toTransfer.subresourceRange.layerCount = (uint32_t)ctx->entry->numLayers;
+
+	VkDependencyInfo dep;
+	memset( &dep, 0, sizeof( dep ) );
+	dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+	dep.imageMemoryBarrierCount = 1;
+	dep.pImageMemoryBarriers = &toTransfer;
+	vkCmdPipelineBarrier2( cmd, &dep );
+
+	vkCmdCopyBufferToImage( cmd, ctx->staging, ctx->entry->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+			ctx->regionCount, ctx->regions );
+
+	// Queue-family ownership release (transfer -> graphics) paired with the
+	// matching acquire barrier on the graphics command buffer.
+	VkImageMemoryBarrier2 release = toTransfer;
+	release.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+	release.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+	release.dstStageMask = VK_PIPELINE_STAGE_2_NONE;
+	release.dstAccessMask = 0;
+	release.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	release.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	release.srcQueueFamilyIndex = vkCtx.transferQueueFamily;
+	release.dstQueueFamilyIndex = vkCtx.graphicsQueueFamily;
+	dep.pImageMemoryBarriers = &release;
+	vkCmdPipelineBarrier2( cmd, &dep );
+}
+
+static void VK_Image_RecordWholeTransferAcquire( VkCommandBuffer cmd, void *user ) {
+	const vkUploadMultiContext_t *ctx = (const vkUploadMultiContext_t *)user;
+
+	VkImageMemoryBarrier2 acquire;
+	memset( &acquire, 0, sizeof( acquire ) );
+	acquire.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+	// The stages this batch waits on transferDoneSemaphore at
+	// (VK_Device_FlushUploadBatch): the acquire and its layout transition
+	// then chain after that wait, and so after the release and the copy.
+	acquire.srcStageMask = VK_PIPELINE_STAGE_2_TRANSFER_BIT
+		| VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
+		| VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+		| VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	acquire.srcAccessMask = 0;
+	acquire.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT
+		| VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT
+		| VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+	acquire.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+	acquire.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+	acquire.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+	acquire.srcQueueFamilyIndex = vkCtx.transferQueueFamily;
+	acquire.dstQueueFamilyIndex = vkCtx.graphicsQueueFamily;
+	acquire.image = ctx->entry->image;
+	acquire.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	acquire.subresourceRange.baseMipLevel = 0;
+	acquire.subresourceRange.levelCount = (uint32_t)ctx->entry->numMips;
+	acquire.subresourceRange.baseArrayLayer = 0;
+	acquire.subresourceRange.layerCount = (uint32_t)ctx->entry->numLayers;
+
+	VkDependencyInfo dep;
+	memset( &dep, 0, sizeof( dep ) );
+	dep.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+	dep.imageMemoryBarrierCount = 1;
+	dep.pImageMemoryBarriers = &acquire;
+	vkCmdPipelineBarrier2( cmd, &dep );
+}
+
+void idImage::UploadWholeImage( const idBinaryImage &im ) const {
+	const int imageCount = im.NumImages();
+	if ( imageCount <= 0 ) {
+		return;
+	}
+	auto fallbackPerMip = [&]() {
+		for ( int i = 0; i < imageCount; i++ ) {
+			const bimageImage_t &img = im.GetImageHeader( i );
+			const byte *data = im.GetImageData( i );
+			SubImageUpload( img.level, 0, 0, img.destZ, img.width, img.height, data );
+		}
+	};
+
+	static const int VK_MAX_WHOLE_UPLOAD_REGIONS = 6 * 32;
+	if ( imageCount > VK_MAX_WHOLE_UPLOAD_REGIONS || opts.format == FMT_RGB565 ) {
+		fallbackPerMip();
+		return;
+	}
+
+	R_RenderThread_Sync( "image" );
+	vkImageEntry_t *entry = VK_Image_GetEntry( texnum );
+	if ( entry == NULL || vkCtx.presentationBlocked
+			|| entry->samples != VK_SAMPLE_COUNT_1_BIT
+			|| ( entry->aspectMask & VK_IMAGE_ASPECT_COLOR_BIT ) == 0 ) {
+		fallbackPerMip();
+		return;
+	}
+
+	vkFormatInfo_t info;
+	if ( !VK_Image_GetFormatInfo( opts, usage, info ) || info.bytesPerBlock <= 0 ) {
+		fallbackPerMip();
+		return;
+	}
+
+	VkDeviceSize align = Max( (VkDeviceSize)16, (VkDeviceSize)info.bytesPerBlock );
+	const VkDeviceSize optimalAlign = vkCtx.deviceProperties.limits.optimalBufferCopyOffsetAlignment;
+	if ( optimalAlign > align ) {
+		const VkDeviceSize bpb = (VkDeviceSize)info.bytesPerBlock;
+		align = ( ( optimalAlign + bpb - 1 ) / bpb ) * bpb;
+	}
+
+	VkDeviceSize relOffsets[ VK_MAX_WHOLE_UPLOAD_REGIONS ];
+	size_t dataSizes[ VK_MAX_WHOLE_UPLOAD_REGIONS ];
+	int sourceIndices[ VK_MAX_WHOLE_UPLOAD_REGIONS ];
+	VkBufferImageCopy regions[ VK_MAX_WHOLE_UPLOAD_REGIONS ];
+	int regionCount = 0;
+	VkDeviceSize totalBytes = 0;
+	uint32_t cubeFacesMask = 0;
+	const bool volumeSlice = entry->viewType == VK_IMAGE_VIEW_TYPE_3D;
+	const bool layeredTarget = entry->isCube || entry->viewType == VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+
+	for ( int i = 0; i < imageCount; i++ ) {
+		const bimageImage_t &img = im.GetImageHeader( i );
+		const byte *pic = im.GetImageData( i );
+		if ( img.level < entry->droppedLevels ) {
+			continue;
+		}
+		const int mipLevel = img.level - entry->droppedLevels;
+		const int z = img.destZ;
+		const int width = img.width;
+		const int height = img.height;
+		if ( pic == NULL || width <= 0 || height <= 0 || mipLevel < 0 || mipLevel >= entry->numMips || mipLevel >= 31 ) {
+			fallbackPerMip();
+			return;
+		}
+		const int zLimit = volumeSlice ? Max( 1, entry->depth >> mipLevel ) : entry->numLayers;
+		if ( z < 0 || z >= zLimit ) {
+			fallbackPerMip();
+			return;
+		}
+		const int mipWidth = Max( 1, entry->width >> mipLevel );
+		const int mipHeight = Max( 1, entry->height >> mipLevel );
+		int copyWidth = width;
+		int copyHeight = height;
+		size_t dataBytes = 0;
+		if ( info.blockDim > 1 ) {
+			const int block = info.blockDim;
+			const int paddedWidth = ( mipWidth + block - 1 ) / block * block;
+			const int paddedHeight = ( mipHeight + block - 1 ) / block * block;
+			if ( width > paddedWidth || height > paddedHeight
+					|| ( width % block != 0 && width != mipWidth )
+					|| ( height % block != 0 && height != mipHeight ) ) {
+				fallbackPerMip();
+				return;
+			}
+			copyWidth = Min( width, mipWidth );
+			copyHeight = Min( height, mipHeight );
+			const int blocksWide = ( width + block - 1 ) / block;
+			const int blocksHigh = ( height + block - 1 ) / block;
+			dataBytes = (size_t)blocksWide * blocksHigh * (size_t)info.bytesPerBlock;
+		} else {
+			if ( width > mipWidth || height > mipHeight ) {
+				fallbackPerMip();
+				return;
+			}
+			dataBytes = (size_t)width * height * (size_t)info.bytesPerBlock;
+		}
+		if ( dataBytes == 0 ) {
+			fallbackPerMip();
+			return;
+		}
+
+		const VkDeviceSize off = ( ( totalBytes + align - 1 ) / align ) * align;
+		relOffsets[ regionCount ] = off;
+		dataSizes[ regionCount ] = dataBytes;
+		sourceIndices[ regionCount ] = i;
+		totalBytes = off + (VkDeviceSize)dataBytes;
+
+		VkBufferImageCopy &region = regions[ regionCount ];
+		memset( &region, 0, sizeof( region ) );
+		region.bufferOffset = off;
+		region.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		region.imageSubresource.mipLevel = (uint32_t)mipLevel;
+		region.imageSubresource.baseArrayLayer = (uint32_t)( layeredTarget ? z : 0 );
+		region.imageSubresource.layerCount = 1;
+		region.imageOffset.x = 0;
+		region.imageOffset.y = 0;
+		region.imageOffset.z = volumeSlice ? z : 0;
+		region.imageExtent.width = (uint32_t)copyWidth;
+		region.imageExtent.height = (uint32_t)copyHeight;
+		region.imageExtent.depth = 1;
+		regionCount++;
+
+		if ( entry->isCube && mipLevel == 0 && copyWidth == entry->width && copyHeight == entry->height ) {
+			cubeFacesMask |= 1u << z;
+		}
+	}
+
+	if ( regionCount == 0 ) {
+		return;
+	}
+
+	const bimageImage_t &firstImg = im.GetImageHeader( sourceIndices[ 0 ] );
+	renderImageOperation_t firstOp( this, true, firstImg.level, firstImg.destZ, firstImg.width, firstImg.height );
+	if ( !firstOp.Allowed() ) {
+		return;
+	}
+	entry->lastUploadSucceeded = false;
+
+	VkBuffer staging = VK_NULL_HANDLE;
+	VmaAllocation transientAlloc = NULL;
+	VkDeviceSize stagingBaseOffset = 0;
+	void *stagingMapped = NULL;
+	const bool usedRing = VK_Device_AllocUploadStaging( totalBytes, align, staging, stagingBaseOffset, stagingMapped );
+
+	if ( !usedRing ) {
+		VkBufferCreateInfo bci;
+		memset( &bci, 0, sizeof( bci ) );
+		bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+		bci.size = totalBytes;
+		bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+		VmaAllocationCreateInfo vaci;
+		memset( &vaci, 0, sizeof( vaci ) );
+		vaci.usage = VMA_MEMORY_USAGE_AUTO;
+		vaci.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT;
+		VmaAllocationInfo stagingInfo;
+		const VkResult stagingResult = vmaCreateBuffer( vkCtx.allocator, &bci, &vaci, &staging, &transientAlloc, &stagingInfo );
+		if ( stagingResult != VK_SUCCESS ) {
+			R_ImagePolicyObserveError( "Vulkan image resource creation failed", stagingResult );
+			common->Warning( "Vulkan: whole-image staging buffer creation failed (%llu bytes)", (unsigned long long)totalBytes );
+			return;
+		}
+		stagingMapped = stagingInfo.pMappedData;
+		stagingBaseOffset = 0;
+	}
+
+	byte *dstBase = static_cast<byte *>( stagingMapped );
+	for ( int r = 0; r < regionCount; r++ ) {
+		memcpy( dstBase + relOffsets[ r ], im.GetImageData( sourceIndices[ r ] ), dataSizes[ r ] );
+		regions[ r ].bufferOffset = stagingBaseOffset + relOffsets[ r ];
+	}
+
+	if ( !usedRing ) {
+		const VkResult flushResult = vmaFlushAllocation( vkCtx.allocator, transientAlloc, 0, totalBytes );
+		if ( flushResult != VK_SUCCESS ) {
+			R_ImagePolicyObserveError( "Vulkan image staging flush failed", flushResult );
+			common->Warning( "Vulkan: whole-image staging flush failed (%d)", (int)flushResult );
+			VK_Device_DeferDestroy( VK_NULL_HANDLE, VK_NULL_HANDLE, staging, transientAlloc );
+			return;
+		}
+	}
+
+	vkUploadMultiContext_t multiCtx;
+	multiCtx.entry = entry;
+	multiCtx.staging = staging;
+	multiCtx.oldLayout = entry->layout;
+	multiCtx.regionCount = (uint32_t)regionCount;
+	multiCtx.regions = regions;
+
+	uint64_t consumedBatch = 0;
+	const bool useDedicatedTransfer = vkCtx.dedicatedTransferQueueActive
+			&& entry->layout == VK_IMAGE_LAYOUT_UNDEFINED
+			&& !volumeSlice;
+	bool recorded = false;
+	if ( useDedicatedTransfer ) {
+		recorded = usedRing
+			? VK_Device_RecordTransferUpload( VK_Image_RecordWholeTransferCopy, VK_Image_RecordWholeTransferAcquire, &multiCtx, &consumedBatch )
+			: VK_Device_BatchedTransferUpload( VK_Image_RecordWholeTransferCopy, VK_Image_RecordWholeTransferAcquire, &multiCtx, staging, transientAlloc, totalBytes, &consumedBatch );
+	} else {
+		recorded = usedRing
+			? VK_Device_RecordUpload( VK_Image_RecordMultiUpload, &multiCtx, &consumedBatch )
+			: VK_Device_BatchedUpload( VK_Image_RecordMultiUpload, &multiCtx, staging, transientAlloc, totalBytes, &consumedBatch );
+	}
+	if ( !recorded ) {
+		if ( !usedRing ) {
+			vmaDestroyBuffer( vkCtx.allocator, staging, transientAlloc );
+		}
+		return;
+	}
+
+	entry->everUploaded = true;
+	entry->lastUploadSucceeded = true;
+	entry->materialSampleFlipY = false;
+	if ( ++entry->uploadGeneration == 0 ) { ++entry->uploadGeneration; }
+	entry->uploadedCubeFaces |= cubeFacesMask;
+	entry->layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+
+	firstOp.Succeeded( consumedBatch );
+	for ( int r = 1; r < regionCount; r++ ) {
+		const bimageImage_t &img = im.GetImageHeader( sourceIndices[ r ] );
+		renderImageOperation_t op( this, true, img.level, img.destZ, img.width, img.height );
+		if ( op.Allowed() ) {
+			op.Succeeded( consumedBatch );
+		}
+	}
 }
 
 /*

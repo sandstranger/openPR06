@@ -6,17 +6,24 @@
 #include <vector>
 
 vkGLSLProgramFamily_t VK_MaterialPrograms_NativeFamily( const char *program );
+vkMaterialProgramFamily_t VK_MaterialPrograms_NativeARBFamily( const char *fileName );
 bool VK_MaterialPrograms_Validate( const newShaderStage_t *stage );
 bool VK_MaterialPrograms_NeedsStencil( const idMaterial *material, const float *registers );
 bool VK_MaterialPrograms_ProgramReceiverMaskable( const idMaterial *material, const float *registers );
 // Advances when a reload or shutdown discards the authored/native source
-// selection, so a cached NeedsStencil verdict must be recomputed.
+// selection, so anything cached from NativeFamily, NativeARBFamily or
+// ARBTranslatable must be recomputed. Lock-free; safe on any thread.
+int VK_MaterialPrograms_SourceGeneration();
+// The same generation, for a cached NeedsStencil verdict.
 int VK_MaterialPrograms_NeedsStencilGeneration();
 bool VK_Exec_BuildAuthoredMaterialUniforms( const viewDef_t *viewDef, const drawSurf_t *surf,
-    const shaderStage_t *stage, const drawInteraction_t *interaction, oq4material::UniformBlock &block );
+    const shaderStage_t *stage, const drawInteraction_t *interaction, oq4material::UniformBlock &block,
+    std::array<float, 4> *arrayParameters = NULL );
 bool VK_MaterialPrograms_Bind( const newShaderStage_t *stage,
     const oq4material::UniformBlock &uniforms, int stateBits, bool separateColor,
-    const drawInteraction_t *interaction = NULL );
+    const drawInteraction_t *interaction = NULL,
+    const std::array<float, 4> *arrayParameters = NULL,
+    int texCoordSource = 0 );
 
 // Authored ARB assembly. File names are the glprogs-relative names the
 // material declared; either may be NULL for the fixed-function stage it
@@ -25,7 +32,8 @@ bool VK_MaterialPrograms_Bind( const newShaderStage_t *stage,
 const std::vector<oq4material::ARBParameter> *VK_MaterialPrograms_ARBParameters(
     const char *vertexFile, const char *fragmentFile );
 bool VK_MaterialPrograms_BindARB( const char *vertexFile, const char *fragmentFile,
-    const newShaderStage_t *stage, const oq4material::UniformBlock &uniforms, int stateBits, bool separateColor );
+    const newShaderStage_t *stage, const oq4material::UniformBlock &uniforms, int stateBits, bool separateColor,
+    int texCoordSource = 0 );
 // A Prey per-light interaction stage ("blend shader", newShaderStage_t::
 // interactionProgram), translated against the interaction environment that
 // RB_ARB2_DrawShaderInteraction gives it. The vertex file is the stage's own

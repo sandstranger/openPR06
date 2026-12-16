@@ -174,7 +174,7 @@
 #define	WIN32_FAKE_WINDOW_CLASS_NAME	"OPENPR06_WGL_FAKE"
 
 #ifdef __linux__
-	#define DEFAULT_BASE_PATH				"/usr/local/games/basepr"
+	#define DEFAULT_BASE_PATH				"/usr/local/games/openpr06"
 #elif defined( MACOS_X )
 	#define DEFAULT_BASE_PATH				"/Applications/openPR06"
 #endif

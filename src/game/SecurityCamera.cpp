@@ -436,7 +436,7 @@ void idSecurityCamera::Event_ContinueSweep( void ) {
 	int speed;
 
 	sweepStart = f;
-	speed = MS2SEC( SweepSpeed() );
+	speed = SEC2MS( SweepSpeed() );
 	sweepEnd = sweepStart + speed;
    	PostEventMS( &EV_SecurityCam_Pause, speed * (1.0 - pct));
 	StartSound( "snd_moving", SND_CHANNEL_BODY, 0, false, NULL );

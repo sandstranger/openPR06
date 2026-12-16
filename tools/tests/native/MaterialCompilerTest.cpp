@@ -82,7 +82,7 @@ int main(int argc, char **argv) {
         // Compile the shipped source pairs and their material interfaces
         // through the actual Vulkan
         // compatibility compiler rather than a duplicate test shader.
-        for (const char *name : {"retained_blur", "retained_linear_mask", "retained_streak", "retained_glitch"}) {
+        for (const char *name : {"retained_blur", "retained_linear_mask", "retained_streak", "retained_glitch", "retained_death", "retained_wake"}) {
             material::CompileRequest retained;
             const auto base = std::filesystem::path(argv[2]) / name;
             const auto read = [&](const char *extension, std::string &path) {
@@ -95,7 +95,8 @@ int main(int argc, char **argv) {
             retained.fragmentSource = read(".glslfp", retained.fragmentName);
             const std::string program = name;
             retained.parameters = {{program == "retained_blur" ? "blur" : program == "retained_streak" ? "streak" :
-                program == "retained_glitch" ? "fault" : "maskConfig", 0, 4}};
+                program == "retained_glitch" ? "fault" : program == "retained_death" ? "death" :
+                program == "retained_wake" ? "wake" : "maskConfig", 0, 4}};
             retained.textures = {{"Source", 0}};
             Require(Accept(name, retained).textureMask == 1, "retained source texture binding");
         }
@@ -202,6 +203,68 @@ gl_FragColor=vec4(vec3(lighting),1.0); }
 )";
     Accept("normal_transform", request);
 
+    // Gaussian sample-array parameters (VK-07): bound vec4[<=16] arrays extend
+    // the uniform block only when declared, while unbound or invalid arrays fail.
+    request = Basic();
+    request.parameters.clear();
+    request.arrayParameters = {{"SampleOffsets", 0, 4}, {"SampleWeights", 1, 4}};
+    request.textures = {{"Image", 0}};
+    request.vertexSource = R"(#version 120
+varying vec2 uv;
+void main() { gl_Position = ftransform(); uv = gl_MultiTexCoord0.xy; }
+)";
+    request.fragmentSource = R"(#version 120
+#define SAMPLE_COUNT 15
+uniform sampler2D Image;
+uniform vec4 SampleOffsets[SAMPLE_COUNT];
+uniform vec4 SampleWeights[15];
+varying vec2 uv;
+void main() {
+    vec4 sum = vec4(0.0);
+    for (int i = 0; i < SAMPLE_COUNT; ++i) {
+        sum += texture2D(Image, uv + SampleOffsets[i].xy) * SampleWeights[i];
+    }
+    gl_FragColor = sum;
+}
+)";
+    {
+        const material::CompileResult gaussian = Accept("gaussian_arrays", request);
+        Require(gaussian.arrayParameterMask == 0x3u, "gaussian array parameter mask");
+        Require(gaussian.fragmentSource.find("arrayParameters[128]") != std::string::npos
+            && gaussian.vertexSource.find("arrayParameters[128]") != std::string::npos,
+            "extended uniform block in both stages");
+        Require(first.fragmentSource.find("arrayParameters") == std::string::npos,
+            "ordinary program keeps compact uniform block");
+    }
+    request.fragmentSource = R"(#version 120
+uniform sampler2D Image;
+uniform vec4 SampleOffsets[13], SampleWeights[16];
+varying vec2 uv;
+void main() { gl_FragColor = texture2D(Image, uv + SampleOffsets[12].xy) * SampleWeights[15]; }
+)";
+    Require(Accept("gaussian_arrays_comma_13_16", request).arrayParameterMask == 0x3u, "comma array declaration");
+    request.fragmentSource = R"(#version 120
+uniform sampler2D Image;
+uniform vec3 SampleOffsets[15];
+varying vec2 uv;
+void main() { gl_FragColor = texture2D(Image, uv + SampleOffsets[0].xy); }
+)";
+    Reject("gaussian_array_vec3", request, "array shaderParm type or size mismatch");
+    request.fragmentSource = R"(#version 120
+uniform sampler2D Image;
+uniform vec4 SampleOffsets[17];
+varying vec2 uv;
+void main() { gl_FragColor = texture2D(Image, uv + SampleOffsets[0].xy); }
+)";
+    Reject("gaussian_array_oversized", request, "array shaderParm type or size mismatch");
+    request.fragmentSource = R"(#version 120
+uniform sampler2D Image;
+uniform vec4 SampleOffsets;
+varying vec2 uv;
+void main() { gl_FragColor = texture2D(Image, uv + SampleOffsets.xy); }
+)";
+    Reject("gaussian_array_non_array", request, "array shaderParm type or size mismatch");
+
     request = Basic(); request.fragmentSource = "#version 120\nvoid main(){gl_FragColor=missing;}";
     Reject("syntax", request, "authored GLSL compilation failed");
     request = Basic(); request.fragmentSource = "#version 120\nuniform vec4 tint;void main(){tint=vec4(1.0);gl_FragColor=tint;}";
@@ -242,6 +305,63 @@ gl_FragColor=vec4(vec3(lighting),1.0); }
     Reject("oversized", request, "oversized");
     request = Basic(); request.fragmentSource = "#version 120\nvoid main(){float oq4Reserved=1.0;gl_FragColor=vec4(oq4Reserved);}";
     Reject("reserved_name", request, "reserved compiler identifier");
+
+    request = Basic();
+    request.vertexSource = R"(#version 120
+centroid varying vec2 uv;
+invariant varying vec4 invPos;
+void main() {
+    gl_Position = gl_ModelViewProjectionMatrix * gl_Vertex;
+    vec4 mvInv = gl_ModelViewMatrixInverse * gl_ProjectionMatrixTranspose * gl_ModelViewProjectionMatrixInverseTranspose * gl_Vertex;
+    vec4 texInv = gl_TextureMatrixInverse[0] * gl_TextureMatrixTranspose[0] * gl_MultiTexCoord0 + gl_MultiTexCoord1 * 0.0;
+    uv = texInv.xy;
+    invPos = mvInv;
+}
+)";
+    request.fragmentSource = R"(#version 120
+uniform sampler2D image;
+uniform sampler2D secondImage;
+centroid varying vec2 uv;
+varying vec4 invPos;
+vec4 innerSample(sampler2D s, vec2 p);
+vec4 innerSample(sampler2D s, vec2 p) {
+    return texture2D(s, p);
+}
+vec4 outerBlend(sampler2D a, sampler2D b, vec2 p) {
+    return innerSample(a, p) * 0.5 + texture2D(b, p) * 0.5;
+}
+void main() {
+    gl_FragColor = outerBlend(image, secondImage, uv) + invPos * 0.0;
+}
+)";
+    request.parameters.clear();
+    request.textures = {{"image", 2}, {"secondImage", 5}};
+    {
+        const material::CompileResult helper = Accept("helper_sampler_flip_and_matrices", request);
+        Require(helper.textureMask == ((1u << 2) | (1u << 5)), "helper two-sampler texture mask");
+        Require(helper.fragmentSource.find("oq4FlipTexture2D(oq4FlipSlot_s") != std::string::npos,
+            "helper inner sampler2D Y-flip propagation");
+        Require(helper.fragmentSource.find("outerBlend(2, image, 5, secondImage") != std::string::npos,
+            "helper call-site slot propagation");
+        Require(helper.vertexSource.find("inverse(oq4.textureMatrix[0])") != std::string::npos,
+            "indexed texture matrix inverse lowering");
+    }
+
+    // Same-arity overloaded helper where one overload takes sampler2D and another takes vec4
+    // must bypass slot-parameter rewriting cleanly rather than corrupting the non-sampler call.
+    request = Basic();
+    request.fragmentSource = R"(#version 120
+uniform sampler2D image;
+varying vec2 uv;
+vec4 fetch(sampler2D s, vec2 p) { return texture2D(s, p); }
+vec4 fetch(vec4 c, vec2 p) { return c * (0.5 + 0.5 * p.x); }
+void main() {
+    gl_FragColor = fetch(image, uv) * 0.5 + fetch(vec4(1.0), uv) * 0.5;
+}
+)";
+    request.parameters.clear();
+    request.textures = {{"image", 0}};
+    Accept("helper_same_arity_overload_safe", request);
 
     // Shared compiler process lifetime must survive independent worker callers.
     auto worker = [] { material::CompileResult r; return material::CompileGLSL(Basic(), r); };

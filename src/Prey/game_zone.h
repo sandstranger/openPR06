@@ -59,9 +59,12 @@ class hhGravityZoneBase : public hhZone {
 public:
 	ABSTRACT_PROTOTYPE( hhGravityZoneBase );
 
+	virtual					~hhGravityZoneBase( void );
 	void					Spawn( void );
 	void					Save( idSaveGame *savefile ) const;
 	void					Restore( idRestoreGame *savefile );
+
+	static idList<hhGravityZoneBase*> allGravityZones;
 
 	virtual bool			ValidEntity(idEntity *ent);
 	virtual void			EntityEntered(idEntity *ent);

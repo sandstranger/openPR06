@@ -358,6 +358,14 @@ void idPlayerView::CalculateShake() {
 	// the player can hear, it can go over 1.0 too.
 	//
 	shakeVolume *= player->CalcFov(true) * (1.0f/90.0f);		// HUMANHEAD bjk: reduce shake in zoom
+	shakeVolume *= idMath::ClampFloat( 0.0f, 1.0f, g_screenShake.GetFloat() );
+	const idCVar *cvShake = cvarSystem->Find( "ui_cinematicShake" );
+	if ( cvShake != NULL ) {
+		shakeVolume *= idMath::ClampFloat( 0.0f, 1.0f, cvShake->GetFloat() );
+	}
+	if ( !std::isfinite( shakeVolume ) || shakeVolume < 0.0f ) {
+		shakeVolume = 0.0f;
+	}
 	shakeAng[0] = gameLocal.random.CRandomFloat() * shakeVolume;
 	shakeAng[1] = gameLocal.random.CRandomFloat() * shakeVolume;
 	shakeAng[2] = gameLocal.random.CRandomFloat() * shakeVolume;
@@ -581,6 +589,9 @@ flashes the player view with the given color
 void idPlayerView::Flash(idVec4 color, int time ) {
 	Fade(idVec4(0, 0, 0, 0), time);
 	fadeFromColor = colorWhite;
+	if ( cvarSystem->GetCVarBool( "ui_reducedFlashing" ) ) {
+		fadeFromColor[ 3 ] = 0.40f;
+	}
 }
 
 /*
@@ -641,7 +652,14 @@ void idPlayerView::ScreenFade() {
 	}
 
 	if ( fadeColor[ 3 ] != 0.0f ) {
-		renderSystem->SetColor4( fadeColor[ 0 ], fadeColor[ 1 ], fadeColor[ 2 ], fadeColor[ 3 ] );
+		float alpha = fadeColor[ 3 ];
+		if ( cvarSystem->GetCVarBool( "ui_reducedFlashing" ) ) {
+			const float luma = fadeColor[ 0 ] * 0.299f + fadeColor[ 1 ] * 0.587f + fadeColor[ 2 ] * 0.114f;
+			if ( luma > 0.5f ) {
+				alpha = Min( alpha, 0.40f );
+			}
+		}
+		renderSystem->SetColor4( fadeColor[ 0 ], fadeColor[ 1 ], fadeColor[ 2 ], alpha );
 		renderSystem->DrawStretchPic( 0, 0, 640, 480, 0, 0, 1, 1, declManager->FindMaterial( "_white" ) );
 	}
 }

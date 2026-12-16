@@ -148,6 +148,9 @@ idRenderModel *idRenderModelPrt::InstantiateDynamicModel( const struct renderEnt
 			surf->geometry = R_AllocStaticTriSurf();
 			R_AllocStaticTriSurfVerts( surf->geometry, geometryCounts.numVerts );
 			R_AllocStaticTriSurfIndexes( surf->geometry, geometryCounts.numIndexes );
+			// Size the face planes to the index capacity now. A reused surface can
+			// emit more indexes on a later frame than when R_DeriveFacePlanes first
+			// ran, and a lazy allocation sized to that frame's count would overflow.
 			R_AllocStaticTriSurfPlanes( surf->geometry, geometryCounts.numIndexes );
 		}
 		// A declaration reload can change a stage's material without changing its
@@ -195,6 +198,7 @@ idRenderModel *idRenderModelPrt::InstantiateDynamicModel( const struct renderEnt
 			indexes[ numIndexes + 5 ] = i + 1;
 			numIndexes += 6;
 		}
+		surf->geometry->deformedFrame = tr.frameCount;
 		surf->geometry->tangentsCalculated = false;
 		surf->geometry->facePlanesCalculated = false;
 		surf->geometry->numVerts = numVerts;
@@ -247,7 +251,7 @@ int idRenderModelPrt::Memory() const {
 	if ( particleSystem != NULL ) {
 		total += sizeof( *particleSystem );
 		for ( int i = 0; i < particleSystem->stages.Num(); ++i ) {
-			total += sizeof( particleSystem->stages[i] );
+			total += sizeof( *particleSystem->stages[i] );
 		}
 	}
 	return total;

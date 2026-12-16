@@ -102,6 +102,12 @@ void idObituaryWindow::RunNamedEvent( const char *eventName ) {
 	idWindow::RunNamedEvent( eventName );
 }
 
+void idObituaryWindow::RefreshForLevelLoad() {
+	Clear();
+	lastDrawTime = 0;
+	idWindow::RefreshForLevelLoad();
+}
+
 void idObituaryWindow::Push( int now ) {
 	// A full feed hurries its oldest line out; the newest never waits.
 	int live = 0;

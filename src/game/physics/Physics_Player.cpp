@@ -1084,8 +1084,8 @@ void idPhysics_Player::CheckDuck( void ) {
 	if ( current.movementType == PM_DEAD ) {
 		maxZ = pm_deadheight.GetFloat();
 	} else {
-		// stand up when up against a ladder
-		if ( command.upmove < 0 && !ladder ) {
+		// stand up when up against a ladder; honor vr_physicalCrouch (BUTTON_VRCROUCH)
+		if ( ( command.upmove < 0 || ( command.buttons & BUTTON_VRCROUCH ) != 0 ) && !ladder ) {
 			// duck
 			current.movementFlags |= PMF_DUCKED;
 		} else {
@@ -1774,7 +1774,11 @@ bool idPhysics_Player::Evaluate( int timeStepMSec, int endTimeMSec ) {
 		assert(!FLOAT_IS_NAN(current.origin[2])); //HUMANHEAD rww
 
 		clipModel->Link( gameLocal.clip, self, 0, current.origin, clipModel->GetAxis() );
-		current.velocity = ( current.origin - oldOrigin ) / ( timeStepMSec * 0.001f );
+		if ( timeStepMSec > 0 ) {
+			current.velocity = ( current.origin - oldOrigin ) / ( timeStepMSec * 0.001f );
+		} else {
+			current.velocity.Zero();
+		}
 
 		assert(!FLOAT_IS_NAN(current.velocity[0])); //HUMANHEAD rww
 		assert(!FLOAT_IS_NAN(current.velocity[1])); //HUMANHEAD rww
@@ -1920,6 +1924,51 @@ idPhysics_Player::SetAxis
 */
 void idPhysics_Player::SetAxis( const idMat3 &newAxis, int id ) {
 	clipModel->Link( gameLocal.clip, self, 0, clipModel->GetOrigin(), newAxis );
+}
+
+/*
+================
+idPhysics_Player::VRWalk
+
+openPR06 VR room scale: the body walks a horizontal distance after the
+tracked head as a ground move would, sliding along walls and stepping up
+and down, without changing its velocity, so neither momentum nor footsteps
+follow. A step that would leave solid ground is refused: the head may lean
+over a ledge, the body stays on it.
+================
+*/
+idVec3 idPhysics_Player::VRWalk( const idVec3 &delta ) {
+	if ( current.movementType == PM_NOCLIP || current.movementType == PM_DEAD || current.movementType == PM_FREEZE
+			|| clipModel == NULL || delta.LengthSqr() < 0.0001f ) {
+		return vec3_origin;
+	}
+	const idVec3 start = current.origin;
+	const idVec3 savedVelocity = current.velocity;
+	const float savedFrametime = frametime;
+	const bool onGround = groundPlane;
+	current.velocity = delta;
+	frametime = 1.0f;
+	SlideMove( false, onGround, onGround, false );
+	current.velocity = savedVelocity;
+	frametime = savedFrametime;
+	if ( onGround ) {
+		trace_t ground;
+		gameLocal.clip.Translation( ground, current.origin, current.origin + gravityNormal * ( maxStepHeight + 1.0f ),
+			clipModel, clipModel->GetAxis(), clipMask, self );
+		if ( ground.fraction >= 1.0f || -( ground.c.normal * gravityNormal ) < MIN_WALK_NORMAL ) {
+			current.origin = start;
+		}
+	}
+	if ( masterEntity ) {
+		idVec3 masterOrigin;
+		idMat3 masterAxis;
+		self->GetMasterPosition( masterOrigin, masterAxis );
+		current.localOrigin = ( current.origin - masterOrigin ) * masterAxis.Transpose();
+	} else {
+		current.localOrigin = current.origin;
+	}
+	clipModel->Link( gameLocal.clip, self, 0, current.origin, clipModel->GetAxis() );
+	return current.origin - start;
 }
 
 /*
@@ -2086,29 +2135,39 @@ idPhysics_Player::ReadFromSnapshot
 ================
 */
 void idPhysics_Player::ReadFromSnapshot( const idBitMsgDelta &msg ) {
-	current.origin[0] = msg.ReadFloat();
-	current.origin[1] = msg.ReadFloat();
-	current.origin[2] = msg.ReadFloat();
-	assert(!FLOAT_IS_NAN(current.origin[0])); //HUMANHEAD rww
-	assert(!FLOAT_IS_NAN(current.origin[1])); //HUMANHEAD rww
-	assert(!FLOAT_IS_NAN(current.origin[2])); //HUMANHEAD rww
-	current.velocity[0] = msg.ReadFloat( PLAYER_VELOCITY_EXPONENT_BITS, PLAYER_VELOCITY_MANTISSA_BITS );
-	current.velocity[1] = msg.ReadFloat( PLAYER_VELOCITY_EXPONENT_BITS, PLAYER_VELOCITY_MANTISSA_BITS );
-	current.velocity[2] = msg.ReadFloat( PLAYER_VELOCITY_EXPONENT_BITS, PLAYER_VELOCITY_MANTISSA_BITS );
-	assert(!FLOAT_IS_NAN(current.velocity[0])); //HUMANHEAD rww
-	assert(!FLOAT_IS_NAN(current.velocity[1])); //HUMANHEAD rww
-	assert(!FLOAT_IS_NAN(current.velocity[2])); //HUMANHEAD rww
-	current.localOrigin[0] = msg.ReadDeltaFloat( current.origin[0] );
-	current.localOrigin[1] = msg.ReadDeltaFloat( current.origin[1] );
-	current.localOrigin[2] = msg.ReadDeltaFloat( current.origin[2] );
-	current.pushVelocity[0] = msg.ReadDeltaFloat( 0.0f, PLAYER_VELOCITY_EXPONENT_BITS, PLAYER_VELOCITY_MANTISSA_BITS );
-	current.pushVelocity[1] = msg.ReadDeltaFloat( 0.0f, PLAYER_VELOCITY_EXPONENT_BITS, PLAYER_VELOCITY_MANTISSA_BITS );
-	current.pushVelocity[2] = msg.ReadDeltaFloat( 0.0f, PLAYER_VELOCITY_EXPONENT_BITS, PLAYER_VELOCITY_MANTISSA_BITS );
-	current.stepUp = msg.ReadDeltaFloat( 0.0f );
-	current.movementType = msg.ReadBits( PLAYER_MOVEMENT_TYPE_BITS );
-	current.movementFlags = msg.ReadBits( PLAYER_MOVEMENT_FLAGS_BITS );
-	current.movementTime = msg.ReadDeltaLong( 0 );
+	playerPState_t next = current;
+	next.origin[0] = msg.ReadFloat();
+	next.origin[1] = msg.ReadFloat();
+	next.origin[2] = msg.ReadFloat();
+	next.velocity[0] = msg.ReadFloat( PLAYER_VELOCITY_EXPONENT_BITS, PLAYER_VELOCITY_MANTISSA_BITS );
+	next.velocity[1] = msg.ReadFloat( PLAYER_VELOCITY_EXPONENT_BITS, PLAYER_VELOCITY_MANTISSA_BITS );
+	next.velocity[2] = msg.ReadFloat( PLAYER_VELOCITY_EXPONENT_BITS, PLAYER_VELOCITY_MANTISSA_BITS );
+	next.localOrigin[0] = msg.ReadDeltaFloat( next.origin[0] );
+	next.localOrigin[1] = msg.ReadDeltaFloat( next.origin[1] );
+	next.localOrigin[2] = msg.ReadDeltaFloat( next.origin[2] );
+	next.pushVelocity[0] = msg.ReadDeltaFloat( 0.0f, PLAYER_VELOCITY_EXPONENT_BITS, PLAYER_VELOCITY_MANTISSA_BITS );
+	next.pushVelocity[1] = msg.ReadDeltaFloat( 0.0f, PLAYER_VELOCITY_EXPONENT_BITS, PLAYER_VELOCITY_MANTISSA_BITS );
+	next.pushVelocity[2] = msg.ReadDeltaFloat( 0.0f, PLAYER_VELOCITY_EXPONENT_BITS, PLAYER_VELOCITY_MANTISSA_BITS );
+	next.stepUp = msg.ReadDeltaFloat( 0.0f );
+	next.movementType = msg.ReadBits( PLAYER_MOVEMENT_TYPE_BITS );
+	next.movementFlags = msg.ReadBits( PLAYER_MOVEMENT_FLAGS_BITS );
+	next.movementTime = msg.ReadDeltaLong( 0 );
 
+	auto vecFinite = []( const idVec3 &v ) {
+		return !FLOAT_IS_NAN( v.x ) && !FLOAT_IS_INF( v.x )
+			&& !FLOAT_IS_NAN( v.y ) && !FLOAT_IS_INF( v.y )
+			&& !FLOAT_IS_NAN( v.z ) && !FLOAT_IS_INF( v.z );
+	};
+	if ( msg.IsReadOverflowed() || !vecFinite( next.origin ) || !vecFinite( next.velocity )
+			|| !vecFinite( next.localOrigin ) || !vecFinite( next.pushVelocity )
+			|| FLOAT_IS_NAN( next.stepUp ) || FLOAT_IS_INF( next.stepUp ) ) {
+		return;
+	}
+	if ( next.movementType < PM_NORMAL || next.movementType > PM_NOCLIP ) {
+		next.movementType = PM_NORMAL;
+	}
+
+	current = next;
 	if ( clipModel ) {
 		clipModel->Link( gameLocal.clip, self, 0, current.origin, clipModel->GetAxis() );
 	}

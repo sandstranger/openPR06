@@ -27,14 +27,19 @@ If you have questions concerning this license or the applicable additional terms
 */
 
 #include "../../idlib/precompiled.h"
+#import <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+#import <UIKit/UIKit.h>
+#else
 #define GL_GLEXT_LEGACY // AppKit.h include pulls in gl.h already
 #import <AppKit/AppKit.h>
+#import <spawn.h>
+#endif
 #import <Foundation/Foundation.h>
 #import <crt_externs.h>
 #import <errno.h>
 #import <ctype.h>
 #import <limits.h>
-#import <spawn.h>
 #import <stdlib.h>
 #import <string.h>
 #import <sys/stat.h>
@@ -42,6 +47,7 @@ If you have questions concerning this license or the applicable additional terms
 #import <unistd.h>
 #include "../sys_local.h"
 #include "../URLPolicy.h"
+#include "../FolderPolicy.h"
 
 #if defined(USE_SDL3)
 #include <SDL3/SDL.h>
@@ -53,12 +59,14 @@ static const int MAX_OSX_PROCESS_ARGS = 32;
 static const int MAX_OSX_PROCESS_COMMAND = 4096;
 
 #if defined(USE_SDL3)
+#if !TARGET_OS_IPHONE
 static int OSX_WindowBorderExtent( CGFloat extent ) {
 	if ( !std::isfinite( extent ) || extent <= 0.0 ) {
 		return 0;
 	}
 	return static_cast<int>( std::ceil( extent ) );
 }
+#endif
 
 bool Sys_SDL_GetNativeWindowBorders( SDL_Window *window, int *top, int *left, int *bottom, int *right ) {
 	if ( top != NULL ) {
@@ -73,6 +81,10 @@ bool Sys_SDL_GetNativeWindowBorders( SDL_Window *window, int *top, int *left, in
 	if ( right != NULL ) {
 		*right = 0;
 	}
+#if TARGET_OS_IPHONE
+	(void)window;
+	return false;
+#else
 	if ( window == NULL ) {
 		return false;
 	}
@@ -102,6 +114,7 @@ bool Sys_SDL_GetNativeWindowBorders( SDL_Window *window, int *top, int *left, in
 	}
 
 	return true;
+#endif
 }
 #endif
 
@@ -273,6 +286,12 @@ static char **OSX_CreateFilteredProcessEnvironment() {
 }
 
 static bool OSX_StartProcessArgs( char *const argv[], bool dofork ) {
+#if TARGET_OS_IPHONE
+	(void)dofork;
+	common->Printf( "Sys_StartProcess '%s' unsupported on iOS/visionOS sandbox\n",
+			( argv != NULL && argv[0] != NULL ) ? argv[0] : "" );
+	return false;
+#else
 	if ( argv == NULL || argv[0] == NULL || argv[0][0] == '\0' ) {
 		return false;
 	}
@@ -342,6 +361,7 @@ static bool OSX_StartProcessArgs( char *const argv[], bool dofork ) {
 	}
 
 	return true;
+#endif
 }
 
 /*
@@ -381,7 +401,15 @@ void idSysLocal::OpenURL( const char *url, bool doexit ) {
 		}
 
 		common->Printf( "Open URL: %s\n", url );
+#if TARGET_OS_IPHONE
+		NSURL *openTarget = nsURL;
+		dispatch_async( dispatch_get_main_queue(), ^{
+			[[UIApplication sharedApplication] openURL:openTarget options:@{} completionHandler:nil];
+		} );
+		opened = true;
+#else
 		opened = ( [[ NSWorkspace sharedWorkspace ] openURL: nsURL ] != NO );
+#endif
 	}
 	if ( !opened ) {
 		common->Printf( "OpenURL failed after validation\n" );
@@ -393,6 +421,94 @@ void idSysLocal::OpenURL( const char *url, bool doexit ) {
 		cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "quit\n" );
 	}
 }
+
+bool Sys_CanOpenFileManager( void ) {
+#if defined( ID_DEDICATED ) || TARGET_OS_IPHONE
+	return false;
+#else
+	return true;
+#endif
+}
+
+bool Sys_OpenDirectory( const char *osPath ) {
+#if defined( ID_DEDICATED ) || TARGET_OS_IPHONE
+	(void)osPath;
+	return false;
+#else
+	if ( !Sys_CanOpenFileManager() ) {
+		return false;
+	}
+	if ( !openq4::folder_policy::IsSafeAbsoluteNativeOSPath( osPath, false ) ) {
+		common->Warning( "Sys_OpenDirectory: rejected unsafe path" );
+		return false;
+	}
+	struct stat st;
+	if ( stat( osPath, &st ) != 0 || !S_ISDIR( st.st_mode ) ) {
+		return false;
+	}
+	@autoreleasepool {
+		NSString *nsPath = [NSString stringWithUTF8String:osPath];
+		if ( nsPath == nil ) {
+			return false;
+		}
+		NSURL *url = [NSURL fileURLWithPath:nsPath isDirectory:YES];
+		return url != nil && [[NSWorkspace sharedWorkspace] openURL:url] != NO;
+	}
+#endif
+}
+
+bool Sys_RevealFile( const char *osPath ) {
+#if defined( ID_DEDICATED ) || TARGET_OS_IPHONE
+	(void)osPath;
+	return false;
+#else
+	if ( !Sys_CanOpenFileManager() ) {
+		return false;
+	}
+	if ( !openq4::folder_policy::IsSafeAbsoluteNativeOSPath( osPath, false ) ) {
+		common->Warning( "Sys_RevealFile: rejected unsafe path" );
+		return false;
+	}
+	struct stat st;
+	if ( stat( osPath, &st ) != 0 ) {
+		return false;
+	}
+	if ( S_ISDIR( st.st_mode ) ) {
+		return Sys_OpenDirectory( osPath );
+	}
+	@autoreleasepool {
+		NSString *nsPath = [NSString stringWithUTF8String:osPath];
+		if ( nsPath == nil ) {
+			return false;
+		}
+		NSURL *url = [NSURL fileURLWithPath:nsPath isDirectory:NO];
+		if ( url == nil ) {
+			return false;
+		}
+		[[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
+		return true;
+	}
+#endif
+}
+
+#if !defined( USE_SDL3 )
+bool Sys_CanBrowseDirectory( void ) {
+	return false;
+}
+
+bool Sys_BrowseDirectory( const char *initialPath, int requestTag ) {
+	(void)initialPath;
+	(void)requestTag;
+	return false;
+}
+
+bool Sys_PollBrowseDirectoryResult( int &outRequestTag, idStr &outSelectedPath, bool &outCancelled ) {
+	outRequestTag = 0;
+	outSelectedPath.Clear();
+	outCancelled = false;
+	return false;
+}
+#endif
 
 /*
 ==================

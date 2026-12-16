@@ -157,7 +157,7 @@ public:
 private:
 	idList<idLangKeyValue>	args;
 	idHashIndex				hash;
-	mutable idStr			profanityScratch[4];
+	mutable idStr			profanityScratch[16];
 	mutable int				profanityScratchIndex;
 
 	bool					ExcludeString( const char *str ) const;

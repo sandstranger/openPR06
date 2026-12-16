@@ -62,8 +62,11 @@ struct KeyValue {
     const GuiValue& GetValue() const { return value; }
 };
 static void PrecacheDictionary(const KeyValue* kv) {
-    for (int once=0;once<1;++once)
-    // @DICTIONARY@
+    for (int once=0;once<1;++once) {
+        const char* key = kv->GetKey();
+        const GuiValue& valStr = kv->GetValue();
+        // @DICTIONARY@
+    }
 }
 int main() {
     idMultiplayerGame mp;
@@ -79,6 +82,9 @@ int main() {
         PrecacheDictionary(&gui);
         check(live==4,"dictionary precache must reuse interactive templates across maps");
     }
+    const KeyValue empty{"gui_empty",""};
+    PrecacheDictionary(&empty);
+    check(live==4,"empty GUI values are not media paths");
     for (const char* flag : {"gui_noninteractive","gui_parm1","gui_inventory"}) {
         const KeyValue kv{flag,"ignored.gui"}; PrecacheDictionary(&kv);
         check(live==4,"GUI flags are not media paths");

@@ -173,6 +173,8 @@ class idCompiler {
 private:
 	static bool		punctuationValid[ 256 ];
 	static char		*punctuation[];
+	static opcode_t	*opcodesByPriority[ 8 ][ 256 ];
+	static bool		opcodeTableInitialized;
 
 	idParser		parser;
 	idParser		*parserPtr;
@@ -188,6 +190,8 @@ private:
 	int				loopDepth;
 	int				currentLineNumber;
 	int				currentFileNumber;
+	const char		*cachedFileName;
+	int				cachedFileNumber;
 	int				errorCount;
 					
 	idVarDef		*scope;				// the function being parsed, or NULL
@@ -238,6 +242,7 @@ private:
 	void			ParseObjectDef( const char *objname );
 	idTypeDef		*ParseFunction( idTypeDef *returnType, const char *name );
 	void			ParseFunctionDef( idTypeDef *returnType, const char *name );
+	idVarDef		*DeclareImplicitEvent( const char *name );
 	void			ParseVariableDef( idTypeDef *type, const char *name );
 	void			ParseEventDef( idTypeDef *type, const char *name );
 	void			ParseDefs( void );

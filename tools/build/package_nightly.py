@@ -2470,7 +2470,7 @@ def validate_packaged_layer_mod_manifest(package_layer_dir: Path, version: str) 
         manifest = read_layer_mod_json(package_layer_dir / "mod.json")
     except LayerError as exc:
         raise RuntimeError(f"packaged {package_layer_dir.name}/mod.json: {exc}") from exc
-    required = manifest["requiredopenQ4Version"]
+    required = manifest["requiredopenPR06Version"]
     if is_stable_base_version(version) and required != version:
         raise RuntimeError(
             f"packaged {package_layer_dir.name}/mod.json requires openPR06 {required}, "
@@ -3780,8 +3780,7 @@ def validate_macos_app_bundle(package_root: Path, app_root: Path, arch: str, ver
         expected_bundle_dirs.update({MACOS_APP_FRAMEWORKS_DIR / name, MACOS_APP_RESOURCES_DIR / name})
         expected_bundle_files.update(
             {
-                MACOS_APP_FRAMEWORKS_DIR / name / f"game-sp_{arch}.dylib",
-                MACOS_APP_FRAMEWORKS_DIR / name / f"game-mp_{arch}.dylib",
+                MACOS_APP_FRAMEWORKS_DIR / name / f"game_{arch}.dylib",
                 MACOS_APP_RESOURCES_DIR / name / "mod.json",
             }
         )

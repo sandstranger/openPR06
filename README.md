@@ -8,7 +8,7 @@
 An open-source engine and game-code replacement that runs the original 2006 game on today's Windows, Linux and Mac computers.
 
 [![Status](https://img.shields.io/badge/status-early%20development-d97a1f.svg)](docs/user/release-status.md)
-[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux-lightgrey.svg)](#platforms-and-requirements)
+[![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)](#platforms-and-requirements)
 [![Licensing](https://img.shields.io/badge/licence-GPL%20engine%20%7C%20SDK%20game%20code-blue.svg)](LICENSING.md)
 [![Proudly vibecoded](assets/docs/img/badge-proudly-vibecoded.svg)](AGENTS.md)
 
@@ -27,7 +27,7 @@ openPR06 replaces PREY's engine and game binaries with its own: a GPL engine bui
 > openPR06 does **not** include any PREY game data. You need your own copy of PREY (2006), from the original discs or another legitimate source.
 
 > [!IMPORTANT]
-> openPR06 is in **early development**. Its first release is [0.15.0, the First Contact Edition](https://github.com/themuffinator/openPR06/releases/tag/v0.15.0). Representative campaign maps, save/load and a two-client multiplayer session have been played on it, but full campaign completion and multiplayer parity aren't claimed. See [release status](docs/user/release-status.md).
+> openPR06 is in **early development**. The latest release is [0.16.0, the Talon Edition](https://github.com/themuffinator/openPR06/releases/tag/v0.16.0), after the first, [0.15.0, the First Contact Edition](https://github.com/themuffinator/openPR06/releases/tag/v0.15.0). Representative campaign maps, the deathwalk, save/load and a two-client multiplayer session have been played on it, but full campaign completion and multiplayer parity aren't claimed. See [release status](docs/user/release-status.md).
 
 ## Quick start
 
@@ -39,7 +39,7 @@ openPR06 replaces PREY's engine and game binaries with its own: a GPL engine bui
 > [!TIP]
 > Don't copy retail `.pk4` files into `basepr/`. That folder is for openPR06's own files.
 
-To build it yourself instead, follow [BUILDING.md](BUILDING.md); the staged package lands in `.install/`. The nightly builds from April 2026 further down the [Releases page](https://github.com/themuffinator/openPR06/releases) predate openPR06's move onto the openQ4 engine; use 0.15.0 or later.
+To build it yourself instead, follow [BUILDING.md](BUILDING.md); the staged package lands in `.install/`. The nightly builds from April 2026 further down the [Releases page](https://github.com/themuffinator/openPR06/releases) predate openPR06's move onto the openQ4 engine; use 0.16.0 or later.
 
 ## Features
 
@@ -48,8 +48,10 @@ What the current code does:
 - 💿 **Finds CD-era installs.** openPR06 checks the folder it starts in, the Windows registry (install keys, App Paths and uninstall entries) and the usual install folders such as `Human Head Studios\Prey` and `2K Games\Prey`. It doesn't depend on Steam or GOG. On Linux it looks in `~/Games/Prey`.
 - ✅ **Checks your game files.** Startup confirms the official base packs are present. The consolidated retail layout is checksum-verified; CD-era numbered packs are checked for presence until their checksums are recorded.
 - 🎮 **One module for every mode.** A single `game_x64` module, built from the PREY SDK, runs single-player and multiplayer.
+- 📖 **The campaign as retail plays it, and then some.** Dying starts PREY's deathwalk, and a Single Player page with Chapter Selection replays any of the 22 chapters you've reached.
+- 🎯 **Modern conveniences.** A weapon wheel, button prompts for keyboard and controller on every menu, Options tooltips, and a 32-player scoreboard with a graphical kill feed in multiplayer.
 - 🖥️ **Modern window handling** through SDL3: windowed, borderless, desktop fullscreen and exclusive fullscreen, monitor selection with `r_screen`, and aspect ratio and FOV that follow the render size. Linux runs native Wayland or X11.
-- 🎨 **OpenGL or Vulkan.** OpenGL is the default and matches PREY's original interaction stages. The Vulkan renderer (`r_renderApi vulkan`) reaches gameplay in focused tests but isn't at full parity yet.
+- 🎨 **OpenGL or Vulkan.** OpenGL is the default and matches PREY's original interaction stages. The Vulkan renderer (`r_renderApi vulkan`) includes ARB-to-SPIR-V translation, experimental PBR, HDR output, and hardware ray tracing (`r_rayTracing 1|2`), though full campaign parity is still in progress.
 - 💡 **Baked light grids** add indirect light to portal areas: bake them, inspect them and switch them on. See [Light Grids](docs/user/light-grids.md).
 - 🤖 **Multiplayer bots** (experimental): a cast of bot characters on PREY's own artificial player, each with a fighting style and chat. Retail maps ship no bot navigation, so bots fight what they can see and don't plan routes. See [the bot guide](docs/dev/mp-bots.md).
 - 🧪 **Inherited from openQ4, not yet checked against PREY**: shadow maps, cel shading, DDS texture replacements, controller support with a Steam Deck profile, performance presets with Auto-Detect, and the level-load cache. Their guides are [below](#player-guides).
@@ -58,7 +60,7 @@ The [rebase status ledger](docs/dev/prey-rebase/status-ledger.md) records what h
 
 ## Platforms and requirements
 
-Active CI builds Windows x64 and Linux x64 on every push. Releases are built on openQ4's platform set: Windows x64 and ARM64, Linux x64 and ARM64 with AppImages, and macOS on Apple silicon in OpenGL and Metal-bridge variants. Only Windows x64 has had real PREY play-testing; the others are built, packaged and checked in CI but not yet played on. See [release status](docs/user/release-status.md).
+Active CI builds Windows x64 and ARM64, Linux x64 and ARM64, macOS Apple silicon (OpenGL and Metal bridge) and macOS Intel on every push, plus Android host checks. Releases are built on openQ4's desktop platform set: Windows x64 and ARM64, Linux x64 and ARM64 with AppImages, and macOS on Apple silicon in OpenGL and Metal-bridge variants. Only Windows x64 has had real PREY play-testing; the others are built, packaged and checked in CI but not yet played on. See [release status](docs/user/release-status.md).
 
 | Platform | State | Notes |
 |---|---|---|
@@ -68,7 +70,7 @@ Active CI builds Windows x64 and Linux x64 on every push. Releases are built on 
 | **Linux ARM64** | Preview: `-preview` `.tar.xz` and `aarch64` AppImage | Built and checked on ARM64 runners; no real-hardware PREY play-testing yet |
 | **Steam Deck / SteamOS** | Launcher in Linux builds | Run `openPR06-steamdeck`; inherited from openQ4, not yet checked with PREY. See the [Steam Deck guide](docs/user/steam-deck.md) |
 | **macOS (Apple silicon)** | Preview: unsigned `openPR06.app`, OpenGL and Metal-bridge variants | macOS 11 or newer. Not signed or notarized, so Gatekeeper asks first; see [Getting Started](docs/user/getting-started.md#macos). Not yet play-tested with PREY |
-| **Android** | Not supported yet | The Android host inherited from openQ4 isn't ported to PREY |
+| **Android** | Preview (CI-built APK; not yet published) | APK builds for PREY (`basepr/`, unified `libgame_arm64.so`) in `android-build.yml`; not yet play-tested on a device and awaiting release signing. See the [Android guide](docs/user/android-setup.md) |
 
 You'll need a 64-bit CPU, a graphics driver with OpenGL ARB2-era vertex and fragment program support, and PREY (2006)'s retail `base/` files. Details are in [Getting Started](docs/user/getting-started.md#system-requirements).
 
@@ -79,20 +81,20 @@ Start with [release status](docs/user/release-status.md): what works today and w
 **Set up**
 - [Getting Started](docs/user/getting-started.md): install layout, platform notes and [what to do if auto-detection fails](docs/user/getting-started.md#if-auto-detection-fails)
 - [Client Settings](docs/user/client-settings.md): where the most useful options live
-- [Display Settings](docs/user/display-settings.md) · [Input Settings](docs/user/input-settings.md) · [Gameplay Settings](docs/user/gameplay-settings.md) · [Steam Deck](docs/user/steam-deck.md)
-- [Virtual Reality](docs/user/vr.md) (not yet checked with PREY) · [macOS Support Data](docs/user/macos-support-data.md) (macOS isn't supported yet)
+- [Display Settings](docs/user/display-settings.md) · [Input Settings](docs/user/input-settings.md) · [Gameplay Settings](docs/user/gameplay-settings.md) · [Languages](docs/user/languages.md) · [Steam Deck](docs/user/steam-deck.md)
+- [Virtual Reality](docs/user/vr.md) · [Stereoscopic 3D](docs/user/stereoscopic-3d.md) · [Android Setup](docs/user/android-setup.md) · [macOS Support Data](docs/user/macos-support-data.md) (Apple silicon preview)
 
 **Play**
 - [Multiplayer Networking](docs/user/multiplayer-networking.md) (experimental) · [Multiplayer Chat](docs/user/multiplayer-chat.md)
 - [Multi-View Demos](docs/user/multiview-demos.md): why MVD recording and playback are unavailable for now
 
 **Look and feel**
-- [Shadow Mapping](docs/user/shadow-mapping.md) · [Light Grids](docs/user/light-grids.md) · [Cel Shading](docs/user/cel-shading.md)
+- [Shadow Mapping](docs/user/shadow-mapping.md) · [Light Grids](docs/user/light-grids.md) · [Cel Shading](docs/user/cel-shading.md) · [Depth of Field](docs/user/depth-of-field.md)
 - [Temporal AA and Dynamic Resolution](docs/user/temporal-presentation.md) · [Advanced Screen-Space Lighting](docs/user/advanced-screen-space-lighting.md) (both experimental)
-- [DDS Texture Replacements](docs/user/texture-replacements.md) · [PBR Materials](docs/user/pbr-materials.md) · [Level-Load Cache](docs/user/level-load-cache.md)
+- [DDS Texture Replacements](docs/user/texture-replacements.md) · [PBR Materials](docs/user/pbr-materials.md) · [Level-Load Cache](docs/user/level-load-cache.md) · [Record Video](docs/user/video-capture.md)
 
 **Host and create**
-- [Server Setup](docs/user/server-setup.md) · [Server Security](docs/user/server-security.md)
+- [Server Setup](docs/user/server-setup.md) · [Server Security](docs/user/server-security.md) · [Level Editor](docs/user/level-editor.md) (experimental)
 - [Map Entity Strings](docs/user/map-entity-strings.md): for mappers and modders
 
 ## Compatibility
@@ -105,7 +107,7 @@ Start with [release status](docs/user/release-status.md): what works today and w
 ## Getting help
 
 - **Something broken?** Open an [issue](https://github.com/themuffinator/openPR06/issues) with your setup details and a log: launch with `+set logFile 2`, reproduce the problem and attach the `qconsole.log` it writes to your save folder.
-- **Crashed on Windows?** Attach the log and minidump from the `crashes/` folder beside the executable.
+- **Crashed on Windows?** Attach the log and minidump from `basepr/crashes/` inside your save folder (run `openCrashesFolder` in the console, or check `crashes/` beside the executable if the crash happened during early startup).
 - **Building on a Mac?** macOS isn't supported yet, but the [macOS support-data guide](docs/user/macos-support-data.md) shows what a useful report contains.
 - **Want to chat?** Find us on the [DarkMatter Discord](https://discord.gg/T32mFejwR4).
 

@@ -7,14 +7,14 @@ This guide covers openPR06's display and window settings: the renderer, performa
 
 ## Where the Settings Live
 
-openPR06's menus are PREY's own, drawn by its retained interface by default (`ui_retained 1`; `ui_retained 0` brings back the stock screens). **Options -> Video** has these tabs:
+openPR06's menus are PREY's own, drawn by its retained interface by default (`ui_retained 1`; `ui_retained 0` brings back the stock screens). In the retained interface, **Options -> Video** organizes settings into four tabs:
 
-- The first tab sets the resolution, fullscreen, render scale, vertical sync, brightness and gamma, and has **Auto Detect** and the **Quality Preset** row, which offers all nine presets.
-- The two advanced tabs set shader detail, shadows, specular and bump maps, vertical sync, anti-aliasing (`r_multiSamples`), glow overlays, particle detail, fast skinning and anisotropy.
-- openPR06's **Post FX** tab adds MSAA samples, post anti-aliasing, SSAO, bloom, the CRT filter, HDR tone mapping and exposure.
-- openPR06's **Advanced FX** tab tunes them: MSAA alpha coverage, SSAO radius and intensity, bloom radius, HDR white point, saturation and contrast, and CRT strength and chromatic aberration.
+- **Display**: quality preset, Auto Detect, resolution, render scale, fullscreen/borderless/monitor/refresh/FPS controls, rendering API, brightness, gamma, and Vulkan **HDR Output** (`r_hdrOutput`, peak brightness, paper white, and the full-screen **HDR Calibration** overlay).
+- **Quality**: shader programs and detail, shadows, shadow maps, **Shadow Filter** (Fixed PCF, Rotated Poisson, Soft PCSS, Blue-Noise), **Point Shadow Filter**, **Adaptive Shadow Res**, specular, bump maps, glow, skinning, anisotropy, soft particles, **Progressive Mip Streaming** (`image_mipStreaming`), and DDS replacements.
+- **Post FX**: MSAA samples, post anti-aliasing, SSAO, bloom, HDR tone mapping and exposure, CRT filter, and motion blur.
+- **Advanced FX**: fine tuning for MSAA alpha coverage, SSAO radius/intensity, bloom radius, HDR white point/saturation/contrast, depth of field, and CRT strength/chromatic aberration.
 
-Everything else on this page is a console setting. The stock menus (`ui_retained 0`) have the same **Options -> Video** pages; openQ4's `Settings -> System` page isn't used in openPR06.
+Everything else on this page is a console setting. The stock menus (`ui_retained 0`) keep the original six-tab **Options -> Video** layout; openQ4's `Settings -> System` page isn't used in openPR06.
 
 ## Quick Start
 
@@ -188,6 +188,20 @@ On a fresh installation, openPR06 starts with a small bootstrap profile, observe
 | `r_customHeight` | `1080` | Custom exclusive-fullscreen height used with `r_mode -1`. |
 | `r_displayRefresh` | `0` | Exclusive fullscreen refresh rate in whole hertz. `0` (Auto) keeps your desktop's refresh rate when the resolution offers it, otherwise the nearest rate it does offer. |
 | `r_screen` | `-1` | Monitor target: `-1` = auto/current, `0..N` = explicit index from `listDisplays`. |
+
+## Screenshots
+
+- `r_screenshotFormat` chooses the file type for interactive screenshots: `1` PNG (lossless, the default), `0` TGA or `2` JPG (smallest for sharing 1440p or 4K shots). It applies from the next screenshot. `image_pngCompressionLevel` (0 to 9, default 4) trades PNG file size for capture time; `r_screenshotJpgQuality` (1 to 100, default 90) sets JPEG quality. Explicit filenames always pick the format from the extension: `screenshot <name>.png` writes PNG and `screenshot <name>.jpg` (or `.jpeg`) writes JPEG, whatever the setting.
+- Interactive screenshots (`F12` or `screenshot` with no filename) save to your operating system's Pictures folder under `openPR06` (`Pictures\openPR06` on Windows, `~/Pictures/openPR06` on Linux) using readable `<map>_YYYYMMDD-HHMMSS` names; `r_screenshotNaming 1` restores legacy `shot00000` numbering. Set `fs_screenshotPath` to `system`, `savepath` or an absolute folder path to move them. Launching with an explicit command-line `+set fs_savepath` keeps `system` isolated inside that save folder.
+- Saving a screenshot shows a brief on-screen confirmation (`r_screenshotNotice 0` disables it; `r_screenshotSound 0` mutes the subtle click) and prints the full path to the console. Set `r_screenshotCopyClipboard 1` to also copy interactive screenshots to the system clipboard. From the console, run `openScreenshotsFolder`, `clearCache` or `paths`.
+
+## HDR Display Output (Vulkan)
+
+When running on Vulkan (`r_renderApi vulkan`) on an HDR-capable display, openPR06 can present native HDR10 or scRGB output (`r_hdrOutput`: `0` Off, `1` Auto, `2` Force) with live ST 2086 metadata (`VK_EXT_hdr_metadata`). Configure **HDR Output**, **HDR Peak Brightness** (`r_hdrOutputPeak`), and **HDR Paper White** (`r_hdrOutputPaperWhite`) under **Options -> Video -> Display**, and open **HDR Calibration** (`r_hdrOutputCalibration 2`) to tune clipping peak, paper white, and **SDR Brightness Curve** (`r_hdrOutputSDRCurve`: sRGB / Gamma 2.2) against live calibration patterns.
+
+## Progressive Mip Streaming
+
+`image_mipStreaming 1` (also in **Options -> Video -> Quality**) enables progressive mip streaming so lower mip tiers display immediately during level loads and full-resolution mips stream in over subsequent frames.
 
 ## Texture Quality (Picmip and Downsizing)
 

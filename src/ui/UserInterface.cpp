@@ -42,6 +42,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "UserInterfaceDeferred.h"
 #ifndef ID_DEDICATED
 #include "UserInterfaceRetained.h"
+#include "retained/ColorText.h"
 #endif
 #include "ChatWindow.h"
 #include "EditWindow.h"
@@ -605,7 +606,15 @@ bool idUserInterfaceManagerLocal::DispatchApplicationActions( idUserInterface *g
 			};
 			if (!boundary(state.anchor) || !boundary(state.caret)) continue;
 			const auto first = (std::min)(state.anchor,state.caret), last = (std::max)(state.anchor,state.caret);
-			const std::string selection = state.text.substr(first,last-first);
+			std::string selection;
+			if (before.editor.colorEscapes) {
+				const auto parsed = openq4::ui::ParseColoredString(state.text);
+				const std::size_t visFirst = openq4::ui::MapRawToVisibleOffset(parsed,first);
+				const std::size_t visLast = openq4::ui::MapRawToVisibleOffset(parsed,last);
+				selection = openq4::ui::CopyVisibleRange(state.text,visFirst,visLast);
+			} else {
+				selection = state.text.substr(first,last-first);
+			}
 			if (!MakeTextInputCommit(selection,checked,error)) continue;
 			if (request.operation != uiClipboardOperation_t::Copy && request.operation != uiClipboardOperation_t::Cut &&
 				request.operation != uiClipboardOperation_t::Paste) continue;
@@ -940,6 +949,7 @@ void idUserInterfaceManagerLocal::Shutdown() {
 	}
 	RetainedUI_Shutdown();
 	UI_ShutdownPointerCursor();
+	UI_RetainedClearDocumentCache();
 	dc.Shutdown();
 }
 
@@ -974,18 +984,6 @@ void idUserInterfaceManagerLocal::SetSize( float width, float height ) {
 
 void idUserInterfaceManagerLocal::SetAspectCorrection( bool enabled ) {
 	dc.SetAspectCorrection( enabled );
-}
-
-void idUserInterfaceManagerLocal::BeginLevelLoad() {
-	RetainedUI_PrecacheModelWorlds();
-	ClearHudPrimitives();
-	idRetainedHud::Precache();
-	int c = guis.Num();
-	for ( int i = 0; i < c; i++ ) {
-		if ( !guis[ i ]->IsMenuGui() ) {
-			guis[ i ]->ClearRefs();
-		}
-	}
 }
 
 static bool UI_IsGameplayScopedGuiPath( const char *path ) {
@@ -1025,6 +1023,18 @@ static bool UI_IsGameplayScopedGuiPath( const char *path ) {
 		}
 	}
 	return false;
+}
+
+void idUserInterfaceManagerLocal::BeginLevelLoad() {
+	RetainedUI_PrecacheModelWorlds();
+	ClearHudPrimitives();
+	idRetainedHud::Precache();
+	int c = guis.Num();
+	for ( int i = 0; i < c; i++ ) {
+		if ( !guis[ i ]->IsMenuGui() ) {
+			guis[ i ]->ClearRefs();
+		}
+	}
 }
 
 static void CollectMaterialGlobalGuis( idList<const idUserInterface *> &out ) {
@@ -1148,6 +1158,11 @@ void idUserInterfaceManagerLocal::ReloadGuis( bool all, bool levelLoad ) {
 	for ( int i = 0; i < reloadGuis.Num(); i++ ) {
 		idUserInterfaceManaged *gui = reloadGuis[ i ];
 		if ( guis.Find( gui ) == NULL || gui->allocationId != identities[ i ] ) {
+			continue;
+		}
+		if ( levelLoad && gui->GetRefs() == 0 && gui->IsUniqued() ) {
+			// Unreferenced unique entity GUIs from the outgoing level are never
+			// reused by FindGui and will be purged by EndLevelLoad.
 			continue;
 		}
 		if ( levelLoad && gui->KeepForLevelLoad() ) {
@@ -1901,10 +1916,17 @@ void idUserInterfaceLocal::Redraw( int _time, bool useAspectCorrection ) {
 void idUserInterfaceLocal::DrawCursor() {
 	// openPR06 (com.mobilerpgpack.phone): the pointer shows always, with no mouse connected too: a finger or the
 	// controller as the last input no longer hides it (it was missing on a phone from the first touch on)
+	const bool menuGui = !desktop || ( desktop->GetFlags() & WIN_MENUGUI ) != 0;
+	// In VR, vrSystem->DrawMenuPointer draws the controller's pointer dot over
+	// menus; suppress the flat arrow cursor so menus never show two cursors at
+	// once. World-surface GUIs (!WIN_MENUGUI) keep their own cursor.
+	if ( menuGui && VR_HasInputFocus() && idKeyInput::LastInputWasController() ) {
+		return;
+	}
 	// openPR06: retail Prey's pointer box (PREY.exe 1.4), half Doom 3's for the
 	// same 32-texel art: 16 units of the 640x480 canvas on a menu, 32 on a
 	// world GUI.
-	if ( !desktop || desktop->GetFlags() & WIN_MENUGUI ) {
+	if ( menuGui ) {
 		uiManagerLocal.dc.DrawCursor(&cursorX, &cursorY, 16.0f );
 	} else {
 		uiManagerLocal.dc.DrawCursor(&cursorX, &cursorY, 32.0f );
@@ -2897,4 +2919,13 @@ bool idUserInterfaceLocal::GetMaxTextIndex( const char *windowName, const char *
 	}
 
 	return measureDc->GetMaxTextIndex( text, pixelLimit, textScale, wrapInfo );
+}
+
+bool UI_AdoptNativePresenceThread( void ) {
+	if ( uiManagerLocal.nativeBoundaryActive || uiManagerLocal.textBoundaryActive
+			|| uiManagerLocal.clipboardBoundaryActive || uiManagerLocal.applicationPumpDepth != 0 ) {
+		return false;
+	}
+	uiManagerLocal.nativePresenceThread = std::this_thread::get_id();
+	return true;
 }

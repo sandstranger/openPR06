@@ -710,10 +710,13 @@ void idSaveGame::WriteRenderEntity( const renderEntity_t &renderEntity ) {
 		WriteBool( false );
 	}
 
-	if( renderEntity.beamNodes ) {
+	if( renderEntity.beamNodes && renderEntity.declBeam && renderEntity.declBeam->numBeams > 0 ) {
 		WriteBool( true );
-		for( i = 0; i < MAX_BEAM_NODES; i++ ) {
-			WriteVec3( renderEntity.beamNodes->nodes[i] );
+		WriteInt( renderEntity.declBeam->numBeams );
+		for ( int b = 0; b < renderEntity.declBeam->numBeams; b++ ) {
+			for( i = 0; i < MAX_BEAM_NODES; i++ ) {
+				WriteVec3( renderEntity.beamNodes[b].nodes[i] );
+			}
 		}
 	} else {
 		WriteBool( false );
@@ -1086,7 +1089,9 @@ void idRestoreGame::RestoreObjects( void ) {
 	ReadSoundCommands();
 
 	// read trace models
+	gameLocal.clip.PrepareForTraceModelRestore();
 	idClipModel::RestoreTraceModels( this );
+	gameLocal.clip.RestoreDefaultClipModel();
 
 	// restore all the objects
 	for( i = 1; i < objects.Num(); i++ ) {
@@ -1695,10 +1700,23 @@ void idRestoreGame::ReadRenderEntity( renderEntity_t &renderEntity ) {
 
 	ReadBool( bTmp );
 	if( bTmp ) {
-		renderEntity.beamNodes = (hhBeamNodes_t *)Mem_ClearedAlloc(sizeof(hhBeamNodes_t) * renderEntity.declBeam->numBeams);
-
-		for( i = 0; i < MAX_BEAM_NODES; i++ ) {
-			ReadVec3( renderEntity.beamNodes->nodes[i] );
+		int savedNumBeams = 0;
+		ReadInt( savedNumBeams );
+		const int declBeams = ( renderEntity.declBeam && renderEntity.declBeam->numBeams > 0 ) ? renderEntity.declBeam->numBeams : 0;
+		const int allocBeams = Max( declBeams, savedNumBeams );
+		if ( allocBeams > 0 && allocBeams <= 1024 ) {
+			renderEntity.beamNodes = (hhBeamNodes_t *)Mem_ClearedAlloc( sizeof( hhBeamNodes_t ) * allocBeams );
+		} else {
+			renderEntity.beamNodes = NULL;
+		}
+		for ( int b = 0; b < savedNumBeams; b++ ) {
+			for( i = 0; i < MAX_BEAM_NODES; i++ ) {
+				idVec3 node;
+				ReadVec3( node );
+				if ( renderEntity.beamNodes && b < allocBeams ) {
+					renderEntity.beamNodes[b].nodes[i] = node;
+				}
+			}
 		}
 	} else {
 		renderEntity.beamNodes = NULL;
@@ -1930,8 +1948,15 @@ void idRestoreGame::ReadClipModel( idClipModel *&clipModel ) {
 
 	ReadBool( restoreClipModel );
 	if ( restoreClipModel ) {
-		clipModel = new idClipModel();
-		clipModel->Restore( this );
+		idClipModel *cm = new idClipModel();
+		try {
+			cm->Restore( this );
+		} catch ( ... ) {
+			delete cm;
+			clipModel = NULL;
+			throw;
+		}
+		clipModel = cm;
 	} else {
 		clipModel = NULL;
 	}

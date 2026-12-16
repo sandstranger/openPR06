@@ -99,11 +99,11 @@ protected:
 	void		StopAttackFX();
 
 protected:
-	idEntityPtr<hhPlayer>	owner;
+	idEntityPtr<hhPlayer>		owner;
 	idVec3			velocity;
 	idVec3			acceleration;
 
-	hhTalonTarget	*talonTarget;
+	idEntityPtr<hhTalonTarget>	talonTarget;
 	idVec3			talonTargetLoc;
 	idMat3			talonTargetAxis;
 

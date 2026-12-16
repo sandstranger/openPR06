@@ -286,7 +286,8 @@ const char *idEditWindow::HandleEvent(const sysEvent_t *event, bool *updateVisua
 	}
 
 	if ( event->evType == SE_CHAR ) {
-		if ( event->evValue == Sys_GetConsoleKey( false ) || event->evValue == Sys_GetConsoleKey( true ) ) {
+		if ( !openq4::Console_IgnoreConsoleKey() &&
+			( event->evValue == Sys_GetConsoleKey( false ) || event->evValue == Sys_GetConsoleKey( true ) ) ) {
 			return "";
 		}
 
@@ -614,6 +615,25 @@ void idEditWindow::InitScroller( bool horizontal )
 		}
 		scroller->SetBuddy(this);
 	}
+}
+
+/*
+================
+idEditWindow::DropScroller
+
+InitScroller does nothing once the scroller is gone, and every other use
+checks for it, so the window keeps no scroll bar from here on.
+================
+*/
+void idEditWindow::DropScroller() {
+	if ( scroller == NULL ) {
+		return;
+	}
+	if ( children.FindIndex( scroller ) >= 0 ) {
+		RemoveChild( scroller );
+	}
+	delete scroller;
+	scroller = NULL;
 }
 
 void idEditWindow::HandleBuddyUpdate( idWindow *buddy ) {

@@ -15,8 +15,12 @@ def source(module, mutation=None):
     game = (ROOT / 'src' / module / 'Game_local.cpp').read_text()
     ui = (ROOT / 'src/ui/UserInterface.cpp').read_text()
     precache = body(multiplayer, 'void idMultiplayerGame::Precache(')
-    # openPR06: Prey's idGameLocal::CacheDictionaryMedia walks a MatchPrefix( "gui" ) loop.
-    dictionary = body(game[game.index('kv = dict->MatchPrefix( "gui", NULL );'):], 'if ( kv->GetValue().Length() )')
+    # openPR06: Prey's idGameLocal::CacheDictionaryMedia walks every key once and
+    # dispatches on its first character; run its empty-value skip and its gui* arm.
+    cache = body(game, 'void idGameLocal::CacheDictionaryMedia(')
+    gui_arm = cache[cache.index("case 'g':"):]
+    dictionary = (body(cache, 'if ( !valStr.Length() )') + '\n' +
+                  body(gui_arm, 'if ( !idStr::Icmpn( key, "gui", 3 ) )'))
     lookup = body(ui, 'idUserInterface *idUserInterfaceManagerLocal::FindGui(')
     if mutation == 'mp_duplicate':
         precache = precache.replace('true, false, true', 'true')

@@ -257,7 +257,7 @@ public:
 	// HUMANHEAD nla - Moved from AI_navigate
 	int						GetDestEnemyNum( void ) { return( enemyEntityNum ); };	
 	// HUMANHEAD jrm
-	int						GetMoveType(void)	{return move.moveType;}
+	int						GetMoveType(void) const	{return move.moveType;}
 	idVec3					GetMoveDest(void)	{return move.moveDest;}	
 	hhAIVehicleInterface*	GetVehicleInterfaceLocal() { return &vehicleInterfaceLocal; }
 	virtual const char *	GetJointForFrameCommand( const char *cmd ) { return( va( "%s", cmd ) ); }

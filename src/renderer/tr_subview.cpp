@@ -361,6 +361,8 @@ bool R_PreciseCullSurface( const drawSurf_t *drawSurf, idBounds &ndcBounds ) {
 					// bounds cleared and is culled below
 					continue;
 				}
+				// as retail: one triangle facing away (or of no area) culls
+				// the whole surface, so it makes no subview or GUI draw
 				return true;
 			}
 		}
@@ -550,6 +552,7 @@ static void R_RemoteRender( drawSurf_t *surf, textureStage_t *stage ) {
 	stage->dynamicFrameCount = tr.frameCount;
 	tr.pc.c_remoteSubviews++;
 	if (!stage->image) {
+		R_RenderThread_Sync( "subview stage image mutation" );
 		stage->image = globalImages->scratchImage;
 	}
 
@@ -558,7 +561,7 @@ static void R_RemoteRender( drawSurf_t *surf, textureStage_t *stage ) {
 }
 
 static void R_PortalRender( drawSurf_t *surf, textureStage_t *stage ) {
-	if ( stage->dynamicFrameCount == tr.frameCount ) {
+	if ( stage->dynamicFrameCount == R_VR_EyeSubviewFrameKey() ) {
 		return;
 	}
 	viewDef_t *parms = R_PortalSubviewBySurface( surf );
@@ -580,16 +583,18 @@ static void R_PortalRender( drawSurf_t *surf, textureStage_t *stage ) {
 	parms->subviewSurface = surf;
 	R_RenderView( parms );
 
-	stage->dynamicFrameCount = tr.frameCount;
+	stage->dynamicFrameCount = R_VR_EyeSubviewFrameKey();
+	tr.pc.c_eyeSubviews++;
 	if ( stage->image == NULL ) {
-		stage->image = globalImages->scratchImage;
+		R_RenderThread_Sync( "subview stage image mutation" );
+		stage->image = globalImages->ImageFromFile( "_portalRender", TF_DEFAULT, TR_REPEAT, TD_DEFAULT );
 	}
 	tr.CaptureRenderToImage( stage->image->GetName() );
 	tr.UnCrop();
 }
 
 static void R_SkyboxRender( drawSurf_t *surf, textureStage_t *stage ) {
-	if ( stage->dynamicFrameCount == tr.frameCount ) {
+	if ( stage->dynamicFrameCount == R_VR_EyeSubviewFrameKey() ) {
 		return;
 	}
 	viewDef_t *parms = R_PortalSkyboxSubviewBySurface( surf );
@@ -611,9 +616,11 @@ static void R_SkyboxRender( drawSurf_t *surf, textureStage_t *stage ) {
 	parms->subviewSurface = surf;
 	R_RenderView( parms );
 
-	stage->dynamicFrameCount = tr.frameCount;
+	stage->dynamicFrameCount = R_VR_EyeSubviewFrameKey();
+	tr.pc.c_eyeSubviews++;
 	if ( stage->image == NULL ) {
-		stage->image = globalImages->scratchImage;
+		R_RenderThread_Sync( "subview stage image mutation" );
+		stage->image = globalImages->ImageFromFile( "_skyboxRender", TF_DEFAULT, TR_REPEAT, TD_DEFAULT );
 	}
 	tr.CaptureRenderToImage( stage->image->GetName() );
 	tr.UnCrop();
@@ -667,9 +674,15 @@ void R_MirrorRender( drawSurf_t *surf, textureStage_t *stage, idScreenRect sciss
 	tr.pc.c_eyeSubviews++;
 	// its own image: OpenGL's post passes resize _scratch every frame, which
 	// reallocated it and reset the wrap the mirror's screen texgen needs
-	stage->image = globalImages->ImageFromFile( "_mirrorRender", TF_DEFAULT, TR_REPEAT, TD_DEFAULT );
-
-	tr.CaptureRenderToImage( stage->image->GetName() );
+	if ( stage->image == NULL || idStr::Icmp( stage->image->GetName(), "_mirrorRender" ) != 0 ) {
+		stage->image = globalImages->ImageFromFile( "_mirrorRender", TF_DEFAULT, TR_REPEAT, TD_DEFAULT );
+	}
+	if ( stage->image == NULL ) {
+		stage->image = globalImages->scratchImage;
+	}
+	if ( stage->image != NULL ) {
+		tr.CaptureRenderToImage( stage->image->GetName() );
+	}
 	tr.UnCrop();
 }
 
@@ -712,9 +725,17 @@ void R_ReflectionRender( drawSurf_t *surf, textureStage_t *stage, idScreenRect s
 
 	stage->dynamicFrameCount = R_VR_EyeSubviewFrameKey();
 	tr.pc.c_eyeSubviews++;
-	stage->image = globalImages->ImageFromFile( "_reflectionRender", TF_DEFAULT, TR_REPEAT, TD_DEFAULT );
-
-	tr.CaptureRenderToImage( stage->image->GetName() );
+	if ( stage->image == NULL || idStr::Icmp( stage->image->GetName(), "_reflectionRender" ) != 0 ) {
+		R_RenderThread_Sync( "subview stage image mutation" );
+		stage->image = globalImages->ImageFromFile( "_reflectionRender", TF_DEFAULT, TR_REPEAT, TD_DEFAULT );
+	}
+	if ( stage->image == NULL ) {
+		R_RenderThread_Sync( "subview stage image mutation" );
+		stage->image = globalImages->scratchImage;
+	}
+	if ( stage->image != NULL ) {
+		tr.CaptureRenderToImage( stage->image->GetName() );
+	}
 	tr.UnCrop();
 }
 
@@ -764,9 +785,17 @@ static void R_RefractionRender( drawSurf_t *surf, textureStage_t *stage, idScree
 
 	stage->dynamicFrameCount = R_VR_EyeSubviewFrameKey();
 	tr.pc.c_eyeSubviews++;
-	stage->image = globalImages->ImageFromFile( "_refractionRender", TF_DEFAULT, TR_REPEAT, TD_DEFAULT );
-
-	tr.CaptureRenderToImage( stage->image->GetName() );
+	if ( stage->image == NULL || idStr::Icmp( stage->image->GetName(), "_refractionRender" ) != 0 ) {
+		R_RenderThread_Sync( "subview stage image mutation" );
+		stage->image = globalImages->ImageFromFile( "_refractionRender", TF_DEFAULT, TR_REPEAT, TD_DEFAULT );
+	}
+	if ( stage->image == NULL ) {
+		R_RenderThread_Sync( "subview stage image mutation" );
+		stage->image = globalImages->scratchImage;
+	}
+	if ( stage->image != NULL ) {
+		tr.CaptureRenderToImage( stage->image->GetName() );
+	}
 	tr.UnCrop();
 }
 
@@ -816,7 +845,10 @@ void R_XrayRender( drawSurf_t *surf, textureStage_t *stage, idScreenRect scissor
 	// copy this rendering to the image
 	stage->dynamicFrameCount = R_VR_EyeSubviewFrameKey();
 	tr.pc.c_eyeSubviews++;
-	stage->image = globalImages->scratchImage2;
+	if ( stage->image != globalImages->scratchImage2 ) {
+		R_RenderThread_Sync( "subview stage image mutation" );
+		stage->image = globalImages->scratchImage2;
+	}
 
 	tr.CaptureRenderToImage( stage->image->GetName());
 	tr.UnCrop();
@@ -887,8 +919,52 @@ bool	R_GenerateSurfaceSubview( drawSurf_t *drawSurf ) {
 	}
 
 	// see what kind of subview we are making
+	// Match VK_RayTracing_SurfaceOwnedByPathTracer exactly so Mode 2 never drops
+	// a subview mirror that the path tracer declines (remote screens, currentRender,
+	// in-world GUIs, sprite/tube/particle deforms, skies).
+	bool rtOwnsThisMirror = R_RayTracing_IsActiveInFrontEnd()
+		&& r_rayTracing.GetInteger() >= 2
+		&& !tr.viewDef->isSubview
+		&& !tr.viewDef->isXraySubview
+		&& ( tr.viewDef->renderFlags & ( RF_PORTAL_SKY | RF_INDEPENDENT_VIEW ) ) == 0
+		&& drawSurf->space != NULL
+		&& !drawSurf->space->surfaceGuiSpace
+		&& shader->IsDrawn()
+		&& !shader->IsPortalSky()
+		&& !shader->TestMaterialFlag( MF_SKY )
+		&& !shader->HasTexgen( TG_SKYBOX_CUBE )
+		&& !shader->HasTexgen( TG_WOBBLESKY_CUBE )
+		&& shader->GetSort() < SS_POST_PROCESS
+		&& !shader->TestMaterialFlag( MF_NEED_CURRENT_RENDER )
+		&& shader->GetEntityGui() == 0
+		&& shader->GlobalGui() == NULL
+		// openPR06: PREY's game portals and skybox portals are subview surfaces
+		// that look elsewhere, not mirrors; the path tracer cannot draw them
+		&& ( shader->GetSort() != SS_SUBVIEW || shader->GetSubviewClass() == SC_MIRROR );
+	if ( rtOwnsThisMirror ) {
+		const deform_t deform = shader->Deform();
+		if ( deform == DFRM_SPRITE || deform == DFRM_RECTSPRITE || deform == DFRM_TUBE
+				|| deform == DFRM_PARTICLE || deform == DFRM_PARTICLE2 || deform == DFRM_FLARE
+				|| deform == DFRM_CORONA || deform == DFRM_BEAM ) {
+			rtOwnsThisMirror = false;
+		} else {
+			const int sc = shader->GetNumStages();
+			for ( int si = 0; si < sc; ++si ) {
+				const shaderStage_t *st = shader->GetStage( si );
+				if ( st != NULL && ( st->texture.dynamic == DI_REMOTE_RENDER
+						|| st->texture.dynamic == DI_XRAY_RENDER
+						|| st->texture.dynamic == DI_REFRACTION_RENDER
+						|| st->texture.dynamic == DI_PORTAL_RENDER
+						|| st->texture.dynamic == DI_SKYBOX_RENDER ) ) {
+					rtOwnsThisMirror = false;
+					break;
+				}
+			}
+		}
+	}
 	if ( shader->GetSort() != SS_SUBVIEW ) {
 		const float *regs = drawSurf->shaderRegisters;
+		bool spawned = false;
 		const int stageCount = shader->GetNumStages();
 		for ( int i = 0 ; i < stageCount ; i++ ) {
 			const shaderStage_t	*stage = shader->GetStage( i );
@@ -900,28 +976,42 @@ bool	R_GenerateSurfaceSubview( drawSurf_t *drawSurf ) {
 			switch ( stage->texture.dynamic ) {
 			case DI_REMOTE_RENDER:
 				R_RemoteRender( drawSurf, const_cast<textureStage_t *>(&stage->texture) );
+				spawned = true;
 				break;
 			case DI_MIRROR_RENDER:
-				R_MirrorRender( drawSurf, const_cast<textureStage_t *>(&stage->texture), scissor );
+				if ( !rtOwnsThisMirror ) {
+					R_MirrorRender( drawSurf, const_cast<textureStage_t *>(&stage->texture), scissor );
+					spawned = true;
+				}
 				break;
 			case DI_REFLECTION_RENDER:
-				R_ReflectionRender( drawSurf, const_cast<textureStage_t *>(&stage->texture), scissor );
+				if ( !rtOwnsThisMirror ) {
+					R_ReflectionRender( drawSurf, const_cast<textureStage_t *>(&stage->texture), scissor );
+					spawned = true;
+				}
 				break;
 			case DI_REFRACTION_RENDER:
 				R_RefractionRender( drawSurf, const_cast<textureStage_t *>(&stage->texture), scissor );
+				spawned = true;
 				break;
 			case DI_XRAY_RENDER:
 				R_XrayRender( drawSurf, const_cast<textureStage_t *>(&stage->texture), scissor );
+				spawned = true;
 				break;
 			case DI_PORTAL_RENDER:
 				R_PortalRender( drawSurf, const_cast<textureStage_t *>(&stage->texture) );
+				spawned = true;
 				break;
 			case DI_SKYBOX_RENDER:
 				R_SkyboxRender( drawSurf, const_cast<textureStage_t *>(&stage->texture) );
+				spawned = true;
 				break;
 			}
 		}
-		return true;
+		return spawned;
+	}
+	if ( rtOwnsThisMirror ) {
+		return false;
 	}
 
 	switch ( shader->GetSubviewClass() ) {
@@ -947,7 +1037,7 @@ bool	R_GenerateSurfaceSubview( drawSurf_t *drawSurf ) {
 	parms->scissor = skyboxPortal ? tr.viewDef->scissor : scissor;
 	parms->superView = tr.viewDef;
 	parms->subviewSurface = drawSurf;
-	if ( shader->GetSubviewClass() == SC_MIRROR ) {
+	if ( shader->GetSubviewClass() != SC_PORTAL && shader->GetSubviewClass() != SC_PORTAL_SKYBOX ) {
 		parms->isMirror = ( ( (int)parms->isMirror ^ (int)tr.viewDef->isMirror ) != 0 );
 	}
 	R_RenderView( parms );

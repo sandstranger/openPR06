@@ -131,7 +131,7 @@ def parse_version(version_text: str) -> ReleaseVersion:
         major=int(major_raw),
         minor=int(minor_raw),
         patch=int(patch_raw),
-        patch_width=max(3, len(patch_raw)),
+        patch_width=len(patch_raw),
         text=normalized,
     )
 

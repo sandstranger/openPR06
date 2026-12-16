@@ -14,6 +14,8 @@ bool UI_RetainedSettingsCanReturn(idUserInterface* gui);
 // A retained GUI that can no longer draw (its view failed to come back
 // after a renderer or language change); callers present the stock screen.
 bool UI_RetainedViewFailed(idUserInterface* gui);
+// Whether a retained GUI defines the named event or timeline.
+bool UI_RetainedNamedEventExists(idUserInterface* gui, const char* eventName);
 // The validated model of a retained GUI's document, which lives as long as
 // the GUI holds that document: how a HUD peer reads the declared state and
 // the generator's extension data without parsing the source again.
@@ -77,6 +79,7 @@ class idUserInterfaceRetained final : public idUserInterfaceManaged {
 	friend bool UI_RetainedSettingsDocument(idUserInterface*);
 	friend bool UI_RetainedSettingsCanReturn(idUserInterface*);
 	friend bool UI_RetainedViewFailed(idUserInterface*);
+	friend bool UI_RetainedNamedEventExists(idUserInterface*, const char*);
 	friend const openq4::ui::DocumentModel* UI_RetainedDocumentModel(idUserInterface*);
 	friend int UI_RetainedStateNames(idUserInterface*, const char*, std::vector<std::string>&);
 	friend bool UI_RetainedWarm(idUserInterface*, bool&);

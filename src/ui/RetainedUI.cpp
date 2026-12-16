@@ -83,6 +83,8 @@ idCVar ui_retainedSafeArea("ui_retainedSafeArea", "", CVAR_GUI | CVAR_NOCHEAT,
 	"retained UI test safe area: 'left top right bottom' pixel insets the menus keep clear, at least the window's own");
 idCVar ui_retainedReducedMotion("ui_retainedReducedMotion", "0", CVAR_GUI | CVAR_BOOL | CVAR_ARCHIVE,
 	"reduce decorative motion in the retained UI preview");
+idCVar ui_antialias("ui_antialias", "1", CVAR_GUI | CVAR_BOOL | CVAR_ARCHIVE,
+	"antialias vector and 3D-projected UI edges (retained menus and HUD, cursor, VR wrist displays, world brackets and pointers)");
 idCVar ui_retainedTrace("ui_retainedTrace", "0", CVAR_GUI | CVAR_BOOL | CVAR_NOCHEAT,
 	"trace retained event commits and typed application dispatch for semantic validation");
 idCVar ui_retainedAtlas("ui_retainedAtlas", "1", CVAR_GUI | CVAR_BOOL | CVAR_NOCHEAT,
@@ -127,8 +129,8 @@ idCVar ui_interfaceVariantActive("ui_interfaceVariantActive", "desktop", CVAR_GU
 idCVar ui_interfaceDeviceClass("ui_interfaceDeviceClass", "desk", CVAR_GUI | CVAR_ROM,
 	"the device class the interface resolved: desk, couch, handheld, phone, tablet or headset");
 idCVar ui_interfaceTestDevices("ui_interfaceTestDevices", "", CVAR_GUI | CVAR_NOCHEAT,
-	"interface variant test: the keyboard and mouse the documents see instead of the real ones "
-	"('none', 'keyboard', 'mouse' or 'keyboard mouse'), and 'phone' or 'tablet' for that device class; "
+	"interface variant test: the keyboard, mouse and gamepad the documents see instead of the real ones "
+	"('none', 'keyboard', 'mouse', 'gamepad', or combinations), and 'phone' or 'tablet' for that device class; "
 	"empty uses the real devices");
 
 struct InterfaceVariantState {
@@ -155,6 +157,7 @@ void RefreshInterfaceVariant() {
 		const idStr devices(test);
 		signals.keyboard = devices.Find("keyboard", false) >= 0;
 		signals.mouse = devices.Find("mouse", false) >= 0;
+		signals.gamepad = devices.Find("gamepad", false) >= 0;
 		// A phone or tablet build's device class, for testing on a desktop.
 		if (devices.Find("phone", false) >= 0 || devices.Find("tablet", false) >= 0) {
 			signals.mobileBuild = true;
@@ -613,6 +616,7 @@ public:
 	}
 	bool CanCacheLayers() const override { return !RetainedRecordingRenderDemo(); }
 	bool CanReplayFrames() const override { return ui_retainedReplay.GetBool() && !RetainedRecordingRenderDemo(); }
+	bool Antialias() const override { return ui_antialias.GetBool(); }
 	bool TrimLayer(std::uint32_t id) override {
 		if (!id || id>layers.size()) return false;
 		auto& layer=layers[id-1];
@@ -841,6 +845,138 @@ public:
 			{x0/right,1-y0/bottom,x1/right,1-y1/bottom},{dither,strength,phase,cell},right,bottom);
 		return true;
 	}
+	// Death optics: single-pass focal-aware peripheral optical defocus, impact
+	// streak, lens chromatic split, filmic split-tone with selective red/ember
+	// retention, elliptical tunnel vignette, dying heartbeat pulse and static
+	// grain/scanlines (glsl/retained_death.glsl). Direct on whole-window views
+	// without allocating blurScratch or an offscreen layer.
+	bool DeathBackdrop(std::uint32_t destination, const std::array<float,8>& values, const openq4::ui::Bounds& region) override {
+		if (!destination || destination > layers.size() || !layers[destination-1].target) return false;
+		return DrawDeathBackdrop(layers[destination-1].target,values,region);
+	}
+	bool CanDeathBackdropDirect(const openq4::ui::Bounds& region) const override {
+		if (!ui_retainedDirectBackdrop.GetBool() || !softFocus || warming ||
+			viewportWidth<=0 || viewportHeight<=0 || captureWidth<=0 || captureHeight<=0 ||
+			region.x>0 || region.y>0 || region.x+region.width<viewportWidth || region.y+region.height<viewportHeight) return false;
+		const bool whole = viewportX==0 && viewportY==0 && viewportWidth==captureWidth && viewportHeight==captureHeight;
+		if (whole) return true;
+		return blurScratch && backdropCreated && blurDeathMaterial && blurWidth==viewportWidth && blurHeight==viewportHeight;
+	}
+	bool DeathBackdropDirect(const std::array<float,8>& values, const openq4::ui::Bounds& region) override {
+		if (!CanDeathBackdropDirect(region)) return false;
+		return DrawDeathBackdrop(nullptr,values,region);
+	}
+	bool DrawDeathBackdrop(idRenderTexture* destination, const std::array<float,8>& values, const openq4::ui::Bounds& region) {
+		if (!softFocus || warming) return false;
+		for (int i = 0; i < 8; ++i) if (!(values[i] >= 0 && values[i] <= 1)) return false;
+		if (!(values[0] > 0 || values[1] > 0 || values[2] > 0 || values[3] > 0)) return false;
+		const float right = static_cast<float>(viewportWidth), bottom = static_cast<float>(viewportHeight);
+		const float x0 = Max(region.x,0.f), x1 = Min(region.x+region.width,right);
+		const float y0 = Max(region.y,0.f), y1 = Min(region.y+region.height,bottom);
+		if (!(x0 < x1 && y0 < y1) || captureWidth <= 0 || captureHeight <= 0) return false;
+		const bool whole = viewportX==0 && viewportY==0 && viewportWidth==captureWidth && viewportHeight==captureHeight;
+		if (whole) {
+			if (!backdropCreated) {
+				idImageOpts options;
+				options.format = FMT_RGBA8; options.numLevels = 1; options.isPersistant = true;
+				options.width = captureWidth; options.height = captureHeight;
+				if (!renderSystem->CreateImage("_retainedBackdrop",&options,TF_LINEAR)) return false;
+				backdropCreated = true;
+			}
+			if (!blurDeathWindowMaterial) {
+				const idMaterial* window = declManager->FindMaterial("_retainedBlur/deathWindow");
+				if (!window || window->GetState() == DS_DEFAULTED) return false;
+				blurDeathWindowMaterial = window;
+			}
+		} else {
+			if (!EnsureBlurTargets()) return false;
+			if (!blurDeathMaterial) {
+				const idMaterial* view = declManager->FindMaterial("_retainedBlur/death");
+				if (!view || view->GetState() == DS_DEFAULTED) return false;
+				blurDeathMaterial = view;
+			}
+		}
+		BindTarget(nullptr,true);
+		renderSystem->CaptureRenderToImage("_retainedBackdrop");
+		if (!whole) {
+			const float w = static_cast<float>(captureWidth), h = static_cast<float>(captureHeight);
+			BindTarget(blurScratch);
+			DrawBlurPass(blurBackdropMaterial,{0,0,right,bottom},
+				{viewportX/w,1-viewportY/h,(viewportX+right)/w,1-(viewportY+bottom)/h},{1/w,0,0,1});
+		}
+		BindTarget(destination);
+		const float aspect = bottom / Max(right,1.f);
+		const float invCell = 1.f / Max(1.f,std::floor(bottom/540.f+.5f));
+		DrawBlurPass(whole ? blurDeathWindowMaterial : blurDeathMaterial,{x0,y0,x1-x0,y1-y0},
+			{x0/right,1-y0/bottom,x1/right,1-y1/bottom},{values[0],values[1],values[2],values[3]},
+			aspect,invCell,values[4],values[5],values[6],values[7]);
+		return true;
+	}
+	// Wake / consciousness optics: single-pass curved opening/closing eyelids,
+	// concussive defocus, binocular convergence drift and warm bloom
+	// (glsl/retained_wake.glsl). Direct on whole-window views without blurScratch.
+	bool WakeBackdrop(std::uint32_t destination, const std::array<float,4>& values, const openq4::ui::Bounds& region) override {
+		if (!destination || destination > layers.size() || !layers[destination-1].target) return false;
+		return DrawWakeBackdrop(layers[destination-1].target,values,region);
+	}
+	bool CanWakeBackdropDirect(const openq4::ui::Bounds& region) const override {
+		if (!ui_retainedDirectBackdrop.GetBool() || !softFocus || warming ||
+			viewportWidth<=0 || viewportHeight<=0 || captureWidth<=0 || captureHeight<=0 ||
+			region.x>0 || region.y>0 || region.x+region.width<viewportWidth || region.y+region.height<viewportHeight) return false;
+		const bool whole = viewportX==0 && viewportY==0 && viewportWidth==captureWidth && viewportHeight==captureHeight;
+		if (whole) return true;
+		return blurScratch && backdropCreated && blurWakeMaterial && blurWidth==viewportWidth && blurHeight==viewportHeight;
+	}
+	bool WakeBackdropDirect(const std::array<float,4>& values, const openq4::ui::Bounds& region) override {
+		if (!CanWakeBackdropDirect(region)) return false;
+		return DrawWakeBackdrop(nullptr,values,region);
+	}
+	bool DrawWakeBackdrop(idRenderTexture* destination, const std::array<float,4>& values, const openq4::ui::Bounds& region) {
+		if (!softFocus || warming) return false;
+		for (int i = 0; i < 4; ++i) if (!(values[i] >= 0 && values[i] <= 1)) return false;
+		if (!(values[0] > 0 || values[1] > 0 || values[2] > 0)) return false;
+		const float right = static_cast<float>(viewportWidth), bottom = static_cast<float>(viewportHeight);
+		const float x0 = Max(region.x,0.f), x1 = Min(region.x+region.width,right);
+		const float y0 = Max(region.y,0.f), y1 = Min(region.y+region.height,bottom);
+		if (!(x0 < x1 && y0 < y1) || captureWidth <= 0 || captureHeight <= 0) return false;
+		const bool whole = viewportX==0 && viewportY==0 && viewportWidth==captureWidth && viewportHeight==captureHeight;
+		if (whole) {
+			if (!backdropCreated) {
+				idImageOpts options;
+				options.format = FMT_RGBA8; options.numLevels = 1; options.isPersistant = true;
+				options.width = captureWidth; options.height = captureHeight;
+				if (!renderSystem->CreateImage("_retainedBackdrop",&options,TF_LINEAR)) return false;
+				backdropCreated = true;
+			}
+			if (!blurWakeWindowMaterial) {
+				const idMaterial* window = declManager->FindMaterial("_retainedBlur/wakeWindow");
+				if (!window || window->GetState() == DS_DEFAULTED) return false;
+				blurWakeWindowMaterial = window;
+			}
+		} else {
+			if (!EnsureBlurTargets()) return false;
+			if (!blurWakeMaterial) {
+				const idMaterial* view = declManager->FindMaterial("_retainedBlur/wake");
+				if (!view || view->GetState() == DS_DEFAULTED) return false;
+				blurWakeMaterial = view;
+			}
+		}
+		BindTarget(nullptr,true);
+		renderSystem->CaptureRenderToImage("_retainedBackdrop");
+		if (!whole) {
+			const float w = static_cast<float>(captureWidth), h = static_cast<float>(captureHeight);
+			BindTarget(blurScratch);
+			DrawBlurPass(blurBackdropMaterial,{0,0,right,bottom},
+				{viewportX/w,1-viewportY/h,(viewportX+right)/w,1-(viewportY+bottom)/h},{1/w,0,0,1});
+		}
+		BindTarget(destination);
+		const float aspect = bottom / Max(right,1.f);
+		const float invCell = 1.f / Max(1.f,std::floor(bottom/540.f+.5f));
+		DrawBlurPass(whole ? blurWakeWindowMaterial : blurWakeMaterial,{x0,y0,x1-x0,y1-y0},
+			{x0/right,1-y0/bottom,x1/right,1-y1/bottom},{values[0],values[1],values[2],values[3]},
+			aspect,invCell);
+		return true;
+	}
 	bool EnsureBlurTargets() {
 		if (blurScratch && blurWidth == viewportWidth && blurHeight == viewportHeight) return true;
 		renderSystem->DestroyRenderTexture(blurScratch); blurScratch = nullptr;
@@ -896,8 +1032,9 @@ public:
 	// axis (in the source's UV), the sigma in pixels and the saturation from
 	// parm0..3, which the GUI colour supplies unclamped.
 	// The extent reaches the program as its tangent attribute: the fault's view size.
+	// Optional extra parameters occupy tangent.z and bitangent.xy for death optics.
 	void DrawBlurPass(const idMaterial* material, const openq4::ui::Bounds& box, const float (&uv)[4], const float (&parms)[4],
-		float extentX = 1, float extentY = 0) {
+		float extentX = 1, float extentY = 0, float extraZ = 0, float bitangentX = 0, float bitangentY = 1, float bitangentZ = 0) {
 		const float sx = 640.f / viewportWidth, sy = 480.f / viewportHeight;
 		const float xs[4] = {box.x,box.x+box.width,box.x+box.width,box.x}, ys[4] = {box.y,box.y,box.y+box.height,box.y+box.height};
 		const float us[4] = {uv[0],uv[2],uv[2],uv[0]}, vs[4] = {uv[1],uv[1],uv[3],uv[3]};
@@ -907,7 +1044,7 @@ public:
 			v.Clear();
 			v.xyz.Set(xs[i]*sx,ys[i]*sy,0);
 			v.st.Set(us[i],vs[i]);
-			v.normal.Set(0,0,1); v.tangents[0].Set(extentX,extentY,0); v.tangents[1].Set(0,1,0);
+			v.normal.Set(0,0,1); v.tangents[0].Set(extentX,extentY,extraZ); v.tangents[1].Set(bitangentX,bitangentY,bitangentZ);
 			for (int channel = 0; channel < 4; ++channel) v.color[channel] = v.color2[channel] = 255;
 		}
 		const glIndex_t indices[6] = {0,1,2,0,2,3};
@@ -996,6 +1133,8 @@ public:
 		layers.clear(); blurScratch = nullptr;
 		blurBackdropMaterial = blurScratchMaterial = blurStreakMaterial = nullptr;
 		blurGlitchMaterial = blurGlitchWindowMaterial = nullptr;
+		blurDeathMaterial = blurDeathWindowMaterial = nullptr;
+		blurWakeMaterial = blurWakeWindowMaterial = nullptr;
 		linearMaskMaterial=nullptr;
 		backdropCreated = false; blurWidth = blurHeight = 0;
 		reducedBlurScratch=reducedBlurResult=nullptr;
@@ -1514,6 +1653,10 @@ private:
 	const idMaterial* blurBackdropMaterial = nullptr;
 	const idMaterial* blurGlitchMaterial = nullptr;
 	const idMaterial* blurGlitchWindowMaterial = nullptr;
+	const idMaterial* blurDeathMaterial = nullptr;
+	const idMaterial* blurDeathWindowMaterial = nullptr;
+	const idMaterial* blurWakeMaterial = nullptr;
+	const idMaterial* blurWakeWindowMaterial = nullptr;
 	const idMaterial* blurScratchMaterial = nullptr;
 	const idMaterial* blurStreakMaterial = nullptr;
 	bool backdropCreated = false;
@@ -1979,6 +2122,9 @@ bool RefreshResources() {
 	}
 	const int refreshSavedMsec = refreshClock();
 	for (const auto& entry : saved) entry.view->runtime->Shutdown();
+	// A view destroyed during an outer service call stays registered until that
+	// call unwinds. It is never reloaded, but its context goes before the reset.
+	for (auto* view : views) if (view->edit && view->edit->destroyPending) view->runtime->Shutdown();
 	// All contexts and their RmlUi resource managers are gone before the host
 	// invalidates cached fonts or render targets. Keep Runtime object addresses.
 	host.Reset();
@@ -2244,8 +2390,10 @@ retainedUIPreparedEdit_t* PrepareViewEdit(retainedUIView_t* view,retainedUIEditI
     if(editWorkDepth || editDraining){if(RegisteredView(view))TouchEdit(*view);return nullptr;}
     retainedUIEditIdentity_t current;
     if(!RetainedUI_QueryEditIdentity(view,current) || current!=expected)return nullptr;
+    // A view loaded from a shared parsed document keeps only its shared source.
+    const std::string& loaded=view->sharedSource?*view->sharedSource:view->source;
     if(!view->edit->pending.expired() || !history.Current() || history.Identity()!=identity ||
-        history.Current()->Source()!=view->source || !view->runtime->SourceMatches(view->source,view->path) ||
+        history.Current()->Source()!=loaded || !view->runtime->SourceMatches(loaded,view->path) ||
         view->runtime->NativeVacancy()!=openq4::ui::RuntimeNativeVacancy::Vacant){TouchEdit(*view);return nullptr;}
     EditWork work;
     TouchEdit(*view);const auto revision=view->edit->revision;const auto owner=view->edit;
@@ -2292,6 +2440,8 @@ bool RetainedUI_PublishEdit(retainedUIView_t* view,retainedUIPreparedEdit_t* pre
     // Checked local primitives cannot fail or call foreign code after this.
     if(!view->runtime->PublishDocument(*data.history,*data.source,*data.canvas,out))return false;
     if(changed){view->source.swap(data.text);view->path.swap(data.path);view->canonical=true;view->failed=false;}
+    // The published text supersedes a parsed document's shared source.
+    if(changed)view->sharedSource.reset();
     ++view->edit->revision;data.ready=false;return true;
 }
 void RetainedUI_DestroyPreparedEdit(retainedUIPreparedEdit_t* prepared) {
@@ -2331,6 +2481,7 @@ bool RetainedUI_DefaultViewport(openq4::ui::Viewport& viewport) {
 	viewport.device = interfaceVariantState.tracker.DeviceClass();
 	viewport.keyboard = interfaceVariantState.signals.keyboard;
 	viewport.mouse = interfaceVariantState.signals.mouse;
+	viewport.gamepad = interfaceVariantState.signals.gamepad;
 	return viewport.width > 0 && viewport.height > 0;
 }
 openq4::ui::InterfaceVariant RetainedUI_InterfaceVariant() {
@@ -2350,6 +2501,7 @@ float RetainedUI_DeviceTextDefault() {
 	}
 }
 bool RetainedUI_InterfaceMouse() { RefreshInterfaceVariant(); return interfaceVariantState.signals.mouse; }
+bool RetainedUI_InterfaceGamepad() { RefreshInterfaceVariant(); return interfaceVariantState.signals.gamepad; }
 double RetainedUI_PresentationTime() { return PresentationTime(); }
 void RetainedUI_FrameSubmitted() { rootSubmissionPending = false; ++submittedFrames; }
 void RetainedUI_ClearModelWorlds() { host.ClearModelWorlds(); }
@@ -2708,6 +2860,25 @@ bool RetainedUI_ProcessEvent(const sysEvent_s* event) {
 	}
 	return true;
 }
+
+bool RetainedUI_AdoptEditThread(int* outAdoptedCanvases) {
+	if (editCallDepth != 0 || editWorkDepth != 0 || editDraining) {
+		if (outAdoptedCanvases) *outAdoptedCanvases = 0;
+		return false;
+	}
+	editThread = std::this_thread::get_id();
+	int adopted = 0;
+	for (auto* view : views) {
+		if (view && view->runtime && view->runtime->AdoptCanvasThread()) {
+			++adopted;
+		}
+	}
+	if (initializationView && initializationView->runtime && initializationView->runtime->AdoptCanvasThread()) {
+		++adopted;
+	}
+	if (outAdoptedCanvases) *outAdoptedCanvases = adopted;
+	return true;
+}
 #else
 retainedUIView_t* RetainedUI_CreateView(retainedUIViewCallback_t,void*) { return nullptr; }
 void RetainedUI_DestroyView(retainedUIView_t*) {}
@@ -2730,6 +2901,7 @@ openq4::ui::InterfaceDeviceClass RetainedUI_InterfaceDeviceClass() { return open
 bool RetainedUI_InterfaceKeyboard() { return true; }
 float RetainedUI_DeviceTextDefault() { return 1.f; }
 bool RetainedUI_InterfaceMouse() { return true; }
+bool RetainedUI_InterfaceGamepad() { return false; }
 double RetainedUI_PresentationTime() { return 0; }
 void RetainedUI_FrameSubmitted() {}
 void RetainedUI_ClearModelWorlds() {}
@@ -2753,4 +2925,8 @@ unsigned RetainedUI_InputGeneration() { return 0; }
 void RetainedUI_FrameInput() {}
 bool RetainedUI_ProcessEvent(const sysEvent_s*) { return false; }
 void RetainedUI_QueueInput(const retainedUIInput_t&, int) {}
+bool RetainedUI_AdoptEditThread(int* outAdoptedCanvases) {
+	if (outAdoptedCanvases) *outAdoptedCanvases = 0;
+	return true;
+}
 #endif

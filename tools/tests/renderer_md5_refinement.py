@@ -2,7 +2,7 @@
 """Runtime qualification, visual showcase, and performance benchmark harness for REN-14
 (shape-preserving Phong mesh refinement for animated MD5 characters).
 
-Drives the staged .install/openQ4-client_x64 executable in hidden-window mode
+Drives the staged .install/openPR06-client_x64 executable in hidden-window mode
 with isolated savepaths under .tmp/ so Windows Firewall permissions remain
 reusable and every test/capture is reproducible across OpenGL and Vulkan.
 """
@@ -27,7 +27,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 SCRIPT_PATH = Path(__file__).resolve()
 ROOT = SCRIPT_PATH.parents[2]
-DEFAULT_RUNTIME = ROOT / ".install" / ("openQ4-client_x64.exe" if os.name == "nt" else "openQ4-client_x64")
+DEFAULT_RUNTIME = ROOT / ".install" / ("openPR06-client_x64.exe" if os.name == "nt" else "openPR06-client_x64")
 DEFAULT_BASEPATH = Path(r"E:\SteamLibrary\steamapps\common\Quake 4")
 
 WIDTH = 1280
@@ -110,7 +110,7 @@ def run_client(
     if run_dir.exists():
         shutil.rmtree(run_dir)
     savepath = run_dir / "savepath"
-    gamepath = savepath / "baseoq4"
+    gamepath = savepath / "basepr"
     (gamepath / "screenshots").mkdir(parents=True, exist_ok=True)
     (gamepath / "logs").mkdir(parents=True, exist_ok=True)
 
@@ -127,7 +127,7 @@ def run_client(
         "+set", "fs_basepath", str(basepath),
         "+set", "fs_cdpath", str(runtime.parent),
         "+set", "fs_savepath", str(savepath),
-        "+set", "fs_game", "baseoq4",
+        "+set", "fs_game", "basepr",
         "+set", "si_pure", "0",
     ]
     for k, v in cvars.items():
@@ -272,7 +272,7 @@ def run_rollback_and_invariance(runtime: Path, basepath: Path, out_dir: Path, ba
     bdir = out_dir / "rollback" / backend
     bdir.mkdir(parents=True, exist_ok=True)
 
-    # Common deterministic scene in mp/q4dm1:
+    # Common deterministic scene in game/dmroadhouse:
     # Spawn Marine (with shoulder patches), Grunt, Gladiator, Gunner, and Fatigues Marine (NO SURF_COLLISION!)
     # frozen immediately on frame 1 so animation pose is 100% deterministic across launches.
     spawn_setup = [
@@ -326,17 +326,17 @@ def run_rollback_and_invariance(runtime: Path, basepath: Path, out_dir: Path, ba
         "quit",
     ]
     res_seed = run_client(
-        runtime, basepath, bdir / "seed", backend, "mp/q4dm1", cfg_seed,
+        runtime, basepath, bdir / "seed", backend, "game/dmroadhouse", cfg_seed,
         extra_cvars={"r_md5Subdivision": "0", "r_useShadowMap": "0", "g_autoExecAfterMapLoadDelayMs": "200"},
     )
-    save_src = bdir / "seed" / "savepath" / "baseoq4" / "savegames"
+    save_src = bdir / "seed" / "savepath" / "basepr" / "savegames"
 
     def run_from_save(subdir: str, cfg_lines: list[str]) -> dict[str, Any]:
         run_d = bdir / subdir
         if run_d.exists():
             shutil.rmtree(run_d)
         savepath = run_d / "savepath"
-        gamepath = savepath / "baseoq4"
+        gamepath = savepath / "basepr"
         (gamepath / "screenshots").mkdir(parents=True, exist_ok=True)
         (gamepath / "logs").mkdir(parents=True, exist_ok=True)
         if save_src.exists():
@@ -351,7 +351,7 @@ def run_rollback_and_invariance(runtime: Path, basepath: Path, out_dir: Path, ba
             "+set", "fs_basepath", str(basepath),
             "+set", "fs_cdpath", str(runtime.parent),
             "+set", "fs_savepath", str(savepath),
-            "+set", "fs_game", "baseoq4",
+            "+set", "fs_game", "basepr",
             "+set", "si_pure", "0",
         ]
         for k, v in cvars.items():
@@ -646,7 +646,7 @@ def run_showcase(runtime: Path, basepath: Path, out_dir: Path, backend: str) -> 
     ]
 
     res = run_client(
-        runtime, basepath, sdir / "run", backend, "mp/q4dm1", cfg,
+        runtime, basepath, sdir / "run", backend, "game/dmroadhouse", cfg,
         extra_cvars={"r_md5Subdivision": "0", "r_useShadowMap": "0"},
         timeout=240,
     )
@@ -774,7 +774,7 @@ def run_benchmark(runtime: Path, basepath: Path, out_dir: Path, backend: str) ->
                     "com_maxFps": "0",
                 }
                 res = run_client(
-                    runtime, basepath, bdir / case_id, backend, "mp/q4dm1", cfg,
+                    runtime, basepath, bdir / case_id, backend, "game/dmroadhouse", cfg,
                     extra_cvars=extra, timeout=180,
                 )
                 log = res["logText"]

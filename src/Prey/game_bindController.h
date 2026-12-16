@@ -52,7 +52,7 @@ protected:
 protected:
 	idEntityPtr<idEntity>	boundRider;			// Pointer to rider for true bind-based riders
 												// Loose bindings store rider in the force
-	hhHand *				hand;
+	idEntityPtr<hhHand>		hand;
 	bool					bLooseBind;			// True if the bind is through a force
 	bool					bOrientPlayer;		// Orient the player to my orientation
 	hhForce_Converge		force;				// Force used for "loose" binding

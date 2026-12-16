@@ -193,6 +193,9 @@ idRenderModel *	idRenderModelSprite::InstantiateDynamicModel( const struct rende
 	// the vertex caches after the rewrite forces a re-upload; it is a no-op on a
 	// freshly allocated tri.
 	R_FreeStaticTriSurfVertexCaches( tri );
+	tri->deformedFrame = tr.frameCount;
+	tri->tangentsCalculated = false;
+	tri->facePlanesCalculated = false;
 
 	staticModel->bounds = tri->bounds;
 

@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "../idlib/PrivateCommand.h"
+#include "ConsoleCompletion.h"
 #include "NativeInputPublications.h"
 #include "RemoteCVarPolicy.h"
 #include "CVarCompletionSnapshot.h"
@@ -80,26 +81,139 @@ private:
 };
 
 static void (*s_cvarNameArgCompletionCallback)( const char *s ) = NULL;
-static const char *s_cvarNameArgCompletionCommand = NULL;
+static const char *s_cvarNameArgCompletionPrefix = NULL;
+static void (*s_cvarValueArgCompletionCallback)( const char *s ) = NULL;
+static const char *s_cvarValueArgCompletionPrefix = NULL;
 
 static void CVarNameArgCompletionForward( const char *name ) {
-	if ( s_cvarNameArgCompletionCallback == NULL || s_cvarNameArgCompletionCommand == NULL ) {
+	if ( s_cvarNameArgCompletionCallback == NULL || s_cvarNameArgCompletionPrefix == NULL ) {
 		return;
 	}
 
-	s_cvarNameArgCompletionCallback( va( "%s %s", s_cvarNameArgCompletionCommand, name ) );
+	s_cvarNameArgCompletionCallback( va( "%s %s", s_cvarNameArgCompletionPrefix, name ) );
+}
+
+static void CVarValueArgCompletionForward( const char *candidateLine ) {
+	if ( s_cvarValueArgCompletionCallback == NULL || s_cvarValueArgCompletionPrefix == NULL || candidateLine == NULL ) {
+		return;
+	}
+
+	// Candidate lines from a CVar's own value completer arrive as
+	// "<cvarName> <value>"; swap the leading CVar name for "<setCmd> <cvarName>".
+	const char *p = candidateLine;
+	while ( *p != '\0' && oq4completion::IsAsciiSpace( *p ) ) {
+		++p;
+	}
+	while ( *p != '\0' && !oq4completion::IsAsciiSpace( *p ) ) {
+		++p;
+	}
+	while ( *p != '\0' && oq4completion::IsAsciiSpace( *p ) ) {
+		++p;
+	}
+	if ( *p == '\0' ) {
+		return;
+	}
+
+	s_cvarValueArgCompletionCallback( va( "%s %s", s_cvarValueArgCompletionPrefix, p ) );
 }
 
 static void ArgCompletion_CvarName( const idCmdArgs &args, void(*callback)( const char *s ) ) {
-	if ( callback == NULL || args.Argc() < 1 || args.Argc() > 2 ) {
+	if ( callback == NULL || args.Argc() < 1 ) {
 		return;
 	}
 
-	s_cvarNameArgCompletionCallback = callback;
-	s_cvarNameArgCompletionCommand = args.Argv( 0 );
-	cvarSystem->CommandCompletion( CVarNameArgCompletionForward );
-	s_cvarNameArgCompletionCallback = NULL;
-	s_cvarNameArgCompletionCommand = NULL;
+	const char *cmd = args.Argv( 0 );
+	if ( args.Argc() <= 2 ) {
+		void (*const prevCallback)( const char *s ) = s_cvarNameArgCompletionCallback;
+		const char *const prevPrefix = s_cvarNameArgCompletionPrefix;
+		s_cvarNameArgCompletionCallback = callback;
+		s_cvarNameArgCompletionPrefix = cmd;
+		cvarSystem->CommandCompletion( CVarNameArgCompletionForward );
+		s_cvarNameArgCompletionCallback = prevCallback;
+		s_cvarNameArgCompletionPrefix = prevPrefix;
+		return;
+	}
+
+	// reset takes only a CVar name; set/seta/sets/setu/sett/toggle complete
+	// the named CVar's values starting at argument 2.
+	if ( idStr::Icmp( cmd, "reset" ) == 0 ) {
+		return;
+	}
+
+	const bool isToggle = ( idStr::Icmp( cmd, "toggle" ) == 0 );
+	const char *cvarName = args.Argv( 1 );
+	idCVar *target = cvarSystem->Find( cvarName );
+	if ( target == NULL || ( target->GetFlags() & ( CVAR_PRIVATE | CVAR_ROM ) ) != 0 ) {
+		return;
+	}
+
+	idStr prefix = cmd;
+	prefix += " ";
+	prefix += cvarName;
+	idStr forwardCmd = target->GetName();
+	forwardCmd += " ";
+
+	if ( isToggle ) {
+		for ( int i = 2; i < args.Argc() - 1; ++i ) {
+			prefix += " ";
+			prefix += args.Argv( i );
+		}
+		forwardCmd += args.Argv( args.Argc() - 1 );
+	} else {
+		for ( int i = 2; i < args.Argc(); ++i ) {
+			if ( i > 2 ) {
+				forwardCmd += " ";
+			}
+			forwardCmd += args.Argv( i );
+		}
+	}
+
+	void (*const prevCallback)( const char *s ) = s_cvarValueArgCompletionCallback;
+	const char *const prevPrefix = s_cvarValueArgCompletionPrefix;
+	s_cvarValueArgCompletionCallback = callback;
+	s_cvarValueArgCompletionPrefix = prefix.c_str();
+	cvarSystem->ArgCompletion( forwardCmd.c_str(), CVarValueArgCompletionForward );
+	s_cvarValueArgCompletionCallback = prevCallback;
+	s_cvarValueArgCompletionPrefix = prevPrefix;
+}
+
+static void ArgCompletion_ListCvars( const idCmdArgs &args, void(*callback)( const char *s ) ) {
+	if ( callback == NULL || args.Argc() < 1 ) {
+		return;
+	}
+
+	const char *cmd = args.Argv( 0 );
+	if ( args.Argc() <= 2 ) {
+		callback( va( "%s -help", cmd ) );
+		callback( va( "%s -type", cmd ) );
+		callback( va( "%s -flags", cmd ) );
+
+		void (*const prevCallback)( const char *s ) = s_cvarNameArgCompletionCallback;
+		const char *const prevPrefix = s_cvarNameArgCompletionPrefix;
+		s_cvarNameArgCompletionCallback = callback;
+		s_cvarNameArgCompletionPrefix = cmd;
+		cvarSystem->CommandCompletion( CVarNameArgCompletionForward );
+		s_cvarNameArgCompletionCallback = prevCallback;
+		s_cvarNameArgCompletionPrefix = prevPrefix;
+		return;
+	}
+
+	if ( args.Argc() == 3 &&
+		( idStr::Icmp( args.Argv( 1 ), "-help" ) == 0 ||
+		  idStr::Icmp( args.Argv( 1 ), "-type" ) == 0 ||
+		  idStr::Icmp( args.Argv( 1 ), "-flags" ) == 0 ) ) {
+		idStr prefix = cmd;
+		prefix += " ";
+		prefix += args.Argv( 1 );
+
+		void (*const prevCallback)( const char *s ) = s_cvarNameArgCompletionCallback;
+		const char *const prevPrefix = s_cvarNameArgCompletionPrefix;
+		s_cvarNameArgCompletionCallback = callback;
+		s_cvarNameArgCompletionPrefix = prefix.c_str();
+		cvarSystem->CommandCompletion( CVarNameArgCompletionForward );
+		s_cvarNameArgCompletionCallback = prevCallback;
+		s_cvarNameArgCompletionPrefix = prevPrefix;
+	}
 }
 
 static void CVar_AssignString( idStr &target, const char *newValue, bool privateValue ) {
@@ -334,6 +448,10 @@ void idInternalCVar::UpdateValue( void ) {
 		floatValue = (float)integerValue;
 	} else if ( flags & CVAR_FLOAT ) {
 		floatValue = (float)atof( value );
+		if ( !( floatValue == floatValue ) || floatValue > 3.402823466e+38f || floatValue < -3.402823466e+38f ) {
+			floatValue = ( valueMin < valueMax ) ? valueMin : 0.0f;
+			clamped = true;
+		}
 		if ( valueMin < valueMax ) {
 			if ( floatValue < valueMin ) {
 				floatValue = valueMin;
@@ -347,7 +465,13 @@ void idInternalCVar::UpdateValue( void ) {
 			valueString = idStr( floatValue );
 			value = valueString.c_str();
 		}
-		integerValue = (int)floatValue;
+		if ( floatValue >= 2147483648.0f ) {
+			integerValue = 2147483647;
+		} else if ( floatValue <= -2147483648.0f ) {
+			integerValue = ( -2147483647 - 1 );
+		} else {
+			integerValue = (int)floatValue;
+		}
 	} else {
 		if ( valueStrings && valueStrings[0] ) {
 			integerValue = 0;
@@ -562,6 +686,9 @@ public:
 	idInternalCVar *		FindInternal( const char *name ) const;
 	void					SetInternal( const char *name, const char *value, int flags );
 	void					TrackPrivateCVar( idInternalCVar *cvar );
+	void					WriteFlaggedVariablesFiltered( int flags, const char *setCmd, idFile *f,
+								bool ( *overrideFn )( const char *name, const char *liveValue, idStr &outValue, void *userData ),
+								void *userData ) const;
 
 private:
 	friend class idCVarCompletionSnapshot;
@@ -727,7 +854,7 @@ void idCVarSystemLocal::Init( void ) {
 	cmdSystem->AddCommand( "sett", SetT_f, CMD_FL_SYSTEM, "sets a cvar and flags it as tool", ArgCompletion_CvarName );
 	cmdSystem->AddCommand( "seta", SetA_f, CMD_FL_SYSTEM, "sets a cvar and flags it as archive", ArgCompletion_CvarName );
 	cmdSystem->AddCommand( "reset", Reset_f, CMD_FL_SYSTEM, "resets a cvar", ArgCompletion_CvarName );
-	cmdSystem->AddCommand( "listCvars", List_f, CMD_FL_SYSTEM, "lists cvars" );
+	cmdSystem->AddCommand( "listCvars", List_f, CMD_FL_SYSTEM, "lists cvars", ArgCompletion_ListCvars );
 	cmdSystem->AddCommand( "cvar_restart", Restart_f, CMD_FL_SYSTEM, "restart the cvar system" );
 
 	initialized = true;
@@ -903,17 +1030,22 @@ bool idCVarSystemLocal::CommandContainsPrivateCVar( const char *commandText ) co
 	if ( numPrivate == 0 ) {
 		return false;
 	}
+	// A private name that is not a bounded token in commandText still reaches the
+	// tokens through '$' expansion, or when the tokenizer splits a number from the
+	// name that follows it ("9net_serverAdminPassword secret" runs as "9", the
+	// private name and the value).
+	bool scanTokens = strchr( commandText, '$' ) != NULL;
 	for ( int index = 0; index < numPrivate; ++index ) {
 		const idInternalCVar *cvar = privateCVars[ index ];
 		if ( idPrivateCommand::ContainsBoundedCaseInsensitiveToken(
 			commandText, cvar->GetName() ) ) {
 			return true;
 		}
+		if ( !scanTokens && idStr::FindText( commandText, cvar->GetName(), false ) >= 0 ) {
+			scanTokens = true;
+		}
 	}
-
-	// Only '$' expansion can introduce a private CVar name that is not already
-	// present as a bounded token in commandText.
-	if ( strchr( commandText, '$' ) == NULL ) {
+	if ( !scanTokens ) {
 		return false;
 	}
 
@@ -987,6 +1119,51 @@ void idCVarSystemLocal::CommandCompletion( void(*callback)( const char *s ) ) {
 
 /*
 ============
+CVar_TokenizeCompletionArgs
+============
+*/
+static void CVar_TokenizeCompletionArgs( const char *cmdString, idCmdArgs &args ) {
+	args.Clear();
+	if ( cmdString == NULL || cmdString[0] == '\0' ) {
+		return;
+	}
+
+	const char *p = cmdString;
+	char tokenBuf[MAX_STRING_CHARS];
+	while ( *p != '\0' ) {
+		while ( *p != '\0' && oq4completion::IsAsciiSpace( *p ) ) {
+			++p;
+		}
+		if ( *p == '\0' ) {
+			break;
+		}
+		size_t len = 0;
+		if ( *p == '"' ) {
+			++p;
+			while ( *p != '\0' && *p != '"' ) {
+				if ( len + 1 < sizeof( tokenBuf ) ) {
+					tokenBuf[len++] = *p;
+				}
+				++p;
+			}
+			if ( *p == '"' ) {
+				++p;
+			}
+		} else {
+			while ( *p != '\0' && !oq4completion::IsAsciiSpace( *p ) ) {
+				if ( len + 1 < sizeof( tokenBuf ) ) {
+					tokenBuf[len++] = *p;
+				}
+				++p;
+			}
+		}
+		tokenBuf[len] = '\0';
+		args.AppendArg( tokenBuf );
+	}
+}
+
+/*
+============
 idCVarSystemLocal::ArgCompletion
 ============
 */
@@ -994,15 +1171,49 @@ void idCVarSystemLocal::ArgCompletion( const char *cmdString, void(*callback)( c
 	idCmdArgs args;
 	const char *cmdName;
 
-	args.TokenizeString( cmdString, false );
+	CVar_TokenizeCompletionArgs( cmdString, args );
 	cmdName = args.Argv( 0 );
 	if ( ( cmdName[0] == '/' || cmdName[0] == '\\' ) && cmdName[1] != '\0' ) {
 		++cmdName;
 	}
 
 	idInternalCVar *internal = FindInternal( cmdName );
-	if ( internal != NULL && internal->valueCompletion != NULL ) {
+	if ( internal == NULL || ( internal->GetFlags() & ( CVAR_PRIVATE | CVAR_ROM ) ) != 0 ) {
+		return;
+	}
+
+	if ( internal->valueCompletion != NULL ) {
 		internal->valueCompletion( args, callback );
+		return;
+	}
+
+	// Automatically offer valid values for CVars declared with valueStrings,
+	// CVAR_BOOL, or a bounded integer range even when an explicit
+	// valueCompletion callback was not supplied.
+	if ( internal->valueStrings != NULL && internal->valueStrings[0] != NULL ) {
+		for ( int i = 0; internal->valueStrings[i] != NULL; ++i ) {
+			callback( va( "%s %s", args.Argv( 0 ), internal->valueStrings[i] ) );
+		}
+		return;
+	}
+
+	if ( ( internal->GetFlags() & CVAR_BOOL ) != 0 ) {
+		callback( va( "%s 0", args.Argv( 0 ) ) );
+		callback( va( "%s 1", args.Argv( 0 ) ) );
+		return;
+	}
+
+	// The bounds must fit int for the casts to be defined, and the span is taken in
+	// 64 bits so a range wider than int cannot wrap to a short one.
+	if ( ( internal->GetFlags() & CVAR_INTEGER ) != 0 && internal->valueMin < internal->valueMax &&
+		internal->valueMin >= -2147483648.0f && internal->valueMax < 2147483648.0f ) {
+		const int minVal = static_cast<int>( internal->valueMin );
+		const int maxVal = static_cast<int>( internal->valueMax );
+		if ( static_cast<long long>( maxVal ) - minVal <= 256 ) {
+			for ( int value = minVal; value <= maxVal; ++value ) {
+				callback( va( "%s %d", args.Argv( 0 ), value ) );
+			}
+		}
 	}
 }
 
@@ -1076,6 +1287,31 @@ void idCVarSystemLocal::WriteFlaggedVariables( int flags, const char *setCmd, id
 			f->Printf( "%s %s \"%s\"\n", setCmd, cvar->GetName(), cvar->GetString() );
 		}
 	}
+}
+
+typedef bool ( *cvarWriteOverrideFn_t )( const char *name, const char *liveValue, idStr &outValue, void *userData );
+
+void idCVarSystemLocal::WriteFlaggedVariablesFiltered( int flags, const char *setCmd, idFile *f, cvarWriteOverrideFn_t overrideFn, void *userData ) const {
+	if ( f == NULL ) {
+		return;
+	}
+	if ( overrideFn == NULL ) {
+		WriteFlaggedVariables( flags, setCmd, f );
+		return;
+	}
+	for ( int i = 0; i < cvars.Num(); ++i ) {
+		idInternalCVar *cvar = cvars[i];
+		if ( ( cvar->GetFlags() & flags ) && !( cvar->GetFlags() & CVAR_PRIVATE ) ) {
+			idStr valueToWrite;
+			if ( overrideFn( cvar->GetName(), cvar->GetString(), valueToWrite, userData ) ) {
+				f->Printf( "%s %s \"%s\"\n", setCmd, cvar->GetName(), valueToWrite.c_str() );
+			}
+		}
+	}
+}
+
+void CVar_WriteFlaggedVariablesFiltered( int flags, const char *setCmd, idFile *f, cvarWriteOverrideFn_t overrideFn, void *userData ) {
+	localCVarSystem.WriteFlaggedVariablesFiltered( flags, setCmd, f, overrideFn, userData );
 }
 
 /*
@@ -1228,10 +1464,18 @@ void idCVarSystemLocal::Set_f( const idCmdArgs &args ) {
 	if ( cvar != NULL ) {
 		// Enforce CVAR_ROM / CVAR_INIT / CVAR_CHEAT / CVAR_NETWORKSYNC on console/script set,
 		// while allowing harmless no-op re-assignments (e.g., startup config or re-run +set).
+		// An archived CVar passes ROM/INIT, as every set did in retail: its saved seta
+		// line restores engine-owned state (the Create Server rate, jobs_*). Set still
+		// applies the multiplayer CHEAT / NETWORKSYNC checks.
+		const bool restoreArchived = ( cvar->GetFlags() & CVAR_ARCHIVE ) != 0;
 		const bool unchanged = ( cvar->GetFlags() & CVAR_CASE_SENSITIVE ) ?
 			idStr::Cmp( cvar->GetString(), str ) == 0 : idStr::Icmp( cvar->GetString(), str ) == 0;
-		if ( !unchanged ) {
-			cvar->Set( str, false, false );
+		if ( unchanged ) {
+			// Still an assignment, as Set records it: first-launch preset detection
+			// keeps a config value that equals the bootstrap one.
+			openq4::CVarAssignmentCapture::Record( cvar->GetName() );
+		} else {
+			cvar->Set( str, restoreArchived, false );
 		}
 	} else {
 		localCVarSystem.SetCVarString( name, str );

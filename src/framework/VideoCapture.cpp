@@ -41,7 +41,9 @@ frames in parallel, one writer thread hands them to the encoder in order.
 #if !defined( ID_DEDICATED )
 
 #include "VideoEncoder.h"
+#include "UserStorage.h"
 #include "Session_local.h"
+#include "../sys/FolderPolicy.h"
 #include "async/AsyncNetwork.h"
 #include "../sound/SoundLoopback.h"
 
@@ -525,7 +527,7 @@ static idStr Video_DefaultName() {
 	map.StripPath();
 	map.StripFileExtension();
 	if ( !sessLocal.mapSpawned || map.Length() == 0 ) {
-		map = "openq4";
+		map = "openpr06";
 	}
 	const time_t now = time( NULL );
 	struct tm local;
@@ -794,6 +796,9 @@ static void Video_ReportFinished() {
 	const int seconds = (int)( frames / ( videoCapture.fps > 0 ? videoCapture.fps : 60 ) );
 	common->Printf( "Saved video %s (%lld frames, %d:%02d, %.1f MB)\n", videoCapture.settings.path.c_str(), frames,
 		seconds / 60, seconds % 60, bytes / ( 1024.0 * 1024.0 ) );
+	idStr displayName( videoCapture.settings.path.c_str() );
+	displayName.StripPath();
+	UserStorage_NotifyCaptureSaved( true, videoCapture.settings.path.c_str(), displayName.c_str() );
 }
 
 bool VideoCapture_Start( const char *name, int fixedTics ) {
@@ -801,9 +806,13 @@ bool VideoCapture_Start( const char *name, int fixedTics ) {
 		common->Printf( "Video capture needs a running renderer.\n" );
 		return false;
 	}
-	if ( videoCapture.state == VIDEO_CAPTURE_FINISHING ) {
-		common->Printf( "Still saving the previous video; try again in a moment.\n" );
-		return false;
+	if ( videoCapture.state == VIDEO_CAPTURE_FINISHING && videoCapture.pipeline != NULL ) {
+		// back-to-back recordings, such as a scripted shot list: finish the last file first
+		common->Printf( "Finishing the previous video first...\n" );
+		while ( !videoCapture.pipeline->Done() ) {
+			Sys_Sleep( 10 );
+		}
+		Video_ReportFinished();
 	}
 	if ( videoCapture.state != VIDEO_CAPTURE_IDLE ) {
 		common->Printf( "Already recording video (stopVideo ends it).\n" );
@@ -872,7 +881,9 @@ bool VideoCapture_Start( const char *name, int fixedTics ) {
 	// timing
 	const int hz = common->GetUserCmdHz();
 	int fps = com_videoFPS.GetInteger();
-	const bool online = idAsyncNetwork::IsActive();
+	// a multi-view demo plays through the network client but answers to no server,
+	// and its playback clock follows the capture step (idMultiViewDemo)
+	const bool online = idAsyncNetwork::IsActive() && !idAsyncNetwork::multiViewDemo.IsPlaying();
 	bool fixed = false;
 	int tics = 0;
 	if ( fixedTics > 0 ) {
@@ -910,17 +921,30 @@ bool VideoCapture_Start( const char *name, int fixedTics ) {
 	if ( fileName.Length() == 0 ) {
 		fileName = Video_DefaultName();
 	}
-	idStr folder = com_videoFolder.GetString();
-	folder.BackSlashesToSlashes();
-	folder.StripTrailing( '/' );
-	if ( folder.Length() == 0 || folder.Find( ".." ) >= 0 || folder[0] == '/' || folder.Find( ':' ) >= 0 ) {
-		folder = "videos";
-	}
+	idStr videoDir;
+	UserStorage_ResolveVideoDir( videoDir );
+#if defined( _WIN32 ) || defined( WIN32 )
+	const bool isWin = true;
+#else
+	const bool isWin = false;
+#endif
 	std::string path;
 	for ( int attempt = 1; attempt < 1000; ++attempt ) {
-		const idStr relative = attempt == 1 ? va( "%s/%s.%s", folder.c_str(), fileName.c_str(), settings.container.c_str() ) :
-			va( "%s/%s_%d.%s", folder.c_str(), fileName.c_str(), attempt, settings.container.c_str() );
-		path = fileSystem->RelativePathToOSPath( relative.c_str(), "fs_savepath" );
+		const idStr leaf = attempt == 1 ? va( "%s.%s", fileName.c_str(), settings.container.c_str() ) :
+			va( "%s_%d.%s", fileName.c_str(), attempt, settings.container.c_str() );
+		char joined[openq4::folder_policy::MAX_OS_PATH_BYTES];
+		if ( !videoDir.IsEmpty() && openq4::folder_policy::AppendNativePath( videoDir.c_str(), leaf.c_str(), isWin, joined, sizeof( joined ) ) ) {
+			path = joined;
+		} else {
+			idStr folder = com_videoFolder.GetString();
+			folder.BackSlashesToSlashes();
+			folder.StripTrailing( '/' );
+			if ( folder.Length() == 0 || folder.Find( ".." ) >= 0 || folder[0] == '/' || folder.Find( ':' ) >= 0 ) {
+				folder = "videos";
+			}
+			const idStr relative = va( "%s/%s", folder.c_str(), leaf.c_str() );
+			path = fileSystem->RelativePathToOSPath( relative.c_str(), "fs_savepath" );
+		}
 		if ( !Video_FileExists( path ) ) {
 			break;
 		}
@@ -1089,6 +1113,11 @@ static void Video_Stop_f( const idCmdArgs &args ) {
 static void Video_Toggle_f( const idCmdArgs &args ) {
 	if ( VideoCapture_Active() ) {
 		VideoCapture_Stop();
+	} else if ( videoCapture.state == VIDEO_CAPTURE_FINISHING && videoCapture.pipeline != NULL &&
+		!videoCapture.pipeline->Done() ) {
+		// a key press does not hold the game while the writer finishes;
+		// recordVideo waits, for scripted shots
+		common->Printf( "Still saving the previous video; try again in a moment.\n" );
 	} else {
 		VideoCapture_Start( args.Argc() > 1 ? args.Argv( 1 ) : NULL, 0 );
 	}

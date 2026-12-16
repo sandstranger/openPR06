@@ -10,6 +10,7 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 bool idAnimManager::forceExport = false;
 
@@ -365,8 +366,9 @@ The first visit to a map parses its source animations and writes a binary
 cache for each, hundreds of small files. Creating, writing and closing them
 on the load thread was most of a first visit's extra time. The load thread
 now opens each cache's staging file (<cache>.tmp) through the filesystem
-and builds its bytes in memory; this writer writes, syncs and closes the
-staging files on its own thread while the load goes on. The final name only
+and builds its bytes in memory; this writer writes and closes the staging
+files on its own thread while the load goes on, syncing each first only
+when com_levelLoadCacheSync is set. The final name only
 ever holds a complete record: a written staging file is promoted over it
 with the filesystem's atomic replace, on the main thread, because promotion
 clears the filesystem's directory cache, which the main thread reads. The
@@ -381,11 +383,11 @@ public:
 	~idGeneratedAnimWriter() { Shutdown(); }
 
 	// Opens stagedPath on this (the load) thread once the queue has room, and
-	// hands the open file and data to the writer thread, which writes, syncs
-	// and closes it. Every queued file stays open until then, and the C
-	// runtime allows only so many open streams for the whole process: the
-	// queue holds at most MAX_OPEN_FILES, or the filesystem could fail to
-	// open a pk4.
+	// hands the open file and data to the writer thread, which writes it,
+	// syncs it when com_levelLoadCacheSync is set, and closes it. Every
+	// queued file stays open until then, and the C runtime allows only so
+	// many open streams for the whole process: the queue holds at most
+	// MAX_OPEN_FILES, or the filesystem could fail to open a pk4.
 	void Queue( const char *stagedPath, const char *cachePath, idList< byte > &data ) {
 		PromoteWritten();
 		const size_t size = static_cast<size_t>( data.Num() );
@@ -412,6 +414,7 @@ public:
 		jobs.back().stagedCache = stagedCache;
 		jobs.back().stagedPath = stagedPath;
 		jobs.back().cachePath = cachePath;
+		jobs.back().syncFile = cvarSystem != NULL && cvarSystem->GetCVarBool( "com_levelLoadCacheSync" );
 		jobs.back().data.Swap( data );
 		ready.notify_one();
 	}
@@ -457,6 +460,7 @@ private:
 		idFile *		stagedCache = NULL;
 		idStr			stagedPath;
 		idStr			cachePath;
+		bool			syncFile = false;
 		idList< byte >	data;
 	};
 	struct written_t {
@@ -465,7 +469,7 @@ private:
 		bool			valid = false;
 	};
 
-	static constexpr int MAX_OPEN_FILES = 16;
+	static constexpr int MAX_OPEN_FILES = 32;
 	static constexpr size_t MAX_PENDING_BYTES = 64u << 20;
 
 	void Run() {
@@ -480,6 +484,7 @@ private:
 				job.stagedCache = jobs.front().stagedCache;
 				job.stagedPath = jobs.front().stagedPath;
 				job.cachePath = jobs.front().cachePath;
+				job.syncFile = jobs.front().syncFile;
 				job.data.Swap( jobs.front().data );
 				jobs.pop_front();
 			}
@@ -487,7 +492,9 @@ private:
 			// The file and its stdio stream belong to this job alone.
 			idFile *stagedCache = job.stagedCache;
 			bool valid = size > 0 && stagedCache->Write( job.data.Ptr(), size ) == size;
-			valid = valid && stagedCache->Sync();
+			if ( job.syncFile ) {
+				valid = valid && stagedCache->Sync();
+			}
 			if ( !valid ) {
 				common->Printf( "generated animation cache '%s' was not fully written\n", job.cachePath.c_str() );
 			}
@@ -1242,6 +1249,273 @@ bool idMD5Anim::LoadAnim( const char *filename ) {
 
 	// done
 	return true;
+}
+
+/*
+====================
+idMD5Anim::TryLoadGeneratedAnim
+====================
+*/
+bool idMD5Anim::TryLoadGeneratedAnim( const char *filename ) {
+	if ( !g_useGeneratedAnimCache.GetBool() ) {
+		return false;
+	}
+	return LoadGeneratedAnim( filename );
+}
+
+/*
+====================
+idMD5Anim::ParseFromBuffer
+
+Detached worker parser: reads only the caller's immutable buffer and populates
+this idMD5Anim plus outJointNames without touching fileSystem, animationLib,
+cvars, or console warnings. Any syntax/validation failure returns false so the
+main thread falls back to LoadAnim() with exact original diagnostics.
+buffer[length] must be '\0': idLexer::LoadMemory does not copy or end the
+buffer, and the lexer stops only at a NUL.
+====================
+*/
+bool idMD5Anim::ParseFromBuffer( const char *buffer, int length, const char *filename, idList<idStr> &outJointNames ) {
+	if ( buffer == NULL || length <= 0 || filename == NULL ) {
+		return false;
+	}
+
+	idLexer parser( LEXFL_ALLOWPATHNAMES | LEXFL_NOSTRINGESCAPECHARS | LEXFL_NOSTRINGCONCAT | LEXFL_NOFATALERRORS | LEXFL_NOERRORS | LEXFL_NOWARNINGS );
+	if ( !parser.LoadMemory( buffer, length, filename ) ) {
+		return false;
+	}
+
+	Free();
+	outJointNames.Clear();
+	name = filename;
+
+	idToken token;
+	if ( !parser.ExpectTokenString( MD5_VERSION_STRING ) ) {
+		Free();
+		return false;
+	}
+	const int version = parser.ParseInt();
+	if ( parser.HadError() || version != MD5_VERSION ) {
+		Free();
+		return false;
+	}
+
+	// skip commandline
+	if ( !parser.ExpectTokenString( "commandline" ) || !parser.ReadToken( &token ) ) {
+		Free();
+		return false;
+	}
+
+	if ( !parser.ExpectTokenString( "numFrames" ) ) {
+		Free();
+		return false;
+	}
+	numFrames = parser.ParseInt();
+	if ( parser.HadError() || numFrames <= 0 ) {
+		Free();
+		return false;
+	}
+
+	if ( !parser.ExpectTokenString( "numJoints" ) ) {
+		Free();
+		return false;
+	}
+	numJoints = parser.ParseInt();
+	if ( parser.HadError() || numJoints <= 0 ) {
+		Free();
+		return false;
+	}
+
+	if ( !parser.ExpectTokenString( "frameRate" ) ) {
+		Free();
+		return false;
+	}
+	frameRate = parser.ParseInt();
+	if ( parser.HadError() || frameRate <= 0 || frameRate > MAX_GENERATED_ANIM_FRAME_RATE ) {
+		Free();
+		return false;
+	}
+
+	if ( !parser.ExpectTokenString( "numAnimatedComponents" ) ) {
+		Free();
+		return false;
+	}
+	numAnimatedComponents = parser.ParseInt();
+	if ( parser.HadError() || numAnimatedComponents < 0 || numAnimatedComponents > numJoints * 6 ) {
+		Free();
+		return false;
+	}
+	if ( numFrames > MAX_GENERATED_ANIM_FRAMES || numJoints > MAX_GENERATED_ANIM_JOINTS ||
+			static_cast<long long>( numAnimatedComponents ) * numFrames > 0x7fffffff / static_cast<int>( sizeof( float ) ) ) {
+		Free();
+		return false;
+	}
+
+	jointInfo.SetGranularity( 1 );
+	jointInfo.SetNum( numJoints );
+	outJointNames.SetGranularity( 1 );
+	outJointNames.SetNum( numJoints );
+	if ( !parser.ExpectTokenString( "hierarchy" ) || !parser.ExpectTokenString( "{" ) ) {
+		Free();
+		return false;
+	}
+	for ( int i = 0; i < numJoints; i++ ) {
+		if ( !parser.ReadToken( &token ) ) {
+			Free();
+			return false;
+		}
+		outJointNames[ i ] = token;
+		jointInfo[ i ].nameIndex = -1;
+
+		jointInfo[ i ].parentNum = parser.ParseInt();
+		if ( parser.HadError() || jointInfo[ i ].parentNum >= i || ( i != 0 && jointInfo[ i ].parentNum < 0 ) ) {
+			Free();
+			return false;
+		}
+
+		jointInfo[ i ].animBits = parser.ParseInt();
+		if ( parser.HadError() || ( jointInfo[ i ].animBits & ~63 ) ) {
+			Free();
+			return false;
+		}
+
+		jointInfo[ i ].firstComponent = parser.ParseInt();
+		const int jointComponentCount = GeneratedAnimComponentCount( jointInfo[ i ].animBits );
+		if ( parser.HadError() ||
+				jointInfo[ i ].firstComponent < 0 ||
+				jointInfo[ i ].firstComponent > numAnimatedComponents ||
+				jointComponentCount > numAnimatedComponents - jointInfo[ i ].firstComponent ) {
+			Free();
+			return false;
+		}
+	}
+	if ( !parser.ExpectTokenString( "}" ) ) {
+		Free();
+		return false;
+	}
+
+	if ( !parser.ExpectTokenString( "bounds" ) || !parser.ExpectTokenString( "{" ) ) {
+		Free();
+		return false;
+	}
+	bounds.SetGranularity( 1 );
+	bounds.SetNum( numFrames );
+	for ( int i = 0; i < numFrames; i++ ) {
+		if ( !parser.Parse1DMatrix( 3, bounds[ i ][ 0 ].ToFloatPtr() ) ||
+				!parser.Parse1DMatrix( 3, bounds[ i ][ 1 ].ToFloatPtr() ) ) {
+			Free();
+			return false;
+		}
+	}
+	if ( !parser.ExpectTokenString( "}" ) ) {
+		Free();
+		return false;
+	}
+
+	baseFrame.SetGranularity( 1 );
+	baseFrame.SetNum( numJoints );
+	if ( !parser.ExpectTokenString( "baseframe" ) || !parser.ExpectTokenString( "{" ) ) {
+		Free();
+		return false;
+	}
+	for ( int i = 0; i < numJoints; i++ ) {
+		idCQuat q;
+		if ( !parser.Parse1DMatrix( 3, baseFrame[ i ].t.ToFloatPtr() ) ||
+				!parser.Parse1DMatrix( 3, q.ToFloatPtr() ) ) {
+			Free();
+			return false;
+		}
+		baseFrame[ i ].q = q.ToQuat();
+	}
+	if ( !parser.ExpectTokenString( "}" ) ) {
+		Free();
+		return false;
+	}
+
+	componentFrames.SetGranularity( 1 );
+	componentFrames.SetNum( numAnimatedComponents * numFrames );
+	float *componentPtr = componentFrames.Ptr();
+	for ( int i = 0; i < numFrames; i++ ) {
+		if ( !parser.ExpectTokenString( "frame" ) ) {
+			Free();
+			return false;
+		}
+		const int num = parser.ParseInt();
+		if ( parser.HadError() || num != i || !parser.ExpectTokenString( "{" ) ) {
+			Free();
+			return false;
+		}
+		for ( int j = 0; j < numAnimatedComponents; j++, componentPtr++ ) {
+			*componentPtr = parser.ParseFloat();
+		}
+		if ( parser.HadError() || !parser.ExpectTokenString( "}" ) ) {
+			Free();
+			return false;
+		}
+	}
+
+	if ( !numAnimatedComponents ) {
+		totaldelta.Zero();
+	} else {
+		componentPtr = &componentFrames[ jointInfo[ 0 ].firstComponent ];
+		if ( jointInfo[ 0 ].animBits & ANIM_TX ) {
+			for ( int i = 0; i < numFrames; i++ ) {
+				componentPtr[ numAnimatedComponents * i ] -= baseFrame[ 0 ].t.x;
+			}
+			totaldelta.x = componentPtr[ numAnimatedComponents * ( numFrames - 1 ) ];
+			componentPtr++;
+		} else {
+			totaldelta.x = 0.0f;
+		}
+		if ( jointInfo[ 0 ].animBits & ANIM_TY ) {
+			for ( int i = 0; i < numFrames; i++ ) {
+				componentPtr[ numAnimatedComponents * i ] -= baseFrame[ 0 ].t.y;
+			}
+			totaldelta.y = componentPtr[ numAnimatedComponents * ( numFrames - 1 ) ];
+			componentPtr++;
+		} else {
+			totaldelta.y = 0.0f;
+		}
+		if ( jointInfo[ 0 ].animBits & ANIM_TZ ) {
+			for ( int i = 0; i < numFrames; i++ ) {
+				componentPtr[ numAnimatedComponents * i ] -= baseFrame[ 0 ].t.z;
+			}
+			totaldelta.z = componentPtr[ numAnimatedComponents * ( numFrames - 1 ) ];
+		} else {
+			totaldelta.z = 0.0f;
+		}
+	}
+	baseFrame[ 0 ].t.Zero();
+
+	if ( !CalculateGeneratedAnimLength( numFrames, frameRate, animLength ) ) {
+		Free();
+		return false;
+	}
+
+	return true;
+}
+
+/*
+====================
+idMD5Anim::FinalizeParsedJointNames
+====================
+*/
+void idMD5Anim::FinalizeParsedJointNames( const idList<idStr> &jointNames ) {
+	const int count = Min( numJoints, jointNames.Num() );
+	for ( int i = 0; i < count; i++ ) {
+		jointInfo[ i ].nameIndex = animationLib.JointIndex( jointNames[ i ] );
+	}
+}
+
+/*
+====================
+idMD5Anim::WriteGeneratedAnimIfEnabled
+====================
+*/
+void idMD5Anim::WriteGeneratedAnimIfEnabled( const char *filename ) const {
+	if ( g_writeGeneratedAnimCache.GetBool() ) {
+		WriteGeneratedAnim( filename );
+	}
 }
 
 /*
@@ -2032,6 +2306,156 @@ idMD5Anim *idAnimManager::GetAnim( const char *name ) {
 	}
 
 	return anim;
+}
+
+/*
+====================
+idAnimManager::PrefetchAnimsParallel
+
+Opens uncached .md5anim files on the main thread in bounded descriptor batches,
+reads and parses them in parallel across the shared idJobSystem pool, then
+resolves joint indices and registers animations in exact deterministic order.
+====================
+*/
+void idAnimManager::PrefetchAnimsParallel( const idList<idStr> &filenames ) {
+	if ( filenames.Num() <= 1 || common->GetParallelWorkerCount() <= 0 ) {
+		return;
+	}
+
+	idList<idStr> uniqueAnims;
+	idHashIndex uniqueHash;
+	uniqueAnims.SetGranularity( 64 );
+
+	for ( int i = 0; i < filenames.Num(); i++ ) {
+		const idStr &candidate = filenames[ i ];
+		if ( candidate.Length() == 0 ) {
+			continue;
+		}
+		idStr extension;
+		candidate.ExtractFileExtension( extension );
+		if ( extension != MD5_ANIM_EXT ) {
+			continue;
+		}
+		idMD5Anim **existing = NULL;
+		if ( animations.Get( candidate.c_str(), &existing ) ) {
+			continue;
+		}
+		const int key = uniqueHash.GenerateKey( candidate.c_str(), false );
+		bool duplicate = false;
+		for ( int idx = uniqueHash.First( key ); idx != -1; idx = uniqueHash.Next( idx ) ) {
+			if ( uniqueAnims[ idx ].Icmp( candidate.c_str() ) == 0 ) {
+				duplicate = true;
+				break;
+			}
+		}
+		if ( !duplicate ) {
+			const int newIdx = uniqueAnims.Append( candidate );
+			uniqueHash.Add( key, newIdx );
+		}
+	}
+
+	if ( uniqueAnims.Num() <= 1 ) {
+		return;
+	}
+
+	struct animPrefetchJob_t {
+		idStr				filename;
+		idFile *			file = NULL;
+		int					length = 0;
+		idMD5Anim *			anim = NULL;
+		idList<idStr>		jointNames;
+		bool				parsedOk = false;
+	};
+
+	const int MAX_OPEN_BATCH = 64;
+	const bool useGeneratedCache = g_useGeneratedAnimCache.GetBool();
+
+	for ( int batchStart = 0; batchStart < uniqueAnims.Num(); batchStart += MAX_OPEN_BATCH ) {
+		const int batchEnd = Min( batchStart + MAX_OPEN_BATCH, uniqueAnims.Num() );
+		std::vector<animPrefetchJob_t> jobs;
+		jobs.reserve( static_cast<size_t>( batchEnd - batchStart ) );
+
+		for ( int i = batchStart; i < batchEnd; i++ ) {
+			const idStr &filename = uniqueAnims[ i ];
+			idMD5Anim **existing = NULL;
+			if ( animations.Get( filename.c_str(), &existing ) ) {
+				continue;
+			}
+
+			fileSystem->RecordLevelLoadResource( LEVEL_LOAD_RESOURCE_ANIMATION,
+				filename.c_str(), "md5anim", 0, 2 );
+
+			// HUMANHEAD nla - Create our version of the class instead of theirs
+			idMD5Anim *anim = new hhMD5Anim();
+
+			if ( useGeneratedCache && anim->TryLoadGeneratedAnim( filename.c_str() ) ) {
+				animations.Set( filename.c_str(), anim );
+				common->LoadingCheckpoint();
+				continue;
+			}
+
+			idFile *file = fileSystem->OpenFileRead( filename.c_str() );
+			if ( file == NULL ) {
+				delete anim;
+				continue;
+			}
+			const int fileLength = file->Length();
+			if ( fileLength <= 0 || fileLength > ( 64 << 20 ) ) {
+				fileSystem->CloseFile( file );
+				delete anim;
+				continue;
+			}
+
+			jobs.emplace_back();
+			animPrefetchJob_t &job = jobs.back();
+			job.filename = filename;
+			job.file = file;
+			job.length = fileLength;
+			job.anim = anim;
+		}
+
+		if ( jobs.empty() ) {
+			continue;
+		}
+
+		try {
+			common->RunParallelFor( static_cast<int>( jobs.size() ), []( int index, void *userData ) {
+				animPrefetchJob_t *items = static_cast<animPrefetchJob_t *>( userData );
+				animPrefetchJob_t &job = items[ index ];
+				// one byte more than the file, left '\0': idLexer::LoadMemory does
+				// not copy the buffer and the lexer stops only at a NUL
+				std::vector<char> buffer( static_cast<size_t>( job.length ) + 1, '\0' );
+				if ( job.file->Read( buffer.data(), job.length ) == job.length ) {
+					job.parsedOk = job.anim->ParseFromBuffer(
+						buffer.data(), job.length, job.filename.c_str(), job.jointNames );
+				}
+			}, jobs.data(), 1, true );
+		} catch ( ... ) {
+			// a failed job raises its error once every worker has stopped
+			for ( size_t j = 0; j < jobs.size(); j++ ) {
+				fileSystem->CloseFile( jobs[ j ].file );
+				jobs[ j ].file = NULL;
+				delete jobs[ j ].anim;
+				jobs[ j ].anim = NULL;
+			}
+			throw;
+		}
+
+		for ( size_t j = 0; j < jobs.size(); j++ ) {
+			animPrefetchJob_t &job = jobs[ j ];
+			fileSystem->CloseFile( job.file );
+			job.file = NULL;
+
+			if ( job.parsedOk ) {
+				job.anim->FinalizeParsedJointNames( job.jointNames );
+				job.anim->WriteGeneratedAnimIfEnabled( job.filename.c_str() );
+				animations.Set( job.filename.c_str(), job.anim );
+			} else {
+				delete job.anim;
+			}
+			common->LoadingCheckpoint();
+		}
+	}
 }
 
 /*

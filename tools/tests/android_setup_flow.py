@@ -145,7 +145,7 @@ def resources() -> None:
     values = {entry.get('name'): ''.join(entry.itertext()) for entry in ET.parse(base/'res/values/strings.xml').getroot()
               if entry.get('translatable') != 'false'}
     formats = lambda value: sorted(re.findall(r'%(\d+)\$[,\d.]*([sdf])', value))
-    for locale in ('de', 'es', 'fr'):
+    for locale in ('de', 'es', 'fr', 'it'):
         translated = {entry.get('name'): ''.join(entry.itertext()) for entry in ET.parse(base/f'res/values-{locale}/strings.xml').getroot()}
         assert translated.keys() == values.keys(), f'incomplete {locale} resource set'
         for name, text in values.items():
@@ -159,7 +159,7 @@ def resources() -> None:
     assert launchers == ['.LauncherActivity'], 'unexpected public launcher'
     permissions = [node.get(ns+'name') for node in manifest.iter('uses-permission')]
     assert not any('EXTERNAL_STORAGE' in name for name in permissions), 'folder import requests broad storage access'
-    print('PASS: complete setup resource/format sets for English/German/Spanish/French; scoped public launcher')
+    print('PASS: complete setup resource/format sets for English/German/Spanish/French/Italian; scoped public launcher')
 
 
 def main() -> None:

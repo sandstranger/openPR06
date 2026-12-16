@@ -22,21 +22,6 @@ static int lastMessageTime = 0;
 // The Remastered input's history: how many messages back from the newest.
 static int messagesBack = 0;
 
-static const idMaterial *ChatFrameMaterial(const char *imagePath) {
-    // Quake 4's tooltip frame is not in Prey's paks. A missing image warns
-    // from the chat window's constructor on every map load. The draw tints
-    // whatever material it gets, so a solid white keeps the frame.
-    static const char *extensions[] = { ".tga", ".dds", ".jpg" };
-    for (int i = 0; i < 3; ++i) {
-        idStr file = imagePath;
-        file += extensions[i];
-        if (fileSystem->ReadFile(file.c_str(), NULL) != -1) {
-            return declManager->FindMaterial(imagePath);
-        }
-    }
-    return declManager->FindMaterial("_white");
-}
-
 static float ChatLabelScale(idDeviceContext *dc, const char *label, float scale, float width) {
     if (dc == NULL || label == NULL || width <= 0.0f) { return scale; }
     // Keep localized chrome legible inside deliberately narrow/custom layouts.
@@ -58,11 +43,18 @@ idChatWindow::idChatWindow(idDeviceContext *context, idUserInterfaceLocal *owner
     idParser parser(definition, idStr::Length(definition), "<openQ4 chat>",
         LEXFL_NOFATALERRORS | LEXFL_NOSTRINGCONCAT | LEXFL_ALLOWMULTICHARLITERALS);
     Parse(&parser);
+    // The control covers the whole canvas and draws and scrolls its own
+    // history (ScrollMessages); the edit window's scroller would stand 480 u
+    // tall along its trailing edge, and PREY's slider rule draws a scroller
+    // that tall even with nothing to scroll: a full-height bar over play.
+    DropScroller();
     noEvents = !input;
     if (!input) { flags &= ~WIN_CANFOCUS; }
-    frameEdge = ChatFrameMaterial("gfx/guis/mainmenu/tooltip_edge");
-    frameMid = ChatFrameMaterial("gfx/guis/mainmenu/tooltip_mid");
-    screen = ChatFrameMaterial("gfx/guis/mainmenu/screen");
+    // openPR06: Prey steel-glass framing uses crisp procedural geometry over _white
+    // (avoiding Quake 4's missing tooltip_edge / tooltip_mid / screen textures).
+    frameEdge = declManager->FindMaterial("_white");
+    frameMid = frameEdge;
+    screen = frameEdge;
 }
 
 idChatWindow::~idChatWindow() {
@@ -359,16 +351,18 @@ void idChatWindow::DrawRemasteredLines(const float edges[4]) {
         if (!gui->GetStateBool(keys[slot].live)) { continue; }
         const float alpha = idMath::ClampFloat(0.0f, 1.0f, gui->GetStateFloat(keys[slot].alpha));
         const int kind = gui->GetStateInt(keys[slot].kind);
-        const bool strogg = gui->GetStateInt(keys[slot].team, "-1") == 1;
+        const int teamIndex = gui->GetStateInt(keys[slot].team, "-1");
+        const bool redTeam = teamIndex == 0;
         const bool you = gui->GetStateBool(keys[slot].you);
         const bool teamLine = kind == 1, server = kind == 2;
-        // #FFFF8D, white, and the team text colours #AAE355 and #FF8E00.
-        const char *teamInk = strogg ? "^c950" : "^c683";
+        // openPR06 Prey steel-glass palette: Red (#D45B6A) / Blue (#6888F0) team ink,
+        // cool pale ice (#CCDEFA) for all-chat, muted slate for server lines.
+        const char *teamInk = redTeam ? "^c945" : "^c579";
         idStr words;
         if (!server) {
             words = va("%s%s: ", you || !teamLine ? "^c999" : teamInk, gui->GetStateString(keys[slot].name));
         }
-        words += server ? "^c999" : teamLine ? teamInk : "^c995";
+        words += server ? "^c789" : teamLine ? teamInk : "^c899";
         words += gui->GetStateString(keys[slot].text);
         const float indent = teamLine ? tagWidth + 4.0f : 0.0f;
         const float wordsWidth = Max(32.0f, boxWidth - padding * 2.0f - indent);
@@ -380,13 +374,14 @@ void idChatWindow::DrawRemasteredLines(const float edges[4]) {
         const float height = lines * pitch;
         const float top = bottom - height;
         if (top < 0.0f - edges[1]) { break; }
-        dc->DrawFilledRect(left, top, plateWidth, height, you ? idVec4(0.545f, 0.588f, 0.294f, 0.30f * alpha) :
-            idVec4(0.0f, 0.0f, 0.0f, 0.35f * alpha));
+        dc->DrawFilledRect(left, top, plateWidth, height, you ? idVec4(0.329f, 0.396f, 0.475f, 0.38f * alpha) :
+            idVec4(0.024f, 0.035f, 0.059f, 0.56f * alpha));
+        dc->DrawFilledRect(left, top, 2.0f, height, idVec4(0.702f, 0.776f, 0.886f, 0.72f * alpha));
         if (teamLine) {
-            // The header-band tag: the team's text colour at 0.85 under dark Lowpixel.
-            const idVec4 plate = strogg ? idVec4(1.0f, 0.557f, 0.0f, 0.85f * alpha) : idVec4(0.667f, 0.890f, 0.333f, 0.85f * alpha);
+            // Prey TDM team badge: Red (#B23A4A) or Blue (#3640C8) plate under bright ink.
+            const idVec4 plate = redTeam ? idVec4(0.698f, 0.227f, 0.290f, 0.88f * alpha) : idVec4(0.212f, 0.251f, 0.784f, 0.88f * alpha);
             dc->DrawFilledRect(left + padding, top + 1.0f, tagWidth, 10.0f, plate);
-            dc->DrawText(tag, tagScale, 1, idVec4(0.063f, 0.078f, 0.039f, alpha),
+            dc->DrawText(tag, tagScale, 1, idVec4(0.95f, 0.97f, 1.0f, alpha),
                 idRectangle(left + padding, top + 1.0f, tagWidth, 10.0f), false);
         }
         const idVec4 ink(1.0f, 1.0f, 1.0f, server ? 0.7f * alpha : alpha);
@@ -465,38 +460,39 @@ void idChatWindow::Draw(int time, float x, float y) {
     const float top = bottom - height;
     const float opacity = ui_chatAlpha.GetFloat() * alpha;
 
-    // Native Quake 4 chamfered frame, with a softer upper edge for older lines.
-    const float cap = Min(16.0f, height * 0.5f);
-    const idVec4 rail(0.545f, 0.588f, 0.294f, opacity);
-    if (frameEdge != NULL) { dc->DrawMaterial(left, top, width, cap, frameEdge, rail); }
-    if (frameMid != NULL) { dc->DrawMaterial(left, top + cap, width, height - cap * 2.0f, frameMid, rail); }
-    if (frameEdge != NULL) { dc->DrawMaterial(left, bottom - cap, width, cap, frameEdge, rail, -1, -1); }
-    if (screen != NULL) {
-        for (float band = 4.0f; band < height - 4.0f;) {
-            const bool fadingTop = !editing && count > 2 && band < lineHeight * 2.0f;
-            const float fade = fadingTop ? idMath::ClampFloat(0.15f, 1.0f, band / (lineHeight * 2.0f)) : 1.0f;
-            const float bandHeight = fadingTop ? Min(4.0f, height - 4.0f - band) : height - 4.0f - band;
-            if (bandHeight <= 0.0f) { break; }
-            dc->PushClipRect(left + 4, top + band, width - 8, bandHeight);
-            dc->DrawMaterial(left + 4, top + 4, width - 8, height - 8, screen,
-                idVec4(0.09f, 0.11f, 0.07f, opacity * fade));
-            dc->PopClipRect();
-            band += bandHeight;
-        }
+    // openPR06: Prey steel-glass surface (#06090F) with 1 u steel rail (#B3C6E2)
+    // and subtle upper fade for older passive messages.
+    const float fillOpacity = idMath::ClampFloat(0.0f, 1.0f, opacity * 1.45f);
+    for (float band = 1.0f; band < height - 1.0f;) {
+        const bool fadingTop = !editing && count > 2 && band < lineHeight * 2.0f;
+        const float fade = fadingTop ? idMath::ClampFloat(0.20f, 1.0f, band / (lineHeight * 2.0f)) : 1.0f;
+        const float bandHeight = fadingTop ? Min(4.0f, height - 1.0f - band) : height - 1.0f - band;
+        if (bandHeight <= 0.0f) { break; }
+        dc->DrawFilledRect(left + 1.0f, top + band, width - 2.0f, bandHeight,
+            idVec4(0.024f, 0.035f, 0.059f, fillOpacity * fade));
+        band += bandHeight;
     }
+    const idVec4 rail(0.702f, 0.776f, 0.886f, idMath::ClampFloat(0.0f, 1.0f, opacity * 1.4f));
+    const idVec4 innerRim(0.329f, 0.396f, 0.475f, idMath::ClampFloat(0.0f, 1.0f, opacity * 1.1f));
+    dc->DrawFilledRect(left, top, width, 1.0f, innerRim);
+    dc->DrawFilledRect(left, bottom - 1.0f, width, 1.0f, rail);
+    dc->DrawFilledRect(left, top, 2.0f, height, rail);
+    dc->DrawFilledRect(left + width - 1.0f, top, 1.0f, height, innerRim);
+
     const std::size_t first = chatHistory.First(rows, visibleRows);
     for (int i = 0; i < count; ++i) {
         const oq4chat::Row &row = rows[first + i];
         const float fade = !editing && count > 2 ? Min(1.0f, (i + 1) / 3.0f) : 1.0f;
-        idVec4 color = row.team ? idVec4(0.45f, 0.85f, 0.8f, alpha * fade) : idVec4(0.95f, 0.95f, 0.88f, alpha * fade);
+        idVec4 color = row.team ? idVec4(0.56f, 0.84f, 0.96f, alpha * fade) : idVec4(0.86f, 0.91f, 0.98f, alpha * fade);
         dc->DrawText(row.text.c_str(), textScale, 0, color,
             idRectangle(left + padding, top + padding + i * lineHeight, width - padding * 2, lineHeight), false, -1, false, NULL, 0, 0, 1);
     }
     if (!editing) { return; }
     const float inputY = top + padding + count * lineHeight;
+    dc->DrawFilledRect(left + 4.0f, inputY - 2.0f, width - 8.0f, 1.0f, idVec4(0.702f, 0.776f, 0.886f, 0.28f));
     const char *label = common->GetLocalizedString(gui->GetStateBool("messagemode") ? "#str_42831" : "#str_42830");
     const float labelWidth = Min(width * 0.4f, static_cast<float>(dc->TextWidth(label, textScale, -1)) + padding);
-    dc->DrawText(label, ChatLabelScale(dc, label, textScale, labelWidth - padding), 0, idVec4(0.890f, 0.537f, 0, 1),
+    dc->DrawText(label, ChatLabelScale(dc, label, textScale, labelWidth - padding), 0, idVec4(0.800f, 0.871f, 0.980f, 1.0f),
         idRectangle(left + padding, inputY, labelWidth, lineHeight), false);
     textRect = idRectangle(left + padding + labelWidth, inputY, width - padding * 2 - labelWidth, lineHeight);
     EnsureCursorVisible();
@@ -505,6 +501,6 @@ void idChatWindow::Draw(int time, float x, float y) {
     dc->PopClipRect();
     const char *hint = common->GetLocalizedString(!chatHistory.Following() ? "#str_42833" :
         (gui->GetStateBool("chatTeamAvailable") ? "#str_42832" : "#str_42834"));
-    dc->DrawText(hint, ChatLabelScale(dc, hint, textScale * 0.7f, width - padding * 2), 0, idVec4(0.72f, 0.76f, 0.63f, 1),
+    dc->DrawText(hint, ChatLabelScale(dc, hint, textScale * 0.7f, width - padding * 2), 0, idVec4(0.680f, 0.755f, 0.860f, 0.92f),
         idRectangle(left + padding, inputY + lineHeight, width - padding * 2, lineHeight), false);
 }

@@ -49,7 +49,7 @@ hhBindController::~hhBindController() {
 
 void hhBindController::Save(idSaveGame *savefile) const {
 	boundRider.Save(savefile);
-	savefile->WriteObject( hand );
+	hand.Save(savefile);
 	savefile->WriteBool( bLooseBind );
 	savefile->WriteBool( bOrientPlayer );
 	savefile->WriteStaticObject( force );
@@ -62,7 +62,7 @@ void hhBindController::Save(idSaveGame *savefile) const {
 
 void hhBindController::Restore( idRestoreGame *savefile ) {
 	boundRider.Restore(savefile);
-	savefile->ReadObject( reinterpret_cast<idClass *&>(hand) );
+	hand.Restore(savefile);
 	savefile->ReadBool( bLooseBind );
 	savefile->ReadBool( bOrientPlayer );
 	savefile->ReadStaticObject( force );
@@ -143,10 +143,10 @@ void hhBindController::CreateHand(hhPlayer *player) {
 }
 
 void hhBindController::ReleaseHand() {
-	if (hand) {
+	if ( hand.IsValid() ) {
 		hand->RemoveHand();
-		hand = NULL;
 	}
+	hand = NULL;
 }
 
 void hhBindController::SetRiderParameters(const char *animname, const char *handname, float yaw, float pitch) {
@@ -161,9 +161,12 @@ bool hhBindController::ValidRider(idEntity *ent) const {
 }
 
 void hhBindController::Attach(idEntity *ent, bool loose, int bodyID, idVec3 &point) {
+	if ( !ValidRider( ent ) ) {
+		return;
+	}
 	hhPlayer *player = ent->IsType(hhPlayer::Type) ? static_cast<hhPlayer *>(ent) : NULL;
 
-	if (GetRider()==NULL && ValidRider(ent)) {
+	if (GetRider()==NULL) {
 
 		bLooseBind = loose;
 
@@ -226,7 +229,7 @@ void hhBindController::Detach() {
 		if (player) {
 			player->bClampYaw = false;
 
-			if (gameLocal.isMultiplayer) { //do not fiddle with the player's anims in MP when he is grabbed, let him act normally
+			if ( !gameLocal.isMultiplayer ) { //do not fiddle with the player's anims in MP when he is grabbed, let him act normally
 				// Release player animation
 				player->AI_BOUND = false;
 				player->SetAnimState( ANIMCHANNEL_TORSO, "Torso_Idle", 4 );

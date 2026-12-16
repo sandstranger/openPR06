@@ -1279,7 +1279,7 @@ bool idAnimBlend::SetSyncedAnimWeight( int num, float weight ) {
 		return false;
 	}
 
-	if ( ( num < 0 ) || ( num > anim->NumAnims() ) ) {
+	if ( ( num < 0 ) || ( num >= anim->NumAnims() ) || ( num >= ANIM_MaxSyncedAnims ) ) {
 		return false;
 	}
 
@@ -2051,7 +2051,7 @@ void idAnimBlend::BlendDeltaRotation( int fromtime, int totime, idQuat &blendDel
 				q1.Slerp( q1, q3, lerp );
 
 				anim->GetOriginRotation( q3, i, time2, cycle );
-				q2.Slerp( q1, q3, lerp );
+				q2.Slerp( q2, q3, lerp );
 			}
 		}
 	}
@@ -2125,6 +2125,7 @@ idDeclModelDef::idDeclModelDef
 idDeclModelDef::idDeclModelDef() {
 	modelHandle	= NULL;
 	skin		= NULL;
+	hashesBuilt	= false;
 	offset.Zero();
 	for ( int i = 0; i < ANIM_NumAnimChannels; i++ ) {
 		channelJoints[i].Clear();
@@ -2193,12 +2194,45 @@ void idDeclModelDef::FreeData( void ) {
 	anims.DeleteContents( true );
 	joints.Clear();
 	jointParents.Clear();
+	jointNameHash.Free();
+	animNameHash.Free();
+	animFullNameHash.Free();
+	hashesBuilt = false;
 	modelHandle	= NULL;
 	skin = NULL;
 	offset.Zero();
 	for ( int i = 0; i < ANIM_NumAnimChannels; i++ ) {
 		channelJoints[i].Clear();
 	}
+}
+
+/*
+====================
+idDeclModelDef::BuildLookupHashes
+====================
+*/
+void idDeclModelDef::BuildLookupHashes( void ) const {
+	jointNameHash.Clear();
+	animNameHash.Clear();
+	animFullNameHash.Clear();
+
+	if ( modelHandle != NULL ) {
+		if ( !modelHandle->IsLoaded() ) {
+			Touch();
+		}
+		const idMD5Joint *md5Joints = modelHandle->GetJoints();
+		const int count = Min( joints.Num(), modelHandle->NumJoints() );
+		if ( md5Joints != NULL ) {
+			for ( int i = 0; i < count; i++ ) {
+				jointNameHash.Add( jointNameHash.GenerateKey( md5Joints[i].name.c_str(), false ), i );
+			}
+		}
+	}
+	for ( int i = 0; i < anims.Num(); i++ ) {
+		animNameHash.Add( animNameHash.GenerateKey( anims[i]->Name(), true ), i );
+		animFullNameHash.Add( animFullNameHash.GenerateKey( anims[i]->FullName(), true ), i );
+	}
+	hashesBuilt = true;
 }
 
 /*
@@ -2216,16 +2250,23 @@ idDeclModelDef::FindJoint
 ====================
 */
 const jointInfo_t *idDeclModelDef::FindJoint( const char *name ) const {
-	int					i;
-	const idMD5Joint	*joint;
-
-	if ( !modelHandle ) {
+	if ( !modelHandle || name == NULL ) {
 		return NULL;
 	}
-	
-	joint = modelHandle->GetJoints();
-	for( i = 0; i < joints.Num(); i++, joint++ ) {
-		if ( !joint->name.Icmp( name ) ) {
+	if ( !modelHandle->IsLoaded() ) {
+		Touch();
+	}
+	if ( !hashesBuilt ) {
+		BuildLookupHashes();
+	}
+	const idMD5Joint *md5Joints = modelHandle->GetJoints();
+	const int count = Min( joints.Num(), modelHandle->NumJoints() );
+	if ( md5Joints == NULL || count <= 0 ) {
+		return NULL;
+	}
+	const int hash = jointNameHash.GenerateKey( name, false );
+	for ( int i = jointNameHash.First( hash ); i != -1; i = jointNameHash.Next( i ) ) {
+		if ( i >= 0 && i < count && !md5Joints[i].name.Icmp( name ) ) {
 			return &joints[ i ];
 		}
 	}
@@ -2266,10 +2307,13 @@ void idDeclModelDef::GetJointList( const char *jointnames, idList<jointHandle_t>
 	if ( !modelHandle ) {
 		return;
 	}
+	if ( !modelHandle->IsLoaded() ) {
+		Touch();
+	}
 
 	jointList.Clear();
 
-	num = modelHandle->NumJoints();
+	num = Min( joints.Num(), modelHandle->NumJoints() );
 
 	// scan through list of joints and add each to the joint list
 	pos = jointnames;
@@ -2366,6 +2410,12 @@ idDeclModelDef::GetDefaultPose
 =====================
 */
 const idJointQuat *idDeclModelDef::GetDefaultPose( void ) const {
+	if ( !modelHandle ) {
+		return NULL;
+	}
+	if ( !modelHandle->IsLoaded() ) {
+		Touch();
+	}
 	return modelHandle->GetDefaultPose();
 }
 
@@ -2378,6 +2428,10 @@ void idDeclModelDef::SetupJoints( int *numJoints, idJointMat **jointList, idBoun
 	int					num;
 	const idJointQuat	*pose;
 	idJointMat			*list;
+
+	if ( modelHandle && !modelHandle->IsLoaded() ) {
+		Touch();
+	}
 
 	if ( !modelHandle || modelHandle->IsDefaultModel() ) {
 		Mem_Free16( (*jointList) );
@@ -2398,7 +2452,7 @@ void idDeclModelDef::SetupJoints( int *numJoints, idJointMat **jointList, idBoun
 	pose = GetDefaultPose();
 
 	// convert the joint quaternions to joint matrices
-	SIMDProcessor->ConvertJointQuatsToJointMats( list, pose, joints.Num() );
+	SIMDProcessor->ConvertJointQuatsToJointMats( list, pose, Min( num, joints.Num() ) );
 
 	// check if we offset the model by the origin joint
 	if ( removeOriginOffset ) {
@@ -2504,6 +2558,9 @@ bool idDeclModelDef::ParseAnim( idLexer &src, int numDefaultAnims ) {
 			return false;
 		}
 
+		if ( modelHandle && !modelHandle->IsLoaded() ) {
+			Touch();
+		}
 		md5anim->CheckModelHierarchy( modelHandle );
 
 		if ( numAnims > 0 ) {
@@ -2597,6 +2654,115 @@ bool idDeclModelDef::ParseAnim( idLexer &src, int numDefaultAnims ) {
 
 /*
 ================
+G_CollectModelDefAnimFiles
+
+Lightweight syntax pre-scanner for modelDef decl text: collects every anim
+source path (and optional inherit targets) without mutating game/decl state so
+the caller can decode .md5anim files in parallel before ParseAnim runs.
+================
+*/
+static void G_CollectModelDefAnimFiles( const char *text, int textLength, const char *fileName, int lineNum, idList<idStr> &outAnimFiles, idList<idStr> *outInherits ) {
+	if ( text == NULL || textLength <= 0 ) {
+		return;
+	}
+	idLexer scan;
+	scan.LoadMemory( text, textLength, fileName ? fileName : "<modelDef>", lineNum );
+	scan.SetFlags( DECL_LEXER_FLAGS );
+	if ( !scan.SkipUntilString( "{" ) ) {
+		return;
+	}
+	idToken token;
+	idToken arg;
+	while ( scan.ReadToken( &token ) ) {
+		if ( token == "}" ) {
+			break;
+		}
+		if ( token == "{" ) {
+			scan.SkipBracedSection( false );
+			continue;
+		}
+		if ( token == "inherit" ) {
+			if ( scan.ReadToken( &arg ) && outInherits != NULL ) {
+				outInherits->Append( arg );
+			}
+		} else if ( token == "anim" ) {
+			// Syntax: anim <realname> <file1> [, <file2> ...] [ { frame commands } ]
+			if ( !scan.ReadToken( &arg ) ) {
+				break;
+			}
+			do {
+				if ( !scan.ReadToken( &arg ) ) {
+					break;
+				}
+				outAnimFiles.Append( arg );
+			} while ( scan.CheckTokenString( "," ) );
+			if ( scan.CheckTokenString( "{" ) ) {
+				scan.SkipBracedSection( false );
+			}
+		}
+	}
+}
+
+void G_PrefetchModelDefAnimsRecursive( const idList<idStr> &modelDefNames ) {
+	if ( modelDefNames.Num() == 0 || common->GetParallelWorkerCount() <= 0 ) {
+		return;
+	}
+	idList<idStr> queue;
+	idHashIndex visitedHash;
+	idList<idStr> animFiles;
+	queue.SetGranularity( 64 );
+	animFiles.SetGranularity( 256 );
+
+	auto enqueueModelDef = [&]( const char *name ) {
+		if ( name == NULL || !name[ 0 ] ) {
+			return;
+		}
+		const int key = visitedHash.GenerateKey( name, false );
+		for ( int i = visitedHash.First( key ); i != -1; i = visitedHash.Next( i ) ) {
+			if ( queue[ i ].Icmp( name ) == 0 ) {
+				return;
+			}
+		}
+		const int idx = queue.Append( name );
+		visitedHash.Add( key, idx );
+	};
+
+	for ( int i = 0; i < modelDefNames.Num(); i++ ) {
+		enqueueModelDef( modelDefNames[ i ].c_str() );
+	}
+
+	idList<char> textBuf;
+	for ( int q = 0; q < queue.Num(); q++ ) {
+		const char *declFile = NULL;
+		int declLine = 0;
+		const int len = declManager->GetDeclSourceText( DECL_MODELDEF, queue[ q ].c_str(), NULL, 0, &declFile, &declLine );
+		if ( len <= 0 ) {
+			continue;
+		}
+		textBuf.SetNum( len + 1, false );
+		if ( declManager->GetDeclSourceText( DECL_MODELDEF, queue[ q ].c_str(), textBuf.Ptr(), textBuf.Num() ) != len ) {
+			continue;
+		}
+
+		idList<idStr> inherits;
+		G_CollectModelDefAnimFiles( textBuf.Ptr(), len, declFile, declLine, animFiles, &inherits );
+		for ( int h = 0; h < inherits.Num(); h++ ) {
+			enqueueModelDef( inherits[ h ].c_str() );
+		}
+	}
+
+	if ( animFiles.Num() > 1 ) {
+		const int prefetchStartMsec = sys->Milliseconds();
+		animationLib.PrefetchAnimsParallel( animFiles );
+		if ( cvarSystem->GetCVarBool( "com_showLevelLoadTimes" ) ) {
+			gameLocal.Printf( "Parallel anim prefetch: modelDefs=%d animRefs=%d in %d msec\n",
+				queue.Num(), animFiles.Num(), sys->Milliseconds() - prefetchStartMsec );
+		}
+	}
+}
+
+/*
+================
 idDeclModelDef::Parse
 ================
 */
@@ -2624,6 +2790,16 @@ bool idDeclModelDef::Parse( const char *text, const int textLength, bool noCachi
 	jointHandle_t		jointnum;
 	idList<jointHandle_t> jointList;
 	int					numDefaultAnims;
+
+	(void)noCaching;
+
+	if ( common->GetParallelWorkerCount() > 0 && text != NULL && textLength > 0 ) {
+		idList<idStr> preScanAnims;
+		G_CollectModelDefAnimFiles( text, textLength, GetFileName(), GetLineNum(), preScanAnims, NULL );
+		if ( preScanAnims.Num() > 1 ) {
+			animationLib.PrefetchAnimsParallel( preScanAnims );
+		}
+	}
 
 	src.LoadMemory( text, textLength, GetFileName(), GetLineNum() );
 	src.SetFlags( DECL_LEXER_FLAGS );
@@ -2655,6 +2831,7 @@ bool idDeclModelDef::Parse( const char *text, const int textLength, bool noCachi
 				return false;
 			} else {
 				CopyDecl( copy );
+				Touch();
 				numDefaultAnims = anims.Num();
 			}
 		} else if ( token == "skin" ) {
@@ -2877,6 +3054,7 @@ bool idDeclModelDef::Parse( const char *text, const int textLength, bool noCachi
 	// shrink the anim list down to save space
 	anims.SetGranularity( 1 );
 	anims.SetNum( anims.Num() );
+	hashesBuilt = false;
 
 	(void)noCaching;
 	return true;
@@ -2888,15 +3066,18 @@ idDeclModelDef::HasAnim
 =====================
 */
 bool idDeclModelDef::HasAnim( const char *name ) const {
-	int	i;
-
-	// find any animations with same name
-	for( i = 0; i < anims.Num(); i++ ) {
+	if ( name == NULL ) {
+		return false;
+	}
+	if ( !hashesBuilt ) {
+		BuildLookupHashes();
+	}
+	const int hash = animNameHash.GenerateKey( name, true );
+	for ( int i = animNameHash.First( hash ); i != -1; i = animNameHash.Next( i ) ) {
 		if ( !strcmp( anims[ i ]->Name(), name ) ) {
 			return true;
 		}
 	}
-	
 	return false;
 }
 
@@ -2917,10 +3098,14 @@ Gets the exact anim for the name, without randomization.
 =====================
 */
 int idDeclModelDef::GetSpecificAnim( const char *name ) const {
-	int	i;
-
-	// find a specific animation
-	for( i = 0; i < anims.Num(); i++ ) {
+	if ( name == NULL ) {
+		return 0;
+	}
+	if ( !hashesBuilt ) {
+		BuildLookupHashes();
+	}
+	const int hash = animFullNameHash.GenerateKey( name, true );
+	for ( int i = animFullNameHash.First( hash ); i != -1; i = animFullNameHash.Next( i ) ) {
 		if ( !strcmp( anims[ i ]->FullName(), name ) ) {
 			// HUMANHED nla - Allow us to determine if they got the name exactly.  Used to determine if we should randomly cycle over this anim
 			(( hhAnim * ) anims[ i ])->exactMatch = true;
@@ -2952,22 +3137,28 @@ idDeclModelDef::GetAnim
 =====================
 */
 int idDeclModelDef::GetAnim( const char *name ) const {
-	int				i;
 	int				which;
 	const int		MAX_ANIMS = 64;
 	int				animList[ MAX_ANIMS ];
 	int				numAnims;
 	int				len;
 
+	if ( name == NULL ) {
+		return 0;
+	}
 	len = strlen( name );
 	if ( len && idStr::CharIsNumeric( name[ len - 1 ] ) ) {
 		// find a specific animation
 		return GetSpecificAnim( name );
 	}
 
+	if ( !hashesBuilt ) {
+		BuildLookupHashes();
+	}
 	// find all animations with same name
 	numAnims = 0;
-	for( i = 0; i < anims.Num(); i++ ) {
+	const int hash = animNameHash.GenerateKey( name, true );
+	for ( int i = animNameHash.First( hash ); i != -1; i = animNameHash.Next( i ) ) {
 		if ( !strcmp( anims[ i ]->Name(), name ) ) {
 			animList[ numAnims++ ] = i;
 			if ( numAnims >= MAX_ANIMS ) {
@@ -3046,7 +3237,7 @@ idDeclModelDef::GetJoint
 =====================
 */
 const jointInfo_t *idDeclModelDef::GetJoint( int jointHandle ) const {
-	if ( ( jointHandle < 0 ) || ( jointHandle > joints.Num() ) ) {
+	if ( ( jointHandle < 0 ) || ( jointHandle >= joints.Num() ) ) {
 		gameLocal.Error( "idDeclModelDef::GetJoint : joint handle out of range" );
 	}
 	return &joints[ jointHandle ];
@@ -3063,12 +3254,18 @@ const char *idDeclModelDef::GetJointName( int jointHandle ) const {
 	if ( !modelHandle ) {
 		return NULL;
 	}
+	if ( !modelHandle->IsLoaded() ) {
+		Touch();
+	}
 	
-	if ( ( jointHandle < 0 ) || ( jointHandle > joints.Num() ) ) {
+	if ( ( jointHandle < 0 ) || ( jointHandle >= joints.Num() ) || ( jointHandle >= modelHandle->NumJoints() ) ) {
 		gameLocal.Error( "idDeclModelDef::GetJointName : joint handle out of range" );
 	}
 
 	joint = modelHandle->GetJoints();
+	if ( joint == NULL ) {
+		return NULL;
+	}
 	return joint[ jointHandle ].name.c_str();
 }
 
@@ -3947,10 +4144,19 @@ bool idAnimator::GetBounds( int currentTime, idBounds &bounds ) {
 		if ( !frameBounds.IsCleared() ) {
 			bounds = frameBounds;
 			return true;
-		} else {
-			bounds.Zero();
-			return false;
+		} else if ( g_animatorBoundsFromReference.GetBool() && modelDef->ModelHandle() != NULL ) {
+			bounds = modelDef->ModelHandle()->Bounds( NULL );
+			if ( !bounds.IsCleared() ) {
+				bounds.TranslateSelf( modelDef->GetVisualOffset() );
+				if ( entity && entity->IsScaled() ) {
+					bounds = hhUtils::ScaleBounds( bounds, entity->GetScale() );
+				}
+				frameBounds = bounds;
+				return true;
+			}
 		}
+		bounds.Zero();
+		return false;
 	}
 
 	bounds.TranslateSelf( modelDef->GetVisualOffset() );

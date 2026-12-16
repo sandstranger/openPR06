@@ -554,7 +554,7 @@ static void AsyncServer_WriteConnectRoster( idBitMsg &msg, const serverClient_t 
 			entry.slot = static_cast<std::uint8_t>( i );
 			entry.flags = ( clients[ i ].channel.GetRemoteAddress().type == NA_BOT ? idConnectRoster::FLAG_BOT : 0 ) |
 				( !idStr::Icmp( info.GetString( "ui_spectate" ), "Spectate" ) ? idConnectRoster::FLAG_SPECTATOR : 0 );
-			entry.team = !idStr::Icmp( info.GetString( "ui_team" ), "Strogg" ) ? 1 : 0;
+			entry.team = ( !idStr::Icmp( info.GetString( "ui_team" ), "Blue" ) || !idStr::Icmp( info.GetString( "ui_team" ), "Strogg" ) ) ? 1 : 0;
 			// A name cut inside a character is dropped by the client's sanitizer.
 			idStr::Copynz( entry.name, info.GetString( "ui_name" ), sizeof( entry.name ) );
 		} else if ( clients[ i ].clientState >= SCS_PUREWAIT ) {
@@ -1882,14 +1882,9 @@ bool idAsyncServer::SendEmptyToClient( int clientNum, bool force ) {
 bool idAsyncServer::LocalClientSendVoiceMessage( const idBitMsg &msg ) {
 	if ( localClientNum < 0 || localClientNum >= MAX_ASYNC_CLIENTS ||
 		clients[localClientNum].clientState != SCS_INGAME || msg.GetSize() <= 0 || msg.GetSize() > 384 ) return false;
-#if defined( HUMANHEAD )
-	// OPENPR06-GATED(D9): Prey's v7 idGame has no voice recipients.
-	return false;
-#else
 	msg.BeginReading();
 	game->ServerReceiveVoice( localClientNum, msg );
 	return true;
-#endif
 }
 
 bool idAsyncServer::SendVoiceMessage( int clientNum, const idBitMsg &payload ) {
@@ -1897,14 +1892,9 @@ bool idAsyncServer::SendVoiceMessage( int clientNum, const idBitMsg &payload ) {
 	serverClient_t& client = clients[clientNum];
 	if ( client.clientState != SCS_INGAME ) return false;
 	if ( clientNum == localClientNum ) {
-#if defined( HUMANHEAD )
-		// OPENPR06-GATED(D9): Prey's v7 idGame has no voice recipients.
-		return false;
-#else
 		payload.BeginReading();
 		game->ClientReceiveVoice( payload );
 		return true;
-#endif
 	}
 	return client.voiceMailbox.Push( payload.GetData(), payload.GetSize(), uint32_t( Sys_Milliseconds() ) );
 }
@@ -1933,6 +1923,10 @@ void idAsyncServer::FlushVoiceMessages() {
 		msg.WriteByte( SERVER_UNRELIABLE_MESSAGE_VOICE );
 		msg.WriteData( frames, length );
 		client.channel.SendMessage( serverPort, serverTime, msg );
+		int voiceFragments = 0;
+		while ( client.channel.UnsentFragmentsLeft() && voiceFragments++ < 8 ) {
+			client.channel.SendNextFragment( serverPort, serverTime );
+		}
 	}
 }
 
@@ -2076,8 +2070,8 @@ bool idAsyncServer::SendSnapshotToClient( int clientNum ) {
 			continue;
 		}
 
-		// if the client is not in the PVS
-		if ( !( clientInPVS[i >> 5] & ( 1u << ( i & 31 ) ) ) ) {
+		// if the client is not in the PVS (Prey's ServerWriteSnapshot packs byte bitfields)
+		if ( !( clientInPVS[i >> 3] & ( 1u << ( i & 7 ) ) ) ) {
 			continue;
 		}
 
@@ -2266,12 +2260,9 @@ void idAsyncServer::ProcessUnreliableClientMessage( int clientNum, const idBitMs
 	id = msg.ReadByte();
 	switch( id ) {
 		case CLIENT_UNRELIABLE_MESSAGE_VOICE: {
-#if !defined( HUMANHEAD )
-			// OPENPR06-GATED(D9): Prey's v7 idGame has no voice recipients.
 			if ( client.clientState == SCS_INGAME && msg.GetRemainingData() > 0 && msg.GetRemainingData() <= 384 ) {
 				game->ServerReceiveVoice( clientNum, msg );
 			}
-#endif
 			break;
 		}
 		case CLIENT_UNRELIABLE_MESSAGE_EMPTY: {
@@ -3132,6 +3123,7 @@ void idAsyncServer::ProcessConnectMessage( const netadr_t from, const idBitMsg &
 		common->DPrintf( "connect from %s rejected: truncated GUID\n", Sys_NetAdrToString( from ) );
 		return;
 	}
+	idStr::Copynz( challenges[ ichallenge ].guid, guid, sizeof( challenges[ ichallenge ].guid ) );
 	challenges[ ichallenge ].OS = OS;
 
 	switch ( challenges[ ichallenge ].authState ) {
@@ -3542,9 +3534,16 @@ void idAsyncServer::ExecuteRemoteConsoleCommand( const netadr_t from, const char
 		rconSource_t( const netadr_t &address ) { idAsyncNetwork::serverRconFrom.SetString( Sys_NetAdrToString( address ) ); }
 		~rconSource_t() { idAsyncNetwork::serverRconFrom.SetString( "" ); }
 	} rconSource( from );
-	common->BeginRedirect( (char *)msgBuf, sizeof( msgBuf ), RConRedirect );
-	cmdSystem->BufferCommandText( CMD_EXEC_NOW, command );
-	common->EndRedirect();
+	struct rconRedirect_t {
+		rconRedirect_t( char *buf, int size, void (*flush)( const char * ) ) { common->BeginRedirect( buf, size, flush ); }
+		~rconRedirect_t() { common->EndRedirect(); }
+	};
+	{
+		// Ending the redirect sends what the command printed, so it ends before
+		// the check below.
+		rconRedirect_t rconRedirect( (char *)msgBuf, sizeof( msgBuf ), RConRedirect );
+		cmdSystem->BufferCommandText( CMD_EXEC_NOW, command );
+	}
 
 	if ( noRconOutput ) {
 		PrintOOB( rconAddress, SERVER_PRINT_RCON, "#str_04848" );
@@ -3712,7 +3711,7 @@ idAsyncServer::ProcessRemoteConsole2Message
 */
 void idAsyncServer::ProcessRemoteConsole2Message( const netadr_t from, const idBitMsg &msg ) {
 	const int fixedPrefixBytes = 1 + idRcon2::NONCE_BYTES + idRcon2::NONCE_BYTES;
-	if ( msg.GetRemainingData() < fixedPrefixBytes + 1 + idRcon2::PROOF_BYTES ||
+	if ( msg.GetRemainingData() < fixedPrefixBytes + 1 + static_cast<int>( idRcon2::PROOF_BYTES ) ||
 		!RefreshRcon2Verifier() || !AllowRconProofAttempt( from ) ) {
 		return;
 	}
@@ -3773,10 +3772,10 @@ void idAsyncServer::ProcessRemoteConsole2Message( const netadr_t from, const idB
 		RecordRconFailure( from );
 		PrintOOB( from, SERVER_PRINT_MISC, "#str_04847" );
 	} else {
-		const int slot = RconRateSlot( from, false );
-		if ( slot >= 0 ) {
-			rconRateLimits[ slot ].failureCount = 0;
-			rconRateLimits[ slot ].failureWindowStart = serverTime;
+		const int rateSlot = RconRateSlot( from, false );
+		if ( rateSlot >= 0 ) {
+			rconRateLimits[ rateSlot ].failureCount = 0;
+			rconRateLimits[ rateSlot ].failureWindowStart = nowTime;
 		}
 		ExecuteRemoteConsoleCommand( from, command, true );
 	}
@@ -3977,6 +3976,7 @@ bool idAsyncServer::ConnectionlessMessage( const netadr_t from, const idBitMsg &
 		}
 		if ( idAsyncNetwork::LANServer.GetBool() ) {
 			common->DPrintf( "auth message from master. net_LANServer is enabled, ignored.\n" );
+			return false;
 		}
 		ProcessAuthMessage( msg );
 		return false;

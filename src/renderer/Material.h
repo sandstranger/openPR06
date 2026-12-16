@@ -948,9 +948,10 @@ public:
 	// particle system to emit from surface and table for turbulent
 	const idDecl* GetDeformDecl(void) const { return deformDecl; }
 
-	// Legacy first non-explicit stage query.  Stage renderers should inspect the
-	// stage itself; surface setup uses GetSurfaceTexgen for generated vertices.
-	texgen_t			Texgen() const;
+	// Legacy first non-explicit stage query, cached at parse time.  Stage
+	// renderers should inspect the stage itself; surface setup uses
+	// GetSurfaceTexgen for generated vertices.
+	texgen_t			Texgen() const { return cachedTexgen; }
 	bool				HasTexgen( texgen_t texgen ) const;
 	texgen_t			GetSurfaceTexgen() const;
 
@@ -1151,6 +1152,8 @@ private:
 
 	int					numStages;
 	int					numAmbientStages;
+	texgen_t			cachedTexgen;		// first non-explicit stage texgen, cached at parse time
+	uint64_t			dynamicRegisterMask[2];	// bitset of op destination registers [0..127]
 
 	shaderStage_t* stages;
 

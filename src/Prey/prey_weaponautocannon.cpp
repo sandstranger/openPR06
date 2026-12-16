@@ -211,7 +211,7 @@ void hhWeaponAutoCannon::Event_SpawnSparkLocal( const char* defName ) {
 	beamSystem->fl.clientEvents = true;
 
 	beamSystem->fl.neverDormant = true;
-	beamSystem->GetRenderEntity()->weaponDepthHack = true;
+	beamSystem->GetRenderEntity()->weaponDepthHack = !( owner.IsValid() && owner->IsVRHandAiming() );
 	beamSystem->GetRenderEntity()->allowSurfaceInViewID = owner->entityNumber + 1;
 }
 
@@ -233,7 +233,7 @@ void hhWeaponAutoCannon::Event_SpawnRearGasFX() {
 
 	//Checking if fx's are done yet.  Only want to get in when fx's are done
 	if( !rearGasFxL.IsValid() && !rearGasFxR.IsValid() ) {
-		fxInfo.UseWeaponDepthHack( true );
+		fxInfo.UseWeaponDepthHack( !( owner.IsValid() && owner->IsVRHandAiming() ) );
 		fxInfo.RemoveWhenDone( true );
 
 		BroadcastFxInfoAlongBone( dict->RandomPrefix("fx_rearGas", gameLocal.random), dict->GetString("joint_rearGasFxL"), &fxInfo, &EV_Broadcast_AssignLeftRearFx, false );

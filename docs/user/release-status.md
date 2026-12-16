@@ -1,7 +1,8 @@
 # Release status
 
-**The latest release is [0.15.0, the First Contact Edition](https://github.com/themuffinator/openPR06/releases/tag/v0.15.0)**,
-openPR06's first. Status checked on 22 November 2026.
+**The latest release is [0.16.0, the Talon Edition](https://github.com/themuffinator/openPR06/releases/tag/v0.16.0)**,
+after openPR06's first, [0.15.0, the First Contact Edition](https://github.com/themuffinator/openPR06/releases/tag/v0.15.0).
+Status checked on 15 December 2026.
 
 The nightly builds from April 2026 further down the
 [Releases page](https://github.com/themuffinator/openPR06/releases) predate
@@ -75,8 +76,10 @@ platform needs before openPR06 claims it.
   Feeding Tower, the deathwalk, Shuttle and portal gameplay, plus save/load.
 - Multiplayer: a listen server with two clients. See
   [Multiplayer Networking](multiplayer-networking.md).
-- Vulkan (`r_renderApi vulkan`): reaches gameplay on focused Roadhouse and
-  Biolabs runs, without full PREY feature parity.
+- Vulkan (`r_renderApi vulkan`): includes ARB-to-SPIR-V translation, experimental
+  PBR, HDR output, and hardware ray tracing (`r_rayTracing 1|2`); reaches
+  gameplay on focused Roadhouse, Feeding Tower and Biolabs runs, without full
+  campaign sign-off yet.
 - Multiplayer bots, which are experimental. See the
   [bot guide](../dev/mp-bots.md).
 

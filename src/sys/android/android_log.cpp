@@ -33,7 +33,7 @@ openQ4 Android platform layer: engine console output -> logcat.
 #include "LogWritter.h"
 #endif
 
-static const char *ANDROID_LOG_TAG = "openQ4";
+static const char *ANDROID_LOG_TAG = "openPR06";
 
 // liblog truncates a record at roughly 4076 bytes including the tag and
 // priority byte; stay well inside that rather than discover the exact limit.

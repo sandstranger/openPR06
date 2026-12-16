@@ -448,15 +448,18 @@ void idNetworkSystem::SetLoadingText( const char *loadingText ) {
 	// at initial loading GUI setup time.
 	const char *gameType = sessLocal.mapSpawnData.serverInfo.GetString( "si_gameType", cvarSystem->GetCVarString( "si_gameType" ) );
 	const char *spawnMapPath = sessLocal.mapSpawnData.serverInfo.GetString( "si_map", text );
-	const bool mapLooksMultiplayer = !idStr::Icmpn( spawnMapPath, "mp/", 3 ) || !idStr::Icmpn( text, "mp/", 3 );
-	const bool isMultiplayerLoad = mapLooksMultiplayer || ( gameType && gameType[ 0 ] && idStr::Icmp( gameType, "singleplayer" ) != 0 );
+	const char *spawnEntityFilter = sessLocal.mapSpawnData.serverInfo.GetString( "si_entityFilter", "" );
+	const bool mapLooksMultiplayer = Session_IsMultiplayerMapPath( spawnMapPath, spawnEntityFilter ) || Session_IsMultiplayerMapPath( text );
+	const bool isMultiplayerLoad = idAsyncNetwork::IsActive() || idAsyncNetwork::multiViewDemo.IsPlaying() ||
+		( gameType && gameType[ 0 ] && idStr::Icmp( gameType, "singleplayer" ) != 0 ) ||
+		( ( !gameType || !gameType[ 0 ] ) && mapLooksMultiplayer );
 	if ( isMultiplayerLoad ) {
 		const char *resolvedGameType = gameType;
 		if ( resolvedGameType == NULL || resolvedGameType[ 0 ] == '\0' ) {
 			resolvedGameType = cvarSystem->GetCVarString( "si_gameType" );
 		}
-		if ( resolvedGameType == NULL || resolvedGameType[ 0 ] == '\0' ) {
-			resolvedGameType = "DM";
+		if ( resolvedGameType == NULL || resolvedGameType[ 0 ] == '\0' || !idStr::Icmp( resolvedGameType, "singleplayer" ) ) {
+			resolvedGameType = OPENPR06_SI_GAMETYPE_DEATHMATCH;
 		}
 
 		const char *serverName = sessLocal.mapSpawnData.serverInfo.GetString( "si_name", cvarSystem->GetCVarString( "si_name" ) );
@@ -478,7 +481,7 @@ void idNetworkSystem::SetLoadingText( const char *loadingText ) {
 
 		if ( !sessLocal.guiLoading->State().GetString( "server_gametype", "" )[ 0 ] ) {
 			const char *localizedGameType = resolvedGameType;
-			if ( !idStr::Icmp( resolvedGameType, "DM" ) ) {
+			if ( !idStr::Icmp( resolvedGameType, OPENPR06_SI_GAMETYPE_DEATHMATCH ) || !idStr::Icmp( resolvedGameType, "DM" ) ) {
 				localizedGameType = common->GetLocalizedString( "#str_110011" );
 			} else if ( !idStr::Icmp( resolvedGameType, "Tourney" ) ) {
 				localizedGameType = common->GetLocalizedString( "#str_110012" );

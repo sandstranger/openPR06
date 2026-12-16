@@ -49,6 +49,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "../sys_local.h"
 #include "../URLPolicy.h"
+#include "../FolderPolicy.h"
 #include "win_local.h"
 #include "win_crash.h"
 #include "rc/CreateResourceIDs.h"
@@ -586,8 +587,8 @@ static void Sys_MigrateLegacyWindowsSavePath( const idStr &productRoot, idStr &s
 
 	wchar_t wideSavePath[1024];
 	wchar_t wideLegacyPath[1024];
-	if ( MultiByteToWideChar( CP_UTF8, MB_ERR_INVALID_CHARS, savePath.c_str(), -1, wideSavePath, 1024 ) == 0 ||
-			MultiByteToWideChar( CP_UTF8, MB_ERR_INVALID_CHARS, legacyPath.c_str(), -1, wideLegacyPath, 1024 ) == 0 ) {
+	if ( MultiByteToWideChar( CP_ACP, 0, savePath.c_str(), -1, wideSavePath, 1024 ) == 0 ||
+			MultiByteToWideChar( CP_ACP, 0, legacyPath.c_str(), -1, wideLegacyPath, 1024 ) == 0 ) {
 		return;
 	}
 	if ( GetFileAttributesW( wideSavePath ) != INVALID_FILE_ATTRIBUTES ) {
@@ -780,6 +781,8 @@ void Sys_CreateThread(xthread_t function, void* parms, xthreadPriority priority,
 		Sys_LeaveCriticalSection();
 		TerminateThread(temp, 0);
 		CloseHandle(temp);
+		// the suspended thread never reached the trampoline that frees this
+		delete start;
 		info.threadHandle = 0;
 		info.threadId = 0;
 		common->Warning("Sys_CreateThread: MAX_THREADS reached\n");
@@ -1257,9 +1260,6 @@ static void Sys_StopAsyncThread(void) {
 }
 
 static bool Sys_IsNonInteractiveErrorEnvironment(void) {
-#if defined(ID_DEDICATED)
-	return true;
-#else
 	if (!Sys_HasConsoleWindow()) {
 		return true;
 	}
@@ -1276,8 +1276,17 @@ static bool Sys_IsNonInteractiveErrorEnvironment(void) {
 			return true;
 		}
 	}
-	return false;
+#if defined(ID_DEDICATED)
+	// The console window is a GUI-subsystem server's only screen. Report to
+	// stderr and exit only when something captures it (a service wrapper, CI,
+	// a logging script); a server started by hand keeps the error console open.
+	const HANDLE errorHandle = GetStdHandle(STD_ERROR_HANDLE);
+	if (errorHandle != NULL && errorHandle != INVALID_HANDLE_VALUE &&
+		GetFileType(errorHandle) != FILE_TYPE_UNKNOWN) {
+		return true;
+	}
 #endif
+	return false;
 }
 
 /*
@@ -1579,6 +1588,203 @@ const char* Sys_DefaultSavePath(void) {
 
 /*
 ==============
+Sys_DefaultCachePath
+==============
+*/
+const char* Sys_DefaultCachePath(void) {
+	static idStr cachePath;
+	idStr knownFolderPath;
+	const char *localAppData = getenv( "LOCALAPPDATA" );
+
+	if ( Sys_GetKnownFolderPath( FOLDERID_LocalAppData, knownFolderPath ) &&
+			Sys_BuildWindowsProductSavePath( knownFolderPath.c_str(), cachePath ) ) {
+		cachePath.AppendPath( "cache" );
+		cachePath.SlashesToBackSlashes();
+		return cachePath.c_str();
+	}
+
+	if ( Sys_BuildWindowsProductSavePath( localAppData, cachePath ) ) {
+		cachePath.AppendPath( "cache" );
+		cachePath.SlashesToBackSlashes();
+		return cachePath.c_str();
+	}
+
+	cachePath.Clear();
+	return cachePath.c_str();
+}
+
+/*
+==============
+Sys_DefaultPicturesPath
+==============
+*/
+const char* Sys_DefaultPicturesPath(void) {
+	static idStr picturesPath;
+	idStr knownFolderPath;
+	if ( Sys_GetKnownFolderPath( FOLDERID_Pictures, knownFolderPath ) &&
+			Sys_BuildWindowsProductSavePath( knownFolderPath.c_str(), picturesPath ) ) {
+		return picturesPath.c_str();
+	}
+	picturesPath.Clear();
+	return picturesPath.c_str();
+}
+
+/*
+==============
+Sys_DefaultVideosPath
+==============
+*/
+const char* Sys_DefaultVideosPath(void) {
+	static idStr videosPath;
+	idStr knownFolderPath;
+	if ( Sys_GetKnownFolderPath( FOLDERID_Videos, knownFolderPath ) &&
+			Sys_BuildWindowsProductSavePath( knownFolderPath.c_str(), videosPath ) ) {
+		return videosPath.c_str();
+	}
+	videosPath.Clear();
+	return videosPath.c_str();
+}
+
+#if !defined( ID_DEDICATED )
+// Engine OS paths are ANSI code page text, as Sys_ConvertWideToWindowsPath
+// writes them. Separators are fixed on the wide side, where a DBCS trail byte
+// cannot pass for one.
+static bool Sys_ConvertEnginePathToWide( const char *osPath, idList<wchar_t> &wide ) {
+	wide.Clear();
+	if ( osPath == NULL || osPath[0] == '\0' ) {
+		return false;
+	}
+	const int wideLen = MultiByteToWideChar( CP_ACP, MB_ERR_INVALID_CHARS, osPath, -1, NULL, 0 );
+	if ( wideLen <= 1 ) {
+		return false;
+	}
+	wide.SetNum( wideLen );
+	if ( MultiByteToWideChar( CP_ACP, MB_ERR_INVALID_CHARS, osPath, -1, wide.Ptr(), wideLen ) <= 0 ) {
+		wide.Clear();
+		return false;
+	}
+	for ( int i = 0; i < wideLen; i++ ) {
+		if ( wide[i] == L'/' ) {
+			wide[i] = L'\\';
+		}
+	}
+	return true;
+}
+
+static bool Sys_ExploreDirectoryWide( const wchar_t *widePath ) {
+	const DWORD attrs = GetFileAttributesW( widePath );
+	if ( attrs == INVALID_FILE_ATTRIBUTES || ( attrs & FILE_ATTRIBUTE_DIRECTORY ) == 0 ) {
+		return false;
+	}
+	const HINSTANCE result = ShellExecuteW( NULL, L"explore", widePath, NULL, NULL, SW_SHOWNORMAL );
+	return reinterpret_cast<INT_PTR>( result ) > 32;
+}
+#endif
+
+bool Sys_CanOpenFileManager(void) {
+#if defined( ID_DEDICATED )
+	return false;
+#else
+	return true;
+#endif
+}
+
+bool Sys_OpenDirectory( const char *osPath ) {
+#if defined( ID_DEDICATED )
+	(void)osPath;
+	return false;
+#else
+	if ( !Sys_CanOpenFileManager() ) {
+		return false;
+	}
+	if ( !openq4::folder_policy::IsSafeAbsoluteNativeOSPath( osPath, true ) ) {
+		common->Warning( "Sys_OpenDirectory: rejected unsafe path" );
+		return false;
+	}
+	idList<wchar_t> widePath;
+	if ( !Sys_ConvertEnginePathToWide( osPath, widePath ) ) {
+		return false;
+	}
+	return Sys_ExploreDirectoryWide( widePath.Ptr() );
+#endif
+}
+
+bool Sys_RevealFile( const char *osPath ) {
+#if defined( ID_DEDICATED )
+	(void)osPath;
+	return false;
+#else
+	if ( !Sys_CanOpenFileManager() ) {
+		return false;
+	}
+	if ( !openq4::folder_policy::IsSafeAbsoluteNativeOSPath( osPath, true ) ) {
+		common->Warning( "Sys_RevealFile: rejected unsafe path" );
+		return false;
+	}
+	idList<wchar_t> widePath;
+	if ( !Sys_ConvertEnginePathToWide( osPath, widePath ) ) {
+		return false;
+	}
+	const DWORD attrs = GetFileAttributesW( widePath.Ptr() );
+	if ( attrs == INVALID_FILE_ATTRIBUTES ) {
+		return false;
+	}
+	if ( ( attrs & FILE_ATTRIBUTE_DIRECTORY ) != 0 ) {
+		return Sys_ExploreDirectoryWide( widePath.Ptr() );
+	}
+
+	const HRESULT comInit = CoInitializeEx( NULL, COINIT_APARTMENTTHREADED );
+	const bool shouldUninit = ( comInit == S_OK || comInit == S_FALSE );
+	bool revealed = false;
+	PIDLIST_ABSOLUTE pidl = ILCreateFromPathW( widePath.Ptr() );
+	if ( pidl != NULL ) {
+		revealed = SUCCEEDED( SHOpenFolderAndSelectItems( pidl, 0, NULL, 0 ) );
+		ILFree( pidl );
+	}
+	if ( shouldUninit ) {
+		CoUninitialize();
+	}
+	if ( revealed ) {
+		return true;
+	}
+
+	// open the parent folder instead; a drive root keeps its backslash
+	int cut = -1;
+	for ( int i = widePath.Num() - 2; i >= 0; i-- ) {
+		if ( widePath[i] == L'\\' ) {
+			cut = i;
+			break;
+		}
+	}
+	if ( cut <= 0 ) {
+		return false;
+	}
+	widePath[ widePath[cut - 1] == L':' ? cut + 1 : cut ] = L'\0';
+	return Sys_ExploreDirectoryWide( widePath.Ptr() );
+#endif
+}
+
+#if !defined( USE_SDL3 )
+bool Sys_CanBrowseDirectory( void ) {
+	return false;
+}
+
+bool Sys_BrowseDirectory( const char *initialPath, int requestTag ) {
+	(void)initialPath;
+	(void)requestTag;
+	return false;
+}
+
+bool Sys_PollBrowseDirectoryResult( int &outRequestTag, idStr &outSelectedPath, bool &outCancelled ) {
+	outRequestTag = 0;
+	outSelectedPath.Clear();
+	outCancelled = false;
+	return false;
+}
+#endif
+
+/*
+==============
 Sys_EXEPath
 ==============
 */
@@ -1750,6 +1956,12 @@ char* Sys_GetClipboardData(void) {
 		CloseClipboard();
 	}
 	if (data != NULL) {
+		// keep the first non-empty line: a selection that starts with a line break
+		// still pastes the line after it
+		const size_t lead = strspn(data, "\n\r\b");
+		if (lead > 0) {
+			memmove(data, data + lead, strlen(data + lead) + 1);
+		}
 		data[strcspn(data, "\n\r\b")] = '\0';
 	}
 	return data;
@@ -1802,6 +2014,112 @@ void Sys_SetClipboardData(const char* string) {
 	if (HMem != NULL) {
 		::GlobalFree(HMem);
 	}
+}
+
+/*
+================
+Sys_SetClipboardImage
+================
+*/
+bool Sys_SetClipboardImage( const unsigned char *rgbBottomUp, int width, int height, const unsigned char *pngData, int pngBytes ) {
+#if defined( ID_DEDICATED )
+	(void)rgbBottomUp;
+	(void)width;
+	(void)height;
+	(void)pngData;
+	(void)pngBytes;
+	return false;
+#else
+	if ( rgbBottomUp == NULL || width <= 0 || height <= 0 || width > 16384 || height > 16384 ) {
+		return false;
+	}
+	const size_t srcRowBytes = static_cast<size_t>( width ) * 3u;
+	const size_t dstRowBytes = ( srcRowBytes + 3u ) & ~static_cast<size_t>( 3u );
+	const size_t pixelBytes = dstRowBytes * static_cast<size_t>( height );
+	const size_t dibBytes = sizeof( BITMAPINFOHEADER ) + pixelBytes;
+	if ( pixelBytes / static_cast<size_t>( height ) != dstRowBytes || dibBytes > 256u * 1024u * 1024u ) {
+		return false;
+	}
+
+	HGLOBAL hDib = ::GlobalAlloc( GMEM_MOVEABLE | GMEM_DDESHARE, dibBytes );
+	if ( hDib == NULL ) {
+		return false;
+	}
+	unsigned char *dibMem = static_cast<unsigned char *>( ::GlobalLock( hDib ) );
+	if ( dibMem == NULL ) {
+		::GlobalFree( hDib );
+		return false;
+	}
+	BITMAPINFOHEADER bih;
+	memset( &bih, 0, sizeof( bih ) );
+	bih.biSize = sizeof( BITMAPINFOHEADER );
+	bih.biWidth = width;
+	bih.biHeight = height; // positive = bottom-up DIB, matching rgbBottomUp
+	bih.biPlanes = 1;
+	bih.biBitCount = 24;
+	bih.biCompression = BI_RGB;
+	bih.biSizeImage = static_cast<DWORD>( pixelBytes );
+	memcpy( dibMem, &bih, sizeof( bih ) );
+	unsigned char *dst = dibMem + sizeof( bih );
+	for ( int y = 0; y < height; ++y ) {
+		const unsigned char *srcRow = rgbBottomUp + static_cast<size_t>( y ) * srcRowBytes;
+		unsigned char *dstRow = dst + static_cast<size_t>( y ) * dstRowBytes;
+		for ( int x = 0; x < width; ++x ) {
+			dstRow[x * 3 + 0] = srcRow[x * 3 + 2];
+			dstRow[x * 3 + 1] = srcRow[x * 3 + 1];
+			dstRow[x * 3 + 2] = srcRow[x * 3 + 0];
+		}
+		for ( size_t p = srcRowBytes; p < dstRowBytes; ++p ) {
+			dstRow[p] = 0;
+		}
+	}
+	::GlobalUnlock( hDib );
+
+	HGLOBAL hPng = NULL;
+	UINT pngFormat = 0;
+	if ( pngData != NULL && pngBytes > 0 ) {
+		pngFormat = ::RegisterClipboardFormatA( "PNG" );
+		if ( pngFormat != 0 ) {
+			hPng = ::GlobalAlloc( GMEM_MOVEABLE | GMEM_DDESHARE, static_cast<SIZE_T>( pngBytes ) );
+			if ( hPng != NULL ) {
+				void *pngMem = ::GlobalLock( hPng );
+				if ( pngMem != NULL ) {
+					memcpy( pngMem, pngData, static_cast<size_t>( pngBytes ) );
+					::GlobalUnlock( hPng );
+				} else {
+					::GlobalFree( hPng );
+					hPng = NULL;
+				}
+			}
+		}
+	}
+
+	if ( !::OpenClipboard( NULL ) ) {
+		::GlobalFree( hDib );
+		if ( hPng != NULL ) {
+			::GlobalFree( hPng );
+		}
+		return false;
+	}
+	::EmptyClipboard();
+	bool copied = false;
+	if ( ::SetClipboardData( CF_DIB, hDib ) != NULL ) {
+		hDib = NULL;
+		copied = true;
+	}
+	if ( hPng != NULL && pngFormat != 0 && ::SetClipboardData( pngFormat, hPng ) != NULL ) {
+		hPng = NULL;
+		copied = true;
+	}
+	::CloseClipboard();
+	if ( hDib != NULL ) {
+		::GlobalFree( hDib );
+	}
+	if ( hPng != NULL ) {
+		::GlobalFree( hPng );
+	}
+	return copied;
+#endif
 }
 
 /*

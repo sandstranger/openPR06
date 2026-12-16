@@ -146,6 +146,19 @@ extern idCVar	g_dvFrequency;
 
 extern idCVar	g_kickTime;
 extern idCVar	g_kickAmplitude;
+extern idCVar	g_screenShake;
+extern idCVar	g_viewKick;
+extern idCVar	g_weaponMuzzleKick;
+extern idCVar	g_animatorBoundsFromReference;
+extern idCVar	si_voiceChat;
+extern idCVar	si_voiceProtocol;
+extern idCVar	ui_voiceProtocol;
+extern idCVar	g_voiceChatDebug;
+extern idCVar	s_voiceChatSend;
+extern idCVar	s_voiceChatReceive;
+extern idCVar	s_micInputLevel;
+extern idCVar	pm_zoomedSlow;
+extern idCVar	pm_isZoomed;
 extern idCVar	g_blobTime;
 extern idCVar	g_blobSize;
 

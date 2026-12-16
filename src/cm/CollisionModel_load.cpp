@@ -154,186 +154,6 @@ void idCollisionModelManagerLocal::ParseProcNodes( Lexer *src ) {
 	}
 }
 
-struct basicSurf_t {
-	idDrawVert			*verts;
-	int					numVerts;
-	glIndex_t			*indices;
-	int					numIndices;
-	const idMaterial	*mat;
-};
-/*
-================
-idCollisionModelManagerLocal::CheckProcModelSurfClip
-================
-*/
-void idCollisionModelManagerLocal::CheckProcModelSurfClip( bool isLegacyWorldFile, idLexer *src, unsigned int mapFileCRC ) {
-	idToken				token;
-	int					i, j;
-	idList<basicSurf_t> basicSurfs;
-	int					mapEntityId = 0;
-
-	src->ExpectTokenString("{");
-
-	// parse the name
-	src->ExpectAnyToken(&token);
-
-	int numSurfaces = src->ParseInt();
-	if (numSurfaces < 0) {
-		src->Error("idCollisionModelManagerLocal::CheckProcModelSurfClip: bad numSurfaces");
-	}
-
-	cm_node_t *node;
-	idCollisionModelLocal *model = NULL;
-	idBounds totalBounds;
-
-	totalBounds.Zero();
-
-	for (i = 0; i < numSurfaces; i++) {
-		src->ExpectTokenString("{");
-
-		if(!isLegacyWorldFile)
-		{
-			mapEntityId = src->ParseInt();
-		}
-
-		src->ExpectAnyToken(&token);
-
-		const idMaterial *mat = declManager->FindMaterial(token);
-
-		if (mapEntityId == 0) { //just parse over this surf
-			int nV, nI;
-			nV = src->ParseInt();
-			nI = src->ParseInt();
-			for (j = 0; j < nV; j++) {
-				float	vec[8];
-				src->Parse1DMatrix(8, vec);
-			}
-			for (j = 0; j < nI; j++) {
-				src->ParseInt();
-			}
-			src->ExpectTokenString("}");
-			continue;
-		}
-
-		//we have a surface we want to use
-		if (!model) {
-			model = AllocModel();
-
-			model->name = va("%s%i", PROC_CLIPMODEL_STRING_PRFX, numInlinedProcClipModels);
-			model->fileTime = mapFileCRC;
-			node = AllocNode(model, NODE_BLOCK_SIZE_SMALL);
-			node->planeType = -1;
-			model->node = node;
-
-			model->maxVertices = 0;
-			model->numVertices = 0;
-			model->maxEdges = 0;
-			model->numEdges = 0;
-		}
-
-		int numVerts = src->ParseInt();
-		int numIndices = src->ParseInt();
-		if (numVerts < 0 || numIndices < 0) {
-			src->Error("idCollisionModelManagerLocal::CheckProcModelSurfClip: bad surface counts (%d, %d)", numVerts, numIndices);
-		}
-		if (numVerts == 0 || numIndices == 0) {
-			src->ExpectTokenString("}");
-			continue;
-		}
-
-		model->maxVertices += numVerts;
-		model->maxEdges += numIndices;
-
-		idDrawVert *verts = (idDrawVert *)Mem_Alloc(static_cast<size_t>(numVerts) * sizeof(idDrawVert));
-		glIndex_t *indices = (glIndex_t *)Mem_Alloc(static_cast<size_t>(numIndices) * sizeof(glIndex_t));
-
-		//parse the actual verts and tris
-		for (j = 0; j < numVerts; j++) {
-			float	vec[8];
-
-			src->Parse1DMatrix(8, vec);
-
-			verts[j].xyz[0] = vec[0];
-			verts[j].xyz[1] = vec[1];
-			verts[j].xyz[2] = vec[2];
-			verts[j].st[0] = vec[3];
-			verts[j].st[1] = vec[4];
-			verts[j].normal[0] = vec[5];
-			verts[j].normal[1] = vec[6];
-			verts[j].normal[2] = vec[7];
-		}
-
-		for (j = 0; j < numIndices; j++) {
-			const int idx = src->ParseInt();
-			if (idx < 0 || idx >= numVerts) {
-				Mem_Free(verts);
-				Mem_Free(indices);
-				src->Error("idCollisionModelManagerLocal::CheckProcModelSurfClip: vertex index %d out of range [0, %d)", idx, numVerts);
-			}
-			indices[j] = static_cast<glIndex_t>(idx);
-		}
-		src->ExpectTokenString("}");
-
-		//calculate a bounds for the surface
-		idBounds surfBounds;
-		surfBounds.Zero();
-		SIMDProcessor->MinMax(surfBounds[0], surfBounds[1], verts, numVerts);
-		totalBounds.AddBounds(surfBounds);
-
-		basicSurf_t bs;
-		bs.verts = verts;
-		bs.numVerts = numVerts;
-		bs.indices = indices;
-		bs.numIndices = numIndices;
-		bs.mat = mat;
-		basicSurfs.Append(bs);
-	}
-
-	src->ExpectTokenString("}");
-
-	if (model) { //we put together a model from the proc surfs
-		idFixedWinding w;
-		idPlane plane;
-
-		assert(basicSurfs.Num() > 0);
-
-		model->vertices = (cm_vertex_t *)Mem_ClearedAlloc(model->maxVertices * sizeof(cm_vertex_t));
-		model->edges = (cm_edge_t *)Mem_ClearedAlloc(model->maxEdges * sizeof(cm_edge_t));
-
-		assert(cm_vertexHash && cm_edgeHash); //after all, this should only be called while building models
-		cm_vertexHash->ResizeIndex(model->maxVertices);
-		cm_edgeHash->ResizeIndex(model->maxEdges);
-		ClearHash(totalBounds);
-
-		for ( i = 0; i < basicSurfs.Num(); i++ ) {
-			const int primitiveNum = i;
-			for ( j = 0; j + 2 < basicSurfs[i].numIndices; j += 3 ) {
-				w.Clear();
-				w += basicSurfs[i].verts[basicSurfs[i].indices[j + 2]].xyz;
-				w += basicSurfs[i].verts[basicSurfs[i].indices[j + 1]].xyz;
-				w += basicSurfs[i].verts[basicSurfs[i].indices[j + 0]].xyz;
-				w.GetPlane( plane );
-				plane = -plane;
-				PolygonFromWinding( model, &w, plane, basicSurfs[i].mat, primitiveNum );
-			}
-			//free up the temp proc surf memory now that we're done with it
-			Mem_Free( basicSurfs[i].verts );
-			Mem_Free( basicSurfs[i].indices );
-		}
-
-		// create a BSP tree for the model
-		model->node = CreateAxialBSPTree(model, model->node);
-
-		model->isConvex = false;
-		model->numPrimitives = basicSurfs.Num();
-
-		FinishModel( model, false );
-
-		//add our new clipmodel to the list
-		StoreProcClipModel( model );
-	}
-}
-
 /*
 ================
 idCollisionModelManagerLocal::LoadProcBSP
@@ -1172,7 +992,7 @@ idCollisionModelManagerLocal::AllocPolygonBlock
 ================
 */
 void idCollisionModelManagerLocal::AllocPolygonBlock( idCollisionModelLocal *model, int totalBytes ) {
-	if ( model == NULL || totalBytes <= 0 ) {
+	if ( model == NULL || totalBytes <= 0 || model->polygonBlock != NULL ) {
 		return;
 	}
 	const size_t align = alignof( cm_polygon_t );
@@ -1191,7 +1011,7 @@ idCollisionModelManagerLocal::AllocBrushBlock
 ================
 */
 void idCollisionModelManagerLocal::AllocBrushBlock( idCollisionModelLocal *model, int totalBytes ) {
-	if ( model == NULL || totalBytes <= 0 ) {
+	if ( model == NULL || totalBytes <= 0 || model->brushBlock != NULL ) {
 		return;
 	}
 	const size_t align = alignof( cm_brush_t );
@@ -4618,22 +4438,34 @@ void idCollisionModelManagerLocal::BuildModels( const idMapFile *mapFile, bool f
 	}
 
 	if ( !loadedCollisionData ) {
+		idMapFile fallbackFullMap;
+		const idMapFile *buildMapFile = mapFile;
+		if ( !mapFile->HasPrimitiveData() ) {
+			idStr fallbackPath = mapFile->GetName();
+			fallbackPath.SetFileExtension( "map" );
+			if ( !fallbackFullMap.Parse( fallbackPath, false, false, false ) ) {
+				common->FatalError( "Failed to re-parse full .map primitives for %s", mapFile->GetName() );
+				return;
+			}
+			fallbackFullMap.Resolve();
+			buildMapFile = &fallbackFullMap;
+		}
 
-		if ( !mapFile->GetNumEntities() ) {
+		if ( !buildMapFile->GetNumEntities() ) {
 			return;
 		}
 
 		// load the .proc file bsp for data optimisation
-		if ( !LoadProcBSP( mapFile->GetName(), mapFile->GetGeometryCRC() ) ) {
-			common->FatalError( "Failed to load .PROC file for %s", mapFile->GetName() );
+		if ( !LoadProcBSP( buildMapFile->GetName(), buildMapFile->GetGeometryCRC() ) ) {
+			common->FatalError( "Failed to load .PROC file for %s", buildMapFile->GetName() );
 			return;
 		}
 
 		// convert brushes and patches to collision data
-		for ( i = 0; i < mapFile->GetNumEntities(); i++ ) {
-			mapEnt = mapFile->GetEntity(i);
+		for ( i = 0; i < buildMapFile->GetNumEntities(); i++ ) {
+			mapEnt = buildMapFile->GetEntity(i);
 
-			idCollisionModelLocal *collisionModel = CollisionModelForMapEntity( mapFile, mapEnt );
+			idCollisionModelLocal *collisionModel = CollisionModelForMapEntity( buildMapFile, mapEnt );
 			if ( collisionModel != NULL ) {
 				StoreModel( collisionModel, i == 0 ? 0 : -1 );
 				if ( numInlinedProcClipModels > 0 && numModels == PROC_CLIPMODEL_INDEX_START ) {

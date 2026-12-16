@@ -150,6 +150,10 @@ static idStr DemoEllipsizeText( const char *text, int maxLength ) {
 }
 
 static const char *DemoMVDProblemString( const idStr &error ) {
+	// openQ4 MP-26: recorded over The Awakening, which is not installed
+	if ( error.Find( "The Awakening is not installed" ) >= 0 ) {
+		return "#str_234131";
+	}
 	if ( error.Find( "network protocol" ) >= 0 ) {
 		return "#str_41561";
 	}
@@ -345,11 +349,9 @@ static bool DemoReadRenderSessionInfo( const char *path, demoRenderSessionInfo_t
 
 // The campaign a game directory holds, as players know it.
 static idStr DemoCampaignName( const char *gameDir ) {
-	if ( !idStr::Icmp( gameDir, "q4xbase" ) ) {
-		return DemoLocalized( "#str_41585" );
-	}
-	if ( gameDir[0] == '\0' || !idStr::Icmp( gameDir, OPENQ4_GAMEDIR ) ) {
-		return DemoLocalized( "#str_41584" );
+	if ( gameDir[0] == '\0' || !idStr::Icmp( gameDir, OPENQ4_GAMEDIR ) || !idStr::Icmp( gameDir, BASE_GAMEDIR ) ) {
+		const char *label = DemoLocalized( "#str_41584" );
+		return ( label != NULL && label[0] != '\0' && idStr::Icmp( label, "#str_41584" ) != 0 ) ? label : "Prey";
 	}
 	return DemoSanitizeText( gameDir, 32 );
 }
@@ -363,7 +365,7 @@ static bool DemoRecordedContentMatches( const idDict &header ) {
 		return false;
 	}
 	const char *recordedCampaign = header.GetString( "campaign", "" );
-	return recordedCampaign[0] == '\0' || !idStr::Icmp( recordedCampaign, FS_AwakeningActive() ? "awakening" : "quake4" );
+	return recordedCampaign[0] == '\0' || !idStr::Icmp( recordedCampaign, "prey" ) || !idStr::Icmp( recordedCampaign, "quake4" );
 }
 
 // The campaign a recording holds, as players know it: its game directory's,
@@ -371,7 +373,7 @@ static bool DemoRecordedContentMatches( const idDict &header ) {
 static idStr DemoRecordedCampaignName( const idDict &header ) {
 	const char *recordedGame = header.GetString( "game", "" );
 	if ( recordedGame[0] != '\0' && !idStr::Icmp( recordedGame, fileSystem->GetActiveGameDir() ) ) {
-		return DemoCampaignName( !idStr::Icmp( header.GetString( "campaign", "" ), "awakening" ) ? "q4xbase" : OPENQ4_GAMEDIR );
+		return DemoCampaignName( OPENQ4_GAMEDIR );
 	}
 	return DemoCampaignName( recordedGame );
 }
@@ -547,6 +549,10 @@ static void DemoProbeEntry( demoLibraryEntry_t &entry ) {
 			entry.status = DemoLocalized( info.compatible ? "#str_41546" : "#str_41547" );
 			entry.details = DemoLocalized(
 				info.compatible ? "#str_41550" : DemoMVDProblemString( info.error ) );
+			// openQ4 MP-26: playable once The Awakening is installed, not a build limit
+			if ( !info.compatible && info.awakening && info.error.Find( "The Awakening is not installed" ) >= 0 ) {
+				entry.status = DemoLocalized( "#str_234132" );
+			}
 			entry.format = va( "OQ4MVD %u.%u / %u.%u",
 				info.formatMajor, info.formatMinor,
 				info.protocolMajor, info.protocolMinor );

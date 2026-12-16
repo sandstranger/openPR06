@@ -1377,6 +1377,76 @@ bool idFrustum::FromProjection( const idSphere &sphere, const idVec3 &projection
 	return true;
 }
 
+static bool Frustum_CanMoveFarDistance( float dNear, float dFar, float dLeft, float dUp, float targetFar ) {
+	if ( !std::isfinite( dNear ) || !std::isfinite( dFar ) || !std::isfinite( dLeft ) || !std::isfinite( dUp ) ) {
+		return false;
+	}
+	if ( dNear < 0.0f || dFar <= dNear || !std::isfinite( targetFar ) || !( targetFar > dNear ) ) {
+		return false;
+	}
+	const float scale = targetFar / dFar;
+	return std::isfinite( scale )
+		&& std::isfinite( dLeft * scale )
+		&& std::isfinite( dUp * scale )
+		&& std::isfinite( 1.0f / targetFar );
+}
+
+static bool Frustum_IsValidBounds( const idBounds &bounds ) {
+	for ( int i = 0; i < 3; ++i ) {
+		if ( !std::isfinite( bounds[0][i] ) || !std::isfinite( bounds[1][i] ) || bounds[0][i] > bounds[1][i] ) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool Frustum_IsValidBox( const idBox &box ) {
+	const idVec3 &center = box.GetCenter();
+	const idVec3 &extents = box.GetExtents();
+	const idMat3 &axis = box.GetAxis();
+	for ( int i = 0; i < 3; ++i ) {
+		if ( !std::isfinite( center[i] ) || !std::isfinite( extents[i] ) || extents[i] < 0.0f ) {
+			return false;
+		}
+		for ( int j = 0; j < 3; ++j ) {
+			if ( !std::isfinite( axis[i][j] ) ) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+static bool Frustum_IsValidSphere( const idSphere &sphere ) {
+	const idVec3 &origin = sphere.GetOrigin();
+	const float radius = sphere.GetRadius();
+	return std::isfinite( origin[0] ) && std::isfinite( origin[1] ) && std::isfinite( origin[2] )
+		&& std::isfinite( radius ) && radius >= 0.0f;
+}
+
+static bool Frustum_IsValidFrustum( const idFrustum &frustum ) {
+	if ( !frustum.IsValid() ) {
+		return false;
+	}
+	const idVec3 &origin = frustum.GetOrigin();
+	const idMat3 &axis = frustum.GetAxis();
+	if ( !std::isfinite( frustum.GetNearDistance() ) || !std::isfinite( frustum.GetFarDistance() )
+		|| !std::isfinite( frustum.GetLeft() ) || !std::isfinite( frustum.GetUp() ) ) {
+		return false;
+	}
+	for ( int i = 0; i < 3; ++i ) {
+		if ( !std::isfinite( origin[i] ) ) {
+			return false;
+		}
+		for ( int j = 0; j < 3; ++j ) {
+			if ( !std::isfinite( axis[i][j] ) ) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
 /*
 ============
 idFrustum::ConstrainToBounds
@@ -1387,10 +1457,23 @@ idFrustum::ConstrainToBounds
 bool idFrustum::ConstrainToBounds( const idBounds &bounds ) {
 	float min, max, newdFar;
 
+	if ( !Frustum_IsValidBounds( bounds ) ) {
+		return false;
+	}
+
 	bounds.AxisProjection( axis[0], min, max );
 	newdFar = max - axis[0] * origin;
+	if ( !std::isfinite( newdFar ) ) {
+		return false;
+	}
 	if ( newdFar <= dNear ) {
-		MoveFarDistance( dNear + 1.0f );
+		const float fallbackFar = dNear + 1.0f;
+		if ( Frustum_CanMoveFarDistance( dNear, dFar, dLeft, dUp, fallbackFar ) ) {
+			MoveFarDistance( fallbackFar );
+		}
+		return false;
+	}
+	if ( !Frustum_CanMoveFarDistance( dNear, dFar, dLeft, dUp, newdFar ) ) {
 		return false;
 	}
 	MoveFarDistance( newdFar );
@@ -1407,10 +1490,23 @@ idFrustum::ConstrainToBox
 bool idFrustum::ConstrainToBox( const idBox &box ) {
 	float min, max, newdFar;
 
+	if ( !Frustum_IsValidBox( box ) ) {
+		return false;
+	}
+
 	box.AxisProjection( axis[0], min, max );
 	newdFar = max - axis[0] * origin;
+	if ( !std::isfinite( newdFar ) ) {
+		return false;
+	}
 	if ( newdFar <= dNear ) {
-		MoveFarDistance( dNear + 1.0f );
+		const float fallbackFar = dNear + 1.0f;
+		if ( Frustum_CanMoveFarDistance( dNear, dFar, dLeft, dUp, fallbackFar ) ) {
+			MoveFarDistance( fallbackFar );
+		}
+		return false;
+	}
+	if ( !Frustum_CanMoveFarDistance( dNear, dFar, dLeft, dUp, newdFar ) ) {
 		return false;
 	}
 	MoveFarDistance( newdFar );
@@ -1427,10 +1523,23 @@ idFrustum::ConstrainToSphere
 bool idFrustum::ConstrainToSphere( const idSphere &sphere ) {
 	float min, max, newdFar;
 
+	if ( !Frustum_IsValidSphere( sphere ) ) {
+		return false;
+	}
+
 	sphere.AxisProjection( axis[0], min, max );
 	newdFar = max - axis[0] * origin;
+	if ( !std::isfinite( newdFar ) ) {
+		return false;
+	}
 	if ( newdFar <= dNear ) {
-		MoveFarDistance( dNear + 1.0f );
+		const float fallbackFar = dNear + 1.0f;
+		if ( Frustum_CanMoveFarDistance( dNear, dFar, dLeft, dUp, fallbackFar ) ) {
+			MoveFarDistance( fallbackFar );
+		}
+		return false;
+	}
+	if ( !Frustum_CanMoveFarDistance( dNear, dFar, dLeft, dUp, newdFar ) ) {
 		return false;
 	}
 	MoveFarDistance( newdFar );
@@ -1447,10 +1556,23 @@ idFrustum::ConstrainToFrustum
 bool idFrustum::ConstrainToFrustum( const idFrustum &frustum ) {
 	float min, max, newdFar;
 
+	if ( !Frustum_IsValidFrustum( frustum ) ) {
+		return false;
+	}
+
 	frustum.AxisProjection( axis[0], min, max );
 	newdFar = max - axis[0] * origin;
+	if ( !std::isfinite( newdFar ) ) {
+		return false;
+	}
 	if ( newdFar <= dNear ) {
-		MoveFarDistance( dNear + 1.0f );
+		const float fallbackFar = dNear + 1.0f;
+		if ( Frustum_CanMoveFarDistance( dNear, dFar, dLeft, dUp, fallbackFar ) ) {
+			MoveFarDistance( fallbackFar );
+		}
+		return false;
+	}
+	if ( !Frustum_CanMoveFarDistance( dNear, dFar, dLeft, dUp, newdFar ) ) {
 		return false;
 	}
 	MoveFarDistance( newdFar );

@@ -297,7 +297,6 @@ ID_INLINE void R_CanonicalFontName( const char *fontName, idStr &canonical ) {
 		{ "chain", "" },
 		{ "lowpixel", "" },
 		{ "marine", "" },
-		{ "profont", "" },
 		{ "strogg", "alien" },
 		{ "r_strogg", "alien" },
 	};

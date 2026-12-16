@@ -165,6 +165,10 @@ bool idIK::SolveTwoBones( const idVec3 &startPos, const idVec3 &endPos, const id
 
 	vec0 = endPos - startPos;
 	lengthSqr = vec0.LengthSqr();
+	if ( lengthSqr <= 1e-8f ) {
+		jointPos = startPos;
+		return false;
+	}
 	lengthInv = idMath::InvSqrt( lengthSqr );
 	length = lengthInv * lengthSqr;
 
@@ -176,10 +180,14 @@ bool idIK::SolveTwoBones( const idVec3 &startPos, const idVec3 &endPos, const id
 
 	vec0 *= lengthInv;
 	vec1 = dir - vec0 * dir * vec0;
-	vec1.Normalize();
+	if ( vec1.LengthSqr() <= 1e-8f ) {
+		vec0.NormalVectors( vec1, vec1 );
+	} else {
+		vec1.Normalize();
+	}
 
 	x = ( length * length + len0 * len0 - len1 * len1 ) * ( 0.5f * lengthInv );
-	y = idMath::Sqrt( len0 * len0 - x * x );
+	y = idMath::Sqrt( Max( 0.0f, len0 * len0 - x * x ) );
 
 	jointPos = startPos + x * vec0 + y * vec1;
 
@@ -547,6 +555,8 @@ bool idIK_Walk::Init( idEntity *self, const char *anim, const idVec3 &modelOffse
 	usePivot = self->spawnArgs.GetBool( "ik_usePivot", "0" );
 
 	// setup a clip model for the feet
+	delete footModel;
+	footModel = NULL;
 	footSize = self->spawnArgs.GetFloat( "ik_footSize", "4" ) * 0.5f;
 	if ( footSize > 0.0f ) {
 		for ( i = 0; i < 4; i++ ) {
@@ -646,10 +656,11 @@ void idIK_Walk::Evaluate( void ) {
 		gameLocal.clip.Translation( results, start, end, footModel, mat3_identity, CONTENTS_SOLID|CONTENTS_IKCLIP, self );
 		floorHeights[i] = results.endpos * normal;
 
-		if ( ik_debug.GetBool() && footModel ) {
+		if ( ik_debug.GetBool() && footModel && footModel->GetTraceModel() ) {
 			idFixedWinding w;
-			for ( int j = 0; j < footModel->GetTraceModel()->numVerts; j++ ) {
-				w += footModel->GetTraceModel()->verts[j];
+			const idTraceModel *footTrm = footModel->GetTraceModel();
+			for ( int j = 0; j < footTrm->numVerts; j++ ) {
+				w += footTrm->verts[j];
 			}
 			gameRenderWorld->DebugWinding( colorRed, w, results.endpos, results.endAxis );
 		}
@@ -849,7 +860,9 @@ idIK_Walk::EnableLeg
 ================
 */
 void idIK_Walk::EnableLeg( int num ) {
-	enabledLegs |= 1 << num;
+	if ( num >= 0 && num < MAX_LEGS ) {
+		enabledLegs |= 1 << num;
+	}
 }
 
 /*
@@ -858,7 +871,9 @@ idIK_Walk::DisableLeg
 ================
 */
 void idIK_Walk::DisableLeg( int num ) {
-	enabledLegs &= ~( 1 << num );
+	if ( num >= 0 && num < MAX_LEGS ) {
+		enabledLegs &= ~( 1 << num );
+	}
 }
 
 

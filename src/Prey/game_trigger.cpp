@@ -114,6 +114,10 @@ hhFuncParmAccessor::ParseFunctionKeyValue
 ================
 */
 void hhFuncParmAccessor::ParseFunctionKeyValue( idList<idStr>& valueList ) {
+	if ( valueList.Num() <= 0 ) {
+		SetFunction( NULL );
+		return;
+	}
 	SetFunction( FindFunction(valueList[0]) );
 	if( GetFunction() ) {
 		valueList.RemoveIndex( 0 );//Remove function name
@@ -121,8 +125,12 @@ void hhFuncParmAccessor::ParseFunctionKeyValue( idList<idStr>& valueList ) {
 		gameLocal.Warning("hhFuncParmAccessor: Function %s did not exist", (const char*)valueList[0]);
 		SetReturnKey( valueList[0] );
 		valueList.RemoveIndex( 0 );//Remove return key
-		SetFunction( FindFunction(valueList[0]) );
-		valueList.RemoveIndex( 0 );//Remove function name
+		if ( valueList.Num() > 0 ) {
+			SetFunction( FindFunction(valueList[0]) );
+			valueList.RemoveIndex( 0 );//Remove function name
+		} else {
+			SetFunction( NULL );
+		}
 	}
 }
 

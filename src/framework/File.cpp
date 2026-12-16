@@ -1540,7 +1540,7 @@ Properly handles partial reads
 =================
 */
 int idFile_InZip::Read( void *buffer, int len ) {
-	static const int readChunkBytes = 64 * 1024;
+	static const int readChunkBytes = 512 * 1024;
 	if ( len <= 0 || buffer == NULL ) {
 		return 0;
 	}
@@ -1623,7 +1623,7 @@ int idFile_InZip::Tell( void ) {
 	if ( seekCache != NULL ) {
 		return seekCachePos;
 	}
-	return unztell( z );
+	return static_cast<int>( unztell64( z ) );
 }
 
 /*
@@ -1656,6 +1656,19 @@ ID_TIME_T idFile_InZip::ContentStamp( void ) {
 	return FS_PakMemberContentStamp( contentCrc, fileSize );
 }
 
+/*
+================
+idFile_InZip::IsMemoryMapped
+
+A member reopened from a mapped pack reads the mapping and holds no OS file
+handle. With fs_mmapPacks 0, on a 32-bit build, or when the mapping failed,
+it holds its own handle on the pack until it is closed.
+================
+*/
+bool idFile_InZip::IsMemoryMapped( void ) const {
+	return z != NULL && unzIsMemoryMapped( z );
+}
+
 #define ZIP_SEEK_BUF_SIZE	(1<<15)
 #define ZIP_SEEK_CACHE_MAX_BYTES	( 32 << 20 )
 #define ZIP_SEEK_CACHE_STEP_BYTES	( 64 << 10 )
@@ -1682,7 +1695,7 @@ bool idFile_InZip::BeginSeekCache( void ) {
 	if ( cache == NULL ) {
 		return false;
 	}
-	if ( unzSetCurrentFileInfoPosition( z, static_cast<unsigned long>( zipFilePos ) ) != UNZ_OK ||
+	if ( unzSetCurrentFileInfoPosition( z, zipFilePos ) != UNZ_OK ||
 		unzOpenCurrentFile( z ) != UNZ_OK ) {
 		Mem_Free( cache );
 		return false;
@@ -1747,7 +1760,7 @@ int idFile_InZip::Seek( long offset, fsOrigin_t origin ) {
 		return 0;
 	}
 	if ( target >= 0 && target <= fileSize ) {
-		if ( target == unztell( z ) ) {
+		if ( target == static_cast<long>( unztell64( z ) ) ) {
 			return 0;
 		}
 		if ( BeginSeekCache() ) {
@@ -1765,7 +1778,7 @@ int idFile_InZip::Seek( long offset, fsOrigin_t origin ) {
 		}
 		case FS_SEEK_SET: {
 			// set the file position in the zip file (also sets the current file info)
-			if ( unzSetCurrentFileInfoPosition( z, static_cast<unsigned long>( zipFilePos ) ) != UNZ_OK ||
+			if ( unzSetCurrentFileInfoPosition( z, zipFilePos ) != UNZ_OK ||
 				unzOpenCurrentFile( z ) != UNZ_OK ) {
 				return -1;
 			}

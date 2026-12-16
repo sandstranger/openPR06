@@ -313,7 +313,7 @@ public:
 	void					SpawnToPoint( const idVec3	&spawn_origin, const idAngles &spawn_angles );
 	void					SetClipModel( void );	// spectator mode uses a different bbox size
 
-	void					SavePersistantInfo( void );
+	virtual void			SavePersistantInfo( void );
 	virtual void			RestorePersistantInfo( void );
 	void					SetLevelTrigger( const char *levelName, const char *triggerName );
 

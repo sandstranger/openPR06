@@ -155,6 +155,30 @@ void R_ModulateLights_f( const idCmdArgs &args ) {
 //======================================================================================
 
 
+static bool R_LightRunVec3Finite( const idVec3 &v ) {
+	return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
+}
+
+static bool R_LightRunMat3Finite( const idMat3 &m ) {
+	return R_LightRunVec3Finite( m[0] ) && R_LightRunVec3Finite( m[1] ) && R_LightRunVec3Finite( m[2] );
+}
+
+static bool R_LightRunBoundsValid( const idBounds &b ) {
+	const float maxCoord = idMath::INFINITY * 0.25f;
+	for ( int i = 0; i < 3; ++i ) {
+		if ( !std::isfinite( b[0][i] ) || !std::isfinite( b[1][i] ) ) {
+			return false;
+		}
+		if ( b[0][i] > b[1][i] ) {
+			return false;
+		}
+		if ( idMath::Fabs( b[0][i] ) > maxCoord || idMath::Fabs( b[1][i] ) > maxCoord ) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /*
 ===============
 R_CreateEntityRefs
@@ -180,6 +204,30 @@ void R_CreateEntityRefs( idRenderEntityLocal *def ) {
 
 	// some models, like empty particles, may not need to be added at all
 	if ( def->referenceBounds.IsCleared() ) {
+		return;
+	}
+
+	bool validEntityPlacement = R_LightRunBoundsValid( def->referenceBounds )
+		&& R_LightRunVec3Finite( def->parms.origin )
+		&& R_LightRunMat3Finite( def->parms.axis );
+	if ( validEntityPlacement ) {
+		idBounds worldBounds;
+		worldBounds.FromTransformedBounds( def->referenceBounds, def->parms.origin, def->parms.axis );
+		validEntityPlacement = R_LightRunBoundsValid( worldBounds );
+	}
+	if ( !validEntityPlacement ) {
+		static int warnedInvalidEntityRefs = 0;
+		if ( warnedInvalidEntityRefs < 8 ) {
+			++warnedInvalidEntityRefs;
+			common->Warning(
+				"R_CreateEntityRefs: skipping invalid bounds/transform on entityDef %i (entityNum %i, model '%s', origin %.2f %.2f %.2f, mins %.2f %.2f %.2f, maxs %.2f %.2f %.2f)",
+				def->index, def->parms.entityNum,
+				def->parms.hModel ? def->parms.hModel->Name() : "<null>",
+				def->parms.origin.x, def->parms.origin.y, def->parms.origin.z,
+				def->referenceBounds[0].x, def->referenceBounds[0].y, def->referenceBounds[0].z,
+				def->referenceBounds[1].x, def->referenceBounds[1].y, def->referenceBounds[1].z );
+		}
+		def->referenceBounds.Clear();
 		return;
 	}
 
@@ -237,14 +285,37 @@ void R_CreateLightRefs( idRenderLightLocal *light ) {
 	srfTriangles_t	*tri;
 
 	tri = light->frustumTris;
+	if ( tri == NULL || tri->numVerts <= 0 ) {
+		return;
+	}
 
 	// because a light frustum is made of only six intersecting planes,
 	// we should never be able to get a stupid number of points...
 	if ( tri->numVerts > MAX_LIGHT_VERTS ) {
 		common->Error( "R_CreateLightRefs: %i points in frustumTris!", tri->numVerts );
 	}
+	bool validLightRefs = R_LightRunVec3Finite( light->parms.origin )
+		&& R_LightRunMat3Finite( light->parms.axis )
+		&& R_LightRunVec3Finite( light->globalLightOrigin )
+		&& R_LightRunBoundsValid( tri->bounds );
 	for ( i = 0 ; i < tri->numVerts ; i++ ) {
 		points[i] = tri->verts[i].xyz;
+		if ( !R_LightRunVec3Finite( points[i] ) ) {
+			validLightRefs = false;
+		}
+	}
+	if ( !validLightRefs ) {
+		static int warnedInvalidLightRefs = 0;
+		if ( warnedInvalidLightRefs < 8 ) {
+			++warnedInvalidLightRefs;
+			common->Warning(
+				"R_CreateLightRefs: skipping invalid bounds/transform on light %i (id %i, origin %.2f %.2f %.2f, mins %.2f %.2f %.2f, maxs %.2f %.2f %.2f)",
+				light->index, light->parms.lightId,
+				light->parms.origin.x, light->parms.origin.y, light->parms.origin.z,
+				tri->bounds[0].x, tri->bounds[0].y, tri->bounds[0].z,
+				tri->bounds[1].x, tri->bounds[1].y, tri->bounds[1].z );
+		}
+		return;
 	}
 
 	if (  r_showUpdates.GetBool() && ( tri->bounds[1][0] - tri->bounds[0][0] > 1024 ||
@@ -619,6 +690,10 @@ void R_ReCreateWorldReferences( void ) {
 	// and memoized draw-surf areas can depend on the old ref chains through the
 	// solid-bounds fallback path
 	R_ClearDrawSurfAreaMemo();
+#ifdef OPENQ4_RENDERER_VK_MODULE
+	extern void VK_RayTracing_OnWorldChanged( void );
+	VK_RayTracing_OnWorldChanged();
+#endif
 
 	for ( j = 0; j < tr.worlds.Num(); j++ ) {
 		rw = tr.worlds[j];

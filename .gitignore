@@ -53,12 +53,17 @@ __pycache__/
 *.pyc
 _tmp_*
 /.tmp/
+/.agents/temp/
+/.agents/tmp/
 /.home/
 /.home_*/
 *.pdb
 .voice_eng/
 /$outDir
 /references/PREY.exe_disassembly.txt
+
+# XcodeGen output: tools/build/build_apple_mobile.sh generates it beside mobile/apple/project.yml
+/mobile/apple/*.xcodeproj/
 
 # Local diagnostic transcripts and runtime logs
 *.log
@@ -69,3 +74,6 @@ logs/
 
 # Persistent local release credentials; never include these in packages or Git.
 /.private/
+
+# Agentic work files
+.agents/temp/

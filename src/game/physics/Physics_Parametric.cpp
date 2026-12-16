@@ -90,9 +90,11 @@ idPhysics_Parametric::idPhysics_Parametric( void ) {
 	current.spline = NULL;
 	current.splineInterpolate.Init( 0, 1, 1, 2, 0, 0 );
 	// HUMANHEAD mdl
-	current.lastSplineAngles = NULL;
-	current.deltaSplineAngles = NULL;
-	current.deltaSplineAnglesInverse = NULL;
+	current.hasLastSplineAngles = false;
+	current.hasDeltaSplineAngles = false;
+	current.lastSplineAngles.Zero();
+	current.deltaSplineAngles.Identity();
+	current.deltaSplineAnglesInverse.Identity();
 	// HUMANHEAD END
 
 	saved = current;
@@ -121,20 +123,6 @@ idPhysics_Parametric::~idPhysics_Parametric( void ) {
 		delete current.spline;
 		current.spline = NULL;
 	}
-	// HUMANHEAD mdl
-	if ( current.lastSplineAngles ) {
-		delete current.lastSplineAngles;
-		current.lastSplineAngles = NULL;
-	}
-	if ( current.deltaSplineAngles ) {
-		delete current.deltaSplineAngles;
-		current.deltaSplineAngles = NULL;
-	}
-	if ( current.deltaSplineAnglesInverse ) {
-		delete current.deltaSplineAnglesInverse;
-		current.deltaSplineAngles = NULL;
-	}
-	// HUMANHEAD END
 }
 
 /*
@@ -190,16 +178,16 @@ void idPhysics_Parametric_SavePState( idSaveGame *savefile, const parametricPSta
 	savefile->WriteFloat( state.splineInterpolate.GetEndValue() );
 
 	// HUMANHEAD mdl:  For spline angles accumulator
-	if ( state.lastSplineAngles ) {
+	if ( state.hasLastSplineAngles ) {
 		savefile->WriteBool( true );
-		savefile->WriteAngles( *state.lastSplineAngles );
+		savefile->WriteAngles( state.lastSplineAngles );
 	} else {
 		savefile->WriteBool( false );
 	}
 
-	if ( state.deltaSplineAngles ) {
+	if ( state.hasDeltaSplineAngles ) {
 		savefile->WriteBool( true );
-		savefile->WriteMat3( *state.deltaSplineAngles );
+		savefile->WriteMat3( state.deltaSplineAngles );
 	} else {
 		savefile->WriteBool( false );
 	}
@@ -276,18 +264,21 @@ void idPhysics_Parametric_RestorePState( idRestoreGame *savefile, parametricPSta
 	// HUMANHEAD mdl:  For spline angles accumulator
 	bool bTmp;
 	savefile->ReadBool( bTmp );
+	state.hasLastSplineAngles = bTmp;
 	if ( bTmp ) {
-		state.lastSplineAngles = new idAngles;
-		savefile->ReadAngles( *state.lastSplineAngles );
+		savefile->ReadAngles( state.lastSplineAngles );
+	} else {
+		state.lastSplineAngles.Zero();
 	}
 
 	savefile->ReadBool( bTmp );
+	state.hasDeltaSplineAngles = bTmp;
 	if ( bTmp ) {
-		state.deltaSplineAngles = new idMat3;
-		savefile->ReadMat3( *state.deltaSplineAngles );
-
-		state.deltaSplineAnglesInverse = new idMat3;
-		*state.deltaSplineAnglesInverse = state.deltaSplineAngles->Inverse();
+		savefile->ReadMat3( state.deltaSplineAngles );
+		state.deltaSplineAnglesInverse = state.deltaSplineAngles.Inverse();
+	} else {
+		state.deltaSplineAngles.Identity();
+		state.deltaSplineAnglesInverse.Identity();
 	}
 	// HUMANHEAD END 
 }
@@ -432,14 +423,11 @@ void idPhysics_Parametric::SetSpline( idCurve_Spline<idVec3> *spline, int accelT
 		// HUMANHEAD mdl:  Clean up
 		SetOrigin( current.origin ); // This is necessary to keep the object from snapping back to where it was before the spline began
 		if ( current.useSplineAngles && !useSplineAngles ) {
-			delete current.lastSplineAngles;
-			current.lastSplineAngles = NULL;
-
-			delete current.deltaSplineAngles;
-			current.deltaSplineAngles = NULL;
-
-			delete current.deltaSplineAnglesInverse;
-			current.deltaSplineAnglesInverse = NULL;
+			current.hasLastSplineAngles = false;
+			current.hasDeltaSplineAngles = false;
+			current.lastSplineAngles.Zero();
+			current.deltaSplineAngles.Identity();
+			current.deltaSplineAnglesInverse.Identity();
 		}
 		// HUMANHEAD END
 	}
@@ -451,23 +439,14 @@ void idPhysics_Parametric::SetSpline( idCurve_Spline<idVec3> *spline, int accelT
 		current.splineInterpolate.Init( startTime, accelTime, decelTime, endTime - startTime, 0.0f, length );
 		// HUMANHEAD mdl:  Set up spline angle accumulator
 		if ( useSplineAngles ) {
-			if ( !current.lastSplineAngles ) {
-				current.lastSplineAngles = new idAngles;
-			}
-			*current.lastSplineAngles = spline->GetCurrentFirstDerivative( 0.0f ).ToAngles();
+			current.lastSplineAngles = spline->GetCurrentFirstDerivative( 0.0f ).ToAngles();
+			current.hasLastSplineAngles = true;
 
-			if ( !current.deltaSplineAngles ) {
-				current.deltaSplineAngles = new idMat3;
-			}
-			idAngles tmp = current.angles - *current.lastSplineAngles; // The difference between our original angles and the first angles of the spline
+			idAngles tmp = current.angles - current.lastSplineAngles; // The difference between our original angles and the first angles of the spline
 			tmp.Normalize360();
-			*current.deltaSplineAngles = tmp.ToMat3();
-
-			if ( !current.deltaSplineAnglesInverse ) {
-				current.deltaSplineAnglesInverse = new idMat3;
-			}
-			*current.deltaSplineAnglesInverse = current.deltaSplineAngles->Inverse();
-
+			current.deltaSplineAngles = tmp.ToMat3();
+			current.deltaSplineAnglesInverse = current.deltaSplineAngles.Inverse();
+			current.hasDeltaSplineAngles = true;
 		}
 		// HUMANHEAD END
 	}
@@ -657,22 +636,22 @@ bool idPhysics_Parametric::Evaluate( int timeStepMSec, int endTimeMSec ) {
 		float length = current.splineInterpolate.GetCurrentValue( endTimeMSec );
 		float t = current.spline->GetTimeForLength( length, 0.01f );
 		current.localOrigin = current.spline->GetCurrentValue( t );
-		if ( current.useSplineAngles ) {
+		if ( current.useSplineAngles && current.hasLastSplineAngles && current.hasDeltaSplineAngles ) {
 			// HUMANHEAD mdl:  Calculated delta spline angles and store old one for next iteration.
 			idAngles newAngles = current.spline->GetCurrentFirstDerivative( t ).ToAngles();
-			idMat3 delta = (newAngles - *current.lastSplineAngles).ToMat3();
-			*current.lastSplineAngles = newAngles;
+			idMat3 delta = (newAngles - current.lastSplineAngles).ToMat3();
+			current.lastSplineAngles = newAngles;
 
 			idMat3 tmp;
 			if ( current.angularInterpolation.GetDuration() != 0 ) {
-				tmp = *current.deltaSplineAnglesInverse * current.angularInterpolation.GetCurrentValue( endTimeMSec ).ToMat3();  // Take the current angle and snap it to the initial spline angles
+				tmp = current.deltaSplineAnglesInverse * current.angularInterpolation.GetCurrentValue( endTimeMSec ).ToMat3();  // Take the current angle and snap it to the initial spline angles
 				tmp = delta * tmp; // Apply the spline delta angle
-				tmp = *current.deltaSplineAngles * tmp; // Remove the initial spline angles to put the mover back to it's original orientation + the spline delta
+				tmp = current.deltaSplineAngles * tmp; // Remove the initial spline angles to put the mover back to it's original orientation + the spline delta
 				current.angularInterpolation.SetStartValue( tmp.ToAngles() );
 			} else {
-				tmp = *current.deltaSplineAnglesInverse * current.angularExtrapolation.GetCurrentValue( endTimeMSec ).ToMat3(); // Take the current angle and snap it to the initial spline angles
+				tmp = current.deltaSplineAnglesInverse * current.angularExtrapolation.GetCurrentValue( endTimeMSec ).ToMat3(); // Take the current angle and snap it to the initial spline angles
 				tmp = delta * tmp; // Apply the spline delta angle
-				tmp = *current.deltaSplineAngles * tmp; // Remove the initial spline angles to put the mover back to it's original orientation + the spline delta
+				tmp = current.deltaSplineAngles * tmp; // Remove the initial spline angles to put the mover back to it's original orientation + the spline delta
 				current.angularExtrapolation.SetStartValue( tmp.ToAngles() );
 			}
 			// HUMANHEAD END
@@ -1215,21 +1194,26 @@ void idPhysics_Parametric::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 	float startTime, duration, accelTime, decelTime;
 	idVec3 linearStartValue, linearSpeed, linearBaseSpeed, startPos, endPos;
 	idAngles angularStartValue, angularSpeed, angularBaseSpeed, startAng, endAng;
+	auto isFinite = []( float v ) { return !FLOAT_IS_NAN( v ) && !FLOAT_IS_INF( v ); };
+	auto vecFinite = [&]( const idVec3 &v ) { return isFinite( v[0] ) && isFinite( v[1] ) && isFinite( v[2] ); };
+	auto angFinite = [&]( const idAngles &a ) { return isFinite( a[0] ) && isFinite( a[1] ) && isFinite( a[2] ); };
 
-	current.time = msg.ReadLong();
-	current.atRest = msg.ReadLong();
-	current.origin[0] = msg.ReadFloat();
-	current.origin[1] = msg.ReadFloat();
-	current.origin[2] = msg.ReadFloat();
-	current.angles[0] = msg.ReadFloat();
-	current.angles[1] = msg.ReadFloat();
-	current.angles[2] = msg.ReadFloat();
-	current.localOrigin[0] = msg.ReadDeltaFloat( current.origin[0] );
-	current.localOrigin[1] = msg.ReadDeltaFloat( current.origin[1] );
-	current.localOrigin[2] = msg.ReadDeltaFloat( current.origin[2] );
-	current.localAngles[0] = msg.ReadDeltaFloat( current.angles[0] );
-	current.localAngles[1] = msg.ReadDeltaFloat( current.angles[1] );
-	current.localAngles[2] = msg.ReadDeltaFloat( current.angles[2] );
+	parametricPState_t next = current;
+
+	next.time = msg.ReadLong();
+	next.atRest = msg.ReadLong();
+	next.origin[0] = msg.ReadFloat();
+	next.origin[1] = msg.ReadFloat();
+	next.origin[2] = msg.ReadFloat();
+	next.angles[0] = msg.ReadFloat();
+	next.angles[1] = msg.ReadFloat();
+	next.angles[2] = msg.ReadFloat();
+	next.localOrigin[0] = msg.ReadDeltaFloat( next.origin[0] );
+	next.localOrigin[1] = msg.ReadDeltaFloat( next.origin[1] );
+	next.localOrigin[2] = msg.ReadDeltaFloat( next.origin[2] );
+	next.localAngles[0] = msg.ReadDeltaFloat( next.angles[0] );
+	next.localAngles[1] = msg.ReadDeltaFloat( next.angles[1] );
+	next.localAngles[2] = msg.ReadDeltaFloat( next.angles[2] );
 
 	linearType = (extrapolation_t) msg.ReadBits( 8 );
 	startTime = msg.ReadDeltaFloat( 0.0f );
@@ -1243,7 +1227,10 @@ void idPhysics_Parametric::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 	linearBaseSpeed[0] = msg.ReadDeltaFloat( 0.0f );
 	linearBaseSpeed[1] = msg.ReadDeltaFloat( 0.0f );
 	linearBaseSpeed[2] = msg.ReadDeltaFloat( 0.0f );
-	current.linearExtrapolation.Init( startTime, duration, linearStartValue, linearBaseSpeed, linearSpeed, linearType );
+	if ( isFinite( startTime ) && isFinite( duration ) && vecFinite( linearStartValue )
+			&& vecFinite( linearBaseSpeed ) && vecFinite( linearSpeed ) ) {
+		next.linearExtrapolation.Init( startTime, duration, linearStartValue, linearBaseSpeed, linearSpeed, linearType );
+	}
 
 	angularType = (extrapolation_t) msg.ReadBits( 8 );
 	startTime = msg.ReadDeltaFloat( 0.0f );
@@ -1257,7 +1244,10 @@ void idPhysics_Parametric::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 	angularBaseSpeed[0] = msg.ReadDeltaFloat( 0.0f );
 	angularBaseSpeed[1] = msg.ReadDeltaFloat( 0.0f );
 	angularBaseSpeed[2] = msg.ReadDeltaFloat( 0.0f );
-	current.angularExtrapolation.Init( startTime, duration, angularStartValue, angularBaseSpeed, angularSpeed, angularType );
+	if ( isFinite( startTime ) && isFinite( duration ) && angFinite( angularStartValue )
+			&& angFinite( angularBaseSpeed ) && angFinite( angularSpeed ) ) {
+		next.angularExtrapolation.Init( startTime, duration, angularStartValue, angularBaseSpeed, angularSpeed, angularType );
+	}
 
 	startTime = msg.ReadDeltaFloat( 0.0f );
 	accelTime = msg.ReadDeltaFloat( 0.0f );
@@ -1269,7 +1259,10 @@ void idPhysics_Parametric::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 	endPos[0] = msg.ReadDeltaFloat( 0.0f );
 	endPos[1] = msg.ReadDeltaFloat( 0.0f );
 	endPos[2] = msg.ReadDeltaFloat( 0.0f );
-	current.linearInterpolation.Init( startTime, accelTime, decelTime, duration, startPos, endPos );
+	if ( isFinite( startTime ) && isFinite( accelTime ) && isFinite( decelTime ) && isFinite( duration )
+			&& vecFinite( startPos ) && vecFinite( endPos ) ) {
+		next.linearInterpolation.Init( startTime, accelTime, decelTime, duration, startPos, endPos );
+	}
 
 	startTime = msg.ReadDeltaFloat( 0.0f );
 	accelTime = msg.ReadDeltaFloat( 0.0f );
@@ -1281,7 +1274,16 @@ void idPhysics_Parametric::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 	endAng[0] = msg.ReadDeltaFloat( 0.0f );
 	endAng[1] = msg.ReadDeltaFloat( 0.0f );
 	endAng[2] = msg.ReadDeltaFloat( 0.0f );
-	current.angularInterpolation.Init( startTime, accelTime, decelTime, duration, startAng, endAng );
+	if ( isFinite( startTime ) && isFinite( accelTime ) && isFinite( decelTime ) && isFinite( duration )
+			&& angFinite( startAng ) && angFinite( endAng ) ) {
+		next.angularInterpolation.Init( startTime, accelTime, decelTime, duration, startAng, endAng );
+	}
+
+	if ( msg.IsReadOverflowed() || !vecFinite( next.origin ) || !angFinite( next.angles )
+			|| !vecFinite( next.localOrigin ) || !angFinite( next.localAngles ) ) {
+		return;
+	}
+	current = next;
 
 	current.axis = current.angles.ToMat3();
 

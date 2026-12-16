@@ -474,17 +474,17 @@ idVec3 hhUtils::GetLocalGravity( const idVec3& origin, const idBounds& bounds, c
 
 		// More expensive check if non-simple zone
 		if ( !zone->isSimpleBox ) {
-			idTraceModel *playerTrm = new idTraceModel(bounds);
-			idClipModel *playerModel = new idClipModel( *playerTrm );
-			playerModel->SetContents(CONTENTS_TRIGGER);
-
 			idClipModel *zoneModel = zone->GetPhysics()->GetClipModel();
+			if ( !zoneModel ) {
+				continue;
+			}
 
-			int contents = gameLocal.clip.ContentsModel( playerModel->GetOrigin(), playerModel, playerModel->GetAxis(), -1,
+			idTraceModel playerTrm( bounds );
+			idClipModel playerModel( playerTrm );
+			playerModel.SetContents( CONTENTS_TRIGGER );
+
+			int contents = gameLocal.clip.ContentsModel( origin, &playerModel, mat3_identity, -1,
 				zoneModel->Handle(), zoneModel->GetOrigin(), zoneModel->GetAxis() );
-
-			delete playerModel;
-			delete playerTrm;
 			if ( !contents ) {
 				continue;
 			}

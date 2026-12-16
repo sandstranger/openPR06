@@ -2153,6 +2153,7 @@ void idInteraction::CreateInteraction( const idRenderModel *model ) {
 	// salvage and feedingtowerd, and its light's receivers drew unshadowed.
 	const bool entityNeverMapped =
 		entityDef->parms.allowSurfaceInViewID != 0 ||
+		entityDef->parms.weaponDepthHack ||
 		entityDef->parms.weaponDepthHackInViewID != 0 ||
 		entityDef->parms.modelDepthHack != 0.0f;
 
@@ -2610,7 +2611,7 @@ void idInteraction::AddActiveInteraction( void ) {
 		bool previous;
 		explicit shadowOnlyDynamicModelScope_t( bool enable ) : previous( R_PushShadowOnlyDynamicModel( enable ) ) {}
 		~shadowOnlyDynamicModelScope_t() { R_PopShadowOnlyDynamicModel( previous ); }
-	} shadowOnlyScope( vEntity->scissorRect.IsEmpty() && !entityDef->parms.forceUpdate && r_rayTracing.GetInteger() == 0 );
+	} shadowOnlyScope( vEntity->scissorRect.IsEmpty() && !entityDef->parms.forceUpdate && !R_RayTracing_IsActiveInFrontEnd() );
 	idRenderModel *model = R_EntityDefDynamicModel( entityDef );
 	if ( model == NULL || model->NumSurfaces() <= 0 ) {
 		return;
@@ -2661,6 +2662,7 @@ void idInteraction::AddActiveInteraction( void ) {
 		r_shadows.GetBool() && r_useShadowMap.GetBool() &&
 		( !vLight->pointLight || vLight->parallel || r_shadowMapPointLights.GetBool() );
 	const bool isViewOnlyEntity =
+		entityDef->parms.weaponDepthHack ||
 		( entityDef->parms.allowSurfaceInViewID != 0 &&
 			entityDef->parms.allowSurfaceInViewID == R_EffectiveViewIDForSubview() ) ||
 		( entityDef->parms.weaponDepthHackInViewID != 0 &&
@@ -2704,7 +2706,7 @@ void idInteraction::AddActiveInteraction( void ) {
 		// go with them: a view model can still reach the view as a
 		// shadow-only entity of a light it is in.
 		if ( R_ShouldSuppressViewModelForLevelshot( effectiveViewID,
-				entityDef->parms.allowSurfaceInViewID, entityDef->parms.weaponDepthHackInViewID ) ) {
+				entityDef->parms.allowSurfaceInViewID, entityDef->parms.weaponDepthHackInViewID, entityDef->parms.weaponDepthHack ) ) {
 			shadowSuppressed = true;
 		}
 		if ( entityDef->parms.suppressShadowInLightID &&

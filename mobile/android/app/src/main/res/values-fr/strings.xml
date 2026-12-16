@@ -3,7 +3,7 @@
     <string name="app_name_emulator">Émulateur openPR06</string>
     <string name="setup_title">Configuration d’openPR06</string>
     <string name="setup_language">Langue</string>
-    <string name="setup_sample">Préparez les fichiers du jeu, puis retournez au front.</string>
+    <string name="setup_sample">Préparez les fichiers du jeu, puis retournez sur la Sphère.</string>
     <string name="setup_continue">Continuer</string>
     <string name="setup_data">Données du jeu</string>
     <string name="setup_data_help">Choisissez le dossier base de votre propre installation de PREY. openPR06 copie et vérifie les archives ; les originaux restent en place. Vous pouvez utiliser un sous-dossier de Téléchargements ou un lecteur USB connecté. Cette application ne contient pas les données du jeu.</string>
@@ -146,7 +146,7 @@
     <string name="setup_profile_text_size">Valeur du profil</string>
     <string name="setup_interface_effective">Menus du jeu : taille %1$d %%, texte %2$d %%</string>
     <string name="setup_interface_sample_title">Objectif mis à jour</string>
-    <string name="setup_interface_sample_body">Rejoignez l’escouade Rhino au hangar. Cet exemple montre la taille du texte des menus du jeu.</string>
+    <string name="setup_interface_sample_body">Retrouvez Jen à bord de la Sphère. Cet exemple montre la taille du texte des menus du jeu.</string>
     <string name="setup_interface_apply">Appliquer l’interface</string>
     <string name="setup_interface_applied">Interface enregistrée. Elle sera appliquée au retour au jeu ou à son lancement.</string>
     <string name="setup_interface_save_failed">Impossible d’enregistrer les réglages de l’interface. Les réglages précédents sont conservés ; vérifiez l’espace libre de l’application et réessayez.</string>

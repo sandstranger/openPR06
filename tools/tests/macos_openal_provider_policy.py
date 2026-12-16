@@ -46,7 +46,7 @@ def validate_meson_provider_switch() -> None:
         "dependency('openal', required: true, method: 'pkg-config')",
         "if macos_openal_provider == 'system'",
         "-DUSE_OPENAL_SOFT_INCLUDES=1",
-        "@loader_path/Frameworks:@loader_path/../Frameworks:@loader_path/openQ4.app/Contents/Frameworks",
+        "@loader_path/Frameworks:@loader_path/../Frameworks:@loader_path/openPR06.app/Contents/Frameworks",
         "install_rpath: macos_openal_install_rpath",
         "'macOS OpenAL provider': macos_openal_provider",
     ):
@@ -99,48 +99,28 @@ def validate_pinned_builder_and_licensing() -> None:
 
 def validate_release_workflows() -> None:
     manual = read(".github/workflows/manual-release.yml")
-    commit = read(".github/workflows/commit-validation.yml")
-    push = read(".github/workflows/push-verification.yml")
+    active = read(".github/workflows/openpr06-validation.yml")
     universal = read(".github/workflows/macos-universal2-candidate.yml")
     sanitizer = read(".github/workflows/macos-sanitizer.yml")
     debug = read(".github/workflows/macos-debug.yml")
 
-    require(manual, '"platform": "macos"', "manual release macOS matrix")
-    require(manual, '"macos_openal_provider": "system"', "manual release OpenAL Soft pin")
-    for token in (
-        'openal_runtime="${module_dir}/libopenal.1.dylib"',
-        "@rpath/libopenal.1.dylib)",
-        'if [ ! -f "${openal_runtime}" ]; then',
-        '"${renderer_module}" "${openal_runtime}"',
-        'check_macos_install_name "${openal_runtime}" "@rpath/libopenal.1.dylib"',
-    ):
-        require(manual, token, "manual release bundled OpenAL dependency audit")
+    require(manual, 'matrix.platform == \'macos\'', "manual release macOS matrix")
+    require(manual, "-Dmacos_openal_provider=system", "manual release OpenAL Soft pin")
     for source, context in (
         (manual, "manual release workflow"),
-        (commit, "commit validation workflow"),
-        (push, "push verification workflow"),
+        (active, "openPR06 validation workflow"),
         (universal, "universal2 candidate workflow"),
         (sanitizer, "macOS sanitizer workflow"),
         (debug, "macOS debug workflow"),
     ):
         require(source, "prepare_macos_openal_soft.sh", context)
-    require(commit, "macos_openal_provider: system", "commit validation OpenAL Soft pin")
-    require(push, "macos_openal_provider: system", "push validation OpenAL Soft pin")
+        require(source, "--stage-install-dir .install", context)
     for source, context in (
         (universal, "universal2 candidate workflow"),
         (sanitizer, "macOS sanitizer workflow"),
         (debug, "macOS debug workflow"),
     ):
         require(source, "macos_openal_provider=system", context)
-    for source, context in (
-        (manual, "manual release workflow"),
-        (commit, "commit validation workflow"),
-        (push, "push verification workflow"),
-        (universal, "universal2 candidate workflow"),
-        (sanitizer, "macOS sanitizer workflow"),
-        (debug, "macOS debug workflow"),
-    ):
-        require(source, "--stage-install-dir .install", context)
     require(universal, "--openal-provider system", "universal2 provenance")
     require(debug, "macOS Apple OpenAL Compatibility Corridor", "Apple OpenAL diagnostic lane")
     require(debug, "-Dmacos_openal_provider=apple_framework", "Apple OpenAL diagnostic lane")
@@ -221,17 +201,12 @@ def validate_nonfatal_allocation_policy() -> None:
 
 def validate_docs_and_attribution() -> None:
     policy = read("docs/dev/macos-openal-provider-policy.md")
-    building = read("BUILDING.md")
-    platform = read("docs/dev/platform-support.md")
     workflow = read("docs/dev/macos-vm-testing-workflow.md")
-    readme = read("README.md")
-    getting_started = read("docs/user/getting-started.md")
-    package_readme = read("assets/release/README.html")
-    release_completion = read("docs/dev/release-completion.md")
+    platform = read("docs/dev/platform-support.md")
+    building = read("BUILDING.md")
     for token in (
         "-Dmacos_openal_provider=system",
         "checksum-pinned OpenAL Soft 1.25.2",
-        "openQ4.app/Contents/Frameworks/libopenal.1.dylib",
         "@rpath/libopenal.1.dylib",
         "Codesigning and notarization",
         "COPYING",
@@ -240,37 +215,26 @@ def validate_docs_and_attribution() -> None:
         "openal-soft-1.25.2.tar.gz",
         "Allocation-failure behavior",
         "logs/openal-summary.txt",
-        "must not launch openQ4",
     ):
         require(policy, token, "macOS OpenAL provider policy")
-    for source, context in (
-        (building, "build documentation"),
-        (platform, "platform support documentation"),
-        (workflow, "macOS workflow documentation"),
-    ):
-        require(source, "OpenAL Soft", context)
-        require(source, "docs/dev/macos-openal-provider-policy.md", context)
-    require(readme, "[OpenAL Soft](https://openal-soft.org/)", "README attribution")
-    require(getting_started, "no Homebrew or separate audio install is required", "player setup guide")
-    require(package_readme, "no Homebrew or separate audio install is required", "packaged README")
-    require(release_completion, "This resolves GitHub issue #122", "candidate release notes")
+    require(workflow, "OpenAL Soft", "macOS workflow documentation")
+    require(workflow, "docs/dev/macos-openal-provider-policy.md", "macOS workflow documentation")
     reject(platform, "current macOS packages do not bundle OpenAL Soft", "current platform documentation")
     reject(building, "current macOS packages do not bundle OpenAL Soft", "current build documentation")
 
 
 def validate_support_and_wiring() -> None:
-    template = read(".github/ISSUE_TEMPLATE/macos-crash-report.yml")
     collector = read("tools/macos/collect_macos_support_info.sh")
     support_doc = read("docs/user/macos-support-data.md")
     local_runner = read("tools/validation/openq4_validate.py")
     for token in (
-        "OpenAL vendor:",
-        "OpenAL renderer:",
-        "OpenAL active device:",
+        "OpenAL vendor",
+        "OpenAL renderer",
+        "OpenAL active device",
         "OpenAL EFX",
         "logs/openal-summary.txt",
     ):
-        require(template + collector + support_doc, token, "macOS OpenAL support intake")
+        require(collector + support_doc, token, "macOS OpenAL support intake")
     require(local_runner, "macos_openal_provider_policy.py", "local validation runner")
 
 

@@ -198,11 +198,12 @@ idRenderModel *idRenderModelBeam::InstantiateDynamicModel( const struct renderEn
 
 	R_BoundTriSurf( tri );
 
-	// The beam verts are recomputed every view from the camera, but the reused
-	// snapshot keeps its persistent static ambientCache, which R_CreateAmbientCache
-	// short-circuits on. Free the vertex caches so the rewritten verts re-upload;
-	// a no-op on a freshly allocated tri.
+	// The beam verts are recomputed every view from the camera, so free any
+	// stale vertex caches and stream through frame-temp cache on this frame.
 	R_FreeStaticTriSurfVertexCaches( tri );
+	tri->deformedFrame = tr.frameCount;
+	tri->tangentsCalculated = false;
+	tri->facePlanesCalculated = false;
 
 	staticModel->bounds = tri->bounds;
 
@@ -429,9 +430,12 @@ idRenderModel *idRenderModelConeBeam::InstantiateDynamicModel( const struct rend
 	}
 
 	R_BoundTriSurf( tri );
-	// the verts change every view, but a reused snapshot keeps its static
-	// ambient cache; free it so they re-upload (see idRenderModelBeam)
+	// the verts change every view, so free stale caches and stream through
+	// frame-temp cache on this frame (see idRenderModelBeam)
 	R_FreeStaticTriSurfVertexCaches( tri );
+	tri->deformedFrame = tr.frameCount;
+	tri->tangentsCalculated = false;
+	tri->facePlanesCalculated = false;
 	staticModel->bounds = tri->bounds;
 	return staticModel;
 }

@@ -2,6 +2,9 @@
 #ifndef __PREY_GAME_PLAYER_H__
 #define __PREY_GAME_PLAYER_H__
 
+#include "../framework/VRTouchCore.h"
+#include "../framework/ScreenTouchCore.h"
+
 extern const idEventDef EV_PlayWeaponAnim;
 extern const idEventDef EV_Resurrect;
 extern const idEventDef EV_PrepareToResurrect;
@@ -69,6 +72,14 @@ public:
 	float						lighterTemperature;			// Temp of the lighter.  0 = cold, 1 = too hot to use
 	renderLight_t				lighter;					// lighter
 	int							lighterHandle;
+	bool						lighterParmsCached;
+	float						lighterYSpeed;
+	float						lighterYSize;
+	float						lighterZSpeed;
+	float						lighterZSize;
+	float						lighterHeatRate;
+	float						lighterCoolRate;
+	idVec3						lighterOffset;
 
 	idEntityPtr<hhSpiritProxy>	spiritProxy;				// Proxy player when the player is spiritwalking
 	int							lastWeaponSpirit;			// Last weapon the player held before entering spirit mode
@@ -173,6 +184,7 @@ public:
 
 
 	// Overridden Methods
+	virtual void		SavePersistantInfo( void );
 	virtual void		RestorePersistantInfo( void );
 	virtual void		SquishedByDoor(idEntity *door);
 	virtual void		Init();
@@ -393,8 +405,35 @@ public:
 	bool				GetVRHandAim( idVec3 &origin, idMat3 &axis );
 	// the view weapon held in the weapon hand at true scale (VR_WeaponTransform)
 	bool				GetVRWeaponTransform( idVec3 &origin, idMat3 &axis );
-	// a pulse in the local player's controllers: the weapon hand, the other, or both
-	void				VRVibrate( bool weaponHand, bool otherHand, float amplitude, int durationMsec );
+	// how far the tracking origin lifts above the crouched eye for physical crouch
+	float				VRCrouchLift( const vrFrameState_t &frame ) const;
+	// view-weapon scale in VR hand aiming (vr_weaponScale)
+	float				GetVRWeaponScale( void ) const;
+	// yaw delta between weapon hand and head for portal/teleport reorientation
+	bool				GetVRHandFromHead( float &handFromHead ) const;
+	void				ResetVRModelYaw( void ) { vrModelYawValid = false; }
+	// room-scale locomotion (SP direct walk, MP predicted walk tracking)
+	void				UpdateVRRoomScale( void );
+	void				ReportVRRoomScaleWalk( void );
+	bool				VRRoomScaleStepping( void ) const;
+	// world-GUI hover tick haptics (vr_menuHaptics)
+	void				UpdateVRGuiHover( idUserInterface *ui, int hand );
+	// world-GUI fingertip touch (VR-09) and touch-screen tap (openQ4-ios)
+	bool				GetVRHeadOrigin( idVec3 &origin );
+	bool				GetVRFingertip( int hand, idVec3 &tip, idVec3 &pointing );
+	bool				FindVRTouch( idVec3 &start, idVec3 &end, float &distance, int &hand, idEntity *&screen );
+	void				UpdateVRTouchPress( bool touching, float distance, int hand );
+	bool				AimScreenTap( const idVec3 &start, idVec3 &end );
+	void				UpdateScreenTapPress( bool focused );
+	bool				GetFocusGuiPoint( idVec3 &point ) const;
+	// DualSense adaptive triggers, lightbar & touch HUD state
+	void				UpdateControllerState( void ) const;
+	// whether the current weapon uses a one-handed pistol grip (vr_weaponPistolGrip)
+	bool				IsVRPistolGrip( void ) const;
+	// controller aim assist (PAD-03, in_aimAssist*)
+	void				UpdateAimAssist( void );
+	// a pulse in the local player's controllers (or gamepad motors when flat)
+	void				VRVibrate( bool weaponHand, bool otherHand, float amplitude, int durationMsec, float direction = NAN ) const;
 
 	void				SetOverlayGui(const char *guiName);
 
@@ -514,6 +553,22 @@ protected:
 
 	bool				bCollidingWithPortal; // CJR
 	bool				bLotaTunnelMode;		// Used to disable hud during LOTA tunnel transitions
+
+	// openPR06 VR non-saved runtime state
+	mutable bool		vrButtonCrouch;
+	idVec3				vrRoomScaleOrigin;
+	bool				vrRoomScaleOriginValid;
+	int					vrRoomScaleStepTime;
+	idUserInterface *	vrHoverUI;
+	int					vrHoverControl;
+	vrTouch_t			vrTouch;
+	idUserInterface *	vrTouchUI;
+	int					vrTouchHand;
+	openq4::screentouch::Tap screenTap;
+	idVec3				focusGuiPoint;
+	bool				focusGuiPointValid;
+	float				vrModelYaw;
+	bool				vrModelYawValid;
 
 	// HUMANHEAD: aob
 	idAngles			untransformedViewAngles;
@@ -895,6 +950,8 @@ protected:
 	void				UpdateBotChat( void );
 	const char *		BotDisplayName( const idPlayer *player ) const;
 	float				BotWeaponRangeScore( const char *weaponName, float distance ) const;
+	bool				BotWeaponIsSplash( const char *weaponName ) const;
+	float				BotItemNeedWeight( const idEntity *item, float healthFraction ) const;
 	float				BotProjectileSpeed( void );
 
 	const rvBotCharacter *botCharacter;

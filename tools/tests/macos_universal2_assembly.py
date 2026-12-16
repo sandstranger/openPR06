@@ -45,6 +45,7 @@ def populate_staging(root: Path, arch: str, *, shared_value: bytes = b"same\n") 
         "basepr/mod.json": b"{}\n",
         "basepr/pak0.pk4": b"pak0\n",
         "basepr/pak1.pk4": b"pak1\n",
+        "basepr/pak2.pk4": b"pak2\n",
         "licenses/openal-soft/COPYING": b"lgpl\n",
         "licenses/openal-soft/LICENSE-pffft": b"pffft-license\n",
         "licenses/openal-soft/LICENSE-fmt": b"fmt-license\n",
@@ -197,12 +198,12 @@ def test_game_layer_slices() -> None:
 
 
 def test_historical_game_layer_slices() -> None:
-    """Validate archived dual-module fixtures under their explicit historical policy."""
-    if ASSEMBLER.layer_code_keys("q4xbase") != ("q4xbase/game-sp", "q4xbase/game-mp"):
-        raise AssertionError("q4xbase must contribute exactly its SP and MP modules")
-    if ASSEMBLER.expected_install_name("q4xbase/game-sp", "arm64") != "@loader_path/game-sp_arm64.dylib":
+    """Validate optional game-layer fixtures under openPR06's unified game module policy."""
+    if ASSEMBLER.layer_code_keys("q4xbase") != ("q4xbase/game",):
+        raise AssertionError("a game layer must contribute its unified game module")
+    if ASSEMBLER.expected_install_name("q4xbase/game", "arm64") != "@loader_path/game_arm64.dylib":
         raise AssertionError("a layer module keeps its own file name as its install name")
-    if ASSEMBLER.optional_universal_code_paths()["q4xbase/game-mp"] != Path("q4xbase") / "game-mp_universal2.dylib":
+    if ASSEMBLER.optional_universal_code_paths()["q4xbase/game"] != Path("q4xbase") / "game_universal2.dylib":
         raise AssertionError("the merged layer module belongs in q4xbase/")
 
     work = ROOT / ".tmp" / "macos-universal2-layer-contract"
@@ -216,7 +217,7 @@ def test_historical_game_layer_slices() -> None:
         populate_layer(x64_root, "x64")
         arm_code, arm_shared = ASSEMBLER.classify_staged_tree(arm_root, "arm64")
         x64_code, x64_shared = ASSEMBLER.classify_staged_tree(x64_root, "x64")
-        expected_keys = {*ASSEMBLER.CODE_KEYS, "q4xbase/game-sp", "q4xbase/game-mp"}
+        expected_keys = {*ASSEMBLER.CODE_KEYS, "q4xbase/game"}
         if set(arm_code) != expected_keys or set(x64_code) != expected_keys:
             raise AssertionError("a staged layer's modules must be recorded as code")
         if "q4xbase/mod.json" not in arm_shared or arm_shared != x64_shared:
@@ -227,7 +228,7 @@ def test_historical_game_layer_slices() -> None:
         ASSEMBLER.validate_thin_manifest_metadata(arm_manifest, "arm64")
         ASSEMBLER.validate_thin_manifest_metadata(x64_manifest, "x64")
         ASSEMBLER.validate_matching_inputs(arm_manifest, x64_manifest, arm_shared, x64_shared)
-        if ASSEMBLER.staged_layer_keys(arm_manifest["binaries"]) != ("q4xbase/game-sp", "q4xbase/game-mp"):
+        if ASSEMBLER.staged_layer_keys(arm_manifest["binaries"]) != ("q4xbase/game",):
             raise AssertionError("the recorded layer keys decide which modules are merged")
 
         # a layer in one slice only would leave the other architecture without it
@@ -238,16 +239,8 @@ def test_historical_game_layer_slices() -> None:
             "layer staged in one slice",
         )
 
-        # a manifest that records half a layer is corrupt
-        half = json.loads(json.dumps(arm_manifest))
-        del half["binaries"]["q4xbase/game-mp"]
-        expect_error(
-            "records an incomplete q4xbase/ layer",
-            lambda: ASSEMBLER.validate_thin_manifest_metadata(half, "arm64"),
-            "manifest with half a layer",
-        )
         unknown = json.loads(json.dumps(arm_manifest))
-        unknown["binaries"]["q4mp/game-sp"] = unknown["binaries"]["q4xbase/game-sp"]
+        unknown["binaries"]["q4mp/game"] = unknown["binaries"]["q4xbase/game"]
         expect_error(
             "invalid binary set",
             lambda: ASSEMBLER.validate_thin_manifest_metadata(unknown, "arm64"),
@@ -255,19 +248,13 @@ def test_historical_game_layer_slices() -> None:
         )
 
         # the staged tree must hold the whole layer, and only this slice's modules
-        write_file(arm_root / "q4xbase" / "game-sp_x64.dylib", b"stale\n", 0o755)
+        write_file(arm_root / "q4xbase" / "game_x64.dylib", b"stale\n", 0o755)
         expect_error(
             "stale or mismatched code file",
             lambda: ASSEMBLER.classify_staged_tree(arm_root, "arm64"),
             "stale layer module",
         )
-        (arm_root / "q4xbase" / "game-sp_x64.dylib").unlink()
-        (x64_root / "q4xbase" / "game-mp_x64.dylib").unlink()
-        expect_error(
-            "incomplete q4xbase/ layer",
-            lambda: ASSEMBLER.classify_staged_tree(x64_root, "x64"),
-            "layer without its MP module",
-        )
+        (arm_root / "q4xbase" / "game_x64.dylib").unlink()
         (arm_root / "q4xbase" / "mod.json").unlink()
         expect_error(
             "incomplete q4xbase/ layer",

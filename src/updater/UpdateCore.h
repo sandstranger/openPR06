@@ -49,8 +49,8 @@ namespace update {
 // stage into beside the executables.
 static constexpr const char *PRODUCT = "openPR06";
 static constexpr const char *GAME_DIR = "basepr";
-static constexpr const char *MANIFEST_ASSET = "openq4-update.json";
-static constexpr const char *SIGNATURE_ASSET = "openq4-update.json.sig";
+static constexpr const char *MANIFEST_ASSET = "openpr06-update.json";
+static constexpr const char *SIGNATURE_ASSET = "openpr06-update.json.sig";
 static constexpr std::size_t MAX_MANIFEST_BYTES = 256 * 1024;
 static constexpr std::size_t MAX_SIGNATURE_BYTES = 1024;
 static constexpr std::uint64_t MAX_DOWNLOAD_BYTES = 4ull * 1024 * 1024 * 1024;

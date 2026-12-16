@@ -352,6 +352,18 @@ int main() {
 	Reset( "queue beyond old fixed array" ); devices[0].queues.assign( 33, Queue() );
 	for ( size_t i = 0; i < 32; ++i ) { devices[0].queues[i].present = VK_FALSE; }
 	Require( Select( 0 ).queueFamily == 32, "queue list truncated" );
+	Reset( "selection dedicated transfer queue" ); devices[0].queues.push_back( Queue() );
+	devices[0].queues[1].properties.queueFlags = VK_QUEUE_TRANSFER_BIT;
+	const auto selTransfer = Select( 0 );
+	Require( selTransfer.hasDedicatedTransferQueue && selTransfer.transferQueueFamily == 1, "selected device lost dedicated transfer queue" );
+	Reset( "selection ignores empty transfer queue" ); devices[0].queues.push_back( Queue() );
+	devices[0].queues[1].properties.queueFlags = VK_QUEUE_TRANSFER_BIT; devices[0].queues[1].properties.queueCount = 0;
+	const auto selNoTransfer = Select( 0 );
+	Require( !selNoTransfer.hasDedicatedTransferQueue && selNoTransfer.transferQueueFamily == 0, "selected device accepted empty transfer queue" );
+	Reset( "selection ignores compute-transfer queue as dedicated" ); devices[0].queues.push_back( Queue() );
+	devices[0].queues[1].properties.queueFlags = VK_QUEUE_TRANSFER_BIT | VK_QUEUE_COMPUTE_BIT;
+	const auto selComputeTransfer = Select( 0 );
+	Require( !selComputeTransfer.hasDedicatedTransferQueue && selComputeTransfer.transferQueueFamily == 0, "compute+transfer misclassified as dedicated transfer" );
 	Reset( "surface capability query failure" ); devices[0].capsResult = VK_ERROR_SURFACE_LOST_KHR; SkipFirst( VK_ERROR_SURFACE_LOST_KHR );
 	Reset( "no color attachment surface" ); devices[0].surfaceUsage = VK_IMAGE_USAGE_TRANSFER_DST_BIT; SkipFirst( VK_ERROR_FORMAT_NOT_SUPPORTED );
 	Reset( "sRGB-only surface" ); devices[0].formats[0].format = VK_FORMAT_B8G8R8A8_SRGB; SkipFirst( VK_ERROR_FORMAT_NOT_SUPPORTED );
@@ -517,6 +529,7 @@ int main() {
 	devices[0].features12.runtimeDescriptorArray = VK_TRUE;
 	devices[0].features12.descriptorBindingPartiallyBound = VK_TRUE;
 	devices[0].features12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+	devices[0].features12.shaderSampledImageArrayNonUniformIndexing = VK_TRUE;
 	devices[0].features12.bufferDeviceAddress = VK_TRUE;
 	devices[0].baseFeatures.samplerAnisotropy = VK_TRUE;
 	devices[0].baseFeatures.textureCompressionBC = VK_TRUE;
@@ -524,7 +537,11 @@ int main() {
 	const auto optional = Probe( 0 );
 	Require( optional.hasTimelineSemaphore && optional.hasDescriptorIndexing && optional.hasBufferDeviceAddress
 			&& optional.hasSamplerAnisotropy && optional.hasTextureCompressionBC && optional.hasDepthBounds, "optional diagnostics lost" );
-	Reset( "partial descriptor indexing is optional" ); devices[0].features12.descriptorIndexing = VK_TRUE;
+	Reset( "partial descriptor indexing is optional" );
+	devices[0].features12.descriptorIndexing = VK_TRUE;
+	devices[0].features12.runtimeDescriptorArray = VK_TRUE;
+	devices[0].features12.descriptorBindingPartiallyBound = VK_TRUE;
+	devices[0].features12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
 	Require( !Probe( 0 ).hasDescriptorIndexing, "partial descriptor indexing reported as complete" );
 	Reset( "no suitable probe candidate" ); for ( auto &device : devices ) { device.dynamicRendering = VK_FALSE; } Probe( -1, true );
 	Reset( "empty probe device list", 0 ); Probe( -1 );

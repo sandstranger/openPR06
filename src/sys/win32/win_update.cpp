@@ -137,11 +137,11 @@ sysHttpsResult_t Sys_UpdateHttpsGet( const std::string &url, std::uint64_t maxBy
 		path = L"/";
 	}
 
-	InternetHandle session( WinHttpOpen( L"openQ4-updater/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+	InternetHandle session( WinHttpOpen( L"openpr06-updater/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
 		WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0 ) );
 	if ( session.handle == nullptr ) {
 		// Windows before 8.1 has no automatic proxy; use the configured one.
-		session.handle = WinHttpOpen( L"openQ4-updater/1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+		session.handle = WinHttpOpen( L"openpr06-updater/1", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
 			WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0 );
 	}
 	if ( session.handle == nullptr ) {
@@ -325,6 +325,10 @@ bool Sys_UpdateMakeExecutable( const std::filesystem::path & ) {
 
 const char *Sys_UpdateManagedBy( void ) {
 	return nullptr;
+}
+
+bool Sys_UpdateChecksDisabled( void ) {
+	return false;
 }
 
 #endif /* !ID_DEDICATED */

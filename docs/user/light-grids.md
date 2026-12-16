@@ -20,7 +20,7 @@ seta r_useLightGrid 1
 seta r_showLightGrid 0
 ```
 
-openPR06's stock PREY menus have no light-grid option, so set it from the console. The retained interface inherited from openQ4 lists the same toggle under Settings → System → Irradiance Volumes when both `ui_retained 1` and `ui_retainedSystem 1` are set; it is not checked with PREY.
+openPR06 exposes the **Light Grid** toggle under **Options → Video → Quality** (with `ui_retained 1`), or you can set `r_useLightGrid` directly from the console.
 
 Bake the currently loaded map from the in-game console:
 
@@ -473,7 +473,7 @@ On a standard local setup, logs are written under `fs_savepath/basepr/logs/`.
 
 Set `r_lightGridPreload 1` from the console, then reload the map or load a save, to load all baked light-grid atlases during the next map load. This can avoid upload-related pauses when entering new areas, at the cost of longer loading and more video memory. The default remains off. The stock PREY menus have no entry for it.
 
-The retained interface's Display page, inherited from openQ4 and not checked with PREY, offers the same **Preload Light Grids** toggle under Irradiance Volumes. **Apply Changes** saves it without asking you to keep it, since nothing changes until the next map loads. A line under the toggle tells you whether the current map preloads or streams its light grids, has none, or keeps the previous setting until the next map loads.
+The retained Options menu exposes **Preload Light Grid** under **Options → Video → Advanced FX** (`r_lightGridPreload`). The change takes effect on the next map load or save restore.
 
 ## Related Documentation
 

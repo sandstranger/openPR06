@@ -126,6 +126,7 @@ void hhDDAManager::ClearTracking() {
 	healthData.Clear();
 	healthSpiritData.Clear();
 	ammoData.Clear();
+	deathData.Clear();
 	miscData.Clear();
 }
 

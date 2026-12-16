@@ -69,7 +69,8 @@ EMPTY_RED = 0.75             # the weapon bar's EMPTY_RED
 DIM = 0.75                   # the weapon bar's DIM
 TEXT = "#FFFFFF"             # hud.text
 COUNT = "#B3CCE6"            # the multiplayer counts' blue
-DANGER = "#FF1A00"           # hud.danger, low-ammo flicker
+LOW_WARN = "#E89A68"         # warm low-ammo warning readout tint
+DANGER = "#FF1A00"           # hud.danger, empty-ammo alert
 TEAM = ["#FF0000", "#3380CC"]  # section 10.6
 
 # The ring, in dp.
@@ -349,14 +350,15 @@ def document() -> dict:
     # The readout: the weapon's ammunition and, for a weapon with a second
     # kind, that too after a slash, each 9 dp clear of it; the wrench draws
     # an infinity.
-    readout_colour = [choose(S("empty"), c1, c0) for c0, c1 in zip(ui.rgb(COUNT), ui.rgb(DANGER))]
+    readout_colour = [choose(S("empty"), c2, choose(S("low"), c1, c0))
+                      for c0, c1, c2 in zip(ui.rgb(COUNT), ui.rgb(LOW_WARN), ui.rgb(DANGER))]
     solo = text("hub-ammo", PLACEHOLDER, C, 298, 120, 19, ui.rgb(COUNT))
     doc.bind("hub-ammo", "text", op("numberText", S("ammo")))
     doc.bind("hub-ammo", "color", readout_colour)
     show("hub-ammo", op("&&", op("!", S("infinite")), op("!", S("hasAlt"))))
     first = text("hub-ammo-first", PLACEHOLDER, C - 37, 298, 56, 19, ui.rgb(COUNT), **{"text-align": ui.keyword("right")})
     doc.bind("hub-ammo-first", "text", op("numberText", S("ammo")))
-    doc.bind("hub-ammo-first", "color", [choose(S("empty"), c1, c0) for c0, c1 in zip(ui.rgb(COUNT), ui.rgb(DANGER))])
+    doc.bind("hub-ammo-first", "color", readout_colour)
     second = text("hub-ammo-second", PLACEHOLDER, C + 37, 298, 56, 19, ui.rgb(ALT_LINE),
                   **{"text-align": ui.keyword("left")})
     doc.bind("hub-ammo-second", "text", op("numberText", S("alt")))

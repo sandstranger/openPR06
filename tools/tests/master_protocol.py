@@ -29,7 +29,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 MASTER = ROOT / "tools/master/openq4_master.py"
 PROTOCOL = (2 << 16) + 42
-GAME = "baseoq4"
+GAME = "basepr"
 
 
 def require(condition: bool, message: str) -> None:

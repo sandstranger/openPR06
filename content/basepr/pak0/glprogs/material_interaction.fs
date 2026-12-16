@@ -176,7 +176,11 @@ void main() {
 		discard;
 	}
 
-	vec3 diffuse = texture2D( uDiffuseMap, vDiffuseTexCoord ).rgb * uDiffuseColor.rgb;
+	vec4 diffuseSample = texture2D( uDiffuseMap, vDiffuseTexCoord );
+	if ( uDiffuseColor.a >= 0.0 && diffuseSample.a < uDiffuseColor.a ) {
+		discard;
+	}
+	vec3 diffuse = diffuseSample.rgb * uDiffuseColor.rgb;
 	diffuse = ApplyFlatDiffuseSweep( diffuse, vLightFalloffTexCoord.z );
 
 	vec3 specularSample = texture2D( uSpecularMap, vSpecularTexCoord ).rgb;

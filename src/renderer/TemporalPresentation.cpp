@@ -638,7 +638,10 @@ void R_TemporalPresentation_PrepareView( viewDef_t *viewDef ) {
 	viewDef->temporalHistoryResetReason =
 		TemporalHistoryCore_ValidateCameraHistory( current, previous,
 			TemporalHistoryCore_DefaultCameraPolicy() );
-	if ( viewDef->renderView.forceUpdate ) {
+	// A paused demo draws its last tic's view again every frame, cut bit and all:
+	// the cut restarts history once, on the first sample of its scene time.
+	if ( viewDef->renderView.forceUpdate
+			&& !( previous.valid && previous.renderTimeMsec == current.renderTimeMsec ) ) {
 		// Camera animations publish authored cuts through the existing render-view
 		// force-update bit. This catches visually discontinuous cuts that happen to
 		// remain inside the geometric translation/rotation/FOV thresholds.
@@ -902,7 +905,8 @@ void R_TemporalPresentation_BeginFrame( int nativeWidth, int nativeHeight,
 			R_TemporalPresentation_DecisionName( output.decision ),
 			output.scalePercent, output.width, output.height,
 			nativeWidth, nativeHeight,
-			gpuTiming.elapsedMicroseconds, config.targetMicroseconds,
+			gpuTiming.elapsedMicroseconds,
+			static_cast<unsigned long long>( config.targetMicroseconds ),
 			gpuTiming.frameNumber, sample.scalePercent, sample.ageFrames,
 			gpuTiming.generation, captureFrame ? 1 : 0 );
 	}
@@ -1085,6 +1089,9 @@ bool R_TemporalPresentation_PreviousPositionsRequested( void ) {
 	if ( R_TemporalPresentation_TemporalAARequested() ) {
 		return true;
 	}
+	if ( r_rayTracing.GetInteger() > 0 && r_rayTracingAvailable.GetBool() && !r_rtForceFallback.GetBool() ) {
+		return true;
+	}
 	return r_motionBlur.GetBool() && r_motionBlurObjectVectors.GetBool()
 		&& !r_skipPostProcess.GetBool() && !R_TemporalPresentation_VRFrame();
 }
@@ -1230,8 +1237,13 @@ void R_TemporalPresentation_PrintStatus_f( const idCmdArgs &args ) {
 		common->Printf( "Temporal presentation: cumulative statistics reset\n" );
 		return;
 	}
+	// Console status commands run between frames after R_ToggleSmpFrame() has
+	// switched frameData to the next unstarted slot, so pick whichever buffered
+	// slot holds the most recently rendered frame.
 	const temporalPresentationFrameState_t &state =
-		R_TemporalPresentation_GetFrameState();
+		rg_temporalFrameStates[1].frameNumber > rg_temporalFrameStates[0].frameNumber
+			? rg_temporalFrameStates[1]
+			: rg_temporalFrameStates[0];
 	common->Printf(
 		"Temporal presentation: dynamicRequested=%d dynamicActive=%d taaRequested=%d screenEffects=0x%x froxel={density=%.6f distance=%.0f slices=%d} ssr={intensity=%.2f distance=%.0f steps=%d} ssgi={intensity=%.2f taps=%d} frame=%d decision=%s manualScale=%d%% effectiveScale=%d%% scene=%dx%d output=%dx%d target=%lluus feedback=%.3f reactiveScale=%.3f debug=%d timingSupported=%d timingValid=%d timingBackend=%d timingFrame=%d timingScale=%d%% timingAge=%d timingGeneration=%u timing=%lluus captureFrozen=%d captureForcedNative=%d historyGeneration=%u historyReset=%s processed=%llu rejected=%llu drops=%llu raises=%llu resets=%llu\n",
 		state.dynamicResolutionRequested ? 1 : 0,
@@ -1268,11 +1280,11 @@ void R_TemporalPresentation_PrintStatus_f( const idCmdArgs &args ) {
 		state.captureForcedNative ? 1 : 0,
 		rg_temporalHistoryGeneration,
 		rg_temporalHistoryResetReason.c_str(),
-		rg_temporalResolutionState.processedSamples,
-		rg_temporalResolutionState.rejectedSamples,
-		rg_temporalResolutionState.droppedScaleChanges,
-		rg_temporalResolutionState.raisedScaleChanges,
-		rg_temporalResolutionState.discontinuityResets );
+		static_cast<unsigned long long>( rg_temporalResolutionState.processedSamples ),
+		static_cast<unsigned long long>( rg_temporalResolutionState.rejectedSamples ),
+		static_cast<unsigned long long>( rg_temporalResolutionState.droppedScaleChanges ),
+		static_cast<unsigned long long>( rg_temporalResolutionState.raisedScaleChanges ),
+		static_cast<unsigned long long>( rg_temporalResolutionState.discontinuityResets ) );
 	common->Printf(
 		"Temporal texture LOD bias: strength=%.2f exact=%.3f requested=%.2f applied=%.2f resolveLive=%d changes=%d\n",
 		r_temporalAALodBias.GetFloat(), rg_temporalLodBiasExact,

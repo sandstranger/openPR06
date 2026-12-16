@@ -228,6 +228,12 @@ idStr hhAnim::InitFrameCommandEvent( frameCommand_t &command, const idStr& cmdSt
 
 	hhUtils::SplitString( cmdStr, *command.parmList, ' ' );
 
+	if ( command.parmList->Num() <= 0 ) {
+		command.function = NULL;
+		SAFE_DELETE_PTR( command.parmList );
+		return "Empty frameCommands event or event_args\n";
+	}
+
 	// Find the function
 	command.function = gameLocal.program.FindFunction( (*command.parmList)[0].c_str(), gameLocal.program.FindType((*command.parmList)[0].c_str()) );
 	if( !command.function || !command.function->eventdef || command.function->eventdef->GetNumArgs() != 1 ) {

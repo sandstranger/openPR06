@@ -532,6 +532,21 @@ void idCollisionModelManagerLocal::ParsePolygons( Lexer *src, idCollisionModelLo
 			src->Error( "ParsePolygons: bad edge count %d", numEdges );
 		}
 		p = AllocPolygon( model, numEdges );
+		struct ScopedPolygonGuard {
+			idCollisionModelLocal *model;
+			cm_polygon_t *poly;
+			bool committed;
+			~ScopedPolygonGuard() {
+				if ( !committed && poly != NULL ) {
+					const bool inBlock = model->polygonBlock != NULL &&
+						reinterpret_cast<byte *>( poly ) >= model->polygonBlock->base &&
+						reinterpret_cast<byte *>( poly ) < model->polygonBlock->end;
+					if ( !inBlock ) {
+						Mem_Free( poly );
+					}
+				}
+			}
+		} polyGuard = { model, p, false };
 		p->numEdges = numEdges;
 		src->ExpectTokenString( "(" );
 		for ( i = 0; i < p->numEdges; i++ ) {
@@ -575,6 +590,7 @@ void idCollisionModelManagerLocal::ParsePolygons( Lexer *src, idCollisionModelLo
 		}
 		// filter polygon into tree
 		R_FilterPolygonIntoTree( model, model->node, NULL, p );
+		polyGuard.committed = true;
 	}
 }
 
@@ -632,6 +648,21 @@ void idCollisionModelManagerLocal::ParseBrushes( Lexer *src, idCollisionModelLoc
 			src->Error( "ParseBrushes: bad plane count %d", numPlanes );
 		}
 		b = AllocBrush( model, numPlanes );
+		struct ScopedBrushGuard {
+			idCollisionModelLocal *model;
+			cm_brush_t *brush;
+			bool committed;
+			~ScopedBrushGuard() {
+				if ( !committed && brush != NULL ) {
+					const bool inBlock = model->brushBlock != NULL &&
+						reinterpret_cast<byte *>( brush ) >= model->brushBlock->base &&
+						reinterpret_cast<byte *>( brush ) < model->brushBlock->end;
+					if ( !inBlock ) {
+						Mem_Free( brush );
+					}
+				}
+			}
+		} brushGuard = { model, b, false };
 		b->numPlanes = numPlanes;
 		src->ExpectTokenString( "{" );
 		for ( i = 0; i < b->numPlanes; i++ ) {
@@ -665,6 +696,7 @@ void idCollisionModelManagerLocal::ParseBrushes( Lexer *src, idCollisionModelLoc
 		b->material = NULL;
 		// filter brush into tree
 		R_FilterBrushIntoTree( model, model->node, NULL, b );
+		brushGuard.committed = true;
 	}
 }
 
@@ -733,6 +765,8 @@ bool idCollisionModelManagerLocal::ParseCollisionModel( Lexer *src, const char *
 	bool parsedVertices = false;
 	bool parsedEdges = false;
 	bool parsedNodes = false;
+	bool parsedPolygons = false;
+	bool parsedBrushes = false;
 	while ( !src->CheckTokenString( "}" ) ) {
 
 		if ( !src->ReadToken( &token ) ) {
@@ -769,17 +803,25 @@ bool idCollisionModelManagerLocal::ParseCollisionModel( Lexer *src, const char *
 		}
 
 		if ( token == "polygons" ) {
+			if ( parsedPolygons ) {
+				src->Error( "ParseCollisionModel: duplicate 'polygons' section" );
+			}
 			if ( model->node == NULL ) {
 				src->Error( "ParseCollisionModel: 'polygons' section before 'nodes'" );
 			}
+			parsedPolygons = true;
 			ParsePolygons( src, model );
 			continue;
 		}
 
 		if ( token == "brushes" ) {
+			if ( parsedBrushes ) {
+				src->Error( "ParseCollisionModel: duplicate 'brushes' section" );
+			}
 			if ( model->node == NULL ) {
 				src->Error( "ParseCollisionModel: 'brushes' section before 'nodes'" );
 			}
+			parsedBrushes = true;
 			ParseBrushes( src, model, retailContentsNames );
 			continue;
 		}

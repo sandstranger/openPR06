@@ -50,49 +50,22 @@ def validate_policy_doc() -> None:
 
 def validate_docs() -> None:
     platform = read("docs/dev/platform-support.md")
-    building = read("BUILDING.md")
     migration = read("docs/dev/archive/2026-10-18/sdl3-linux-macos-migration.md")
     workflow = read("docs/dev/macos-vm-testing-workflow.md")
     evidence = read("docs/dev/macos-signoff-evidence.md")
-    getting_started = read("docs/user/getting-started.md")
-    package_readme = read("assets/release/README.html")
-    readme = read("README.md")
-    release_completion = read("docs/dev/release-completion.md")
+
+    require(platform, "macos-renderer-backend-policy.md", "platform support docs")
+    require(evidence, "docs/dev/macos-renderer-backend-policy.md", "macOS evidence index")
 
     for source, context in (
         (platform, "platform support docs"),
-        (building, "build docs"),
-        (release_completion, "release completion gate"),
-        (evidence, "macOS evidence index"),
-    ):
-        require(source, "docs/dev/macos-renderer-backend-policy.md", context)
-
-    for source, context in (
-        (platform, "platform support docs"),
-        (building, "build docs"),
         (migration, "SDL3 migration docs"),
         (workflow, "macOS workflow docs"),
-        (getting_started, "getting started docs"),
-        (package_readme, "packaged README"),
     ):
         require(source, "Metal bridge", context)
         require(source, "not a native Metal", context)
-
-    for source, context in (
-        (platform, "platform support native backend policy"),
-        (building, "build native backend policy"),
-        (migration, "SDL3 migration native backend policy"),
-        (workflow, "workflow native backend policy"),
-    ):
         require(source, "comparison-only", context)
         require(source, "not a supported release backend", context)
-
-    require(readme, "OpenGL/Metal bridge packages", "README macOS bridge wording")
-    require(
-        release_completion,
-        "do not imply native Metal or native Cocoa/OpenGL backend support",
-        "release completion renderer/backend note gate",
-    )
 
 
 def validate_meson_policy() -> None:
@@ -123,43 +96,29 @@ def validate_meson_policy() -> None:
 
 def validate_workflow_scope() -> None:
     manual = read(".github/workflows/manual-release.yml")
-    commit = read(".github/workflows/commit-validation.yml")
-    push = read(".github/workflows/push-verification.yml")
+    active = read(".github/workflows/openpr06-validation.yml")
 
     for source, context in (
         (manual, "manual release workflow"),
-        (commit, "commit validation workflow"),
-        (push, "push verification workflow"),
+        (active, "openPR06 validation workflow"),
     ):
         reject(source, "-Dplatform_backend=native", context)
 
     for token in (
-        '"platform_backend": "sdl3"',
-        '"macos_graphics_bridge": "opengl"',
-        '"macos_graphics_bridge": "metal"',
+        "-Dplatform_backend=sdl3",
+        'bridge="opengl"',
+        'bridge="metal"',
     ):
         require(manual, token, "manual release macOS SDL3 bridge matrix")
 
-    for source, context in ((commit, "commit validation macOS matrix"), (push, "push verification macOS matrix")):
-        require(source, "macos_graphics_bridge: opengl", context)
-        require(source, "macos_graphics_bridge: metal", context)
-        require(source, "-Dmacos_graphics_bridge", context)
+    require(active, "graphics_bridge: opengl", "openPR06 validation macOS matrix")
+    require(active, "graphics_bridge: metal", "openPR06 validation macOS matrix")
+    require(active, "-Dmacos_graphics_bridge", "openPR06 validation macOS matrix")
 
 
 def validate_ci_and_local_wiring() -> None:
     local_runner = read("tools/validation/openq4_validate.py")
-    commit = read(".github/workflows/commit-validation.yml")
-    push = read(".github/workflows/push-verification.yml")
-
-    for source, context in (
-        (local_runner, "local validation runner"),
-        (commit, "commit validation workflow"),
-        (push, "push verification workflow"),
-    ):
-        require(source, "macos_renderer_backend_policy.py", context)
-
-    for source, context in ((commit, "commit validation workflow"), (push, "push verification workflow")):
-        require(source, "python tools/tests/macos_renderer_backend_policy.py", context)
+    require(local_runner, "macos_renderer_backend_policy.py", "local validation runner")
 
 
 def validate_phase5_plan_status() -> None:

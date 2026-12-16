@@ -568,7 +568,7 @@ hhBeamSystem *hhWeaponSoulStripper::SpawnCanisterBeam( const char *bottom, const
 	GetJointWorldTransform( dict->GetString(top), boneOrigin, boneAxis);
 
 	system->SetTargetLocation( boneOrigin );
-	system->GetRenderEntity()->weaponDepthHack = true;
+	system->GetRenderEntity()->weaponDepthHack = !( owner.IsValid() && owner->IsVRHandAiming() );
 	system->GetRenderEntity()->allowSurfaceInViewID = owner->entityNumber+1;
 	system->fl.neverDormant = true;
 
@@ -592,7 +592,7 @@ idEntity *hhWeaponSoulStripper::SpawnCanisterSprite( const char *attach, const c
 	if ( ent ) {
 		ent->MoveToJoint( this, jointName );
 		ent->BindToJoint( this, jointName, false );
-		ent->GetRenderEntity()->weaponDepthHack = true;
+		ent->GetRenderEntity()->weaponDepthHack = !( owner.IsValid() && owner->IsVRHandAiming() );
 	}
 
 	return ent;
@@ -615,7 +615,7 @@ hhEntityFx*	hhWeaponSoulStripper::SpawnCanisterFx( const char *attach, const idS
 	fxInfo.SetEntity( this );
 	fxInfo.SetBindBone( jointName );
 	fx = SpawnFxLocal( name, boneOrigin, boneAxis, &fxInfo, true );
-	fx->GetRenderEntity()->weaponDepthHack = true;
+	fx->GetRenderEntity()->weaponDepthHack = !( owner.IsValid() && owner->IsVRHandAiming() );
 	fx->GetRenderEntity()->allowSurfaceInViewID = owner->entityNumber+1;
 	//don't attach canister fx to snapshotOwner, since they are local and temporary
 	/*
@@ -767,6 +767,7 @@ void hhWeaponSoulStripper::Event_EndLeech() {
 	idMat3				axis;
 
 	if ( !beam.IsValid() ) {
+		idThread::ReturnFloat( 0.0f );
 		return;
 	}
 
@@ -846,6 +847,7 @@ void hhWeaponSoulStripper::UpdateBeam( idVec3 start, bool struckEntity ) {
 	idMat3			boneAxis;
 
 	if ( !beam.IsValid() ) {
+		idThread::ReturnFloat( 0.0f );
 		return;
 	}
 
@@ -1328,7 +1330,8 @@ void hhWeaponSoulStripper::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 	bool hasEnt = !!msg.ReadBits(1);
 	if (hasEnt)	{
 		int entNum = msg.ReadBits(GENTITYNUM_BITS);
-		targetNode = static_cast<hhEnergyNode*>(gameLocal.entities[entNum]);
+		idEntity *ent = ( entNum >= 0 && entNum < MAX_GENTITIES ) ? gameLocal.entities[entNum] : NULL;
+		targetNode = ( ent && ent->IsType( hhEnergyNode::Type ) ) ? static_cast<hhEnergyNode *>( ent ) : NULL;
 	}
 	else {
 		targetNode = NULL;
@@ -1371,7 +1374,7 @@ void hhWeaponSoulStripper::Event_LightFadeIn( float fadetime ) {
 		if ( !ent->IsType( idLight::Type ) )
 			continue;
 		light = static_cast<idLight*>( ent );
-		if ( light->GetMaterial()->IsFogLight() )
+		if ( light->GetMaterial() && light->GetMaterial()->IsFogLight() )
 			continue;
 		light->GetColor( color );
 		if ( color == idVec3(0.001f,0.f,0.f) )
@@ -1394,7 +1397,7 @@ void hhWeaponSoulStripper::Event_LightFadeOut( float fadetime ) {
 		if ( !ent->IsType( idLight::Type ) )
 			continue;
 		light = static_cast<idLight*>( ent );
-		if ( light->GetMaterial()->IsFogLight() )
+		if ( light->GetMaterial() && light->GetMaterial()->IsFogLight() )
 			continue;
 		light->GetColor( color );
 		if( light->spawnArgs.GetVector("_color", "1 1 1") == color && light->GetCurrentLevel()==1 )
@@ -1410,6 +1413,8 @@ void hhWeaponSoulStripper::Event_LightFade( float fadeOut, float pause, float fa
 void hhWeaponSoulStripper::Event_GetFireFunction() {
 	if ( fireController ) {
 		idThread::ReturnString( fireController->GetScriptFunction() );
+	} else {
+		idThread::ReturnString( "" );
 	}
 }
 

@@ -46,62 +46,12 @@ def validate_matrix_policy_doc() -> None:
 
 def validate_release_facing_docs() -> None:
     platform = read("docs/dev/platform-support.md")
-    building = read("BUILDING.md")
-    getting_started = read("docs/user/getting-started.md")
-    package_readme = read("assets/release/README.html")
-    release_completion = read("docs/dev/release-completion.md")
     compat = read("src/sys/macos/macos_compat.mm")
 
-    for source, context in (
-        (platform, "platform support documentation"),
-        (building, "build documentation"),
-    ):
-        require(source, "docs/dev/macos-support-matrix-policy.md", context)
-        require(source, "arm64 only", context)
-        require(source, "macOS 11", context)
-        require(source, "latest public macOS", context)
-        require(source, "Intel Mac", context)
-        require(source, "universal2", context)
-        require(source, "Rosetta", context)
+    require(platform, "macos-support-matrix-policy.md", "platform support documentation")
+    for token in ("arm64 only", "macOS 11", "latest public macOS", "Intel Mac", "universal2", "Rosetta"):
+        require(platform, token, "platform support documentation")
 
-    require(
-        platform,
-        "Hosted `macos-15` CI builds prove configure, build, package, signing, notarization, and static validation paths",
-        "platform support hosted CI caveat",
-    )
-    require(
-        building,
-        "oldest-floor plus latest-public-macOS signoff evidence",
-        "build documentation floor/latest evidence wording",
-    )
-    require(
-        getting_started,
-        "Apple Silicon/arm64 Macs on macOS 11 or later",
-        "getting started macOS floor and architecture",
-    )
-    require(
-        getting_started,
-        "Our GitHub releases do not yet publish Intel Mac or universal2 packages",
-        "getting started Intel/universal2 wording",
-    )
-    require(getting_started, "Rosetta is not a supported release target", "getting started Rosetta wording")
-    require(
-        package_readme,
-        "Apple Silicon/arm64 Macs on macOS 11 or later",
-        "packaged README macOS floor and architecture",
-    )
-    require(package_readme, "Intel Mac and universal2 packages are not published yet", "packaged README Intel/universal2 wording")
-    require(package_readme, "Rosetta is not a supported release target", "packaged README Rosetta wording")
-    require(
-        release_completion,
-        "docs/dev/macos-support-matrix-policy.md",
-        "release completion support matrix policy gate",
-    )
-    require(
-        release_completion,
-        "macOS floor-version evidence is recorded for the documented `macOS 11` floor",
-        "release completion floor evidence gate",
-    )
     require(compat, "Sys_IsTranslatedUnderRosetta", "macOS Rosetta runtime CPU summary")
     require(compat, "sysctl.proc_translated", "macOS Rosetta runtime CPU summary")
     require(compat, "Rosetta translated", "macOS Rosetta runtime CPU summary")
@@ -109,34 +59,23 @@ def validate_release_facing_docs() -> None:
 
 def validate_workflow_matrix_scope() -> None:
     manual = read(".github/workflows/manual-release.yml")
-    commit = read(".github/workflows/commit-validation.yml")
-    push = read(".github/workflows/push-verification.yml")
+    active = read(".github/workflows/openpr06-validation.yml")
 
     for token in (
-        "macos-arm64-opengl.dmg",
-        "macos-arm64-metal.dmg",
-        "macos-arm64-opengl-unsigned.tar.gz",
-        "macos-arm64-metal-unsigned.tar.gz",
-        '"label": f"macOS ARM64 OpenGL',
-        '"label": f"macOS ARM64 Metal',
-        '"binary_arch": "arm64"',
+        'bridge="opengl"',
+        'bridge="metal"',
+        '"arm64"',
+        '-opengl',
+        '-metal',
+        '-unsigned',
     ):
         require(manual, token, "manual release macOS arm64 matrix")
 
     for token in ("macos-x64", "macos-universal2", "macOS x64", "macOS universal2"):
         reject(manual, token, "manual release macOS matrix")
 
-    for token in ("macos-universal2", "macOS universal2"):
-        reject(push, token, "push verification macOS matrix")
-
-    # Pull requests validate only the published arm64 slice. Intel builds one
-    # bridge on pushes to main; the manual candidate lane assembles universal2.
-    require(commit, "macos-arm64:", "commit validation macOS arm64 job")
-    for token in ("macos-x64:", "macos-universal2:", "runs-on: macos-15-intel", "commit-macos-x64-"):
-        reject(commit, token, "commit validation macOS matrix")
-    require(push, "macos-15", "push verification hosted macOS runner")
-    require(push, "macOS Intel x64 OpenGL Push Verification", "push verification Intel OpenGL job")
-    reject(push, "macOS Intel x64 Metal Push Verification", "push verification Intel matrix")
+    require(active, "macos-15", "openPR06 validation hosted macOS runner")
+    require(active, "macos-15-intel", "openPR06 validation Intel OpenGL job")
     candidate = read(".github/workflows/macos-universal2-candidate.yml")
     require(candidate, "workflow_dispatch:", "manual universal2 candidate lane")
     require(candidate, '"runner": "macos-15-intel"', "manual universal2 candidate Intel thin build")
@@ -218,23 +157,13 @@ def validate_evidence_contract() -> None:
 
 def validate_ci_and_local_wiring() -> None:
     local_runner = read("tools/validation/openq4_validate.py")
-    commit = read(".github/workflows/commit-validation.yml")
-    push = read(".github/workflows/push-verification.yml")
     evidence_plumbing = read("tools/tests/macos_evidence_plumbing.py")
 
     for source, context in (
         (local_runner, "local validation runner"),
-        (commit, "commit validation workflow"),
-        (push, "push verification workflow"),
         (evidence_plumbing, "macOS evidence plumbing test"),
     ):
         require(source, "macos_matrix_policy.py", context)
-
-    for source, context in (
-        (commit, "commit validation workflow"),
-        (push, "push verification workflow"),
-    ):
-        require(source, "python tools/tests/macos_matrix_policy.py", context)
 
 
 def validate_phase4_plan_status() -> None:

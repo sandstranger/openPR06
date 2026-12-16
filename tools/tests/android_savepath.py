@@ -72,10 +72,10 @@ int main(){try {
     }
     for(const char* invalid:{"", "relative/saves", "content://external/tree/saves"}){
         reset();environment[OPENQ4_ANDROID_SAVE_ROOT_ENV]=invalid;environment["USER_FILES"]="/legacy///";
-        require(std::string(Sys_DefaultSavePath())=="/legacy/quake4","invalid explicit path bypassed the legacy host");
+        require(std::string(Sys_DefaultSavePath())=="/legacy/openpr06","invalid explicit path bypassed the legacy host");
     }
     reset();environment["USER_FILES"]="/legacy";
-    require(std::string(Sys_DefaultSavePath())=="/legacy/quake4","unset override changed legacy host behavior");
+    require(std::string(Sys_DefaultSavePath())=="/legacy/openpr06","unset override changed legacy host behavior");
     reset();environment["USER_FILES"]="relative";
     require(std::string(Sys_DefaultSavePath())==internalStorage,"relative legacy root bypassed private storage");
     reset();require(std::string(Sys_DefaultSavePath())==internalStorage,"private-storage fallback changed");

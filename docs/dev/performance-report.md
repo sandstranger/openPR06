@@ -2639,15 +2639,24 @@ At 1920x1080 the laptop GPU shifted clocks between windows (DoF-off windows
 3.0-7.5 ms), so only same-launch figures are firm: the screen-focus lens took
 0.92 ms against 1.33 with the full count, and before the change it took 1.40-1.70.
 
-OpenGL was not resolved. Three ladders of each build at 2560x1440, run once the
-machine was quiet, still found the GPU clock moving between windows (DoF-off
-windows 5.2-15.4 ms), several times the difference being measured. In the one
-stretch where the off windows on both sides agree within 0.1 ms, after the
-change, the screen-focus and cinematic lenses each add 0.84 ms of whole-frame
-time. Before the change, the screen-focus lens reads 0.71-0.84 ms in its
-least-disturbed windows. These figures are inside the noise, so they show
-neither a saving nor a cost. Both backends run the same shader algorithm. Timing
-OpenGL properly needs a timer query around the pass, like the Vulkan phase.
+OpenGL was resolved on 9 December 2026 by adding a non-blocking 4-slot `GL_TIMESTAMP`
+GPU timer query ring around `RB_STD_DepthOfField` (`r_dofProfile`, `src/renderer/draw_common.cpp`
+& `src/renderer/DepthOfField.cpp`), avoiding `GL_TIME_ELAPSED` nesting with `RendererMetrics`
+and isolating the DoF pass from whole-frame GPU clock noise. Measured at `2538x1312` Ultra
+on `game/airdefense1` (`r_ignoreGLErrors 0`, `0` GL errors, 40–41 steady-state samples per
+case, RTX 4060 Laptop):
+
+| OpenGL `RB_STD_DepthOfField` (`GL_TIMESTAMP`), ms | Spaced (`r_dofFixedSamples 0`) | Fixed (`r_dofFixedSamples 1`) | Saving |
+| --- | ---: | ---: | ---: |
+| Screen-focus lens (50 mm f/2, 1269×656 gather, 75 vs 128 samples) | 0.854 (0.850–0.859) | 1.186 (1.181–1.202) | -0.332 (-28.0%) |
+| Cinematic lens (85 mm f/2, 1269×656 gather) | 1.018 (1.012–1.026) | 1.211 (1.204–1.220) | -0.193 (-15.9%) |
+| `r_dof` camera, quality 2 (128 samples, 1269×656) | 0.800 (0.793–0.811) | - | - |
+| `r_dof` camera, quality 3 (192 samples, 2538×1312 full-res) | 3.556 (3.535–3.588) | - | - |
+| `r_dof` camera, quality 2 after `vid_restart` | 0.801 (0.793–0.807) | - | 0 GL errors |
+
+(Earlier 25 November whole-frame OpenGL ladders had found GPU clock drift of 5.2–15.4 ms
+across windows, masking the 0.2–0.3 ms pass difference until the per-pass `GL_TIMESTAMP`
+timer ring was added.)
 
 **Pictures.** Inside one launch, spaced samples against the full count differ by
 at most 6 levels (screen) and 8 levels (cinematic) at the 99.9th percentile. Both
@@ -5322,3 +5331,139 @@ picture of a frame that drew correctly before.
   opt-in modern GL paths.
 - Fog-light register evaluation on every portal visit (lead 28.6).
 - Four lower-priority Vulkan leads.
+
+## 41. Cross-backend render-state overhead & OpenGL DoF GPU timing (VK-06 / FPS-08 / REN-12), 9 December 2026
+
+Closed three §28.6 per-frame state-churn leads across OpenGL and Vulkan alongside
+section 21's OpenGL DoF pass timer:
+
+1. **OpenGL persistent copy-target FBO cache (`src/renderer/Image_load.cpp`, `src/renderer/OpenGL/gl_Image.cpp`).**
+   Replaced the single attach/detach `r_copyFramebufferFbo` / `r_copyDepthbufferFbo`
+   FBOs with 16-slot color and 8-slot depth persistent caches (`R_BindCachedCopyFBO`),
+   eliminating per-copy `glFramebufferTexture2D` reattachment and driver FBO completeness
+   revalidation across `CopyFramebuffer` and `CopyDepthbuffer` (3–13 copies/frame).
+   `idImage::PurgeImage()` invalidates any cached slot before `glDeleteTextures`, and
+   `R_PurgeFramebufferCopyFBOs()` tears down cleanly on `vid_restart` (`0` GL errors
+   across post-`vid_restart` captures).
+2. **OpenGL zero-copy brightness-only display mapping (`src/renderer/draw_common.cpp`).**
+   In `RB_ApplyColorMappingsToBackBuffer()`, when `|r_gamma - 1.0| <= 0.0001` and
+   `r_brightness <= 2.0`, scales RGB directly in-place onto the default backbuffer with
+   one blended fullscreen quad (`GLS_ALPHAMASK` preserving alpha), eliminating the
+   full-window `RGBA16F` `CopyFramebuffer` and GLSL copy pass completely. Verified on
+   `game/airdefense1` (`r_ignoreGLErrors 0`, `0` GL errors) against the GLSL copy path
+   (`r_gamma 1.0002`): `brightness 0.65` (`maxDiff 1`, `meanDiff 0.0820`, `0.0000% > 1`),
+   `brightness 1.45` (`maxDiff 1`, `meanDiff 0.0579`, `0.0000% > 1`), and `brightness 1.80`
+   (`maxDiff 1`, `meanDiff 0.0050`, `0.0000% > 1`).
+3. **Vulkan executor vertex/index and ambient pipeline/set-0 bind deduplication (`src/renderer/Vulkan/vk_GuiExecutor.cpp`).**
+   Added per-command-buffer vertex/index buffer bind tracking (`VK_Exec_CmdBindVertexBuffer`
+   / `VK_Exec_CmdBindIndexBuffer`, reset at main-rendering begin/end/suspend) and a scoped
+   ambient stage bind cache across `VK_Exec_DrawAmbientStages` (deduplicating redundant
+   `vkCmdBindPipeline`, `vkCmdBindDescriptorSets(set 0)`, `vkCmdSetDepthCompareOp`, and
+   `vkCmdSetDepthWriteEnable` while resetting on PBR environment draws, authored `newStage`
+   passes, and `_currentRender` captures). Measured with `r_vkValidation 1` (`0` validation
+   errors) and `r_vkResourceProfile 1` (`rendererVulkanMemoryInfo`) over 30 frames per map:
+
+| Map (30 frames, `r_vkValidation 1`) | Ambient pipeline binds skipped | Ambient set-0 binds skipped | Exact VB / IB binds skipped | Validation errors |
+| --- | ---: | ---: | ---: | ---: |
+| `game/airdefense1` | 1,230 / 2,280 (53.9%) | 480 / 2,280 (21.1%) | 720 / 330 | 0 |
+| `game/hub2` | 600 / 1,050 (57.1%) | 150 / 1,050 (14.3%) | 0 / 0 | 0 |
+| `game/convoy1` | 1,290 / 2,610 (49.4%) | 120 / 2,610 (4.6%) | 240 / 390 | 0 |
+
+4. **OpenGL `GL_TIMESTAMP` DoF GPU timer ring (`r_dofProfile`)**: see section 21 above.
+
+## 42. Render-thread `glConfig` repair, snapshot vertex deduplication, and HF-07 1440p floor (REN-07 / HF-07), 9 December 2026
+
+1. **Vulkan render-thread `thread_local glConfig` handoff repair (`src/renderer/Vulkan/vk_RenderThread.cpp`).**
+   Commit `2af852fcf` (2 December) removed `rt_config = glConfig;` / `glConfig = rt_config;`,
+   leaving the worker thread's `thread_local glConfig.isInitialized == false` so
+   `RB_ExecuteBackEndCommands` silently returned with `0` Vulkan submissions in both
+   `r_vkRenderThread 1` and `2`. Restored the mutex-guarded `rt_config` snapshot handoff
+   (verified `60/60` real Vulkan frame submissions per mode, `r_vkValidation 1` `0` errors)
+   and tightened `tools/tests/renderer_render_thread_runtime.py` to start `glConfig`
+   uninitialized (`width=0, isInitialized=false`) and assert both propagation and
+   main-thread overlap isolation.
+2. **`FrameSnapshot` `verts -> ambientCache` deduplication & Mode 2 `VK_StaticGeo` residency (`FrameSnapshot.cpp`, `FrameSnapshotRetain.h`, `VertexCache.h/.cpp`, `vk_GuiExecutor.cpp`).**
+   Audited every Vulkan and shared-domain reader of `tri->verts`, then updated
+   `viewSnapshot_t::Geometry()` to freeze `copy->ambientCache` first and alias
+   `copy->verts = static_cast<idDrawVert *>(copy->ambientCache->virtMem)` when
+   `!frontEndStreams && !gpuSkinningDeferred && !R_TriHasPrimBatchMesh` (eliminating
+   double static vertex `memcmp`/retention and double dynamic vertex frame-arena copies).
+   Carried the opaque original header address (`vertCache_t::snapshotSource`, never
+   dereferenced by the worker) on never-rewritten (`nextRefusals == 1`) static `TAG_USED`
+   snapshots so `VK_StaticGeo_VertexOffset` / `VK_StaticGeo_VolumeVertexOffset` remain
+   resident in Mode 2 (`r_vkStaticGeometry 2` verified `1,704` draws / `17.9 MB`, `0`
+   mismatches, `0` validation errors).
+
+| Metric (`r_vkRenderThread 2`, 1280×720 Quality `airdefense1`, quiet host) | Before (real render) | After | Delta |
+| --- | ---: | ---: | ---: |
+| Mode 2 mean frame time (Mode 0: `2.521 ms`, Mode 1: `2.144 ms`) | 2.670 ms | 2.257 ms | -0.413 ms (-15.5%) |
+| Mode 2 p50 / p99 frame time | 2.55 / 4.90 ms | 2.10 / 4.50 ms | -17.6% / -8.2% |
+| Snapshot CPU time / frame (`cpuUs`) | 1,004.3 us | 728.4 us | -27.5% |
+| Snapshot thread work / frame (`cycles`) | 2.879 M | 2.084 M | -27.6% |
+| Copied bytes / frame | 2.456 MB | 1.352 MB | -45.0% |
+| Retained static vertex bytes / frame | 2.886 MB | 1.534 MB | -46.9% |
+| Retained snapshot cache max (`index + vertex`) | 5.315 MB (1,453) | 3.418 MB (1,221) | -35.7% (`vEnt 378 -> 201`) |
+| Mode 2 Vulkan ring vertex traffic (60 frames) | 191.4 MB (`0` hits) | 74.5 MB (`10,316` hits) | -61.1% |
+
+3. **Native 2560×1440 fullscreen Quality `HF-07` qualification (`tools/tests/airdefense_performance.py`, RTX 4060 Laptop, quiet host):**
+
+| Configuration (`2560x1440` Quality, 720° sweep, `p99 <= 6.67 ms` gate) | Mean FPS | p99 (ms) | Max (ms) | Gate |
+| --- | ---: | ---: | ---: | --- |
+| Vulkan Mode 0 (default, single run) | 231.69 | 5.85 | 8.60 | PASS |
+| Vulkan Mode 0 (default, `--runs 3` #1 / #2 / #3) | 228.43 / 225.05 / 232.66 | 6.45 / 6.55 / 6.50 | 11.71 / 8.93 / 10.74 | PASS (3/3) |
+| Vulkan Mode 1 (`r_vkRenderThread 1`) | 229.04 | 6.65 | 9.05 | PASS |
+| Vulkan Mode 2 (`r_vkRenderThread 2`) | 228.94 | 7.15 | 10.29 | MISS (+0.48 ms) |
+| OpenGL Quality | 190.68 | 9.30 | 13.55 | MISS (+2.63 ms) |
+
+## 43. Vulkan hierarchical state cache, persistent dirty-rect shadow compose & VK-06 closure (VK-06), 11 December 2026
+
+1. **Five-level hierarchical state/descriptor cache (`src/renderer/Vulkan/VulkanStateCache.h`, `r_vkStateCache`, default `1`).**
+   Extended bind deduplication across `view -> light -> space -> material -> stage` scopes covering graphics pipelines, compatible descriptor-set prefixes (`0..5`), per-material image-descriptor memoization (`VK_Exec_ImageDescriptorMemoized`), viewport/scissor/cull/winding/depth/depth-bias/depth-bounds state, and independent `FRONT`/`BACK` stencil state across both classic and shared-domain (`r_rendererShared* 1`) executors. Over 90-frame Quality `2560x1440` windows (`r_vkResourceProfile 1`), skips `71.8–85.1%` of pipeline binds, `80.1–93.0%` of dynamic state calls, `22.8–29.8%` of descriptor binds (`31,706–107,185` descriptor sets), and `35.8–39.8%` of image hash lookups (`43,549–122,090` memo hits), with **0 / 2,073,600 differing pixels** across `airdefense1`, `hub2`, and `convoy1` (classic and shared-domain).
+2. **Persistent dirty-rect composed projected shadow tiles (`src/renderer/Vulkan/vk_ShadowMap.cpp`, `r_vkShadowComposeDirtyRect`, default `1`).**
+   Replaced per-frame full-tile depth copies for cached projected passes with dynamic casters by a bounded 8-tile persistent pool (`VK_SHADOW_MAX_COMPOSE_TILES`) seeded once from the static projected cache and restored via batched `vkCmdCopyImage2` over only the padded (`±8 px`) dirty bounding rectangles modified by the previous frame's dynamic casters, with hardware `vkCmdSetScissor` clamped to the active dirty rect. At Quality `2048x2048` (`r_shadowMapProjectedCSM 0`), `game/hub2` restores `488–575K` of `4.19M` texels (**86.3–88.4% saved**; up to **94.3%**), dropping `shadowCache` GPU time **8.4x** (`135 -> 16 us`, total shadow GPU `0.27 -> 0.16 ms`) and full-frame GPU time by `-136 us` on `hub2` and `-122 us` on `convoy1` with zero dynamic shadow ghosts (`D32_SFLOAT` copy format was tested and rejected at `1.70 vs 1.59 ms`).
+3. **Static index & shadow-volume stream reconciliation (`r_vkStaticGeometry 1`):**
+   Re-verified `63.6%` (`3.38 MB/frame`) ring-traffic reduction on `airdefense1` (`indexBytes -76.3%`, `vertexStreamBytes -62.0%`, `56,445` verify hits with `0` mismatches) and `76.2%` static-geometry hit share on `convoy1` within a bounded `3.3–3.8 MiB` resident pool.
+4. **Paired visible-windowed `ABCD-DCBA` & live ABBA Quality `2560x1440` tails (RTX 4060 `591.74`, `0/0/0 -> 1/1/1`):**
+   - `game/airdefense1`: back-end submit `p50` `7,459 -> 5,628 us` (`-24.5%`), GPU `p50/p99` `3,722/3,903 -> 3,320/3,341 us` (`-10.8% / -14.4%`); live ABBA presented `p50/p99` `7.97/18.63 -> 7.07/17.36 ms` (`-11.3% / -6.8%`).
+   - `game/hub2`: back-end submit `p50` `3,037 -> 2,759 us` (`-9.2%`), GPU `p50/p99` `4,057/4,649 -> 3,922/4,506 us` (`-135 / -143 us`), presented `p95` `30.12 -> 21.87 ms` (`-27.4%`).
+   - `game/convoy1`: back-end submit `p50` `7,989 -> 5,718 us` (`-28.4%`), CPU `p50` `14,074 -> 11,688 us` (`-17.0%`), GPU `p50/p99` `4,753/4,785 -> 4,642/4,658 us` (`-111 / -127 us`), presented `p50/p95/p99` `15.85/29.52/41.30 -> 12.72/23.76/29.43 ms` (`-19.8% / -19.5% / -28.7%`).
+   - Verified `0` `r_vkValidation 1` errors/warnings on NVIDIA RTX 4060 (`591.74`) and Intel Iris Xe (`101.5590`) including `vid_restart` and shared-domain toggles, SP/MP HDR regression pass (`renderer_vulkan_hdr_gameplay.py`), and native unit tests (`renderer_vulkan_state_cache.py`); see [vulkan-resource-profiling.md](vulkan-resource-profiling.md#hierarchical-state-cache-dirty-rect-shadow-compose--vk-06-closure-11-december-2026).
+
+
+## 44. A week-long robustness, correctness and efficiency review, 12 December 2026
+
+Every commit from 5 to 12 December (`526ea6ab0..0416c1e5a`, 160 commits over 1,325 files) was reviewed for robustness, correctness and efficiency, and each finding was checked by a second, adversarial reviewer before anything was changed. Of 437 findings, 11 were refuted, 41 were left as deliberate or not worth changing, and 383 went to fixing. 355 are fixed, 16 partly, 1 was already fixed and 11 are deferred to owner decisions (see 44.6). A second pass applied changes one fix needed in another area's files, closed reviewer follow-ups and cleared GCC 13 warnings on lines new in the window.
+
+### 44.1 Files, saves and storage (Windows non-ASCII profiles)
+
+- Engine paths on Windows are ANSI code page text; several new boundaries treated them as UTF-8. Durable writes (settings, journal, checkpoints), save moves, the multi-view demo library, the video encoder, the level-load cache writer and the Game Options storage tools now decode the ANSI code page, use the narrow `std::filesystem::path` constructor and catch filesystem exceptions, so a profile such as `C:\Users\José` no longer makes Clear Cache, saves or settings writes fail or terminate the game. Folder-picker results are converted back to the code page and refused when they cannot be represented. DBCS trail bytes (cp932/936/949/950) are no longer rewritten as separators.
+- Game Options no longer walks the whole cache on every refresh: the measured size is cached and re-measured when the page opens and after Clear Cache, which now also covers the `generated/` tree 0.15.0 left under the save folder.
+- Recommendation for the owner: a UTF-8 `activeCodePage` application manifest would remove this class of problem, but changes every narrow path API at once.
+
+### 44.2 Input, console and multiplayer
+
+- Default binds work again on non-Latin and German layouts: physical keys whose layout keycode has no ASCII meaning map by scancode to the US key (as in 0.15.0); text input is unchanged.
+- Remote-admin Apply no longer joins its settings with `;` into one rcon line (the server ran it as a single command, so the first setting swallowed the rest). The client sends one validated `serverAdminApply` request, offered only when the server advertises `si_uiTargetProtocol` 4 or later; an older 0.16 development server gets a localized "Server update required." and nothing is sent. The server also orders rcon redirect output and command execution correctly.
+- One-time config migrations bring 0.15.0 values forward: `g_simpleItems` absorbs `g_mpFlatOpponentWeapons` (`g_simpleItemsStylesMigrated`), and the retuned volumetric defaults and `com_levelLoadPreloadMaxEntries` move only when a config still holds the exact 0.15.0 values (`com_releaseDefaultsMigrated`).
+
+### 44.3 Renderer (OpenGL, Vulkan, ray tracing)
+
+- The three items left open by the 7 December review are fixed: light-grid images load under `r_vkRenderThread 1`, borrowed tri-surface index and silhouette blocks are never freed by the borrower (native ownership test added), and raw GL framebuffer binds keep the state cache in step.
+- Deformed surfaces now carry real bounds, so cascade rejection no longer culls them wrongly; freed lights forget their adaptive shadow tier before the handle is reused.
+- Vulkan: the RT cinematic pre-pass shares the executor's residency record (no stale or duplicate uploads), optional light-grid and irradiance-cache pipelines are checked by every consumer, shadow-ray self-exclusion matches the G-buffer for `noSelfShadow` entities and the view weapon, the blue-noise table is generated once per module (about 85 ms saved per RT init), depth images request `TRANSFER_SRC` only where the device supports it, and async pipeline warm-up is cancelled before the join at shutdown.
+- `RunParallelFor` raises a worker failure once every worker has stopped and keeps the loading screen alive while it drains; its callers release batch handles and purge half-finished models on that error.
+
+### 44.4 Game, camera rigs and AI
+
+- Camera rigs present as a sampled alternate view, so rig playback above the tic rate no longer judders, and authored cuts reset temporal history.
+- Monsters no longer chase a multiplayer player's stale spawn-time AAS location; AI, bot, Horde and physics fixes keep retail behaviour where a change was accidental.
+
+### 44.5 Apple mobile, build and CI
+
+- The iOS/visionOS build compiles and links (Meson Objective-C++ arguments, C++ standard, C linkage); render resolution is written as a percent; the engine thread holds the POSIX main-thread identity while SDL pumping, windows and the clipboard stay on the UIKit thread; `openq4://continue` loads the newest save through a registered `loadNewestGame` command.
+- CI self-tests for the Apple bundle and IPA tools run in Commit Validation and Push Verification.
+
+### 44.6 Verification and left for later
+
+- Verification: MSVC debug build of every target, Linux GCC 13 build, native Meson tests, the Python contract sweep and regenerated SPIR-V headers (`vk_shader_header_pin.py`). Apple sources were reviewed but not compiled; a hosted `macos-15` run of `apple-mobile-build.yml` is still needed.
+- Left for later (owner decisions): `r_screenshotFormat` 0.15.0 configs keep TGA; render-thread sampler-state writes in the opt-in `r_vkRenderThread` modes (serialise them or split lookup identity from live sampler state); the VR profile hold time and desktop baseline after an in-VR engine reload; the Apple workflow push trigger; full-restart window preservation on iOS; a UTF-8 code page manifest on Windows. Runtime checks that need hardware (non-Latin keyboards, VR headsets, iOS devices, HDR displays) remain open.

@@ -557,7 +557,9 @@ void hhWeaponFireController::WriteToSnapshot( idBitMsgDelta &msg ) const
 	msg.WriteBits(self.GetSpawnId(), 32);
 	msg.WriteBits(owner.GetSpawnId(), 32);
 
-	msg.WriteBits(ammoClip, self->GetClipBits());
+	if ( self.IsValid() ) {
+		msg.WriteBits(ammoClip, self->GetClipBits());
+	}
 
 	//RWWTODO: Added lowAmmo int in case it needs to be sent --paul
 }
@@ -567,7 +569,9 @@ void hhWeaponFireController::ReadFromSnapshot( const idBitMsgDelta &msg )
 	self.SetSpawnId(msg.ReadBits(32));
 	owner.SetSpawnId(msg.ReadBits(32));
 
-	ammoClip = msg.ReadBits(self->GetClipBits());
+	if ( self.IsValid() ) {
+		ammoClip = msg.ReadBits(self->GetClipBits());
+	}
 }
 
 /*

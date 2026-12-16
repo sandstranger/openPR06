@@ -14,7 +14,9 @@ openPR06 draws PREY's menus with its retained interface (`ui_retained 1`, the de
 - **Options -> Video**: resolution, fullscreen, brightness, gamma, quality presets and advanced rendering options, plus openPR06's **Post FX** and **Advanced FX** tabs for MSAA, post anti-aliasing, SSAO, bloom, HDR tone mapping and the CRT filter.
 - **Options -> Audio**: volume, music, speakers, output device and EAX reverb.
 
-The retained interface's Options page holds more: Mouse and Controller tabs, and HUD, Accessibility and System tabs under Game Options. Everything else is a console setting.
+The retained interface's Options page holds more: **Mouse** and **Controller** tabs under Controls, **HUD**, **Accessibility**, **System**, **Files & Storage**, and **Virtual Reality** tabs under Game Options, and a streamlined four-tab **Video** section (including Vulkan **HDR Calibration**). Load Game and Save Game also provide an **Open Folder** action, and MultiPrey player and server name fields support the 26-color Color Editor popover. Everything else is a console setting.
+
+You can also run openPR06 in **portable mode** by placing an empty `portable.txt` file beside the executable or launching with `--portable`; all user files and caches stay under `user/` next to the executable.
 
 Besides PREY's own menu sounds, the retained interface plays two quiet cues: a soft tick when you move between controls with the mouse, keys or a controller, and a softer click when a setting changes without a sound of its own. Set `ui_retainedCueSounds 0` to turn them off and keep only PREY's sounds.
 

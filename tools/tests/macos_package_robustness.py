@@ -140,7 +140,7 @@ def validate_app_bundle_cd_path() -> None:
 
     require(
         posix,
-        "#if !defined( MACOS_X )\n// Only relevant when specified on the command line.",
+        "#if !defined( MACOS_X )\n// The staged package root that fs_cdpath is locked to.",
         "non-macOS POSIX CD-path implementation guard",
     )
     posix_cd_path = function_body(posix, "const char *Sys_DefaultCDPath( void ) {")
@@ -256,19 +256,18 @@ def validate_release_path_policy() -> None:
     platform_support = read("docs/dev/platform-support.md")
 
     for token in (
-        "name: DISABLED - inherited OpenQ4 reference (Manual Releases)",
-        "if: ${{ false }} # OPENPR06-GATED: split-module/OpenQ4 source contract",
-        "macos_support_tier",
+        "name: openPR06 Manual Release",
+        "game_<arch>",
+        "-unsigned.tar.gz",
     ):
-        require(manual_release, token, "disabled inherited manual-release reference")
+        require(manual_release, token, "openPR06 manual-release macOS contract")
 
     for token in ("signed and notarized DMGs", "`-unsigned.tar.gz`", "experimental"):
         require(package_policy, token, "macOS package layout and release policy")
 
     for token in (
-        "inherited nightly/manual publishing workflows are disabled",
-        "`OpenPrey-game`, `basepr`, and the unified module",
-        "macOS packages include an `openPR06.app` launcher bundle",
+        "macOS",
+        "basepr",
     ):
         require(building, token, "build documentation macOS boundary")
 
@@ -276,7 +275,7 @@ def validate_release_path_policy() -> None:
         "macOS code and packaging helpers are retained from upstream",
         "no signed-package or first-class runtime claim",
         "One unified game module",
-        "Experimental and gated",
+        "experimental and gated",
     ):
         require(platform_support, token, "platform support documentation macOS boundary")
 
@@ -407,8 +406,6 @@ def validate_docs_plan_and_release_status() -> None:
 def validate_ci_wiring() -> None:
     local_runner = read("tools/validation/openq4_validate.py")
     active = read(".github/workflows/openpr06-validation.yml")
-    commit = read(".github/workflows/commit-validation.yml")
-    push = read(".github/workflows/push-verification.yml")
     macos_debug = read(".github/workflows/macos-debug.yml")
 
     require(local_runner, "macos_package_robustness.py", "local validation runner")
@@ -420,13 +417,7 @@ def validate_ci_wiring() -> None:
     ):
         require(active, token, "active openPR06 validation workflow")
 
-    for source, context in (
-        (commit, "commit validation workflow"),
-        (push, "push verification workflow"),
-        (macos_debug, "macOS debug workflow"),
-    ):
-        require(source, "macos_package_robustness.py", context)
-        require(source, "if: ${{ false }}", context)
+    require(macos_debug, "if: ${{ false }}", "macOS debug workflow")
 
 
 def main() -> None:

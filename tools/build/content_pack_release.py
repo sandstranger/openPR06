@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Release tooling for openQ4 content packs (roadmap PKG-01, PKG-02).
+"""Release tooling for openPR06 content packs (roadmap PKG-01, PKG-02).
 
 Subcommands:
 
@@ -230,25 +230,25 @@ def format_notes(current: dict, previous: dict | None, update_asset_example: str
     ]
     if previous is None:
         lines.append(
-            "This release changes how openQ4's own content is packed, so it is a full download. "
-            "Install a full package, and remove any `baseoq4` folder left by an older openQ4 first."
+            "This release changes how openPR06's own content is packed, so it is a full download. "
+            "Install a full package, and remove any `basepr` folder left by an older openPR06 first."
         )
     elif not changed_bulk:
         lines.append(
             f"The light-grid and loadscreen packs did not change since {previous['version_tag']}. If you have that "
             f"release, download only the update archive for your platform (for example `{update_asset_example}`) and "
-            "extract it into your openQ4 folder, replacing files."
+            "extract it into your openPR06 folder, replacing files."
         )
     else:
         names = ", ".join(f"`{name}`" for name in changed_bulk)
         lines.append(
             f"{names} changed in this release. To update from {previous['version_tag']}, extract the update archive "
-            f"for your platform into your openQ4 folder and download {names} from this release into its `baseoq4` "
+            f"for your platform into your openPR06 folder and download {names} from this release into its `basepr` "
             "folder, or install a full package."
         )
     lines.append("")
     lines.append(
-        "A dedicated server needs only `pak0.pk4`; the light grids and loadscreens are for clients. If openQ4 reports "
+        "A dedicated server needs only `pak0.pk4`; the light grids and loadscreens are for clients. If openPR06 reports "
         "a missing or mismatched pack at startup, download that pack from this release under the same name."
     )
     return "\n".join(lines) + "\n"
@@ -337,7 +337,7 @@ def read_archive(path: Path, wanted=None, rootless: bool = False) -> dict[str, M
 
 
 def pack_member_paths(members: Iterable[str], name: str) -> list[str]:
-    """Every baseoq4/<name> in a package, wherever its baseoq4 sits (app bundle, APK assets)."""
+    """Every basepr/<name> in a package, wherever its basepr sits (app bundle, APK assets)."""
     suffix = f"{GAME_DIR_NAME}/{name}"
     return [member for member in members if member == suffix or member.endswith("/" + suffix)]
 

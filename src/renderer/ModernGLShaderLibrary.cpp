@@ -11,6 +11,7 @@
 #include "PBRMath.h"
 #include "ModernLightGridGLSL.h"
 #include "RendererCaps.h"
+#include "../idlib/CryptoHash.h"
 
 #include <chrono>
 #include <thread>
@@ -53,6 +54,203 @@ static int rg_modernGLShaderLibraryReloadCount = 0;
 #ifndef GL_MAX_SHADER_COMPILER_THREADS_KHR
 #define GL_MAX_SHADER_COMPILER_THREADS_KHR 0x91B0
 #endif
+#ifndef GL_PROGRAM_BINARY_RETRIEVABLE_HINT
+#define GL_PROGRAM_BINARY_RETRIEVABLE_HINT 0x8257
+#endif
+#ifndef GL_PROGRAM_BINARY_LENGTH
+#define GL_PROGRAM_BINARY_LENGTH 0x8741
+#endif
+#ifndef GL_NUM_PROGRAM_BINARY_FORMATS
+#define GL_NUM_PROGRAM_BINARY_FORMATS 0x87FE
+#endif
+
+static idCVar r_glProgramBinaryCache( "r_glProgramBinaryCache", "1", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE,
+	"cache linked OpenGL GLSL program binaries under fs_cachepath via GL_ARB_get_program_binary" );
+
+static int rg_glProgramBinaryCacheHits = 0;
+static int rg_glProgramBinaryCacheMisses = 0;
+static int rg_glProgramBinaryCacheSaves = 0;
+
+static const uint32_t OQ4_GLBIN_MAGIC = 0x4E424C47u; // 'GLBN'
+static const uint32_t OQ4_GLBIN_VERSION = 1u;
+
+struct glProgramBinaryDiskHeader_t {
+	uint32_t magic;
+	uint32_t version;
+	uint32_t binaryFormat;
+	uint32_t binaryLength;
+	uint32_t payloadCrc32;
+};
+
+bool R_GLProgramBinaryCache_IsSupported( void ) {
+#if defined( OPENQ4_RENDERER_GLES_MODULE )
+	return false;
+#else
+	if ( !r_glProgramBinaryCache.GetBool() || !glConfig.isInitialized ) {
+		return false;
+	}
+	if ( glProgramBinary == NULL || glGetProgramBinary == NULL || glProgramParameteri == NULL ) {
+		return false;
+	}
+	GLint numFormats = 0;
+	glGetIntegerv( GL_NUM_PROGRAM_BINARY_FORMATS, &numFormats );
+	return numFormats > 0;
+#endif
+}
+
+void R_GLProgramBinaryCache_BuildKey( const char *tag, const char *vertexSource,
+		const char *fragmentSource, const char *extraSignature, char outHex[65] ) {
+	idCrypto::SHA256Stream sha;
+	auto feedStr = [&sha]( const char *s ) {
+		const char *text = s != NULL ? s : "";
+		const uint32_t len = static_cast<uint32_t>( strlen( text ) );
+		sha.Update( &len, sizeof( len ) );
+		if ( len > 0 ) {
+			sha.Update( text, len );
+		}
+	};
+	feedStr( "OQ4GLBIN_v1" );
+	feedStr( reinterpret_cast<const char *>( glGetString( GL_VENDOR ) ) );
+	feedStr( reinterpret_cast<const char *>( glGetString( GL_RENDERER ) ) );
+	feedStr( reinterpret_cast<const char *>( glGetString( GL_VERSION ) ) );
+	feedStr( reinterpret_cast<const char *>( glGetString( GL_SHADING_LANGUAGE_VERSION ) ) );
+	feedStr( tag );
+	feedStr( extraSignature );
+	feedStr( vertexSource );
+	feedStr( fragmentSource );
+
+	uint8_t digest[ idCrypto::SHA256_DIGEST_BYTES ];
+	sha.Final( digest );
+	static const char hexDigits[] = "0123456789abcdef";
+	for ( std::size_t i = 0; i < idCrypto::SHA256_DIGEST_BYTES; ++i ) {
+		outHex[ i * 2 + 0 ] = hexDigits[ digest[ i ] >> 4 ];
+		outHex[ i * 2 + 1 ] = hexDigits[ digest[ i ] & 0x0F ];
+	}
+	outHex[ 64 ] = '\0';
+}
+
+bool R_GLProgramBinaryCache_TryLoad( unsigned int program, const char *keyHex ) {
+#if defined( OPENQ4_RENDERER_GLES_MODULE )
+	(void)program;
+	(void)keyHex;
+	return false;
+#else
+	if ( program == 0 || keyHex == NULL || keyHex[0] == '\0' || !R_GLProgramBinaryCache_IsSupported() ) {
+		return false;
+	}
+	const idStr relPath = va( "generated/opengl/v1/%s.glbin", keyHex );
+	const char *osPath = fileSystem->RelativePathToOSPath( relPath.c_str(), "fs_cachepath" );
+	if ( osPath == NULL || osPath[0] == '\0' ) {
+		return false;
+	}
+	idFile *file = fileSystem->OpenExplicitFileRead( osPath );
+	if ( file == NULL ) {
+		rg_glProgramBinaryCacheMisses++;
+		return false;
+	}
+	const int fileLen = file->Length();
+	if ( fileLen < static_cast<int>( sizeof( glProgramBinaryDiskHeader_t ) ) || fileLen > ( 32 << 20 ) ) {
+		fileSystem->CloseFile( file );
+		rg_glProgramBinaryCacheMisses++;
+		return false;
+	}
+	glProgramBinaryDiskHeader_t hdr{};
+	if ( file->Read( &hdr, sizeof( hdr ) ) != sizeof( hdr )
+			|| hdr.magic != OQ4_GLBIN_MAGIC
+			|| hdr.version != OQ4_GLBIN_VERSION
+			|| hdr.binaryLength == 0
+			|| static_cast<int>( sizeof( hdr ) + hdr.binaryLength ) != fileLen ) {
+		fileSystem->CloseFile( file );
+		rg_glProgramBinaryCacheMisses++;
+		return false;
+	}
+	idTempArray<byte> binary( hdr.binaryLength );
+	const bool readOk = file->Read( binary.Ptr(), static_cast<int>( hdr.binaryLength ) ) == static_cast<int>( hdr.binaryLength );
+	fileSystem->CloseFile( file );
+	if ( !readOk ) {
+		rg_glProgramBinaryCacheMisses++;
+		return false;
+	}
+	const uint32_t actualCrc = CRC32_BlockChecksum( binary.Ptr(), static_cast<int>( hdr.binaryLength ) );
+	if ( actualCrc != hdr.payloadCrc32 ) {
+		rg_glProgramBinaryCacheMisses++;
+		return false;
+	}
+
+	// Drain any stale GL error before invoking driver binary restore.
+	while ( glGetError() != GL_NO_ERROR ) {}
+	glProgramBinary( static_cast<GLuint>( program ), static_cast<GLenum>( hdr.binaryFormat ),
+		binary.Ptr(), static_cast<GLsizei>( hdr.binaryLength ) );
+	const GLenum binaryErr = glGetError();
+	GLint linked = GL_FALSE;
+	if ( binaryErr == GL_NO_ERROR ) {
+		glGetProgramiv( static_cast<GLuint>( program ), GL_LINK_STATUS, &linked );
+	}
+	if ( linked == GL_TRUE ) {
+		rg_glProgramBinaryCacheHits++;
+		return true;
+	}
+	// Driver rejected binary (e.g. driver update); caller falls back cleanly to source compile.
+	while ( glGetError() != GL_NO_ERROR ) {}
+	rg_glProgramBinaryCacheMisses++;
+	return false;
+#endif
+}
+
+void R_GLProgramBinaryCache_PrepareRetrievable( unsigned int program ) {
+#if defined( OPENQ4_RENDERER_GLES_MODULE )
+	(void)program;
+#else
+	if ( program != 0 && R_GLProgramBinaryCache_IsSupported() ) {
+		glProgramParameteri( static_cast<GLuint>( program ), GL_PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE );
+	}
+#endif
+}
+
+void R_GLProgramBinaryCache_Save( unsigned int program, const char *keyHex ) {
+#if defined( OPENQ4_RENDERER_GLES_MODULE )
+	(void)program;
+	(void)keyHex;
+#else
+	if ( program == 0 || keyHex == NULL || keyHex[0] == '\0' || !R_GLProgramBinaryCache_IsSupported() ) {
+		return;
+	}
+	GLint binaryLength = 0;
+	glGetProgramiv( static_cast<GLuint>( program ), GL_PROGRAM_BINARY_LENGTH, &binaryLength );
+	if ( binaryLength <= 0 || binaryLength > ( 32 << 20 ) ) {
+		return;
+	}
+	idTempArray<byte> binary( static_cast<unsigned int>( binaryLength ) );
+	GLsizei writtenLength = 0;
+	GLenum binaryFormat = 0;
+	glGetProgramBinary( static_cast<GLuint>( program ), static_cast<GLsizei>( binaryLength ),
+		&writtenLength, &binaryFormat, binary.Ptr() );
+	if ( writtenLength <= 0 || writtenLength > binaryLength ) {
+		return;
+	}
+	glProgramBinaryDiskHeader_t hdr{};
+	hdr.magic = OQ4_GLBIN_MAGIC;
+	hdr.version = OQ4_GLBIN_VERSION;
+	hdr.binaryFormat = static_cast<uint32_t>( binaryFormat );
+	hdr.binaryLength = static_cast<uint32_t>( writtenLength );
+	hdr.payloadCrc32 = CRC32_BlockChecksum( binary.Ptr(), writtenLength );
+
+	const idStr relPath = va( "generated/opengl/v1/%s.glbin", keyHex );
+	idFile *out = fileSystem->OpenFileWrite( relPath.c_str(), "fs_cachepath" );
+	if ( out == NULL ) {
+		return;
+	}
+	const bool ok = out->Write( &hdr, sizeof( hdr ) ) == sizeof( hdr )
+		&& out->Write( binary.Ptr(), writtenLength ) == writtenLength;
+	fileSystem->CloseFile( out );
+	if ( ok ) {
+		rg_glProgramBinaryCacheSaves++;
+	} else {
+		// from the root it was written under
+		fileSystem->RemoveFile( relPath.c_str(), "fs_cachepath" );
+	}
+#endif
+}
 
 // Startup feedback. With a cold driver cache one program can take most of a
 // minute to link, before the engine has a frame to show. openPR06 hands every
@@ -264,6 +462,7 @@ static void R_ModernGLShaderLibrary_BuildVertexSource( int glslVersion, modernGL
 		"} uFrame;\n"
 		"uniform mat4 uModelViewProjection;\n"
 		"uniform mat4 uModelViewMatrix;\n"
+		"uniform mat4 uProjectionMatrix;\n"
 		"uniform vec4 uDebugColor;\n"
 		"uniform vec4 uLocalParams;\n"
 		"uniform vec4 uMaterialFlags;\n"
@@ -355,9 +554,14 @@ static void R_ModernGLShaderLibrary_BuildVertexSource( int glslVersion, modernGL
 		"    vViewNormal = normal;\n"
 		"    vViewTangent = tangent;\n"
 		"    vViewBitangent = ModernSafeNormalize(cross(normal, tangent) * signValue, rawBitangent);\n"
-		"    vViewPosition = (drawRecord.modelViewMatrix * vec4(attr_Position, 1.0)).xyz;\n"
+		"    vec4 viewPos = drawRecord.modelViewMatrix * vec4(attr_Position, 1.0);\n"
+		"    vViewPosition = viewPos.xyz;\n"
 		"    vTangentSign = signValue;\n"
-		"    gl_Position = drawRecord.modelViewProjection * vec4(attr_Position, 1.0) + frameJitter;\n"
+		"    bool useSeparateProjection = (uProjectionMatrix[2][3] != 0.0 || uProjectionMatrix[3][3] != 0.0);\n"
+		"#if MODERN_HAS_DRAW_RECORDS\n"
+		"    useSeparateProjection = useSeparateProjection && (uDrawRecordMode == 0u);\n"
+		"#endif\n"
+		"    gl_Position = (useSeparateProjection ? (uProjectionMatrix * viewPos) : (drawRecord.modelViewProjection * vec4(attr_Position, 1.0))) + frameJitter;\n"
 		"}\n",
 		glslVersion,
 		hasDrawRecords );
@@ -1216,7 +1420,7 @@ static void R_ModernGLShaderLibrary_BuildFragmentBody( int glslVersion, modernGL
 		"// size the atlas guard and the receiver-plane bias, never the minimum blur.\n"
 		"float ModernClusterProjectedEffectiveRadius(ModernClusterShadowDescriptor descriptor) {\n"
 		"    float radius = max(descriptor.filterParams.x, 0.0);\n"
-		"    if (ModernClusterProjectedFilterMode(descriptor) > 1.5) { radius = max(radius, max(descriptor.filterParams.z, descriptor.filterParams.w)); }\n"
+		"    if (abs(ModernClusterProjectedFilterMode(descriptor) - 2.0) < 0.5) { radius = max(radius, max(descriptor.filterParams.z, descriptor.filterParams.w)); }\n"
 		"    return radius;\n"
 		"}\n"
 		"float ModernClusterShadowReceiverBias(ModernClusterShadowDescriptor descriptor, int cascadeIndex, vec3 normal, vec3 lightDir, float depth) {\n"
@@ -1271,7 +1475,7 @@ static void R_ModernGLShaderLibrary_BuildFragmentBody( int glslVersion, modernGL
 		"    float baseRadius = max(descriptor.filterParams.x, 0.0);\n"
 		"    float lightRadius = descriptor.filterParams.z;\n"
 		"    float maxRadius = descriptor.filterParams.w;\n"
-		"    if (ModernClusterProjectedFilterMode(descriptor) < 1.5 || lightRadius <= 0.0 || maxRadius <= 0.0\n"
+		"    if (abs(ModernClusterProjectedFilterMode(descriptor) - 2.0) > 0.5 || lightRadius <= 0.0 || maxRadius <= 0.0\n"
 		"            || floor(descriptor.policy.w + 0.5) <= MODERN_SHADOW_COMPARE_NONE) {\n"
 		"        return baseRadius;\n"
 		"    }\n"
@@ -3165,6 +3369,8 @@ struct modernGLPendingProgram_t {
 	GLuint						fragmentShader;
 	char						context[256];
 	int							startMs;	// Begin to Finish; with a parallel compile this includes the wait
+	char						binaryKey[65];	// R_GLProgramBinaryCache_BuildKey; empty without the cache
+	bool						loadedFromBinary;	// restored from the cache: linked, no shaders
 };
 
 // Builds the sources, compiles both stages and links, without asking for any
@@ -3173,6 +3379,8 @@ static bool R_ModernGLShaderLibrary_BeginProgram( int glslVersion, modernGLShade
 	pending.vertexShader = 0;
 	pending.fragmentShader = 0;
 	pending.context[0] = '\0';
+	pending.binaryKey[0] = '\0';
+	pending.loadedFromBinary = false;
 	const modernGLShaderProgramDescriptor_t *descriptor = R_ModernGLShaderLibrary_DescriptorForKind( kind );
 	if ( descriptor == NULL ) {
 		rg_modernGLShaderLibraryStats.failedProgramCount++;
@@ -3260,6 +3468,24 @@ static bool R_ModernGLShaderLibrary_BeginProgram( int glslVersion, modernGLShade
 		return false;
 	}
 
+	// The program object comes first: a binary the driver cached on an earlier
+	// run (upstream openQ4's GL_ARB_get_program_binary cache) needs no compile.
+	info.program = glCreateProgram();
+	if ( info.program == 0 ) {
+		common->Warning( "Modern GL program link failed for '%s': glCreateProgram returned 0", programContext );
+		rg_modernGLShaderLibraryStats.failedProgramCount++;
+		return false;
+	}
+
+	if ( R_GLProgramBinaryCache_IsSupported() ) {
+		R_GLProgramBinaryCache_BuildKey( info.name, vertexSource, fragmentSource,
+			"attr0=attr_Position;attr8=attr_TexCoord0;attr12=attr_DrawRecordIndex", pending.binaryKey );
+		pending.loadedFromBinary = R_GLProgramBinaryCache_TryLoad( info.program, pending.binaryKey );
+	}
+	if ( pending.loadedFromBinary ) {
+		return true;
+	}
+
 	const GLenum stages[2] = { GL_VERTEX_SHADER, GL_FRAGMENT_SHADER };
 	const char *sources[2] = { vertexSource, fragmentSource };
 	GLuint *shaders[2] = { &pending.vertexShader, &pending.fragmentShader };
@@ -3271,6 +3497,8 @@ static bool R_ModernGLShaderLibrary_BeginProgram( int glslVersion, modernGLShade
 				glDeleteShader( pending.vertexShader );
 				pending.vertexShader = 0;
 			}
+			glDeleteProgram( info.program );
+			info.program = 0;
 			rg_modernGLShaderLibraryStats.failedProgramCount++;
 			return false;
 		}
@@ -3279,28 +3507,19 @@ static bool R_ModernGLShaderLibrary_BeginProgram( int glslVersion, modernGLShade
 		glCompileShader( *shaders[stage] );
 	}
 
-	info.program = glCreateProgram();
-	if ( info.program == 0 ) {
-		common->Warning( "Modern GL program link failed for '%s': glCreateProgram returned 0", programContext );
-		glDeleteShader( pending.vertexShader );
-		glDeleteShader( pending.fragmentShader );
-		pending.vertexShader = pending.fragmentShader = 0;
-		rg_modernGLShaderLibraryStats.failedProgramCount++;
-		return false;
-	}
-
 	glAttachShader( info.program, pending.vertexShader );
 	glAttachShader( info.program, pending.fragmentShader );
 	glBindAttribLocation( info.program, 0, "attr_Position" );
 	glBindAttribLocation( info.program, 8, "attr_TexCoord0" );
 	glBindAttribLocation( info.program, 12, "attr_DrawRecordIndex" );
+	R_GLProgramBinaryCache_PrepareRetrievable( info.program );
 	glLinkProgram( info.program );
 	return true;
 }
 
 // Asks for the program's status (waiting for the driver if it is still
-// working), reports a failed stage or link, and on success reflects the
-// program into the library's next slot.
+// working), reports a failed stage or link, stores a newly linked program's
+// binary, and on success reflects the program into the library's next slot.
 static bool R_ModernGLShaderLibrary_FinishProgram( modernGLPendingProgram_t &pending ) {
 	modernGLShaderProgramInfo_t &pendingInfo = pending.info;
 	const char *programContext = pending.context;
@@ -3309,7 +3528,7 @@ static bool R_ModernGLShaderLibrary_FinishProgram( modernGLPendingProgram_t &pen
 
 	GLint linked = GL_FALSE;
 	glGetProgramiv( pendingInfo.program, GL_LINK_STATUS, &linked );
-	if ( linked != GL_TRUE ) {
+	if ( linked != GL_TRUE && !pending.loadedFromBinary ) {
 		// A stage that did not compile explains the failure better than the link.
 		bool stageFailed = false;
 		const GLuint shaders[2] = { pending.vertexShader, pending.fragmentShader };
@@ -3325,10 +3544,15 @@ static bool R_ModernGLShaderLibrary_FinishProgram( modernGLPendingProgram_t &pen
 			R_ModernGLShaderLibrary_PrintProgramLog( pendingInfo.program, programContext );
 		}
 	}
-	glDetachShader( pendingInfo.program, pending.vertexShader );
-	glDetachShader( pendingInfo.program, pending.fragmentShader );
-	glDeleteShader( pending.vertexShader );
-	glDeleteShader( pending.fragmentShader );
+	if ( !pending.loadedFromBinary ) {
+		glDetachShader( pendingInfo.program, pending.vertexShader );
+		glDetachShader( pendingInfo.program, pending.fragmentShader );
+		glDeleteShader( pending.vertexShader );
+		glDeleteShader( pending.fragmentShader );
+		if ( linked == GL_TRUE && pending.binaryKey[0] != '\0' ) {
+			R_GLProgramBinaryCache_Save( pendingInfo.program, pending.binaryKey );
+		}
+	}
 	pending.vertexShader = pending.fragmentShader = 0;
 
 	if ( linked != GL_TRUE || rg_modernGLShaderProgramCount >= MODERN_GL_SHADER_MAX_PROGRAMS ) {
@@ -3408,9 +3632,15 @@ static bool R_ModernGLShaderLibrary_CreateProgram( int glslVersion, modernGLShad
 #endif
 extern void *GLimp_ExtensionPointer( const char *name );
 
+typedef void ( GLAPIENTRY *maxShaderCompilerThreadsProc_t )( GLuint count );
+static bool rg_modernGLShaderLibraryRestoreCompilerThreads = false;
+static GLint rg_modernGLShaderLibraryPreviousCompilerThreads = 0;
+static maxShaderCompilerThreadsProc_t rg_modernGLShaderLibrarySetThreadsProc = NULL;
+
 // GL_KHR_parallel_shader_compile (or its ARB twin, same tokens) lets the driver
-// compile on its own threads and report completion without blocking. Returns
-// whether GL_COMPLETION_STATUS_KHR can be asked for.
+// compile on its own threads and report completion without blocking. Cap to 1
+// background compiler thread (matching OpenQ4's NVIDIA cold-cache OOM guard)
+// and save/restore the previous thread count on exit.
 static bool R_ModernGLShaderLibrary_EnableParallelCompile( void ) {
 	if ( !r_rendererShaderParallelCompile.GetBool() ) {
 		return false;
@@ -3420,14 +3650,30 @@ static bool R_ModernGLShaderLibrary_EnableParallelCompile( void ) {
 	if ( !khr && !arb ) {
 		return false;
 	}
-	typedef void ( GLAPIENTRY *maxShaderCompilerThreadsProc_t )( GLuint count );
 	maxShaderCompilerThreadsProc_t maxShaderCompilerThreads = reinterpret_cast<maxShaderCompilerThreadsProc_t>(
 		GLimp_ExtensionPointer( khr ? "glMaxShaderCompilerThreadsKHR" : "glMaxShaderCompilerThreadsARB" ) );
-	if ( maxShaderCompilerThreads != NULL ) {
-		// 0xFFFFFFFF: as many threads as the implementation chooses.
-		maxShaderCompilerThreads( 0xFFFFFFFFu );
+	if ( maxShaderCompilerThreads == NULL ) {
+		return false;
 	}
+	if ( !rg_modernGLShaderLibraryRestoreCompilerThreads ) {
+		GLint previous = 0;
+		glGetIntegerv( GL_MAX_SHADER_COMPILER_THREADS_KHR, &previous );
+		rg_modernGLShaderLibraryPreviousCompilerThreads = previous;
+		rg_modernGLShaderLibrarySetThreadsProc = maxShaderCompilerThreads;
+		rg_modernGLShaderLibraryRestoreCompilerThreads = true;
+	}
+	maxShaderCompilerThreads( 1u );
 	return true;
+}
+
+static void R_ModernGLShaderLibrary_DisableParallelCompile( void ) {
+	if ( rg_modernGLShaderLibraryRestoreCompilerThreads ) {
+		if ( rg_modernGLShaderLibrarySetThreadsProc != NULL ) {
+			rg_modernGLShaderLibrarySetThreadsProc( static_cast<GLuint>( rg_modernGLShaderLibraryPreviousCompilerThreads ) );
+		}
+		rg_modernGLShaderLibraryRestoreCompilerThreads = false;
+		rg_modernGLShaderLibrarySetThreadsProc = NULL;
+	}
 }
 
 // Waits for the driver to finish every pending program, keeping the window
@@ -3444,6 +3690,53 @@ static void R_ModernGLShaderLibrary_WaitForPrograms( const modernGLPendingProgra
 			R_ModernGLShaderLibrary_Checkpoint();
 			std::this_thread::sleep_for( std::chrono::milliseconds( 2 ) );
 		}
+	}
+}
+
+// Level-load pre-warm of the late-bound GLSL programs (R_PrecacheLevelMaterialPrograms,
+// upstream openQ4's CORE-11): between Begin and End, Wait polls a compile or
+// link for completion and pumps LoadingCheckpoint, so a cold driver cache does
+// not leave the window unanswered. openPR06 enables the driver's parallel
+// compile the way the library does (R_ModernGLShaderLibrary_EnableParallelCompile,
+// r_rendererShaderParallelCompile); without it Wait returns at once and the
+// status query blocks as before.
+static int rg_glProgramAsyncCompileDepth = 0;
+static bool rg_glProgramAsyncCompile = false;
+
+void R_GLProgramAsyncCompile_Begin( void ) {
+	if ( rg_glProgramAsyncCompileDepth++ == 0 ) {
+		rg_glProgramAsyncCompile = R_ModernGLShaderLibrary_EnableParallelCompile();
+	}
+}
+
+void R_GLProgramAsyncCompile_Wait( unsigned int object, bool isProgram ) {
+	if ( object == 0 || !rg_glProgramAsyncCompile ) {
+		return;
+	}
+	for ( ;; ) {
+		GLint done = GL_TRUE;
+		if ( isProgram ) {
+			glGetProgramiv( static_cast<GLuint>( object ), GL_COMPLETION_STATUS_KHR, &done );
+		} else {
+			glGetShaderiv( static_cast<GLuint>( object ), GL_COMPLETION_STATUS_KHR, &done );
+		}
+		if ( done != GL_FALSE ) {
+			return;
+		}
+		common->LoadingCheckpoint();
+		std::this_thread::sleep_for( std::chrono::milliseconds( 2 ) );
+	}
+}
+
+void R_GLProgramAsyncCompile_End( void ) {
+	if ( rg_glProgramAsyncCompileDepth <= 0 ) {
+		return;
+	}
+	if ( --rg_glProgramAsyncCompileDepth == 0 ) {
+		if ( rg_glProgramAsyncCompile ) {
+			R_ModernGLShaderLibrary_DisableParallelCompile();
+		}
+		rg_glProgramAsyncCompile = false;
 	}
 }
 
@@ -3499,19 +3792,19 @@ void R_ModernGLShaderLibrary_Init( const renderBackendCaps_t &caps, const render
 		}
 	} else {
 		bool linkedVersion[4] = { false, false, false, false };
-		// Every kind goes to the driver at the highest version before any status
-		// is asked for, so a driver that compiles in parallel works on all of
-		// them at once; the results are taken in kind order, as before.
+		// Compile and wait per program when background compilation is active so
+		// heavy clustered/PBR shaders do not exhaust NVIDIA's compiler memory on
+		// a cold cache while still keeping startup/loading checkpoints responsive.
 		static modernGLPendingProgram_t pending[MODERN_GL_SHADER_PROGRAM_KIND_COUNT];
 		bool started[MODERN_GL_SHADER_PROGRAM_KIND_COUNT];
 		const int topVersion = versionCount - 1;
 		for ( int kind = 0; kind < MODERN_GL_SHADER_PROGRAM_KIND_COUNT; ++kind ) {
 			started[kind] = R_ModernGLShaderLibrary_BeginProgram( versions[topVersion],
 				static_cast<modernGLShaderProgramKind_t>( kind ), pending[kind] );
+			if ( parallel && started[kind] ) {
+				R_ModernGLShaderLibrary_WaitForPrograms( &pending[kind], &started[kind], 1 );
+			}
 			R_ModernGLShaderLibrary_Checkpoint();
-		}
-		if ( parallel ) {
-			R_ModernGLShaderLibrary_WaitForPrograms( pending, started, MODERN_GL_SHADER_PROGRAM_KIND_COUNT );
 		}
 		for ( int kind = 0; kind < MODERN_GL_SHADER_PROGRAM_KIND_COUNT; ++kind ) {
 			// Highest version first; a lower one that links replaces the failure.
@@ -3537,6 +3830,9 @@ void R_ModernGLShaderLibrary_Init( const renderBackendCaps_t &caps, const render
 				}
 			}
 		}
+		if ( parallel ) {
+			R_ModernGLShaderLibrary_DisableParallelCompile();
+		}
 		int linkedVersions = 0;
 		for ( int i = 0; i < versionCount; ++i ) {
 			linkedVersions += linkedVersion[i] ? 1 : 0;
@@ -3545,11 +3841,14 @@ void R_ModernGLShaderLibrary_Init( const renderBackendCaps_t &caps, const render
 	}
 	rg_modernGLShaderLibraryStats.compileMilliseconds = Sys_Milliseconds() - startMsec;
 	common->Printf(
-		"Modern GL shader library: built %d programs (%s, %d fallbacks, %d failures) in %d ms (slowest %s, %d ms; %s compile, longest wait between startup checkpoints %d ms)\n",
+		"Modern GL shader library: built %d programs (%s, %d fallbacks, %d failures, binary cache hits=%d misses=%d saves=%d) in %d ms (slowest %s, %d ms; %s compile, longest wait between startup checkpoints %d ms)\n",
 		rg_modernGLShaderLibraryStats.programCount,
 		allVersions ? "every GLSL version" : ( parallel ? "drawn version, in parallel" : "drawn version" ),
 		rg_modernGLShaderLibraryStats.fallbackProgramCount,
 		rg_modernGLShaderLibraryStats.failedProgramCount,
+		rg_glProgramBinaryCacheHits,
+		rg_glProgramBinaryCacheMisses,
+		rg_glProgramBinaryCacheSaves,
 		rg_modernGLShaderLibraryStats.compileMilliseconds,
 		rg_modernGLShaderLibraryStats.slowestProgramName[0] ? rg_modernGLShaderLibraryStats.slowestProgramName : "none",
 		rg_modernGLShaderLibraryStats.slowestProgramMilliseconds,
@@ -3668,13 +3967,11 @@ void R_ModernGLShaderLibrary_PrintGfxInfo( void ) {
 // Inspect the linked program rather than the hand-maintained reflection flags:
 // omitting a flag must not hide a samplerCube left on sampler2D's default unit.
 static bool R_ModernGLShaderLibrary_SamplerTypesCompatible( GLuint program, bool report ) {
-	GLint uniformCount = 0, unitCount = 0, fragUnitCount = 0;
+	GLint uniformCount = 0, unitCount = 0;
 	glGetProgramiv( program, GL_ACTIVE_UNIFORMS, &uniformCount );
+	// A sampler's unit index is bounded by the combined count; the per-stage
+	// count limits how many samplers one stage uses, not which units.
 	glGetIntegerv( GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS, &unitCount );
-	glGetIntegerv( GL_MAX_TEXTURE_IMAGE_UNITS, &fragUnitCount );
-	if ( fragUnitCount > 0 ) {
-		unitCount = Min( unitCount, fragUnitCount );
-	}
 	if ( unitCount <= 0 ) { return false; }
 	idList<GLenum> unitTypes;
 	unitTypes.SetNum( unitCount );

@@ -83,6 +83,7 @@ private:
 	idList<idTypeDef *>			parmTypes;
 	idStrList					parmNames;
 	idList<const function_t *>	functions;
+	idHashIndex					functionNameHash;
 
 public:
 	idVarDef					*def;						// a def that points to this type
@@ -123,6 +124,7 @@ public:
 	int					GetFunctionNumber( const function_t *func ) const;
 	const function_t	*GetFunction( int funcNumber ) const;
 	void				AddFunction( const function_t *func );
+	void				InheritFunctions( const idTypeDef *parentType );
 
 	//HUMANHEAD: aob
 	virtual void		PushOntoStack( const char* parm, class hhThread* thread ) const {}
@@ -521,6 +523,16 @@ private:
 	void										AddResultToIndex( idVarDef *def );
 	void										RemoveResultFromIndex( idVarDef *def );
 
+	// (name, scope) index for O(scope depth) GetDef lookups during script compilation
+	mutable idList<idVarDef *>					defScopeDefs;
+	mutable idHashIndex							defScopeHash;
+	mutable bool								defScopeIndexValid;
+
+	void										InvalidateDefScopeIndex( void );
+	void										EnsureDefScopeIndex( void ) const;
+	void										AddDefToScopeIndex( idVarDef *def ) const;
+	void										RemoveDefFromScopeIndex( idVarDef *def );
+
 public:
 	idVarDef									*returnDef;
 	idVarDef									*returnStringDef;
@@ -675,7 +687,7 @@ HUMANHEAD: aob
 ================
 */
 ID_INLINE idStr idProgram::GetReturnedString( void ) {
-	return idStr( *returnDef->value.stringPtr );
+	return idStr( returnStringDef->value.stringPtr );
 }
 
 /*

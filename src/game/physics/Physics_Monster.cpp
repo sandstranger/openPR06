@@ -54,7 +54,7 @@ void idPhysics_Monster::CheckGround( monsterPState_t &state ) {
 		impactInfo_t info;
 		groundEntityPtr.GetEntity()->GetImpactInfo( self, groundTrace.c.id, groundTrace.c.point, &info );
 		if ( info.invMass != 0.0f ) {
-			groundEntityPtr.GetEntity()->ApplyImpulse( self, 0, groundTrace.c.point, state.velocity  / ( info.invMass * 10.0f ) );
+			groundEntityPtr.GetEntity()->ApplyImpulse( self, groundTrace.c.id, groundTrace.c.point, state.velocity  / ( info.invMass * 10.0f ) );
 		}
 	}
 }
@@ -65,31 +65,157 @@ idPhysics_Monster::SlideMove
 =====================
 */
 monsterMoveResult_t idPhysics_Monster::SlideMove( idVec3 &start, idVec3 &velocity, const idVec3 &delta, idList<int> *touched ) {
-	int i;
+	const int MAX_CLIP_PLANES = 5;
+	idVec3 planes[MAX_CLIP_PLANES];
+	int numPlanes = 0;
 	trace_t tr;
 	idVec3 move;
+	bool hitAny = false;
 
 	blockingEntity = NULL;
 	move = delta;
-	for( i = 0; i < 3; i++ ) {
+	for ( int bump = 0; bump < 4; bump++ ) {
+		if ( move.LengthSqr() < 1e-8f ) {
+			return hitAny ? MM_SLIDING : MM_OK;
+		}
 		gameLocal.clip.Translation( tr, start, start + move, clipModel, clipModel->GetAxis(), clipMask, self );
 
-		start = tr.endpos;
-
-		if ( tr.fraction == 1.0f ) {
-			if ( i > 0 ) {
-				return MM_SLIDING;
-			}
-			return MM_OK;
+		if ( tr.fraction > 0.0f ) {
+			start = tr.endpos;
 		}
 
+		if ( tr.fraction >= 1.0f ) {
+			return hitAny ? MM_SLIDING : MM_OK;
+		}
+
+		hitAny = true;
 		if ( tr.c.entityNum != ENTITYNUM_NONE ) {
 			blockingEntity = gameLocal.entities[ tr.c.entityNum ];
-		} 
-		
-		// clip the movement delta and velocity
-		move.ProjectOntoPlane( tr.c.normal, OVERCLIP );
-		velocity.ProjectOntoPlane( tr.c.normal, OVERCLIP );
+		}
+
+		// Guard against degenerate/startsolid zero normals so we do not burn bumps on a no-op projection
+		if ( tr.c.normal.LengthSqr() < 1e-6f ) {
+			velocity.Zero();
+			return MM_BLOCKED;
+		}
+
+		// Scale remaining movement delta by unused fraction to prevent wall-slide speed surges
+		move *= ( 1.0f - tr.fraction );
+
+		if ( numPlanes >= MAX_CLIP_PLANES ) {
+			velocity.Zero();
+			return MM_BLOCKED;
+		}
+
+		int p;
+		for ( p = 0; p < numPlanes; p++ ) {
+			if ( tr.c.normal * planes[p] > 0.99f ) {
+				move.ProjectOntoPlane( tr.c.normal, OVERCLIP );
+				velocity.ProjectOntoPlane( tr.c.normal, OVERCLIP );
+				// Nudge slightly off a grazed duplicate plane so floating-point precision
+				// does not cause repeated zero-fraction hits.
+				if ( tr.fraction == 0.0f ) {
+					move += tr.c.normal * 0.01f;
+				}
+				break;
+			}
+		}
+		if ( p < numPlanes ) {
+			if ( move * delta <= 0.0f ) {
+				return MM_BLOCKED;
+			}
+			continue;
+		}
+		planes[numPlanes++] = tr.c.normal;
+
+		// Multi-plane clip with 2-plane obtuse-corner fallback, crease resolution, and 3-plane corner detection
+		bool clipped = false;
+		for ( int i = 0; i < numPlanes; i++ ) {
+			if ( move * planes[i] >= 0.0f ) {
+				continue;
+			}
+			idVec3 clipMove = move;
+			idVec3 clipVel = velocity;
+			clipMove.ProjectOntoPlane( planes[i], OVERCLIP );
+			clipVel.ProjectOntoPlane( planes[i], OVERCLIP );
+
+			bool planeValid = true;
+			for ( int j = 0; j < numPlanes; j++ ) {
+				if ( j == i ) {
+					continue;
+				}
+				if ( clipMove * planes[j] < 0.0f ) {
+					// First try sliding purely along planes[j]: on obtuse/chamfered corners
+					// (n_i . n_j > 0) this moves cleanly away from planes[i] instead of collapsing
+					// horizontal motion onto a vertical wall-wall crease.
+					idVec3 secondMove = clipMove;
+					idVec3 secondVel = clipVel;
+					secondMove.ProjectOntoPlane( planes[j], OVERCLIP );
+					secondVel.ProjectOntoPlane( planes[j], OVERCLIP );
+					if ( secondMove * planes[i] >= 0.0f ) {
+						bool secondValid = true;
+						for ( int k = 0; k < numPlanes; k++ ) {
+							if ( k == i || k == j ) {
+								continue;
+							}
+							if ( secondMove * planes[k] < 0.0f ) {
+								secondValid = false;
+								break;
+							}
+						}
+						if ( secondValid ) {
+							clipMove = secondMove;
+							clipVel = secondVel;
+							continue;
+						}
+					}
+
+					// Fall back to the 2-plane crease between planes[i] and planes[j]
+					idVec3 crease = planes[i].Cross( planes[j] );
+					const float creaseLenSqr = crease.LengthSqr();
+					if ( creaseLenSqr < 1e-6f ) {
+						planeValid = false;
+						break;
+					}
+					crease *= idMath::InvSqrt( creaseLenSqr );
+					clipMove = crease * ( crease * move );
+					clipVel = crease * ( crease * velocity );
+
+					for ( int k = 0; k < numPlanes; k++ ) {
+						if ( k == i || k == j ) {
+							continue;
+						}
+						if ( clipMove * planes[k] < 0.0f ) {
+							planeValid = false;
+							break;
+						}
+					}
+					break;
+				}
+			}
+
+			if ( !planeValid ) {
+				continue;
+			}
+
+			move = clipMove;
+			velocity = clipVel;
+			clipped = true;
+			break;
+		}
+
+		if ( !clipped ) {
+			if ( numPlanes >= 2 ) {
+				velocity.Zero();
+				return MM_BLOCKED;
+			}
+			move.ProjectOntoPlane( tr.c.normal, OVERCLIP );
+			velocity.ProjectOntoPlane( tr.c.normal, OVERCLIP );
+		}
+
+		if ( move * delta <= 0.0f ) {
+			return MM_BLOCKED;
+		}
 	}
 
 	return MM_BLOCKED;
@@ -460,13 +586,20 @@ bool idPhysics_Monster::Evaluate( int timeStepMSec, int endTimeMSec ) {
 		current.velocity = ( current.origin - oldOrigin ) / timeStep;
 		masterDeltaYaw = masterYaw;
 		masterYaw = masterAxis[0].ToYaw();
-		masterDeltaYaw = masterYaw - masterDeltaYaw;
+		masterDeltaYaw = idMath::AngleNormalize180( masterYaw - masterDeltaYaw );
 		return true;
 	}
 
 	// if the monster is at rest
 	if ( current.atRest >= 0 ) {
 		return false;
+	}
+
+	// Stationary flying monsters can rest cleanly without unlinking/relinking or sweeping ground contacts every frame
+	if ( fly && current.velocity == vec3_origin && current.pushVelocity == vec3_origin && delta == vec3_origin ) {
+		ClearContacts();
+		Rest();
+		return true;
 	}
 
 	ActivateContactEntities();
@@ -486,6 +619,7 @@ bool idPhysics_Monster::Evaluate( int timeStepMSec, int endTimeMSec ) {
 	} else {
 		upspeed = current.velocity.z;
 	}
+	bool putToRest = false;
 	if ( fly || ( !forceDeltaMove && ( !current.onGround || upspeed > 1.0f ) ) ) {
 		if ( upspeed < 0.0f ) {
 			moveResult = MM_FALLING;
@@ -510,10 +644,13 @@ bool idPhysics_Monster::Evaluate( int timeStepMSec, int endTimeMSec ) {
 			current.velocity = delta / timeStep;
 		}
 
-		current.velocity -= ( current.velocity * gravityNormal ) * gravityNormal;
+		if ( !forceDeltaMove ) {
+			current.velocity -= ( current.velocity * gravityNormal ) * gravityNormal;
+		}
 
 		if ( delta == vec3_origin ) {
 			Rest();
+			putToRest = true;
 		} else {
 			// try moving into the desired direction
 			moveResult = idPhysics_Monster::StepMove( current.origin, current.velocity, delta );
@@ -523,11 +660,17 @@ bool idPhysics_Monster::Evaluate( int timeStepMSec, int endTimeMSec ) {
 
 	clipModel->Link( gameLocal.clip, self, 0, current.origin, clipModel->GetAxis() );
 
-	// get all the ground contacts
-	EvaluateContacts();
+	// get all the ground contacts (flying monsters do not need per-frame downward contact sweeps)
+	if ( fly ) {
+		ClearContacts();
+	} else {
+		EvaluateContacts();
+	}
 
-	// move the monster velocity back into the world frame
-	current.velocity += current.pushVelocity;
+	// move the monster velocity back into the world frame (unless we just came to rest)
+	if ( !putToRest ) {
+		current.velocity += current.pushVelocity;
+	}
 	current.pushVelocity.Zero();
 
 	if ( IsOutsideWorld() ) {
@@ -792,6 +935,8 @@ idPhysics_Monster::ReadFromSnapshot
 ================
 */
 void idPhysics_Monster::ReadFromSnapshot( const idBitMsgDelta &msg ) {
+	const idVec3 prevOrigin = current.origin;
+	const idVec3 prevLocalOrigin = current.localOrigin;
 	current.origin[0] = msg.ReadFloat();
 	current.origin[1] = msg.ReadFloat();
 	current.origin[2] = msg.ReadFloat();
@@ -806,4 +951,24 @@ void idPhysics_Monster::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 	current.pushVelocity[2] = msg.ReadDeltaFloat( 0.0f, MONSTER_VELOCITY_EXPONENT_BITS, MONSTER_VELOCITY_MANTISSA_BITS );
 	current.atRest = msg.ReadLong();
 	current.onGround = msg.ReadBits( 1 ) != 0;
+	auto isFiniteVec3 = []( const idVec3 &v ) {
+		return !FLOAT_IS_NAN( v.x ) && !FLOAT_IS_INF( v.x )
+			&& !FLOAT_IS_NAN( v.y ) && !FLOAT_IS_INF( v.y )
+			&& !FLOAT_IS_NAN( v.z ) && !FLOAT_IS_INF( v.z );
+	};
+	if ( msg.IsReadOverflowed() || !isFiniteVec3( current.origin ) ) {
+		current.origin = isFiniteVec3( prevOrigin ) ? prevOrigin : vec3_origin;
+	}
+	if ( msg.IsReadOverflowed() || !isFiniteVec3( current.velocity ) ) {
+		current.velocity.Zero();
+	}
+	if ( msg.IsReadOverflowed() || !isFiniteVec3( current.localOrigin ) ) {
+		current.localOrigin = isFiniteVec3( prevLocalOrigin ) ? prevLocalOrigin : current.origin;
+	}
+	if ( msg.IsReadOverflowed() || !isFiniteVec3( current.pushVelocity ) ) {
+		current.pushVelocity.Zero();
+	}
+	if ( clipModel ) {
+		clipModel->Link( gameLocal.clip, self, 0, current.origin, clipModel->GetAxis() );
+	}
 }

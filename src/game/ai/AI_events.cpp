@@ -787,6 +787,9 @@ idAI::Event_DirectDamage
 =====================
 */
 void idAI::Event_DirectDamage( idEntity *damageTarget, const char *damageDefName ) {
+	if ( !damageTarget ) {
+		return;
+	}
 	DirectDamage( damageDefName, damageTarget );
 }
 

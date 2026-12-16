@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include <atomic>
 
 
 // DG: get rid of libjpeg; as far as I can tell no roqs that actually use it exist
@@ -88,6 +89,13 @@ private:
 
 	byte* image;
 	size_t					imageCapacity;
+	byte*					file;
+	unsigned short*			vq2;
+	unsigned short*			vq4;
+	unsigned short*			vq8;
+
+	bool					EnsureDecodeBuffers(void);
+	void					FreeDecodeBuffers(void);
 
 	bool					looping;
 	bool					dirty;
@@ -135,20 +143,16 @@ const int ROQ_PACKET = 0x1030;
 const int ZA_SOUND_MONO = 0x1020;
 const int ZA_SOUND_STEREO = 0x1021;
 
-// temporary buffers used by all cinematics
+// temporary YUV lookup tables shared read-only by all cinematics
 static int				ROQ_YY_tab[256];
 static int				ROQ_UB_tab[256];
 static int				ROQ_UG_tab[256];
 static int				ROQ_VG_tab[256];
 static int				ROQ_VR_tab[256];
-static byte* file = NULL;
-static unsigned short* vq2 = NULL;
-static unsigned short* vq4 = NULL;
-static unsigned short* vq8 = NULL;
 
 // single monotonic serial shared by all cinematic instances in this binary;
 // a (instance pointer, serial) pair therefore never repeats
-static int cinematicFrameSerial = 0;
+static std::atomic<int> cinematicFrameSerial(0);
 
 
 
@@ -177,16 +181,6 @@ void idCinematic::InitCinematic(void) {
 		ROQ_VG_tab[i] = (int)((-t_vg * x) + (1 << 5));
 		ROQ_YY_tab[i] = (int)((i << 6) | (i >> 2));
 	}
-
-	// RoQInterrupt reads RoQFrameSize + 8 bytes (chunk payload plus next chunk
-	// header). The extra 64-byte tail is slack: blitVQQuad32fs bounds its walk
-	// at the chunk-payload end, but a single decode iteration may over-advance
-	// the read cursor by a few bytes past that checkpoint, so keep those reads
-	// inside the allocation.
-	file = (byte*)Mem_Alloc(65536 + 8 + 64);
-	vq2 = (word*)Mem_Alloc(256 * 16 * 4 * sizeof(word));
-	vq4 = (word*)Mem_Alloc(256 * 64 * 4 * sizeof(word));
-	vq8 = (word*)Mem_Alloc(256 * 256 * 4 * sizeof(word));
 }
 
 /*
@@ -195,14 +189,6 @@ idCinematicLocal::ShutdownCinematic
 ==============
 */
 void idCinematic::ShutdownCinematic(void) {
-	Mem_Free(file);
-	file = NULL;
-	Mem_Free(vq2);
-	vq2 = NULL;
-	Mem_Free(vq4);
-	vq4 = NULL;
-	Mem_Free(vq8);
-	vq8 = NULL;
 }
 
 /*
@@ -278,6 +264,10 @@ idCinematicLocal::idCinematicLocal
 idCinematicLocal::idCinematicLocal() {
 	image = NULL;
 	imageCapacity = 0;
+	file = NULL;
+	vq2 = NULL;
+	vq4 = NULL;
+	vq8 = NULL;
 	lastDecodeSerial = 0;
 	status = FMV_EOF;
 	buf = NULL;
@@ -318,6 +308,63 @@ idCinematicLocal::~idCinematicLocal() {
 
 /*
 ==============
+idCinematicLocal::EnsureDecodeBuffers
+==============
+*/
+bool idCinematicLocal::EnsureDecodeBuffers(void) {
+	if (file != NULL && vq2 != NULL && vq4 != NULL && vq8 != NULL) {
+		return true;
+	}
+	// RoQInterrupt reads RoQFrameSize + 8 bytes (chunk payload plus next chunk
+	// header). The extra 64-byte tail is slack: blitVQQuad32fs bounds its walk
+	// at the chunk-payload end, but a single decode iteration may over-advance
+	// the read cursor by a few bytes past that checkpoint, so keep those reads
+	// inside the allocation.
+	if (file == NULL) {
+		file = (byte*)Mem_ClearedAlloc(65536 + 8 + 64);
+	}
+	if (vq2 == NULL) {
+		vq2 = (word*)Mem_ClearedAlloc(256 * 16 * 4 * sizeof(word));
+	}
+	if (vq4 == NULL) {
+		vq4 = (word*)Mem_ClearedAlloc(256 * 64 * 4 * sizeof(word));
+	}
+	if (vq8 == NULL) {
+		vq8 = (word*)Mem_ClearedAlloc(256 * 256 * 4 * sizeof(word));
+	}
+	if (file == NULL || vq2 == NULL || vq4 == NULL || vq8 == NULL) {
+		FreeDecodeBuffers();
+		return false;
+	}
+	return true;
+}
+
+/*
+==============
+idCinematicLocal::FreeDecodeBuffers
+==============
+*/
+void idCinematicLocal::FreeDecodeBuffers(void) {
+	if (file != NULL) {
+		Mem_Free(file);
+		file = NULL;
+	}
+	if (vq2 != NULL) {
+		Mem_Free(vq2);
+		vq2 = NULL;
+	}
+	if (vq4 != NULL) {
+		Mem_Free(vq4);
+		vq4 = NULL;
+	}
+	if (vq8 != NULL) {
+		Mem_Free(vq8);
+		vq8 = NULL;
+	}
+}
+
+/*
+==============
 idCinematicLocal::InitFromFile
 ==============
 */
@@ -340,6 +387,11 @@ bool idCinematicLocal::InitFromFile(const char* qpath, bool amilooping) {
 	iFile = fileSystem->OpenFileRead(fileName);
 
 	if (!iFile) {
+		return false;
+	}
+
+	if (!EnsureDecodeBuffers()) {
+		RoQShutdown();
 		return false;
 	}
 
@@ -393,6 +445,7 @@ void idCinematicLocal::Close() {
 	buf = NULL;
 	status = FMV_EOF;
 	RoQShutdown();
+	FreeDecodeBuffers();
 }
 
 /*
@@ -1403,6 +1456,11 @@ void idCinematicLocal::RoQReset() {
 		}
 	}
 
+	if (!EnsureDecodeBuffers()) {
+		status = FMV_EOF;
+		return;
+	}
+
 	iFile->Seek(0, FS_SEEK_SET);
 	if (iFile->Read(file, 16) != 16) {
 		status = FMV_EOF;
@@ -1551,7 +1609,7 @@ idCinematicLocal::RoQInterrupt
 void idCinematicLocal::RoQInterrupt(void) {
 	byte* framedata;
 
-	if (iFile == NULL) {
+	if (iFile == NULL || !EnsureDecodeBuffers()) {
 		status = FMV_EOF;
 		return;
 	}
@@ -1610,7 +1668,7 @@ redump:
 		}
 		numQuads++;
 		dirty = true;
-		lastDecodeSerial = ++cinematicFrameSerial;
+		lastDecodeSerial = cinematicFrameSerial.fetch_add(1, std::memory_order_relaxed) + 1;
 		break;
 	case	ROQ_CODEBOOK:
 		decodeCodeBook(framedata, (unsigned short)roq_flags, RoQFrameSize);
@@ -1645,7 +1703,7 @@ redump:
 			JPEGBlit(image, framedata, RoQFrameSize);
 			memcpy(image + screenDelta, image, samplesPerLine * ysize);
 			numQuads++;
-			lastDecodeSerial = ++cinematicFrameSerial;
+			lastDecodeSerial = cinematicFrameSerial.fetch_add(1, std::memory_order_relaxed) + 1;
 		}
 		break;
 	default:

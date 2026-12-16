@@ -222,7 +222,9 @@ def validate_backend_capture_ownership() -> None:
     for token in (
         "GL_TEXTURE_CUBE_MAP_POSITIVE_X_EXT + cubeFace",
         "CopyDepthbuffer",
-        "glFramebufferTexture2D( GL_DRAW_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, copyTarget",
+        "const GLenum attachment = isDepth ? GL_DEPTH_ATTACHMENT : GL_COLOR_ATTACHMENT0;",
+        "glFramebufferTexture2D( GL_DRAW_FRAMEBUFFER, attachment, copyTarget, texnum, 0 );",
+        "R_BindCachedCopyFBO( r_copyDepthFboCache, MAX_COPY_DEPTH_FBOS,",
     ):
         require(image_gl, token, "GL cubemap/depth transfer")
     require(vk, "VK_Exec_CopyRender(", "Vulkan capture consumer")
@@ -292,11 +294,41 @@ def validate_controls_diagnostics_and_registration() -> None:
         require(docs, token, "subview contract documentation")
 
 
+def validate_precise_cull_parity() -> None:
+    # Retail (and Doom 3) cull the whole surface as soon as one of its
+    # triangles faces away from the view, so a mixed-facing or sliver mirror,
+    # camera or GUI surface makes no subview; skipping just that triangle drew
+    # extra views stock content never showed.
+    cull = braced_body(
+        read("src/renderer/tr_subview.cpp"),
+        "bool R_PreciseCullSurface(",
+        "precise subview cull",
+    )
+    facing = "if ( dot >= 0.0f ) {"
+    start = cull.find(facing)
+    if start == -1:
+        raise AssertionError(f"Missing {facing!r} in precise subview cull")
+    statement = "\n".join(
+        line.strip()
+        for line in cull[start + len(facing):].splitlines()
+        if line.strip() and not line.strip().startswith("//")
+    )
+    # openPR06: retail PREY (sub_4efac0) skips just the back-facing triangle
+    # of a direct portal (SC_PORTAL), whose models are trays and dishes, not
+    # flat; every other subview class still culls the whole surface.
+    prey_portal = "if ( skipBackFacingTriangles ) {\ncontinue;\n}\nreturn true;"
+    if not (statement.startswith("return true;") or statement.startswith(prey_portal)):
+        raise AssertionError("a back-facing triangle must cull the whole surface, as retail does")
+    if "drawSurf->material->GetSubviewClass() == SC_PORTAL;" not in cull:
+        raise AssertionError("only a direct portal may skip a back-facing triangle")
+
+
 def main() -> int:
     validate_packet_capture_edge()
     validate_domain_contract()
     validate_backend_capture_ownership()
     validate_controls_diagnostics_and_registration()
+    validate_precise_cull_parity()
     print("renderer_classic_subview_domain: ok")
     return 0
 

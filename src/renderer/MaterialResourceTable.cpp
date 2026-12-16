@@ -883,7 +883,18 @@ static int R_MaterialResourceTable_AddTextureArrayTableHandle( unsigned int text
 	return index;
 }
 
+// The modern executor samples the table through a sampler2D array, so it holds
+// only GL_TEXTURE_2D names. A cube, volume, array or multisampled image binds
+// to another target of its unit and leaves the 2D target the shader reads
+// stale; it also spends one of the table's few slots.
+static bool R_MaterialResourceTable_TextureArrayTableImage( const idImage *image ) {
+	return image != NULL && image->GetOpts().textureType == TT_2D && image->GetOpts().numMSAASamples <= 0;
+}
+
 static void R_MaterialResourceTable_AddTextureArrayFallbackImage( const idImage *image ) {
+	if ( !R_MaterialResourceTable_TextureArrayTableImage( image ) ) {
+		return;
+	}
 	R_MaterialResourceTable_AddTextureArrayTableHandle( R_MaterialResourceTable_ImageHandleOrZero( image ) );
 }
 
@@ -1066,7 +1077,8 @@ static void R_MaterialResourceTable_BuildTextureArrayTable( void ) {
 		}
 		for ( int bindingIndex = 0; bindingIndex < record.textureBindingCount; ++bindingIndex ) {
 			materialResourceTextureBinding_t &binding = record.textures[bindingIndex];
-			if ( !binding.loaded || binding.textureHandle == 0 ) {
+			if ( !binding.loaded || binding.textureHandle == 0
+					|| !R_MaterialResourceTable_TextureArrayTableImage( binding.image ) ) {
 				binding.textureArrayCandidate = false;
 				binding.textureArrayLayer = -1;
 				continue;
@@ -1744,7 +1756,10 @@ static void R_MaterialResourceTable_ScanMaterialStages( materialResourceTableRec
 			record.blendStageCount++;
 		}
 		if ( stage->hasAlphaTest ) {
-			if ( !record.alphaTest ) {
+			// record.alphaTest is pre-populated from MC_PERFORATED before stage
+			// scanning; check alphaTestMode == 0 so the stage's real alphaTest
+			// register is recorded instead of staying unset (register 0 = time).
+			if ( record.alphaTestMode == 0 ) {
 				record.alphaTestMode = stage->alphaTestMode;
 				record.alphaTestRegister = stage->alphaTestRegister;
 				record.shadowAlphaTestMode = stage->alphaTestMode;
@@ -2107,7 +2122,9 @@ static bool R_MaterialResourceTable_AddRecordFromSource(
 	record.twoSided = sourceRecord.material != NULL ? ( record.cullType == CT_TWO_SIDED || record.shouldCreateBackSides ) : false;
 	record.alphaTest = sourceRecord.permutation.alphaMode == MC_PERFORATED || record.blendMode == MATERIAL_RESOURCE_BLEND_ALPHA_TEST;
 	record.alphaTestMode = 0;
-	record.alphaTestRegister = 0;
+	record.alphaTestRegister = -1;
+	record.shadowAlphaTestMode = 0;
+	record.shadowAlphaTestRegister = -1;
 	record.needsCurrentRender = sourceRecord.material != NULL && sourceRecord.material->TestMaterialFlag( MF_NEED_CURRENT_RENDER );
 	record.hasGui = sourceRecord.material != NULL && sourceRecord.material->HasGui();
 	record.hasSubview = sourceRecord.material != NULL && sourceRecord.material->HasSubview();
@@ -2862,6 +2879,89 @@ bool R_MaterialResourceTable_ClassicOverlayFrameReady( const idMaterial *materia
 		alphaWritten = alphaWritten || kind == CLASSIC_OVERLAY_STAGE_ALPHA_WRITER;
 	}
 	return true;
+}
+
+bool R_MaterialResourceTable_ClassicUnlitAmbientMaterial( const idMaterial *material ) {
+	if ( material == NULL || material->HasPBR() || !material->IsDrawn() ) { return false; }
+	if ( material->GetNumStages() <= 0 || !material->HasAmbient() ) { return false; }
+	if ( material->GetSort() >= SS_POST_PROCESS || material->GetSort() == SS_SUBVIEW || material->HasSubview() ) { return false; }
+	if ( material->TestMaterialFlag( MF_NEED_CURRENT_RENDER ) || material->IsPortalSky() ) { return false; }
+	if ( material->GetEntityGui() != 0 || material->GlobalGui() != NULL ) { return false; }
+	const materialCoverage_t coverage = material->Coverage();
+	if ( coverage == MC_TRANSLUCENT ) {
+		// Translucent surfaces never write depth in RB_STD_FillDepthBuffer.
+	} else if ( coverage == MC_OPAQUE ) {
+		// Opaque unlit surfaces (e.g. skybox, unlit screens) write solid depth in
+		// the modern depth pass unless they require material polygon offset.
+		if ( material->TestMaterialFlag( MF_POLYGONOFFSET ) ) { return false; }
+	} else {
+		return false;
+	}
+	for ( int i = 0; i < material->GetNumStages(); ++i ) {
+		const shaderStage_t *stage = material->GetStage( i );
+		if ( stage == NULL || stage->lighting != SL_AMBIENT ) { return false; }
+		if ( coverage == MC_OPAQUE && ( stage->hasAlphaTest || stage->newStage != NULL ) ) { return false; }
+	}
+	return true;
+}
+
+bool R_MaterialResourceTable_ClassicUnlitAmbientOpaqueDepthEligible( const materialResourceTableRecord_t &record ) {
+	if ( ( r_rendererModernClassicShapes.GetInteger() & MODERN_CLASSIC_SHAPE_UNLIT_AMBIENT ) == 0 ) { return false; }
+	if ( record.hasPBR || record.material == NULL || record.materialClass != RENDER_MATERIAL_OPAQUE || record.alphaTest ) { return false; }
+	if ( record.hasMaterialPolygonOffset || record.hasPrivatePolygonOffset ) { return false; }
+	return R_MaterialResourceTable_ClassicUnlitAmbientMaterial( record.material );
+}
+
+bool R_MaterialResourceTable_ClassicUnlitAmbientHasActiveStage( const idMaterial *material, const float *regs ) {
+	if ( material == NULL || regs == NULL ) { return false; }
+	const int numRegisters = material->GetNumRegisters();
+	for ( int i = 0; i < material->GetNumStages(); ++i ) {
+		const shaderStage_t *stage = material->GetStage( i );
+		if ( stage == NULL ) { continue; }
+		if ( stage->conditionRegister >= 0 && stage->conditionRegister < numRegisters && regs[ stage->conditionRegister ] != 0.0f ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool R_MaterialResourceTable_ClassicUnlitAmbientModulatesDest( const idMaterial *material, const float *regs ) {
+	if ( material == NULL || regs == NULL ) { return true; }
+	const int numRegisters = material->GetNumRegisters();
+	for ( int i = 0; i < material->GetNumStages(); ++i ) {
+		const shaderStage_t *stage = material->GetStage( i );
+		if ( stage == NULL || stage->lighting != SL_AMBIENT ) { continue; }
+		if ( stage->conditionRegister < 0 || stage->conditionRegister >= numRegisters ) { return true; }
+		if ( regs[ stage->conditionRegister ] == 0.0f ) { continue; }
+		const int colorMask = stage->drawStateBits & GLS_COLORMASK;
+		if ( colorMask == GLS_COLORMASK ) { continue; } // alpha-only maskcolor
+		const int src = stage->drawStateBits & GLS_SRCBLEND_BITS;
+		const int dst = stage->drawStateBits & GLS_DSTBLEND_BITS;
+		if ( src == GLS_SRCBLEND_ZERO && dst == GLS_DSTBLEND_ONE ) { continue; } // inert
+		if ( dst == GLS_DSTBLEND_ONE && ( src == GLS_SRCBLEND_ONE || src == GLS_SRCBLEND_SRC_ALPHA || src == GLS_SRCBLEND_DST_ALPHA ) ) {
+			continue; // pure additive commutes with baked light
+		}
+		return true;
+	}
+	return false;
+}
+
+bool R_MaterialResourceTable_ClassicTranslucentLitMaterial( const idMaterial *material ) {
+	if ( material == NULL || material->HasPBR() || !material->IsDrawn() ) { return false; }
+	if ( material->Coverage() != MC_TRANSLUCENT ) { return false; }
+	if ( material->GetSort() >= SS_POST_PROCESS || material->GetSort() == SS_SUBVIEW || material->HasSubview() ) { return false; }
+	if ( material->TestMaterialFlag( MF_NEED_CURRENT_RENDER ) || material->IsPortalSky() ) { return false; }
+	if ( material->GetEntityGui() != 0 || material->GlobalGui() != NULL ) { return false; }
+	bool hasLit = false;
+	for ( int i = 0; i < material->GetNumStages(); ++i ) {
+		const shaderStage_t *stage = material->GetStage( i );
+		if ( stage == NULL ) { return false; }
+		if ( stage->lighting == SL_BUMP || stage->lighting == SL_DIFFUSE || stage->lighting == SL_SPECULAR ) {
+			if ( stage->newStage != NULL ) { return false; }
+			hasLit = true;
+		}
+	}
+	return hasLit;
 }
 
 bool R_MaterialResourceTable_ClassicCorridorOnly( const materialResourceTableRecord_t &record ) {

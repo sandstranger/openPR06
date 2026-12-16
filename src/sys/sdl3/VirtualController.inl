@@ -281,11 +281,11 @@ static void SDL3_VirtualControllerAttach(const char *profile) {
 	if (!idStr::Icmp(profile, "xbox")) {
 		desc.vendor_id = 0x045e;	// an Xbox Series pad
 		desc.product_id = 0x0b12;
-		desc.name = "openQ4 Virtual Xbox Controller";
+		desc.name = "openPR06 Virtual Xbox Controller";
 	} else if (!idStr::Icmp(profile, "playstation")) {
 		desc.vendor_id = 0x054c;	// a DualSense
 		desc.product_id = 0x0ce6;
-		desc.name = "openQ4 Virtual DualSense";
+		desc.name = "openPR06 Virtual DualSense";
 		desc.nsensors = 2;
 		desc.sensors = sensors;
 		desc.ntouchpads = 1;
@@ -294,19 +294,19 @@ static void SDL3_VirtualControllerAttach(const char *profile) {
 	} else if (!idStr::Icmp(profile, "switch")) {
 		desc.vendor_id = 0x057e;	// a Switch Pro Controller
 		desc.product_id = 0x2009;
-		desc.name = "openQ4 Virtual Switch Pro Controller";
+		desc.name = "openPR06 Virtual Switch Pro Controller";
 		desc.nsensors = 2;
 		desc.sensors = sensors;
 		hasSensors = true;
 	} else if (!idStr::Icmp(profile, "generic")) {
-		desc.name = "openQ4 Virtual Gamepad";
+		desc.name = "openPR06 Virtual Gamepad";
 	} else if (!idStr::Icmp(profile, "stick")) {
 		// a device SDL cannot map as a gamepad: the raw-joystick path
 		desc.type = SDL_JOYSTICK_TYPE_FLIGHT_STICK;
 		desc.naxes = 4;
 		desc.nbuttons = 12;
 		desc.nhats = 1;
-		desc.name = "openQ4 Virtual Flight Stick";
+		desc.name = "openPR06 Virtual Flight Stick";
 	} else {
 		common->Printf("virtualController: unknown profile '%s' (xbox, playstation, switch, generic, stick)\n", profile);
 		return;

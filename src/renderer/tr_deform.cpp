@@ -45,6 +45,10 @@ static void R_FinishDeform( drawSurf_t *drawSurf, srfTriangles_t *newTri, idDraw
 		return;
 	}
 
+	// The cleared allocation leaves a zero box at the local origin; caster
+	// and cascade culling read the bounds of the deformed vertices.
+	SIMDProcessor->MinMax( newTri->bounds[0], newTri->bounds[1], ac, newTri->numVerts );
+
 	// generate current normals, tangents, and bitangents
 	// We might want to support the possibility of deform functions generating
 	// explicit normals, and we might also want to allow the cached deformInfo
@@ -143,6 +147,37 @@ static void R_CopyDeformSourceTriangles( const srfTriangles_t *tri, srfTriangles
 	}
 }
 #endif
+
+/*
+=====================
+R_DeformWarningOnce
+
+A surface a deform cannot handle fails the same way on every frame it is
+drawn, so each warning prints once per material. The table is POD, so exit
+teardown never frees it after Mem_Shutdown; once it is full, one last line
+stands for the rest.
+=====================
+*/
+static void R_DeformWarningOnce( const idMaterial *material, const char *warning ) {
+	static const idMaterial *warnedMaterials[64];
+	static const char *warnedTexts[64];
+	static int numWarned = 0;
+	static bool warnedTableFull = false;
+	for ( int i = 0; i < numWarned; ++i ) {
+		if ( warnedMaterials[i] == material && idStr::Cmp( warnedTexts[i], warning ) == 0 ) {
+			return;
+		}
+	}
+	if ( numWarned < 64 ) {
+		warnedMaterials[numWarned] = material;
+		warnedTexts[numWarned] = warning;
+		numWarned++;
+		common->Warning( "%s (%s)", warning, material != NULL ? material->GetName() : "no material" );
+	} else if ( !warnedTableFull ) {
+		warnedTableFull = true;
+		common->Warning( "further deform warnings suppressed" );
+	}
+}
 
 /*
 =====================
@@ -286,6 +321,21 @@ the screen.
 */
 static void R_CoronaDeform( drawSurf_t *surf ) {
 	const srfTriangles_t *tri = surf->geo;
+	if ( tri == NULL || tri->numVerts <= 0 || tri->numIndexes <= 0 ) {
+		return;
+	}
+#if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
+	srfTriangles_t	tempTri;
+	OPENQ4_ALLOC16_SCRATCH( idDrawVert, tempVerts, tri->primBatchMesh != NULL ? tri->numVerts : 0 );
+	OPENQ4_ALLOC16_SCRATCH( glIndex_t, tempIndexes, tri->primBatchMesh != NULL ? tri->numIndexes : 0 );
+	if ( tri->primBatchMesh != NULL ) {
+		R_MaterializePrimBatchTriangles( tri, &tempTri, tempVerts, tempIndexes );
+		tri = &tempTri;
+	}
+#endif
+	if ( tri->verts == NULL ) {
+		return;
+	}
 	if ( ( tri->numVerts & 3 ) != 0 ) {
 		common->Warning( "R_CoronaDeform: corona had odd vertex count" );
 		return;
@@ -329,7 +379,7 @@ static void R_CoronaDeform( drawSurf_t *surf ) {
 	newTri->numVerts = tri->numVerts;
 	newTri->numIndexes = tri->numIndexes;
 	newTri->indexes = static_cast<glIndex_t *>( R_FrameAlloc( newTri->numIndexes * sizeof( newTri->indexes[0] ) ) );
-	idDrawVert *verts = static_cast<idDrawVert *>( _alloca16( newTri->numVerts * sizeof( idDrawVert ) ) );
+	OPENQ4_ALLOC16_SCRATCH( idDrawVert, verts, newTri->numVerts );
 	const float size = 2.0f * surf->shaderRegisters[ surf->material->GetDeformRegister( 0 ) ];
 	const idVec3 left = leftDir * size;
 	const idVec3 up = upDir * size;
@@ -410,11 +460,11 @@ static int edgeVerts[6][2] = {
 		return;
 	}
 	if ( tri->numVerts & 3 ) {
-		common->Warning( "R_TubeDeform: shader had odd vertex count" );
+		R_DeformWarningOnce( surf->material, "R_TubeDeform: shader had odd vertex count" );
 		return;
 	}
 	if ( tri->numIndexes != ( tri->numVerts >> 2 ) * 6 ) {
-		common->Warning( "R_TubeDeform: tube had odd index count" );
+		R_DeformWarningOnce( surf->material, "R_TubeDeform: tube had odd index count" );
 		return;
 	}
 
@@ -450,24 +500,32 @@ static int edgeVerts[6][2] = {
 
 		// identify the two shortest edges out of the six defined by the indexes
 		nums[0] = nums[1] = 0;
-		lengths[0] = lengths[1] = 999999;
+		lengths[0] = lengths[1] = 1e30f;
 
+		bool quadValid = true;
 		for ( j = 0 ; j < 6 ; j++ ) {
-			float	l;
+			const int idx1 = tri->indexes[indexes+edgeVerts[j][0]];
+			const int idx2 = tri->indexes[indexes+edgeVerts[j][1]];
+			if ( idx1 < 0 || idx1 >= tri->numVerts || idx2 < 0 || idx2 >= tri->numVerts ) {
+				quadValid = false;
+				break;
+			}
+			v1 = &tri->verts[idx1];
+			v2 = &tri->verts[idx2];
 
-			v1 = &tri->verts[tri->indexes[indexes+edgeVerts[j][0]]];
-			v2 = &tri->verts[tri->indexes[indexes+edgeVerts[j][1]]];
-
-			l = ( v1->xyz - v2->xyz ).Length();
-			if ( l < lengths[0] ) {
+			const float lSqr = ( v1->xyz - v2->xyz ).LengthSqr();
+			if ( lSqr < lengths[0] ) {
 				nums[1] = nums[0];
 				lengths[1] = lengths[0];
 				nums[0] = j;
-				lengths[0] = l;
-			} else if ( l < lengths[1] ) {
+				lengths[0] = lSqr;
+			} else if ( lSqr < lengths[1] ) {
 				nums[1] = j;
-				lengths[1] = l;
+				lengths[1] = lSqr;
 			}
+		}
+		if ( !quadValid ) {
+			continue;
 		}
 
 		// find the midpoints of the two short edges, which
@@ -496,7 +554,7 @@ static int edgeVerts[6][2] = {
 			*av1 = *(idDrawVert *)&tri->verts[i1];
 			*av2 = *(idDrawVert *)&tri->verts[i2];
 
-			l = 0.5 * lengths[j];
+			l = 0.5f * idMath::Sqrt( lengths[j] );
 			
 			// cross this with the view direction to get minor axis
 			idVec3	dir = mid[j] - localView;
@@ -793,9 +851,12 @@ static void R_FlareDeform( drawSurf_t *surf ) {
 		// openQ4: once per material. The surface fails the same way every
 		// frame (The Awakening's m09 printed this about 340 times a second).
 		// Use a fixed POD table instead of a function-static idList so exit
-		// teardown never invokes Mem_Free after Mem_Shutdown.
+		// teardown never invokes Mem_Free after Mem_Shutdown. A material that
+		// is not in the table has not warned, so once the table is full one
+		// last line stands for the rest instead of a warning every frame.
 		static const idMaterial *warnedMaterials[64];
 		static int numWarnedMaterials = 0;
+		static bool warnedTableFull = false;
 		bool alreadyWarned = false;
 		for ( int w = 0; w < numWarnedMaterials; ++w ) {
 			if ( warnedMaterials[w] == surf->material ) {
@@ -806,8 +867,11 @@ static void R_FlareDeform( drawSurf_t *surf ) {
 		if ( !alreadyWarned ) {
 			if ( numWarnedMaterials < 64 ) {
 				warnedMaterials[numWarnedMaterials++] = surf->material;
+				common->Warning( "R_FlareDeform: not a single quad (%s)", surf->material ? surf->material->GetName() : "no material" );
+			} else if ( !warnedTableFull ) {
+				warnedTableFull = true;
+				common->Warning( "R_FlareDeform: further non-quad flare warnings suppressed" );
 			}
-			common->Warning( "R_FlareDeform: not a single quad (%s)", surf->material ? surf->material->GetName() : "no material" );
 		}
 		return;
 	}
@@ -1117,18 +1181,24 @@ static void R_BeamDeform( drawSurf_t *surf ) {
 	}
 
 	srfTriangles_t *newTri = (srfTriangles_t *)R_ClearedFrameAlloc( sizeof( *newTri ) );
+	OPENQ4_ALLOC16_SCRATCH( idDrawVert, ac, tri->numVerts );
 #if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
-	idDrawVert *ac = (idDrawVert *)_alloca16( tri->numVerts * sizeof( idDrawVert ) );
 	R_CopyDeformSourceTriangles( tri, newTri, ac );
 #else
+	if ( tri->verts == NULL ) {
+		return;
+	}
 	newTri->numVerts = tri->numVerts;
 	newTri->numIndexes = tri->numIndexes;
 	newTri->indexes = tri->indexes;
-	idDrawVert *ac = (idDrawVert *)_alloca16( newTri->numVerts * sizeof( idDrawVert ) );
 	for ( int i = 0; i < newTri->numVerts; i++ ) {
 		ac[i] = *(idDrawVert *)&tri->verts[i];
 	}
 #endif
+
+	if ( newTri->numVerts < 6 ) {
+		return;
+	}
 
 	idVec3 localView;
 	R_GlobalPointToLocal( surf->space->modelMatrix, tr.viewDef->renderView.vieworg, localView );
@@ -1171,18 +1241,24 @@ static void R_JitterDeform( drawSurf_t *surf ) {
 	}
 
 	srfTriangles_t *newTri = (srfTriangles_t *)R_ClearedFrameAlloc( sizeof( *newTri ) );
+	OPENQ4_ALLOC16_SCRATCH( idDrawVert, ac, tri->numVerts );
 #if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
-	idDrawVert *ac = (idDrawVert *)_alloca16( tri->numVerts * sizeof( idDrawVert ) );
 	R_CopyDeformSourceTriangles( tri, newTri, ac );
 #else
+	if ( tri->verts == NULL ) {
+		return;
+	}
 	newTri->numVerts = tri->numVerts;
 	newTri->numIndexes = tri->numIndexes;
 	newTri->indexes = tri->indexes;
-	idDrawVert *ac = (idDrawVert *)_alloca16( newTri->numVerts * sizeof( idDrawVert ) );
 	for ( int i = 0; i < newTri->numVerts; i++ ) {
 		ac[i] = *(idDrawVert *)&tri->verts[i];
 	}
 #endif
+
+	if ( newTri->numVerts <= 0 ) {
+		return;
+	}
 
 	const float value = surf->shaderRegisters[ surf->material->GetDeformRegister( 0 ) ];
 	const int bits = ( FLOAT_IS_INVALID( value ) || idMath::Fabs( value ) >= 2147483648.0f ) ? 0 : static_cast<int>( value );
@@ -1292,22 +1368,25 @@ typedef struct {
 	idVec3		mid;
 } eyeIsland_t;
 
-static void AddTriangleToIsland_r( const srfTriangles_t *tri, int triangleNum, bool *usedList, eyeIsland_t *island ) {
+static bool AddTriangleToIsland_r( const srfTriangles_t *tri, int triangleNum, bool *usedList, eyeIsland_t *island, const idMaterial *material ) {
 	int		a, b, c;
 
 	usedList[triangleNum] = true;
 
 	// add to the current island
-	if ( island->numTris == MAX_EYEBALL_TRIS ) {
-		common->Error( "MAX_EYEBALL_TRIS" );
+	if ( island->numTris >= MAX_EYEBALL_TRIS ) {
+		R_DeformWarningOnce( material, "R_EyeballDeform: island exceeded MAX_EYEBALL_TRIS" );
+		return false;
 	}
-	island->tris[island->numTris] = triangleNum;
-	island->numTris++;
-
-	// recurse into all neighbors
 	a = tri->indexes[triangleNum*3];
 	b = tri->indexes[triangleNum*3+1];
 	c = tri->indexes[triangleNum*3+2];
+	if ( a < 0 || a >= tri->numVerts || b < 0 || b >= tri->numVerts || c < 0 || c >= tri->numVerts ) {
+		return false;
+	}
+
+	island->tris[island->numTris] = triangleNum;
+	island->numTris++;
 
 	island->bounds.AddPoint( tri->verts[a].xyz );
 	island->bounds.AddPoint( tri->verts[b].xyz );
@@ -1327,9 +1406,12 @@ static void AddTriangleToIsland_r( const srfTriangles_t *tri, int triangleNum, b
 			|| tri->indexes[i*3+0] == c 
 			|| tri->indexes[i*3+1] == c 
 			|| tri->indexes[i*3+2] == c ) {
-			AddTriangleToIsland_r( tri, i, usedList, island );
+			if ( !AddTriangleToIsland_r( tri, i, usedList, island, material ) ) {
+				return false;
+			}
 		}
 	}
+	return true;
 }
 
 /*
@@ -1379,7 +1461,9 @@ static void R_EyeballDeform( drawSurf_t *surf ) {
 		islands[numIslands].bounds.Clear();
 		for ( i = 0 ; i < numTri ; i++ ) {
 			if ( !triUsed[i] ) {
-				AddTriangleToIsland_r( tri, i, triUsed, &islands[numIslands] );
+				if ( !AddTriangleToIsland_r( tri, i, triUsed, &islands[numIslands], surf->material ) ) {
+					return;
+				}
 				break;
 			}
 		}
@@ -1539,9 +1623,8 @@ static void R_ParticleDeform( drawSurf_t *surf, bool useArea ) {
 	}
 
 	float totalArea = 0.0f;
-	float *sourceTriAreas = NULL;
+	OPENQ4_ALLOC16_SCRATCH( float, sourceTriAreas, useArea ? numSourceTris : 0 );
 	if ( useArea ) {
-		sourceTriAreas = static_cast<float *>( _alloca16( sizeof( sourceTriAreas[0] ) * numSourceTris ) );
 		for ( int triNum = 0; triNum < numSourceTris; ++triNum ) {
 			const int firstIndex = triNum * 3;
 			sourceTriAreas[triNum] = totalArea;

@@ -28,6 +28,7 @@ public:
 
 	void				Draw( int time, float x, float y ) override;
 	void				RunNamedEvent( const char *eventName ) override;
+	void				RefreshForLevelLoad() override;
 
 protected:
 	bool				ParseInternalVar( const char *name, idParser *src ) override;

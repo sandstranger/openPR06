@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "ShadowMapClassification.h"
 
 /*
 ===================
@@ -725,8 +726,13 @@ void idRenderWorldLocal::UpdateEntityDef( qhandle_t entityHandle, const renderEn
 			&& re->suppressShadowInViewID == def->parms.suppressShadowInViewID
 			&& re->suppressShadowInLightID == def->parms.suppressShadowInLightID
 			&& re->allowSurfaceInViewID == def->parms.allowSurfaceInViewID
+			&& re->weaponDepthHack == def->parms.weaponDepthHack
 			&& re->weaponDepthHackInViewID == def->parms.weaponDepthHackInViewID
-			&& re->modelDepthHack == def->parms.modelDepthHack ) {
+			&& re->modelDepthHack == def->parms.modelDepthHack
+			&& re->onlyVisibleInSpirit == def->parms.onlyVisibleInSpirit
+			&& re->onlyInvisibleInSpirit == def->parms.onlyInvisibleInSpirit
+			&& re->declBeam == def->parms.declBeam
+			&& re->beamNodes == def->parms.beamNodes ) {
 			const dynamicModel_t dynType = re->hModel->IsDynamicModel();
 			if ( dynType == DM_STATIC || dynType == DM_CACHED ) {
 				const idBounds newBounds = re->hModel->Bounds( re );
@@ -1028,6 +1034,10 @@ void idRenderWorldLocal::FreeLightDef( qhandle_t lightHandle ) {
 		return;
 	}
 
+	// The handle can be reused by another light, which must not inherit
+	// this light's adaptive shadow-map tier.
+	R_ShadowMapAdaptiveForgetLight( this, lightHandle );
+
 	if ( session->writeDemo && light->archived ) {
 		WriteFreeLight( lightHandle );
 		light->archived = false;
@@ -1323,6 +1333,31 @@ bool idRenderWorldLocal::IsForcedAmbientLight( const idRenderLightLocal *light )
 
 /*
 ====================
+idRenderWorldLocal::YieldForcedAmbientLightHandle
+
+A render demo recreates each light at its recorded handle when the light first
+comes into view, and the r_forceAmbient light, which belongs to the viewer and
+not to the recording, may hold that handle. The demo readers call this before
+they write a recorded light: the forced light gives the handle up, so the
+recorded light starts from a fresh def instead of inheriting the forced light's
+(which would also drop its prelight shadows as a moved light), and the next
+RenderScene adds the forced light again in another slot.
+====================
+*/
+void idRenderWorldLocal::YieldForcedAmbientLightHandle( qhandle_t lightHandle ) {
+	if ( forcedAmbientLightHandle < 0 || lightHandle != forcedAmbientLightHandle ) {
+		return;
+	}
+	const idRenderLightLocal *light = lightHandle < lightDefs.Num() ? lightDefs[ lightHandle ] : NULL;
+	if ( light != NULL && light->lightShader == R_ForcedAmbientLightMaterial() ) {
+		FreeLightDef( lightHandle );
+	}
+	forcedAmbientLightHandle = -1;
+	forcedAmbientLightLevel = 0.0f;
+}
+
+/*
+====================
 idRenderWorldLocal::UpdateForcedAmbientLight
 
 r_forceAmbient, the Ambient Light setting, as retail describes it: "Force a
@@ -1401,7 +1436,17 @@ void idRenderWorldLocal::UpdateForcedAmbientLight( void ) {
 		parms.shaderParms[ SHADERPARM_GREEN ] = level;
 		parms.shaderParms[ SHADERPARM_BLUE ] = level;
 		parms.shaderParms[ SHADERPARM_ALPHA ] = 1.0f;
-		forcedAmbientLightHandle = AddLightDef( &parms );
+		if ( session->readDemo != NULL && lightDefs.Num() <= LUDICROUS_INDEX ) {
+			// A render demo writes its lights at their recorded handles as they
+			// come into view, so the lowest free slot is soon claimed back
+			// (YieldForcedAmbientLightHandle); one past every handle seen so far
+			// is the least likely to be. UpdateLightDef grows the list and the
+			// interaction table to it.
+			forcedAmbientLightHandle = lightDefs.Num();
+			UpdateLightDef( forcedAmbientLightHandle, &parms );
+		} else {
+			forcedAmbientLightHandle = AddLightDef( &parms );
+		}
 		forcedAmbientLightLevel = level;
 	}
 
@@ -1439,8 +1484,50 @@ void idRenderWorldLocal::RenderScene( const renderView_t *renderView, int render
 		return;
 	}
 
-	if ( !( renderView->fov_x > 0.0f && renderView->fov_x < 180.0f && renderView->fov_y > 0.0f && renderView->fov_y < 180.0f ) ) {
+	if ( renderView->fov_x <= 0.0f || renderView->fov_y <= 0.0f ) {
 		common->Error( "idRenderWorld::RenderScene: bad FOVs: %f, %f", renderView->fov_x, renderView->fov_y );
+	}
+
+	// A FOV of 180 or more, or one that is not finite (FLOAT_IS_NAN is true for
+	// both NaN and infinity), has no projection. Retail drew such a view
+	// distorted rather than ending the session (g_fov and camera fovs reach here
+	// unclamped), so draw it at a usable FOV instead.
+	if ( FLOAT_IS_NAN( copy.fov_x ) || FLOAT_IS_NAN( copy.fov_y ) || copy.fov_x >= 180.0f || copy.fov_y >= 180.0f ) {
+		static bool warnedFov = false;
+		if ( !warnedFov ) {
+			warnedFov = true;
+			common->Warning( "idRenderWorld::RenderScene: bad FOVs: %f, %f; drawn at a usable FOV", copy.fov_x, copy.fov_y );
+		}
+		copy.fov_x = FLOAT_IS_NAN( copy.fov_x ) ? 90.0f : Min( copy.fov_x, 179.0f );
+		copy.fov_y = FLOAT_IS_NAN( copy.fov_y ) ? 90.0f : Min( copy.fov_y, 179.0f );
+		renderView = &copy;
+	}
+
+	bool validViewTransform = std::isfinite( copy.vieworg.x ) && std::isfinite( copy.vieworg.y ) && std::isfinite( copy.vieworg.z );
+	if ( validViewTransform ) {
+		for ( int i = 0; i < 3 && validViewTransform; ++i ) {
+			const idVec3 &axisRow = copy.viewaxis[i];
+			if ( !std::isfinite( axisRow.x ) || !std::isfinite( axisRow.y ) || !std::isfinite( axisRow.z ) ) {
+				validViewTransform = false;
+				break;
+			}
+			const float lenSqr = axisRow.LengthSqr();
+			if ( !std::isfinite( lenSqr ) || lenSqr <= 1e-8f ) {
+				validViewTransform = false;
+			}
+		}
+	}
+	if ( !validViewTransform ) {
+		static int warnedBadViewCount = 0;
+		if ( warnedBadViewCount < 8 ) {
+			++warnedBadViewCount;
+			common->Warning(
+				"idRenderWorld::RenderScene: skipping view with non-finite or degenerate transform "
+				"(origin %.3f %.3f %.3f, forward %.3f %.3f %.3f)",
+				copy.vieworg.x, copy.vieworg.y, copy.vieworg.z,
+				copy.viewaxis[0].x, copy.viewaxis[0].y, copy.viewaxis[0].z );
+		}
+		return;
 	}
 
 	// A model window (renderDef) in a GUI that is shown on a world surface

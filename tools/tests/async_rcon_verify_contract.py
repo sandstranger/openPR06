@@ -8,6 +8,9 @@ a player typed, then waits for the game to hear the answer
 the bad-password reply, to the game when it comes from the server asked, and
 answers false itself when the check is refused before sending or times out; it
 also hands the server's remote console output to the game, as Quake 4 did.
+Another command revokes the game's admin rights when the server refuses its
+proof, or when it times out before the server answered its challenge; a timeout
+past the proof does not, since the server's one completion packet may be lost.
 --mutations reverts each rule and requires the harness to catch it.
 """
 from __future__ import annotations
@@ -72,13 +75,25 @@ struct idBitMsg {
 	std::vector<int> longs;
 	std::vector<std::string> strings;
 	mutable std::size_t nextLong = 0, nextString = 0;
+	mutable bool overRead = false;	// a read past the end of the message
 	void Init( byte *, int ) {}
 	void WriteShort( int ) {}
 	void WriteString( const char *s ) { strings.push_back( s ); }
 	const byte *GetData() const { return nullptr; }
 	int GetSize() const { return 0; }
-	int ReadLong() const { return longs[ nextLong++ ]; }
-	void ReadString( char *out, int n ) const { idStr::Copynz( out, strings[ nextString++ ].c_str(), n ); }
+	int GetRemainingReadBits() const {
+		std::size_t bits = ( longs.size() - nextLong ) * 32;
+		for ( std::size_t i = nextString; i < strings.size(); ++i ) { bits += ( strings[ i ].size() + 1 ) * 8; }
+		return static_cast<int>( bits );
+	}
+	int ReadLong() const {
+		if ( nextLong >= longs.size() ) { overRead = true; return 0; }
+		return longs[ nextLong++ ];
+	}
+	void ReadString( char *out, int n ) const {
+		if ( nextString >= strings.size() ) { overRead = true; out[ 0 ] = '\0'; return; }
+		idStr::Copynz( out, strings[ nextString++ ].c_str(), n );
+	}
 };
 struct CVarString { std::string value; const char *GetString() const { return value.c_str(); } void SetString( const char *s ) { value = s; } };
 struct CVarBool { bool value; bool GetBool() const { return value; } };
@@ -102,6 +117,7 @@ struct LangDict {
 } langDict;
 struct Common {
 	void Printf( const char *, ... ) {}
+	void DPrintf( const char *, ... ) {}
 	void Warning( const char *, ... ) {}
 	const LangDict *GetLanguageDict() { return &langDict; }
 	void BeginRedirect( char *, int, void ( * )( const char * ) ) {}
@@ -152,7 +168,13 @@ struct idAsyncClient {
 	void RemoteConsole( const char *command );
 	void UpdateRemoteConsoleRequest( void );
 	void AnswerRconVerify( bool success );
-	void ProcessPrintMessage( const netadr_t from, const idBitMsg &msg );
+	void ProcessPrintMessage( const netadr_t from, const idBitMsg &msg, bool fromCurrentServer );
+	// A "print" as idAsyncClient::ConnectionlessMessage hands it on, with the
+	// production test for whether it came from the current server.
+	void ReceivePrint( const netadr_t from, const idBitMsg &msg ) {
+		@CURRENT_SERVER@
+		ProcessPrintMessage( from, msg, fromCurrentServer );
+	}
 };
 void RConRedirect( const char * ) {}
 struct idAsyncServer {
@@ -221,11 +243,11 @@ int main() {
 		f.client.realTime += 100;
 		f.client.UpdateRemoteConsoleRequest();
 		CHECK( gameValue.answers.empty(), "client-waits-for-answer" );
-		f.client.ProcessPrintMessage( f.server, Print( SERVER_PRINT_RCON, "#str_107250" ) );
+		f.client.ReceivePrint( f.server, Print( SERVER_PRINT_RCON, "#str_107250" ) );
 		CHECK( gameValue.answers == std::vector<int>{ 1 }, "client-verified-answers-true" );
 		CHECK( gameValue.output.size() == 1 && gameValue.output[0] == "rcon verified\n", "client-forwards-rcon-output" );
 		CHECK( guiValue.status.empty(), "client-answer-not-status" );
-		f.client.ProcessPrintMessage( f.server, Print( SERVER_PRINT_RCON, "#str_107250" ) );
+		f.client.ReceivePrint( f.server, Print( SERVER_PRINT_RCON, "#str_107250" ) );
 		f.client.realTime += 2 * RCON2_CLIENT_TIMEOUT_MSEC;
 		f.client.UpdateRemoteConsoleRequest();
 		CHECK( gameValue.answers.size() == 1, "client-answers-once" );
@@ -234,7 +256,7 @@ int main() {
 	for ( const char *reply : { "#str_04847", "#str_104847" } ) {	// openQ4's bad password id, then retail's
 		Fixture f;
 		f.client.RemoteConsole( "verifyRconPass" );
-		f.client.ProcessPrintMessage( f.server, Print( SERVER_PRINT_MISC, reply ) );
+		f.client.ReceivePrint( f.server, Print( SERVER_PRINT_MISC, reply ) );
 		CHECK( gameValue.answers == std::vector<int>{ 0 },
 			strcmp( reply, "#str_04847" ) == 0 ? "client-bad-password-openq4" : "client-bad-password-retail" );
 		CHECK( gameValue.output.empty(), "client-misc-not-console-output" );
@@ -242,10 +264,11 @@ int main() {
 	{	// only the server asked may answer; silence times out as false, once
 		Fixture f;
 		f.client.RemoteConsole( "verifyRconPass" );
-		f.client.ProcessPrintMessage( netadr_t{ 2, 28004 }, Print( SERVER_PRINT_RCON, "#str_107250" ) );
-		f.client.ProcessPrintMessage( netadr_t{ 1, 28005 }, Print( SERVER_PRINT_RCON, "#str_107250" ) );
+		f.client.ReceivePrint( netadr_t{ 2, 28004 }, Print( SERVER_PRINT_RCON, "#str_107250" ) );
+		f.client.ReceivePrint( netadr_t{ 1, 28005 }, Print( SERVER_PRINT_RCON, "#str_107250" ) );
 		CHECK( gameValue.answers.empty() && f.client.rconVerifyPending, "client-other-endpoint-ignored" );
-		f.client.ProcessPrintMessage( f.server, Print( SERVER_PRINT_RCON, "Unknown command 'verifyRconPass'" ) );
+		CHECK( guiValue.status.empty(), "client-foreign-print-not-status" );
+		f.client.ReceivePrint( f.server, Print( SERVER_PRINT_RCON, "Unknown command 'verifyRconPass'" ) );
 		CHECK( gameValue.answers.empty() && f.client.rconVerifyPending, "client-older-server-waits" );
 		f.client.realTime += RCON2_CLIENT_TIMEOUT_MSEC;
 		f.client.UpdateRemoteConsoleRequest();
@@ -280,28 +303,70 @@ int main() {
 		Fixture f( true, "pw" );
 		f.client.RemoteConsole( "verifyRconPass" );
 		CHECK( f.client.clientPort.sent == 1 && f.client.rconVerifyPending && !f.client.rconVerifyRefused, "client-legacy-check-sent" );
-		f.client.ProcessPrintMessage( f.server, Print( SERVER_PRINT_MISC, "#str_04847" ) );
+		f.client.ReceivePrint( f.server, Print( SERVER_PRINT_MISC, "#str_04847" ) );
 		CHECK( gameValue.answers == std::vector<int>{ 0 }, "client-legacy-bad-password" );
 	}
 	{	// other commands are not checks, and their replies answer nothing
 		Fixture f;
 		f.client.RemoteConsole( "status" );
 		CHECK( !f.client.rconVerifyPending, "client-command-not-check" );
-		f.client.ProcessPrintMessage( f.server, Print( SERVER_PRINT_RCON, "#str_107250" ) );
+		f.client.ReceivePrint( f.server, Print( SERVER_PRINT_RCON, "#str_107250" ) );
 		f.client.UpdateRemoteConsoleRequest();
 		CHECK( gameValue.answers.empty(), "client-unasked-never-answered" );
 		CHECK( gameValue.output.size() == 1, "client-command-output-forwarded" );
 	}
+	{	// a command whose challenge the server never answers revokes admin rights when it times out
+		Fixture f;
+		f.client.RemoteConsole( "status" );
+		f.client.realTime += RCON2_CLIENT_TIMEOUT_MSEC + 1;
+		f.client.UpdateRemoteConsoleRequest();
+		CHECK( gameValue.answers == std::vector<int>{ 0 } && f.client.rcon2Request.state == RCON_REPLY_NONE,
+			"client-unanswered-command-revokes" );
+	}
+	{	// past the proof the server's one completion may just be lost: the timeout keeps admin rights
+		Fixture f;
+		f.client.RemoteConsole( "status" );
+		f.client.rcon2Request.state = RCON_REPLY_OUTPUT;	// the challenge was answered and the proof sent
+		f.client.realTime += RCON2_CLIENT_TIMEOUT_MSEC + 1;
+		f.client.UpdateRemoteConsoleRequest();
+		CHECK( gameValue.answers.empty() && f.client.rcon2Request.state == RCON_REPLY_NONE,
+			"client-lost-completion-keeps-admin" );
+	}
+	{	// a legacy request has no completion, so its timeout keeps admin rights too
+		Fixture f( true, "pw" );
+		f.client.RemoteConsole( "status" );
+		f.client.realTime += RCON2_CLIENT_TIMEOUT_MSEC + 1;
+		f.client.UpdateRemoteConsoleRequest();
+		CHECK( gameValue.answers.empty() && f.client.rcon2Request.state == RCON_REPLY_NONE,
+			"client-legacy-timeout-keeps-admin" );
+	}
+	{	// a refused proof revokes admin rights at once
+		Fixture f;
+		f.client.RemoteConsole( "status" );
+		f.client.rcon2Request.state = RCON_REPLY_OUTPUT;
+		f.client.ReceivePrint( f.server, Print( SERVER_PRINT_MISC, "#str_04847" ) );
+		CHECK( gameValue.answers == std::vector<int>{ 0 } && f.client.rcon2Request.state == RCON_REPLY_NONE,
+			"client-refused-command-revokes" );
+	}
 	{	// a connection refusal never answers the check
 		Fixture f;
 		f.client.RemoteConsole( "verifyRconPass" );
-		f.client.ProcessPrintMessage( f.server, Print( SERVER_PRINT_GAMEDENY, "#str_107250", ALLOW_YES ) );
+		f.client.ReceivePrint( f.server, Print( SERVER_PRINT_GAMEDENY, "#str_107250", ALLOW_YES ) );
 		CHECK( gameValue.answers.empty() && f.client.rconVerifyPending, "client-gamedeny-ignored" );
 	}
 	{
 		Fixture f;
 		f.client.RemoteConsole( "VerifyRconPass" );
 		CHECK( f.client.rconVerifyPending && f.client.challenges == 1, "client-check-any-case" );
+	}
+	{	// a refusal cut off before its game opcode is dropped unread
+		Fixture f;
+		f.client.RemoteConsole( "verifyRconPass" );
+		idBitMsg truncated;
+		truncated.longs.push_back( SERVER_PRINT_GAMEDENY );
+		f.client.ReceivePrint( f.server, truncated );
+		CHECK( !truncated.overRead && guiValue.status.empty() && gameValue.answers.empty() && f.client.rconVerifyPending,
+			"client-truncated-gamedeny-ignored" );
 	}
 	printf( "async rcon verify: PASS\n" );
 	return 0;
@@ -319,9 +384,19 @@ MUTATIONS = {
     "client-refusal-unanswered": ("\t\trconVerifyRefused = true;", "\t\trconVerifyRefused = false;", "client-refused-answers-false"),
     "client-openq4-bad-password-ignored": ('idStr::Cmp( raw, "#str_04847" ) == 0 || ', "", "client-bad-password-openq4"),
     "client-no-console-output": ("\t\tgame->ReceiveRemoteConsoleOutput( string );", "", "client-forwards-rcon-output"),
-    "client-gamedeny-classified": ("opcode != SERVER_PRINT_GAMEDENY && rconVerifyPending", "rconVerifyPending", "client-gamedeny-ignored"),
+    "client-gamedeny-classified": ("if ( opcode != SERVER_PRINT_GAMEDENY ) {", "if ( true ) {", "client-gamedeny-ignored"),
     "client-answers-twice": ("void idAsyncClient::AnswerRconVerify( bool success ) {\n\trconVerifyPending = false;",
                              "void idAsyncClient::AnswerRconVerify( bool success ) {", "client-answers-once"),
+    "client-timeout-revokes-after-proof": ("rcon2Request.state == RCON_REPLY_CHALLENGE && currentServer",
+                                           "rcon2Request.state != RCON_REPLY_LEGACY && currentServer",
+                                           "client-lost-completion-keeps-admin"),
+    "client-timeout-never-revokes": ("if ( revokeRcon && game != NULL ) {", "if ( false && revokeRcon ) {",
+                                     "client-unanswered-command-revokes"),
+    "client-refused-command-kept": ("} else if ( badPass && (", "} else if ( false && (", "client-refused-command-revokes"),
+    "client-foreign-print-status": ("\tif ( !fromCurrentServer ) {\n\t\treturn;\n\t}\n\tif ( guiNetMenu != NULL ) {",
+                                    "\tif ( guiNetMenu != NULL ) {", "client-foreign-print-not-status"),
+    "client-truncated-gamedeny-read": ("if ( msg.GetRemainingReadBits() < 32 ) {", "if ( false ) {",
+                                       "client-truncated-gamedeny-ignored"),
 }
 
 
@@ -351,8 +426,13 @@ def build_source() -> str:
                           for name in ("RCON2_CLIENT_TIMEOUT_MSEC", "RCON2_CLIENT_RESEND_MSEC"))
     helpers = "\n".join(function_body(client, signature) for signature in (
         "static ID_INLINE bool AsyncClient_SameEndpoint(", "static ID_INLINE std::uint32_t AsyncClient_Elapsed("))
+    connectionless = function_body(client, "void idAsyncClient::ConnectionlessMessage(")
+    current_server = single(r"const bool fromCurrentServer = [^;]*;", connectionless, "current-server print test")
+    if "ProcessPrintMessage( from, msg, fromCurrentServer );" not in connectionless:
+        raise AssertionError("ConnectionlessMessage must tell ProcessPrintMessage whether the current server sent the print")
     support = (SUPPORT.replace("@MIN_PASSWORD_BYTES@", single(r"MIN_PASSWORD_BYTES = (\d+);", protocol, "rcon2 minimum"))
-               .replace("@RCON_TYPES@", types).replace("@RCON_CONSTANTS@", constants).replace("@HELPERS@", helpers))
+               .replace("@RCON_TYPES@", types).replace("@RCON_CONSTANTS@", constants).replace("@HELPERS@", helpers)
+               .replace("@CURRENT_SERVER@", current_server))
     bodies = [function_body(client, signature) for signature in (
         "void idAsyncClient::RemoteConsole(", "void idAsyncClient::UpdateRemoteConsoleRequest(",
         "void idAsyncClient::AnswerRconVerify(", "void idAsyncClient::ProcessPrintMessage(")]

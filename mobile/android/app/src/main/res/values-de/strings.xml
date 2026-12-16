@@ -3,7 +3,7 @@
     <string name="app_name_emulator">openPR06-Emulator</string>
     <string name="setup_title">openPR06-Einrichtung</string>
     <string name="setup_language">Sprache</string>
-    <string name="setup_sample">Bereite deine Spieldateien vor und kehre an die Front zurück.</string>
+    <string name="setup_sample">Bereite deine Spieldateien vor und kehre zur Sphäre zurück.</string>
     <string name="setup_continue">Weiter</string>
     <string name="setup_data">Spieldaten</string>
     <string name="setup_data_help">Wähle den Ordner base deiner eigenen PREY-Installation. openPR06 kopiert und prüft die Archive; die Originale bleiben unverändert. Geeignet ist ein Unterordner von Downloads oder ein angeschlossenes USB-Laufwerk. Diese App enthält keine Spieldaten.</string>
@@ -146,7 +146,7 @@
     <string name="setup_profile_text_size">Profilstandard</string>
     <string name="setup_interface_effective">Spielmenüs: %1$d %% Größe, %2$d %% Text</string>
     <string name="setup_interface_sample_title">Ziel aktualisiert</string>
-    <string name="setup_interface_sample_body">Triff Rhino Squad im Hangar. Dieses Beispiel zeigt die Textgröße der Spielmenüs.</string>
+    <string name="setup_interface_sample_body">Finde Jen an Bord der Sphäre. Dieses Beispiel zeigt die Textgröße der Spielmenüs.</string>
     <string name="setup_interface_apply">Oberfläche anwenden</string>
     <string name="setup_interface_applied">Oberfläche gespeichert. Sie gilt bei der Rückkehr ins Spiel oder beim nächsten Spielstart.</string>
     <string name="setup_interface_save_failed">Die Oberflächeneinstellungen konnten nicht gespeichert werden. Die bisherigen Einstellungen bleiben erhalten; prüfe den freien App-Speicher und versuche es erneut.</string>

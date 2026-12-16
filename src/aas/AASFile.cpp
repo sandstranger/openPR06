@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "AASFile.h"
 #include "AASFile_local.h"
+#include <vector>
 
 // Compilers write beside the engine (fs_cdpath) by default. The level
 // editor's sandboxed build process sets fs_savepath so its outputs stay in
@@ -676,6 +677,7 @@ idAASFileLocal::idAASFileLocal( void ) {
 	portalIndex.SetGranularity( AAS_INDEX_GRANULARITY );
 	clusters.SetGranularity( AAS_LIST_GRANULARITY );
 	memset( isDummy, 0, sizeof( isDummy ) );
+	parsingOnWorker = false;
 }
 
 /*
@@ -1194,6 +1196,11 @@ bool idAASFileLocal::ParseReachabilities( idLexer &src, int areaNum ) {
 		}
 		switch( reach.travelType ) {
 			case TFL_SPECIAL:
+				// its idDict uses the global string pools, which only the main
+				// thread may touch: refuse the file so Load() parses it there
+				if ( parsingOnWorker ) {
+					return false;
+				}
 				newReach = special = new idReachability_Special();
 				// link before reading, so Clear() frees it if the read fails
 				special->next = area->reach;
@@ -1423,26 +1430,32 @@ static bool AAS_IndexOutside( int index, int count ) {
 
 /*
 ================
-idAASFileLocal::ValidateReferences
+idAASFileLocal::FindReferenceProblem
 
 openQ4: area sampling, tracing, reachability goals and routing follow these
 indexes without bounds checks, starting in FinishAreas() during this load.
 Every one comes from the file, so refuse a file whose sections do not index
 each other instead of reading outside them. Entry 0 of the portal and cluster
 lists is the reserved dummy (portal 0 names cluster 0, which has no areas),
-as area 0 is. The stock files all pass.
+as area 0 is. The nodes must form the tree the compiler writes, in pre-order
+with every child node after its parent and named once, so the tree walks
+end. The stock files all pass.
 
 openPR06: Prey's AAS compiler wrote entry 0 of the edge, face and cluster lists
 without initialising it (lotaa.aas48's edge 0 is ( 464569184 464660512 )), and
 nothing reads those reserved entries, so they are not checked. All 35 retail
 Prey AAS files pass that way and none passes without it.
+
+Returns the problem as a format for its index, or NULL. It only reads the
+lists, so the batch loader's workers run it too.
 ================
 */
-bool idAASFileLocal::ValidateReferences( void ) const {
+const char *idAASFileLocal::FindReferenceProblem( int &problemIndex ) const {
 	const int numPlanes = planeList.Num();
 	const char *problem = NULL;
-	int problemIndex = 0;
 	int i, j;
+
+	problemIndex = 0;
 
 	for ( i = 1; i < edges.Num() && !problem; i++ ) {
 		for ( j = 0; j < 2; j++ ) {
@@ -1488,6 +1501,19 @@ bool idAASFileLocal::ValidateReferences( void ) const {
 		}
 		problemIndex = i;
 	}
+	// the game follows edgeNum with either sign, through abs()
+	for ( i = 0; i < areas.Num() && !problem; i++ ) {
+		for ( const idReachability *reach = areas[i].reach; reach != NULL; reach = reach->next ) {
+			if ( AAS_IndexOutside( reach->edgeNum, edges.Num() ) ) {
+				problem = "area %d has a reachability on an edge outside the edges";
+				problemIndex = i;
+				break;
+			}
+		}
+	}
+	// a child named twice, or by a later node, would let the tree walks loop
+	// or revisit whole subtrees; only area leaves may be shared
+	std::vector<unsigned char> nodeHasParent( static_cast<size_t>( nodes.Num() ), 0 );
 	for ( i = 0; i < nodes.Num() && !problem; i++ ) {
 		const aasNode_t &node = nodes[i];
 		if ( node.planeNum < 0 || ( node.planeNum | 1 ) >= numPlanes ) {
@@ -1497,6 +1523,10 @@ bool idAASFileLocal::ValidateReferences( void ) const {
 			const int child = node.children[j];
 			if ( child > 0 ? child >= nodes.Num() : AAS_IndexOutside( child, areas.Num() ) ) {
 				problem = "node %d has a child outside the nodes or areas";
+			} else if ( child > 0 && ( child <= i || nodeHasParent[child] ) ) {
+				problem = "node %d is not a tree (a child node precedes it or has two parents)";
+			} else if ( child > 0 ) {
+				nodeHasParent[child] = 1;
 			}
 		}
 		problemIndex = i;
@@ -1531,6 +1561,17 @@ bool idAASFileLocal::ValidateReferences( void ) const {
 		problemIndex = i;
 	}
 
+	return problem;
+}
+
+/*
+================
+idAASFileLocal::ValidateReferences
+================
+*/
+bool idAASFileLocal::ValidateReferences( void ) const {
+	int problemIndex = 0;
+	const char *problem = FindReferenceProblem( problemIndex );
 	if ( problem ) {
 		common->Warning( "error loading %s: %s.", name.c_str(), va( problem, problemIndex ) );
 		return false;
@@ -1759,6 +1800,177 @@ bool idAASFileLocal::Load( const idStr &fileName, unsigned int mapFileCRC ) {
 		ValidateTactical();
 	}
 
+	return true;
+}
+
+/*
+================
+idAASFileLocal::ParseFromMemoryWorker
+
+Detached worker parse of an AAS file buffer. Uses LEXFL_NOERRORS|LEXFL_NOWARNINGS
+so workers never touch common/console/fileSystem; FinalizeParsedOnMainThread
+emits exact console diagnostics on the main thread. A file the worker refuses
+(damaged, out of date, or with special reachabilities) returns false, and
+Load() parses it again on the main thread to report it.
+buffer[length] must be '\0': idLexer::LoadMemory does not copy or end the
+buffer, and the lexer stops only at a NUL.
+================
+*/
+bool idAASFileLocal::ParseFromMemoryWorker( const idStr &fileName, const char *buffer, int length, unsigned int mapFileCRC, bool allowOldAAS, bool &outVersionMismatch, bool &outOfDate ) {
+	// set for this parse only, on every return path
+	struct workerParseScope_t {
+		bool &	flag;
+		explicit workerParseScope_t( bool &f ) : flag( f ) { flag = true; }
+		~workerParseScope_t() { flag = false; }
+	} workerParseScope( parsingOnWorker );
+
+	outVersionMismatch = false;
+	outOfDate = false;
+	if ( buffer == NULL || length <= 0 ) {
+		return false;
+	}
+
+	idLexer src( LEXFL_NOFATALERRORS | LEXFL_NOERRORS | LEXFL_NOWARNINGS | LEXFL_NOSTRINGESCAPECHARS | LEXFL_NOSTRINGCONCAT | LEXFL_ALLOWPATHNAMES );
+	if ( !src.LoadMemory( buffer, length, fileName.c_str() ) ) {
+		return false;
+	}
+
+	name = fileName;
+	crc = mapFileCRC;
+
+	idToken token;
+	if ( !src.ExpectTokenString( AAS_FILEID ) ) {
+		return false;
+	}
+	if ( !src.ReadToken( &token ) ) {
+		return false;
+	}
+	version = token;
+	if ( token != AAS_FILEVERSION ) {
+		outVersionMismatch = true;
+	}
+	if ( !src.ExpectTokenType( TT_NUMBER, TT_INTEGER, &token ) ) {
+		return false;
+	}
+	const unsigned int c = token.GetUnsignedLongValue();
+	if ( mapFileCRC && c != mapFileCRC ) {
+		outOfDate = true;
+		if ( !allowOldAAS ) {
+			return false;
+		}
+	}
+
+	Clear();
+
+	while ( 1 ) {
+		if ( !src.ReadToken( &token ) ) {
+			break;
+		}
+
+		if ( token == "settings" ) {
+			if ( !settings.FromParser( src ) ) { return false; }
+		}
+		else if ( token == "planes" ) {
+			if ( !ParsePlanes( src ) ) { return false; }
+		}
+		else if ( token == "vertices" ) {
+			if ( !ParseVertices( src ) ) { return false; }
+		}
+		else if ( token == "edges" ) {
+			if ( !ParseEdges( src ) ) { return false; }
+		}
+		else if ( token == "edgeIndex" ) {
+			if ( !ParseIndex( src, edgeIndex, AAS_DUMMY_EDGE_INDEX ) ) { return false; }
+		}
+		else if ( token == "faces" ) {
+			if ( !ParseFaces( src ) ) { return false; }
+		}
+		else if ( token == "faceIndex" ) {
+			if ( !ParseIndex( src, faceIndex, AAS_DUMMY_FACE_INDEX ) ) { return false; }
+		}
+		else if ( token == "areas" ) {
+			if ( !ParseAreas( src ) ) { return false; }
+		}
+		else if ( token == "nodes" ) {
+			if ( !ParseNodes( src ) ) { return false; }
+		}
+		else if ( token == "portals" ) {
+			if ( !ParsePortals( src ) ) { return false; }
+		}
+		else if ( token == "portalIndex" ) {
+			if ( !ParseIndex( src, portalIndex, AAS_DUMMY_PORTAL_INDEX ) ) { return false; }
+		}
+		else if ( token == "clusters" ) {
+			if ( !ParseClusters( src ) ) { return false; }
+		}
+		else if ( token == "featureIndex" ) {
+			if ( !ParseFeatureIndex( src ) ) { return false; }
+		}
+		else if ( token == "features" ) {
+			if ( !ParseFeatures( src ) ) { return false; }
+		}
+		else {
+			return false;
+		}
+		if ( src.HadError() ) {
+			return false;
+		}
+	}
+
+	if ( src.HadError() ) {
+		return false;
+	}
+
+	if ( !IsDummyFile( mapFileCRC ) ) {
+		if ( vertices.Num() == 0 || edges.Num() == 0 || faces.Num() == 0 ) {
+			return false;
+		}
+		// as Load() does, before the tree walk and FinishAreas() follow the
+		// indexes; Load() then prints the problem
+		int problemIndex = 0;
+		if ( FindReferenceProblem( problemIndex ) != NULL ) {
+			return false;
+		}
+		if ( MaxTreeDepth() > MAX_AAS_TREE_DEPTH ) {
+			return false;
+		}
+		FinishAreas();
+	} else {
+		FinishAreas();
+	}
+
+	return true;
+}
+
+/*
+================
+idAASFileLocal::FinalizeParsedOnMainThread
+================
+*/
+bool idAASFileLocal::FinalizeParsedOnMainThread( unsigned int mapFileCRC, bool versionMismatch, bool outOfDate, bool allowOldAAS ) {
+	common->Printf( "[Load AAS]\n" );
+	common->Printf( "loading %s\n", name.c_str() );
+	console->SetAASFileOutOfDate( false );
+	if ( versionMismatch ) {
+		common->Warning( "AAS file '%s' has version %s instead of %s", name.c_str(), version.c_str(), AAS_FILEVERSION );
+	}
+	if ( outOfDate ) {
+		common->Warning( "AAS file '%s' is out of date", name.c_str() );
+		console->SetAASFileOutOfDate( true );
+		if ( !allowOldAAS ) {
+			return false;
+		}
+		common->Warning( "Using out of date AAS file anyway." );
+	}
+	if ( !IsDummyFile( mapFileCRC ) ) {
+		if ( !ValidateReferences() ) {
+			return false;
+		}
+		ValidateTactical();
+		common->Printf( "done.\n" );
+	} else {
+		ValidateTactical();
+	}
 	return true;
 }
 

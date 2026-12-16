@@ -138,7 +138,10 @@ def check_vulkan() -> None:
     # depth compare and write are dynamic: the program stage's clamp must use the stage's own
     if matches[0].group(1) is None:
         raise AssertionError("the program stage path clamps before it sets the stage's depth state")
-    bind = stages.find("vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline );")
+    # the stage pipeline binds through openQ4's state cache (VK_Exec_CmdBindPipeline)
+    binds = [i for i in (stages.find("vkCmdBindPipeline( cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline );"),
+                         stages.find("VK_Exec_CmdBindPipeline( cmd, pipeline );")) if i >= 0]
+    bind = min(binds) if binds else -1
     if bind < 0 or not calls[1] < bind:
         raise AssertionError("the classic stage path must clamp before it binds the stage pipeline")
 

@@ -23,11 +23,12 @@ struct idStr:std::string {
 template<class T> struct List:std::vector<T>{int Num()const{return int(this->size());}};
 struct Vec {float x=0;Vec operator-(Vec v)const{return {x-v.x};}float Length()const{return std::abs(x);}};
 struct Fade{float gain=1;float GetVolume(int)const{return gain;}};
-enum {SSF_PRIVATE_SOUND=1,SSF_ANTI_PRIVATE_SOUND=2,SSF_IS_VO=4,SSF_VO_FOR_PLAYER=8,SSF_GLOBAL=16,SSF_NO_OCCLUSION=32,SSF_MUSIC=64,SSF_CREATURE_SPEECH=128,SSF_NO_CAPTION=256};
-constexpr int SOUND_MAX_CLASSES=4, DECL_LIPSYNC=0;
+enum {SSF_PRIVATE_SOUND=1,SSF_ANTI_PRIVATE_SOUND=2,SSF_IS_VO=4,SSF_VO_FOR_PLAYER=8,SSF_GLOBAL=16,SSF_NO_OCCLUSION=32,SSF_MUSIC=64,SSF_CREATURE_SPEECH=128,SSF_NO_CAPTION=256,SSF_VOICEAMPLITUDE=512};
+constexpr int SOUND_MAX_CLASSES=5, SOUNDCLASS_VOICEDUCKER=1, SOUNDCLASS_SPIRITWALK=2, SOUNDCLASS_VOICE=3, SOUNDCLASS_MUSIC=4, DECL_LIPSYNC=0;
 constexpr float SOUND_WORLD_VOLUME_EPSILON=.00001f;
 struct Cvar{bool value=true;bool GetBool()const{return value;}}s_useOcclusion,ui_subtitleUntranscribed;
 struct Parms{int soundShaderFlags=0,soundClass=0;float volume=1,minDistance=1,maxDistance=100;};
+using soundShaderParms_t=Parms;
 struct idSoundSample {const char*name="sound/vo/test.wav";int length=1000;bool fallback=false;const char*GetName()const{return name;}int LengthInMsec()const{return length;}bool IsDefault()const{return fallback;}};
 struct Shader{const char*name="dialogue";int entries=1;const char*script="";int GetNumEntries()const{return entries;}const char*GetName()const{return name;}const char*GetScriptCaption()const{return script;}};
 using idSoundShader=Shader;
@@ -39,11 +40,11 @@ auto*declManager=&manager;
 struct soundSubtitle_t {const char*text,*shader;int emitterIndex,speakerId,startTime,timeMsec,durationMsec;bool radio,transcribed,authored,script;};
 constexpr int SCHANNEL_ANY=0,SOUND_SUBTITLE_TAILS=4,SOUND_SUBTITLE_TAIL_MSEC=500,SOUND_SUBTITLE_MIN_DISPLAY_MSEC=1500;
 struct soundSubtitleTail_t{idStr text;const idSoundShader*shader;int emitterIndex,logicalChannel,speakerId,startTime,durationMsec,until;bool radio,transcribed,authored,script;};
-struct idSoundWorldLocal {List<idSoundEmitterLocal*>emitters;struct {int id=5;Vec pos;}listener;Fade soundClassFade[4];int now=100;int GetSoundTime(){return now;}int GetSubtitles(soundSubtitle_t*,int);
+struct idSoundWorldLocal {List<idSoundEmitterLocal*>emitters;struct {int id=5;Vec pos;}listener;Fade soundClassFade[SOUND_MAX_CLASSES];int now=100;int GetSoundTime(){return now;}int GetSubtitles(soundSubtitle_t*,int);
 	soundSubtitleTail_t subtitleTails[SOUND_SUBTITLE_TAILS];int numSubtitleTails=0;void RememberSubtitleTail(idSoundEmitterLocal*,idSoundChannel*,int);void ForgetSubtitleTails(int,int=SCHANNEL_ANY);};
 static bool SoundChannelHasCompleted(idSoundChannel*c,int){return c->stopped;}
 static float SoundChannelPlaybackTimeMsec(idSoundChannel*c,int){return float(c->cursor);}
-static bool SoundUsesMusicVolume(const Parms&p){return(p.soundShaderFlags&SSF_MUSIC)!=0||p.soundClass==3;}
+static bool SoundUsesMusicVolume(const Parms&p){return(p.soundShaderFlags&SSF_MUSIC)!=0||p.soundClass==SOUNDCLASS_MUSIC;}
 static bool IsRadioChatterChannel(idSoundChannel*c){return c->radio;}
 static void SoundWorldApplyDistanceFalloff(float&v,float d,float min,float max){v*=std::clamp((max-d)/(max-min),0.f,1.f);}
 struct idCmdArgs{};
@@ -255,7 +256,10 @@ int main(){
 		assert(diagnostic.find("DO_NOT_PRINT_THIS_TRANSCRIPT")==std::string::npos);
 		assert(soundSystemLocal.hardware.voices==std::vector<void*>({&speech,&fx}));
 		// Music classification wins even when a channel has the speech flag.
-		speech.parms.soundClass=3;report();assert(diagnostic.find("dialogue=1")==std::string::npos);speech.parms.soundClass=0;
+		speech.parms.soundClass=SOUNDCLASS_MUSIC;report();assert(diagnostic.find("dialogue=1")==std::string::npos);speech.parms.soundClass=0;
+		// Prey voiceAmplitude flag and voice sound classes classify dialogue even without SSF_IS_VO.
+		fx.parms.soundShaderFlags=SSF_VOICEAMPLITUDE;report();assert(diagnostic.find("shader=effect sample=sound/shared.wav dialogue=1")!=std::string::npos);fx.parms.soundShaderFlags=0;
+		fx.parms.soundClass=SOUNDCLASS_VOICE;report();assert(diagnostic.find("shader=effect sample=sound/shared.wav dialogue=1")!=std::string::npos);fx.parms.soundClass=0;
 		// A leadin/loop transition uses the sample playing now.
 		idSoundSample loop;loop.name="sound/vo/loop.wav";fx.loopingSample=&loop;fx.cursor=1000;
 		report();assert(diagnostic.find("shader=effect sample=sound/vo/loop.wav dialogue=1")!=std::string::npos);

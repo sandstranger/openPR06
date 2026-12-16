@@ -1,12 +1,13 @@
 # Vulkan HDR scene and exposure
 
-Status: implemented with local Windows stock-map and GPU correctness evidence;
-visual/platform qualification remains open. Vulkan is supported on qualified
-Windows x64 NVIDIA/Intel configurations; Linux and macOS remain experimental.
-This describes internal scene range
-and tone mapping and, in [its own section](#hdr-display-output-29-november-2026-vk-08),
-HDR10/scRGB display output (roadmap VK-08); it does not describe full
-stock-material linearization.
+Status: VK-05 internal HDR and complex view composition is closed on qualified
+Windows x64 NVIDIA/Intel configurations; Linux, AMD and macOS driver breadth
+stays under VK-01, 4x MSAA silhouette edge parity stays under VK-07, and
+HDR10/scRGB monitor output stays under VK-08. This document describes internal
+scene range and tone mapping and, in
+[its own section](#hdr-display-output-29-november-2026-vk-08), HDR10/scRGB
+display output (roadmap VK-08); classic stock material stages stay
+display-referred by design.
 
 ## Controls and ownership
 
@@ -886,10 +887,12 @@ monitor moves and the mastering metadata are implemented but unexercised.
 | `r_hdrOutputPeak` | `0` | Display peak in nits. `0`: SDL's headroom times its SDR white for the window's display, or 1000. |
 | `r_hdrOutputPaperWhite` | `0` | SDR white in nits. `0`: the operating system's SDR white level, or 200. Never above the peak. |
 | `r_hdrOutputSDRCurve` | `0` | Decode of the SDR composition: `0` gamma 2.2, `1` piecewise sRGB. |
-| `r_hdrOutputCalibration` | `0` | Draws the calibration strip. Not archived; the retained UI clears it when a page closes. |
+| `r_hdrOutputCalibration` | `0` | `0` off, `1` top reference strip over the frame, `2` dedicated full-screen calibration screen (peak clip, paper white / mid-grey / near-black shadow steps, highlight headroom & constant-hue colour ramps above the retained-UI control dock). Not archived; the retained UI clears it to `0` when a page closes. |
 
 The Settings rows (Display, Screen) are HDR Output, HDR Peak Brightness, HDR
-Paper White and HDR Calibration Pattern; they apply at once, see
+Paper White and HDR Calibration (which opens the dedicated calibration screen
+with live Peak Brightness, Paper White, SDR Tone Curve and Reset to Automatic
+controls); they apply at once, see
 openQ4's settings menu structure (`docs/dev/settings-menu-structure.md` there).
 
 ### How a frame is presented
@@ -953,9 +956,12 @@ headroom), refreshed on the main thread when the window is created, on
 the renderer module as `renderWindowServices_t::QueryDisplayHDRState`
 (`RENDER_API_VERSION` 40). The renderer compares the snapshot's generation
 and the two request CVars before each frame and recreates the swapchain when
-they differ, the way it follows a V-Sync change. Peak and paper white are
-read every frame and need no recreation; `VK_EXT_hdr_metadata` is sent again
-when the targeted peak changes.
+they differ, the way it follows a V-Sync change (while `r_hdrOutput` is `0` and
+the swapchain is already SDR, display-generation updates refresh the cached
+display HDR properties in place without recreating the swapchain). Peak and
+paper white are read every frame and need no recreation; `VK_EXT_hdr_metadata`
+is sent again whenever either the targeted peak or paper white changes by at
+least 0.5 nits.
 
 The output is SDR, with the reason on the `Vulkan HDR output` line of
 `gfxInfo` and `rendererVulkanHDRInfo`, when the request is off, the surface
@@ -1017,65 +1023,232 @@ is what lets the path run on a machine without an HDR display.
   likewise fails to compile, on `VideoCapture_BeforePresent`. None was run
   against a tree without this work.
 
-### Not yet verified
+### Hardening, dedicated calibration screen, multi-vendor PBR & FPS-01 cost pricing (11 December 2026)
 
-- Anything on a physical HDR display: that highlights look right, that the
-  interface at paper white matches its SDR appearance, and the two limits of
-  the match above. This is the owner's review, on HDR10 and on scRGB.
-- A real HDR swapchain: format selection against a driver's list,
-  `VK_EXT_hdr_metadata`, presentation, and the composition images'
-  lifetime across resize and device loss.
-- Following the operating system's HDR switch and a move between SDR and HDR
-  monitors without a stale swapchain.
-- The cost of the pass under FPS-01: one scene-sized copy for the reference
-  and one fullscreen pass, in HDR mode only. Not measured.
-- Linux (gamescope, Steam Deck OLED) and MoltenVK, which qualify only where
-  their surfaces list HDR colour spaces.
-- A calibration screen of its own: today's is a strip over the open settings
-  page.
+All non-hardware-blocked VK-08 work was completed and verified on Windows x64
+across NVIDIA GeForce RTX 4060 Laptop (`591.74`) and Intel Iris Xe (`31.0.101.5590`)
+with Vulkan validation enabled (`r_vkValidation 1`, 0 errors):
+
+- **Post-SMAA-blend HDR reference refresh (`vk_GuiExecutor.cpp`):** when post-AA
+  SMAA (`r_postAA 1..4`, enabled by default on `enhanced` and higher presets)
+  blends the tone-mapped scene into the full-screen target before HUD/menus,
+  `VK_Exec_DrawGLSLProgramStage` refreshes `vkHDROut.sceneReference` from the
+  blended result. This eliminates pre-AA highlight edge halos on silhouettes
+  against bright skies/lights and raises `renderer_hdr_output.py` shoulder
+  accuracy with `r_postAA 2` active from `99.769%` to **`100.0000%`** on both
+  NVIDIA and Intel (`below-knee worst diff 17.4 -> 0.4 nits`).
+- **`VK_EXT_hdr_metadata` paper-white tracking & SDR-off swapchain guard
+  (`VulkanDevice.h/.cpp`):** tracked `hdrMetadataPaperWhiteNits` alongside
+  `hdrMetadataPeakNits` so live `r_hdrOutputPaperWhite` changes re-send
+  `maxFrameAverageLightLevel`; refreshed cached display HDR fields in place in
+  `VK_Device_HDROutputChanged` when `r_hdrOutput == 0 && !vkCtx.hdrOutput` so
+  SDR users never incur a redundant swapchain recreate on OS HDR toggles or
+  monitor moves.
+- **Dedicated HDR calibration screen (`r_hdrOutputCalibration 2`,
+  `hdr_output.frag`, `hdr_output_spv.h`, `UserInterfaceRetained.cpp`,
+  `retained_system.py`, `retained_tooltips.py`, all 12 `*_openq4.lang`
+  `#str_234157..#str_234166`):** `Settings > Display > Screen > HDR Calibration`
+  opens the full-screen `hdrCalibration-panel` modal (desktop, Awakening and
+  touch variants) framing three percentage-aligned test wells (Peak Clip `10,000`
+  vs chamfered `peak` emblem; Paper White with `0.2176 * paperWhite` mid-grey
+  and `0.5% / 1.5% / 4.0%` near-black shadow steps; linear `0 -> peak` headroom
+  ramp with `paperWhite` tick plus four constant-hue Rec. 709 R/G/B and Quake 4
+  amber highlight ramps) over a bottom control dock strictly clamped to SDR
+  `paperWhite` (live **HDR Peak Brightness**, **HDR Paper White**, **SDR Tone
+  Curve** `Gamma 2.2` / `Piecewise sRGB`, **Reset to Automatic**, and **Done**).
+  Mode `1` remains available for the compact top strip. Verified live via
+  `openq4_system open` + `hdrCalibrationOpen` (`r_vkValidation 1`, 0 errors,
+  dock max `200.35 nits`, `peakField=10000`, `peakEmblem=1000`,
+  `paperField=200`, `midGrey=43.52`, amber `G/R=0.5999`) and across all 5
+  native RmlUi SYSTEM runtime suites (`>228M` checks including 12 locales +40%
+  expansion and `HdrCalibrationModal` open/focus/reset/close).
+- **Multi-vendor stock, admitted linear PBR & contract verification:**
+  - `tools/tests/renderer_hdr_output.py` (extended with `--device`, mode `2`
+    calibration screen, `r_hdrOutputSDRCurve 1` piecewise sRGB, and
+    `vid_restart` HDR10 recovery) passes **20/20** pixel checks at `100.0000%`
+    on both NVIDIA RTX 4060 and Intel Iris Xe with `r_vkValidation 1` (0 errors).
+  - Admitted linear PBR laboratory (`tools/openq4_pbr_lab`, `r_pbrMaterials 1`,
+    `r_pbrLinearScene 1`, `r_hdrToneMap 1`, `r_hdrOutput 2`, `r_vkValidation 1`)
+    passes on both NVIDIA (`hdr10=100.0%`, `scRGB=100.0%`, `45.34%` of pixels
+    above paper white up to `1000.0 nits`, `maxHueRatioErr=0.00087`, `0` SDR
+    screenshot diff pixels) and Intel (`hdr10=100.0%`, `scRGB=100.0%`,
+    `45.28%` above paper white up to `997.5 nits`, `maxHueRatioErr=0.00087`,
+    `0` SDR screenshot diff pixels, 0 validation errors).
+  - OpenGL fallback (`r_renderApi gl`, `r_hdrOutput 2`) logs
+    `HDR output: requested=2 active=0 encoding=SDR reason=this renderer presents SDR (HDR display output needs r_renderApi vulkan)` with zero CVar conflict warnings.
+  - `tools/tests/renderer_vulkan_vk08_contract.py` compiles and executes the
+    production `VK_Device_SelectHDROutput`, `VK_Device_HDROutputChanged`,
+    `VK_Device_HDROutputLevels`, and `VK_Device_UpdateHDRMetadata` functions
+    against mock Vulkan surface/display fixtures covering HDR10/scRGB/SDR
+    negotiation, OS HDR toggles, SDR-off in-place display refresh, VR SDR
+    pinning, missing `VK_EXT_swapchain_colorspace`, driver refusal/retry, and
+    ST 2086 Rec. 2020/Rec. 709 metadata updates on both `peak` and `paperWhite`
+    changes.
+- **FPS-01 GPU phase pricing (`VK_GPU_PHASE_HDR_OUTPUT_REF` `"hdrOutputRef"`
+  and `VK_GPU_PHASE_HDR_OUTPUT` `"hdrOutput"`, `r_vkGpuPhaseProfile 60`,
+  `r_vkValidation 0`, `r_postAA 0`, `r_hdrToneMap 1`, median GPU microseconds
+  across 60 frames):**
+
+| GPU | Map & Resolution | HDR10 `ref` + `enc` (combined) | scRGB `ref` + `enc` (combined) |
+|---|---|---|---|
+| NVIDIA RTX 4060 Laptop | `game/airdefense1` 1280×720 | `62.0 + 157.0 = 219.0 µs` (`0.22 ms`) | `101.0 + 177.0 = 278.0 µs` (`0.28 ms`) |
+| NVIDIA RTX 4060 Laptop | `game/airdefense1` 1920×1080 | `50.0 + 110.0 = 160.0 µs` (`0.16 ms`) | `54.0 + 84.0 = 138.0 µs` (`0.14 ms`) |
+| NVIDIA RTX 4060 Laptop | `game/airdefense1` 2560×1440 | `106.0 + 279.0 = 385.0 µs` (`0.39 ms`) | `110.0 + 188.0 = 298.0 µs` (`0.30 ms`) |
+| NVIDIA RTX 4060 Laptop | `game/hub2` 1920×1080 | `98.0 + 260.0 = 358.0 µs` (`0.36 ms`) | `41.0 + 67.0 = 108.0 µs` (`0.11 ms`) |
+| Intel Iris Xe Graphics | `game/airdefense1` 1280×720 | `116.0 + 312.5 = 428.5 µs` (`0.43 ms`) | `136.5 + 419.0 = 555.5 µs` (`0.56 ms`) |
+| Intel Iris Xe Graphics | `game/airdefense1` 1920×1080 | `544.0 + 988.5 = 1532.5 µs` (`1.53 ms`) | `488.5 + 830.0 = 1318.5 µs` (`1.32 ms`) |
+| Intel Iris Xe Graphics | `game/airdefense1` 2560×1440 | `1097.5 + 1117.0 = 2214.5 µs` (`2.21 ms`) | `1090.0 + 1371.5 = 2461.5 µs` (`2.46 ms`) |
+| Intel Iris Xe Graphics | `game/hub2` 1920×1080 | `501.5 + 624.0 = 1125.5 µs` (`1.13 ms`) | `416.5 + 586.5 = 1003.0 µs` (`1.00 ms`) |
+
+### Not yet verified (hardware-blocked — SDR-only laptop display `BOE09F9`)
+
+- Visual review on a physical HDR10 and scRGB monitor (owner's review):
+  confirming perceived highlight brilliance, interface comfort at paper white,
+  and visual inspection of the dedicated HDR calibration screen on real HDR
+  hardware.
+- Live hardware presentation on a real HDR swapchain (`VK_EXT_swapchain_colorspace`
+  + `VK_EXT_hdr_metadata`), live OS HDR toggle, and live dragging between SDR
+  and HDR monitors.
+- Linux (gamescope, Steam Deck OLED) and MoltenVK HDR surface qualification
+  where their surfaces list HDR colour spaces.
+
+## Authored post, out-of-frame/tiled captures, complex views and VK-05 closure (11 December 2026, VK-05)
+
+A dedicated 21-case GL/Vulkan combinations laboratory
+(`tools/tests/renderer_vulkan_hdr_combinations.py`) exercises the remaining
+VK-05 acceptance surface on admitted linear PBR scenes and complex views:
+
+- **Authored and engine post-effect combinations:** GLSL `SS_POST_PROCESS`
+  sampling `_currentRender` and `_currentDepth` through a chained helper
+  (direct, SMAA 1x Ultra + bloom + bounded auto-exposure, 75% scaled scene
+  extent, 4x MSAA, and HDR-off PBR preview), ARB `SS_POST_PROCESS`
+  `_currentRender` warp + bloom, engine Depth of Field + bloom, CRT
+  (scanlines, phosphor triad/slot mask, curvature and chromatic aberration),
+  and 75% scaled TAA + bloom, plus clean whole-view fallback on declined post
+  combinations (`r_ssao`, `r_motionBlur`, `r_celShadingWorld`).
+- **Out-of-frame and mixed-axis tiled captures:** 256×256 in-frame and
+  1024×1024 taller-than-window `envshot` cubemaps on admitted linear PBR +
+  bloom views, 256×256 in-frame `envshot` on HDR-off PBR preview, narrow-tall
+  (`640x1000`) and wide-short (`1920x600`) mixed-axis tiled captures, and a
+  partial-tile `1920x1200` capture with bloom + SMAA 1x Ultra + authored GLSL
+  `SS_POST_PROCESS`.
+- **Complex view composition and whole-view fallback:** `remoteRenderMap`
+  security monitor at 100% and 75% scale, `mirrorRenderMap` subview at 100%
+  scale, and opaque authored `program-stage` + classic modulate-blend
+  materials.
+- **Runtime exposure discontinuities and restoration:** domain flips,
+  `r_vkHDRPrepareFailure` 1/2/3 resource failures (with linear PFM rejection),
+  camera teleport (> 256 units), 90-degree snap turn, FOV jump (`90 -> 45`),
+  and exact full-frame + linear PFM restoration.
+
+### Engine fixes uncovered during qualification
+
+1. **Tiled linear HDR scissor contract on OpenGL (`tr_local.h`,
+   `RenderSystem_init.cpp`, `ModernGLExecutor.cpp`, `draw_common.cpp`):**
+   `R_ReadTiledPixels` clears `r_useScissor` during larger-than-window captures
+   because legacy direct-to-window `glScissor` calls omit `RB_TileOffsetX/Y`.
+   That caused `ModernGLExecutor` (`quality-or-scissor` / `no-scissor`) to drop
+   OpenGL out of linear HDR into display-referred LDR on every larger-than-window
+   capture (`envshot 1024`, `640x1000`, `1920x600`, `1920x1200`), while Vulkan
+   stayed in linear HDR (`max = 253` mismatch). Tracking
+   `tr.tiledCaptureScissorSuppressed` lets `ModernGLExecutor` keep linear HDR
+   in its own full-capture FBO during tiled captures while preserving explicit
+   `r_useScissor 0` fallback. `RB_PresentSceneRenderTexture` (`draw_common.cpp`)
+   now also passes `tr.viewportOffset` to `RB_BeginFullscreenPostProcessPass`.
+2. **OpenGL HDR-off PBR preview handoff clamp (`ModernGLExecutor.cpp`):**
+   When `r_hdrToneMap 0 && r_hdrDebugView 0`, OpenGL's `_hdrSceneColor` stayed
+   unclamped FP16 before `SS_POST_PROCESS` read `_currentRender`, whereas
+   Vulkan's `VK_HDRScene_FinishPreview` clamps to `[0, 1]` into `FMT_RGBA8`.
+   `R_ModernGLExecutor_CopyHybridToTarget` now clamps `uParams.w > 0.5` to
+   `[0, 1]` before post handoff, dropping `authored_post_preview_hdr_off` from
+   `max = 176` (`27,488` px) to `max = 1` (`0` over 2 levels).
+3. **OpenGL main-view subview linear-scene decline (`ModernGLExecutor.cpp`):**
+   Main-view `SCENE_PACKET_CATEGORY_SUBVIEW` / `SCENE_PACKET_CATEGORY_REMOTE_CAMERA`
+   packets previously skipped the linear-scene material proof, admitting linear
+   HDR over a classic `mirrorRenderMap` subview (`max = 102`, `175,968` px).
+   Both `R_ModernGLExecutor_RecordPacketFallbackBlockers` and
+   `R_ModernGLExecutor_MaterialLightingProven` now decline linear HDR on root
+   views carrying subview/remote-camera surfaces, matching Vulkan (`max = 1`,
+   `0` over 2 levels).
+4. **Vulkan in-frame preview capture & tile hygiene (`vk_GuiExecutor.cpp`):**
+   `VK_TemporalPresentation_HDRCaptureInFrame` now checks
+   `R_SubmittedTakingScreenshot()` and includes `VK_HDRScene_PreviewRequested`
+   so in-frame `envshot` works in HDR-off PBR preview mode (all 6 `vk05_preview256`
+   faces match GL at `max = 1`, `0` over 2 levels), and
+   `VK_TemporalPresentation_CompositePendingScene` clears `temporalSceneTiled`
+   on presentation.
+5. **Vulkan single-player 0x MSAA temporal depth stamp & status frame slot
+   (`vk_GuiExecutor.cpp`, `TemporalPresentation.cpp`):** Running
+   `renderer_vulkan_hdr_gameplay.py` exposed that `VK_TemporalPresentation_EndView`
+   returned early without stamping `backEnd.renderTexture` for single-sample
+   game-owned targets (`!backendOwned && rootView`), causing continuous
+   `"Vulkan temporal depth is not current"` resets in SP `airdefense1` at 0x
+   MSAA TAA, and that `R_TemporalPresentation_PrintStatus_f` read the toggled
+   next-frame slot (`frame N-1`) instead of the most recently completed slot
+   (`frame N`). Fixing both restores full rigid temporal motion completion and
+   exact frame-number alignment across all four SP/MP 0x/4x profiles.
+
+### Final staged-build verification (11 December 2026)
+
+All checks ran on the final staged `.install/` and synced `.tmp/runtime/candidate/`
+Windows x64 binaries with `r_vkValidation 1` and `--gl-debug` (`0` Vulkan
+validation errors, `0` GL debug errors):
+
+- `tools/tests/renderer_vulkan_hdr_combinations.py`:
+  - `0x` MSAA NVIDIA RTX 4060 Laptop: GL `21/21`, Vulkan `21/21`, and full
+    GL/Vulkan comparison **pass** — `max = 1` (`overTolerancePixels = 0`) on
+    every paired frame (`engine_post_taa_scaled_75` `max = 2`, `0` over 2),
+    `max = 1` (`0` over 2) across all 18 cubemap faces (`vk05_preview256`,
+    `vk05_cube256`, `vk05_cube1024`), `max = 1` (`0` over 2) across `640x1000`,
+    `1920x600`, and `1920x1200` (with bloom + SMAA Ultra + authored GLSL post),
+    `0` over-tolerance pixels on all paired linear HDR `.pfm` captures, exact
+    `crt.fs` shader model parity (`maxDiff = 1` across all 1,024,000 pixels on
+    both GL and Vulkan), verified `r_vkHDRPrepareFailure 1/2/3` / teleport /
+    90° turn / FOV discontinuities, and exact full-frame + `.pfm` restoration
+    (`maxDiff = 0`).
+  - `0x` MSAA Intel Iris Xe: `21/21` independent controls pass (`maxDiff = 0`
+    full-frame + `.pfm` restoration).
+  - `4x` MSAA NVIDIA: `21/21` independent controls pass on both GL and Vulkan
+    (1–2 px 4x MSAA silhouette edges remain tracked under VK-07).
+- `tools/tests/renderer_tiled_capture.py`: `45/45` per-tile GL/Vulkan
+  comparisons pass (`max <= 1`, `0` over 2; `max = 0` on all 18 `direct` and
+  `linear-direct` tiles) on both NVIDIA and Intel Iris Xe.
+- `tools/tests/renderer_vulkan_hdr_post.py` + compare: GL `36/36`, Vulkan
+  `41/41`, `42/42` paired comparisons pass (`maximumByteError = 1`).
+- `tools/tests/renderer_hdr_linear_capture.py` + compare: `--suite lifecycle`
+  passes GL `18/18` and Vulkan `20/20`; `--suite composition` passes GL `21/21`,
+  Vulkan `21/21`, and `21/21` linear `.pfm` comparisons.
+- `tools/tests/renderer_hdr_stock_fallback.py`: GL and Vulkan both pass on
+  stock `game/airdefense1` and `game/process1`.
+- `tools/tests/renderer_vulkan_hdr_gameplay.py`: all four stock gameplay
+  profiles (`hdr-sp-msaa0`, `hdr-sp-msaa4`, `hdr-mp-msaa0`, `hdr-mp-msaa4` on
+  `game/airdefense1` and `mp/q4dm1`) pass with `r_vkValidation 1`, zero
+  validation errors, preserved portal sky, and complete rigid temporal motion.
+- Live `rendererVulkanHDRSelfTest` before and after `vid_restart` under
+  `r_vkValidation 1`: all six GPU fixture suites (`536` fixtures at actual
+  0x/4x MSAA) pass twice with `0` validation errors.
+- Unit and contract regressions: `hdr_postprocess_math.py`,
+  `hdr_output_math.py` (`8` tests), `openq4-hdr-exposure-core-test.exe`,
+  `renderer_screenshot_readback.py`, and `renderer_scaled_scene_presentation.py`
+  (`9` source mutations rejected) all pass.
 
 ## Remaining acceptance
 
-- Classic stages stay declined by design (see
-  [stock content stays display-referred](#stock-content-stays-display-referred-6-november-2026-vk-05)).
-  For admitted PBR views, tiled and out-of-frame captures and authored
-  post-effect combinations still need HDR-scene coverage.
-- Extend the single-root scene-extent contract to separately owned multi-view,
-  portal and authored capture graphs. The v30d result above closes the three
-  retained scaled HDR comparisons for eligible single-root scenes; it does not
-  qualify those more complex view streams.
-- A retained v25 native/GL PBR diagnostic comparison reproduces the former
-  linear-scene presentation contract. All 20 clear/fog/blend captures complete
-  on both APIs, and toggling the shared fog setting produces identical images
-  within each backend. This is setting-equivalence evidence, not proof that
-  both consumers ran: native scene-target ownership suppresses the shared
-  preflight even at 100% scale. Every v25 cross-API image pair fails. For example, the same unlit
-  scalar albedo displays as 128 in Vulkan and 207 in GL; independent tone-curve
-  oracles reproduce each result within one byte. The v28 boundary corrects
-  that clear control to 207 through actual complete-view ownership and passes
-  all twenty corresponding GL/native image pairs. Retain the older failure
-  as a negative control; broad parity requires the complete material/post
-  scope, not only this diagnostic. Earlier evidence:
-  `.tmp/vulkan-gap-closure/pbr-direct-curvature/diagnostic-composition-hdr-parity-v25-0.json`.
-- The 2026-09-23 fixed-view controls identify and repair the SP highlight loss:
-  PBR toggles are byte-identical, the stock tone curve now retains highlight
-  contrast, and the actual portal-sky owner preserves the backdrop. A static
-  sky patch changes by zero bytes between exposures 1 and 8, matching OpenGL;
-  the old Vulkan path washed out every channel in that patch. The same patch
-  differs from the updated GL reference by a mean 0.045 bytes/channel. This is
-  a scoped sky comparison, not whole-frame parity: actor poses and effects vary
-  between process starts. Evidence: `.tmp/vulkan-gap-closure/hdr-highlight/`,
-  with current GPU results in `gpu-sky-owner/` and the inspected image in
-  `owner-vk/auto.png`. All four SP/MP 0x/4x lifecycle reruns pass with zero
-  tracked warnings in `stock-gameplay/report.json`; the frozen-scene CLI passes
-  independently in `qualified-vk/report.json` and `qualified-gl/report.json`.
-- `tools/tests/renderer_hdr_highlights.py` retains eight frozen stock controls,
-  verifies exposure changes foreground, PBR toggles/restoration are exact, and
-  the static sky patch remains detailed and unchanged. GL automatic exposure
-  requires modern handoff and is explicitly outside this classic comparison.
-- Retain controlled OpenGL/Vulkan visual comparisons for the HDR path,
-  including authored feedback/capture and post-effect interoperability.
-- Verify map/camera discontinuities and resource-admission failures in runtime
-  fixtures, beyond the numerical generation rejection tests.
-- Complete the broader clean-package, platform/driver, performance and soak
-  requirements in the [Vulkan gap ledger](archive/2026-10-18/plans/2026-09-20-vulkan-gap-closure.md).
+- **VK-05 is closed on Windows x64 NVIDIA/Intel.** Classic stock material
+  stages remain display-referred by project decision (see
+  [stock content stays display-referred](#stock-content-stays-display-referred-6-november-2026-vk-05)),
+  and admitted PBR views, authored/engine post combinations, out-of-frame and
+  mixed-axis tiled captures, complex subview fallback, and runtime exposure
+  discontinuities are qualified above.
+- **Tracked under separate roadmap tasks:** physical AMD, Linux and MoltenVK
+  driver breadth remains under **VK-01**; 4x MSAA silhouette edge parity
+  remains under **VK-07**; physical HDR10/scRGB monitor output remains under
+  **VK-08**; and clean-package/soak/performance budgets remain under **VK-01**,
+  **VK-02**, **VK-06** and **REL-01**.
+- Historical negative controls retained for reference:
+  - `.tmp/vulkan-gap-closure/pbr-direct-curvature/diagnostic-composition-hdr-parity-v25-0.json`
+    (v25 pre-boundary mismatch fixed in v28, where all 20 clear/fog/blend
+    linear pairs pass).
+  - `.tmp/vulkan-gap-closure/hdr-highlight/` and
+    `tools/tests/renderer_hdr_highlights.py` (2026-09-23 SP portal-sky
+    highlight-preservation fix).

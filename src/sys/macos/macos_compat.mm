@@ -32,8 +32,26 @@ If you have questions concerning this license or the applicable additional terms
 #include "../posix/posix_public.h"
 #include "openq4_paks_generated.h"
 
+#import <TargetConditionals.h>
+#if TARGET_OS_IPHONE
+// idlib's Math.h undefines INFINITY (using idMath::INFINITY); restore it only
+// across Apple's UIKit headers which may transitively reference C INFINITY.
+#ifndef INFINITY
+#define INFINITY __builtin_inff()
+#define OPENQ4_APPLE_RESTORED_INFINITY 1
+#endif
+#import <UIKit/UIKit.h>
+#import <os/proc.h>
+#ifdef OPENQ4_APPLE_RESTORED_INFINITY
+#undef INFINITY
+#undef OPENQ4_APPLE_RESTORED_INFINITY
+#endif
+// not AppleMobileCore.h: Str.h's snprintf macro breaks it after precompiled.h
+#include "AppleJetsamBudget.h"
+#else
 #import <AppKit/AppKit.h>
 #import <OpenGL/OpenGL.h>
+#endif
 #import <mach-o/dyld.h>
 #import <mach/mach_time.h>
 #import <math.h>
@@ -704,6 +722,11 @@ bool Sys_GetPackageRootDirectory( char *packageRoot, int packageRootSize ) {
 	}
 	exeDirectory.StripFilename();
 
+#if TARGET_OS_IPHONE
+	// iOS/iPadOS/visionOS app bundles are flat: openPR06.app/openPR06 sits beside
+	// openPR06.app/basepr/ and openPR06.app/Frameworks/.
+	return Sys_CopyPathIfFits( packageRoot, packageRootSize, exeDirectory.c_str() );
+#else
 	idStr contentRoot;
 	idStr moduleRoot;
 	if ( !Sys_SelectMacOSAppBundleRuntimeRoots( exeDirectory, contentRoot, moduleRoot )
@@ -712,6 +735,7 @@ bool Sys_GetPackageRootDirectory( char *packageRoot, int packageRootSize ) {
 	}
 
 	return Sys_CopyPathIfFits( packageRoot, packageRootSize, contentRoot.c_str() );
+#endif
 }
 
 bool Sys_GetGameModuleRootDirectory( char *moduleRootPath, int moduleRootSize ) {
@@ -726,6 +750,11 @@ bool Sys_GetGameModuleRootDirectory( char *moduleRootPath, int moduleRootSize ) 
 	}
 	exeDirectory.StripFilename();
 
+#if TARGET_OS_IPHONE
+	// Embedded signed game modules ship under openPR06.app/Frameworks/.
+	const idStr frameworks = exeDirectory + "/Frameworks";
+	return Sys_CopyPathIfFits( moduleRootPath, moduleRootSize, frameworks.c_str() );
+#else
 	idStr contentRoot;
 	idStr moduleRoot;
 	if ( !Sys_SelectMacOSAppBundleRuntimeRoots( exeDirectory, contentRoot, moduleRoot )
@@ -734,6 +763,7 @@ bool Sys_GetGameModuleRootDirectory( char *moduleRootPath, int moduleRootSize ) 
 	}
 
 	return Sys_CopyPathIfFits( moduleRootPath, moduleRootSize, moduleRoot.c_str() );
+#endif
 }
 
 /*
@@ -772,6 +802,21 @@ Sys_DefaultSavePath
 ==============
 */
 const char *Sys_DefaultSavePath( void ) {
+#if TARGET_OS_IPHONE
+	// App sandbox Documents directory: writable inside the container and
+	// visible in the Files app for retail q4base import, configs, and saves.
+	@autoreleasepool {
+		NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains( NSDocumentDirectory, NSUserDomainMask, YES );
+		NSString *docsPath = [paths firstObject];
+		if ( docsPath != nil ) {
+			const char *fsPath = [docsPath fileSystemRepresentation];
+			if ( fsPath != NULL && fsPath[0] != '\0' ) {
+				savepath = fsPath;
+				return savepath.c_str();
+			}
+		}
+	}
+#endif
 	idStr home;
 	if ( Sys_GetMacOSHomeDirectory( home ) ) {
 		idStr candidate = home;
@@ -799,6 +844,83 @@ const char *Sys_DefaultSavePath( void ) {
 	common->Printf( "WARNING: using current directory as unverified macOS save path fallback\n" );
 	savepath = Posix_Cwd();
 	return savepath.c_str();
+}
+
+/*
+==============
+Sys_DefaultCachePath
+==============
+*/
+const char *Sys_DefaultCachePath( void ) {
+	static idStr cachepath;
+#if TARGET_OS_IPHONE
+	@autoreleasepool {
+		NSArray<NSString *> *paths = NSSearchPathForDirectoriesInDomains( NSCachesDirectory, NSUserDomainMask, YES );
+		NSString *cachesPath = [paths firstObject];
+		if ( cachesPath != nil ) {
+			const char *fsPath = [cachesPath fileSystemRepresentation];
+			if ( fsPath != NULL && fsPath[0] != '\0' ) {
+				cachepath = fsPath;
+				return cachepath.c_str();
+			}
+		}
+	}
+#endif
+	idStr home;
+	if ( Sys_GetMacOSHomeDirectory( home ) ) {
+		idStr candidate = home;
+		candidate.AppendPath( "Library" );
+		candidate.AppendPath( "Caches" );
+#if defined( ID_DEMO_BUILD )
+		candidate.AppendPath( "openPR06 Demo" );
+#else
+		candidate.AppendPath( "openPR06" );
+#endif
+		cachepath = candidate;
+		return cachepath.c_str();
+	}
+	cachepath.Clear();
+	return cachepath.c_str();
+}
+
+/*
+==============
+Sys_DefaultPicturesPath
+==============
+*/
+const char *Sys_DefaultPicturesPath( void ) {
+	static idStr picturesPath;
+#if !TARGET_OS_IPHONE
+	idStr home;
+	if ( Sys_GetMacOSHomeDirectory( home ) ) {
+		picturesPath = home;
+		picturesPath.AppendPath( "Pictures" );
+		picturesPath.AppendPath( "openPR06" );
+		return picturesPath.c_str();
+	}
+#endif
+	picturesPath.Clear();
+	return picturesPath.c_str();
+}
+
+/*
+==============
+Sys_DefaultVideosPath
+==============
+*/
+const char *Sys_DefaultVideosPath( void ) {
+	static idStr videosPath;
+#if !TARGET_OS_IPHONE
+	idStr home;
+	if ( Sys_GetMacOSHomeDirectory( home ) ) {
+		videosPath = home;
+		videosPath.AppendPath( "Movies" );
+		videosPath.AppendPath( "openPR06" );
+		return videosPath.c_str();
+	}
+#endif
+	videosPath.Clear();
+	return videosPath.c_str();
 }
 
 /*
@@ -860,7 +982,9 @@ Sys_GetProcessorId
 cpuid_t Sys_GetProcessorId( void ) {
 	cpuid_t cpuid = CPUID_GENERIC;
 #if defined( __i386__ ) || defined( __x86_64__ )
-	cpuid = (cpuid_t)( cpuid | CPUID_INTEL | CPUID_MMX | CPUID_SSE | CPUID_SSE2 | CPUID_SSE3 | CPUID_HTT | CPUID_CMOV | CPUID_FTZ | CPUID_DAZ );
+	// CPUID_FTZ and CPUID_DAZ stay clear: Sys_FPU_SetFTZ and Sys_FPU_SetDAZ
+	// leave MXCSR alone, so float results match the other platforms.
+	cpuid = (cpuid_t)( cpuid | CPUID_INTEL | CPUID_MMX | CPUID_SSE | CPUID_SSE2 | CPUID_SSE3 | CPUID_HTT | CPUID_CMOV );
 #elif defined( __ppc__ ) || defined( __ppc64__ )
 	cpuid = (cpuid_t)( cpuid | CPUID_ALTIVEC );
 #endif
@@ -985,6 +1109,11 @@ returns in megabytes
 ================
 */
 int Sys_GetVideoRam( void ) {
+#if TARGET_OS_IPHONE
+	// On iOS/iPadOS/visionOS unified-memory hardware, the binding limit is the
+	// Jetsam process memory allowance rather than total GPU addressable memory.
+	return openq4::apple::ComputeJetsamBudgetMB( static_cast<std::uint64_t>( os_proc_available_memory() ) );
+#else
 	CGLRendererInfoObj rendererInfo = NULL;
 	GLint rendererCount = 0;
 	unsigned long maxVRAM = 0;
@@ -1032,6 +1161,7 @@ int Sys_GetVideoRam( void ) {
 
 	(void)CGLDestroyRendererInfo( rendererInfo );
 	return static_cast<int>( Min( maxVRAM, static_cast<unsigned long>( idMath::INT_MAX ) ) );
+#endif
 }
 
 /*
@@ -1076,7 +1206,7 @@ void Sys_ShutdownSymbols( void ) {
 Sys_SetClipboardData
 ====================
 */
-#if !defined( USE_SDL3 )
+#if !defined( USE_SDL3 ) && !TARGET_OS_IPHONE
 void Sys_SetClipboardData( const char *string ) {
 	NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
 	[pasteboard clearContents];
@@ -1093,6 +1223,24 @@ void Sys_SetClipboardData( const char *string ) {
 	}
 
 	[pasteboard setString:clipboardString forType:NSPasteboardTypeString];
+}
+
+bool Sys_SetClipboardImage( const unsigned char *rgbBottomUp, int width, int height, const unsigned char *pngData, int pngBytes ) {
+	(void)rgbBottomUp;
+	(void)width;
+	(void)height;
+	if ( pngData == NULL || pngBytes <= 0 ) {
+		return false;
+	}
+	@autoreleasepool {
+		NSData *data = [NSData dataWithBytes:pngData length:static_cast<NSUInteger>( pngBytes )];
+		if ( data == nil ) {
+			return false;
+		}
+		NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+		[pasteboard clearContents];
+		return [pasteboard setData:data forType:NSPasteboardTypePNG] != NO;
+	}
 }
 #endif
 

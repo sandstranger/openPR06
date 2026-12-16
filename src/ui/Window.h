@@ -399,6 +399,7 @@ public:
 	void AddCommand(const char *cmd);
 	void AddUpdateVar(idWinVar *var);
 	bool SetInternalVarValue( const char* name, const char* value );
+	idWinVar *FindDefinedVarByNameNoCreate( const char *name );
 	bool Interactive();
 	// openPR06: PREY's desktop::noninteractive lock (Window.cpp)
 	bool IsNonInteractive();
@@ -487,7 +488,6 @@ protected:
 	bool IsSplineDef() const;
 	bool IsRetailSplineWindow() const;
 	idWinVar *CreateRetailGuiVar( const char *name );
-	idWinVar *FindDefinedVarByNameNoCreate( const char *name );
 	int GetTabContainerTabCount() const;
 	idWindow *GetTabContainerTabWindow( int tabIndex ) const;
 	int GetTabContainerRequestedTabIndex() const;

@@ -324,7 +324,7 @@ bool R_CreateAmbientCache( srfTriangles_t *tri, bool needsLighting ) {
 	}
 
 	if ( r_deformedFrameTempCache.GetBool()
-		&& tri->deformedSurface
+		&& tri->deformedFrame > 0
 		&& tri->deformedFrame == tr.frameCount
 		&& !tri->gpuSkinningDeferred
 		&& ( !R_RenderThread_FrontEndMayOverlap() || R_FrameTempsSafeWhileOverlapped() )
@@ -2537,8 +2537,11 @@ void R_ShadowMapNoteEntityModel( idRenderEntityLocal *def, const idRenderModel *
 #ifdef OPENQ4_RENDERER_VK_MODULE
 	// nothing asks while no light can shed its volumes; an entity first seen
 	// then is unknown for the one view after they can
+	const int rtMode = r_rayTracing.GetInteger();
+	const bool rtReplacesStencil = ( rtMode == 2 || ( rtMode == 1 && r_rtShadows.GetBool() ) )
+		&& r_rayTracingAvailable.GetBool() && !r_rtForceFallback.GetBool();
 	if ( def == NULL || model == NULL || !r_shadowMapSkipStencilShadows.GetBool()
-			|| !r_useShadowMap.GetBool() || !r_shadows.GetBool() ) {
+			|| ( !r_useShadowMap.GetBool() && !rtReplacesStencil ) || !r_shadows.GetBool() ) {
 		return;
 	}
 	const int generation = VK_MaterialPrograms_NeedsStencilGeneration();
@@ -2643,7 +2646,13 @@ static int R_ShadowMapGatherAtlasRequests( const viewDef_t *viewDef, const bool 
 
 		shadowMapAtlasRequest_t &request = requests[count];
 		request.minTileSize = R_ShadowMapAtlasMinTileSize( tileSize );
-		request.tileSize = interactionsKnown ? tileSize : request.minTileSize;
+		const int targetTileSize = interactionsKnown
+			? R_ShadowMapAdaptiveProjectedTargetSize( viewDef, vLight, tileSize )
+			: request.minTileSize;
+		request.tileSize = targetTileSize;
+		if ( request.minTileSize > request.tileSize ) {
+			request.minTileSize = request.tileSize;
+		}
 		request.atlasDiv = atlasDiv;
 		request.passes = passes;
 		request.extent = extent;
@@ -2718,6 +2727,9 @@ void R_ShadowMapAssignAtlasTiles( viewDef_t *viewDef ) {
 	if ( viewDef == NULL || !r_shadows.GetBool() || !r_useShadowMap.GetBool() ) {
 		return;
 	}
+	// Assign adaptive point-light face sizes and optional distance fade-out
+	// alongside projected atlas tiles (no-op when REN-18 cvars are off).
+	R_ShadowMapAdaptiveAssignPointLights( viewDef );
 	const int atlasSize = R_ShadowMapAtlasSizeValue();
 	shadowMapAtlasRequest_t requests[SHADOWMAP_ATLAS_MAX_REQUESTS];
 	viewLight_t *lights[SHADOWMAP_ATLAS_MAX_REQUESTS];
@@ -2749,6 +2761,24 @@ whether surfaces built without their dynamic volumes may stay that way
 =================
 */
 bool R_ShadowMapLightWillUseShadowMaps( const idRenderLightLocal *lightDef, const bool applySubviewPolicy ) {
+#ifdef OPENQ4_RENDERER_VK_MODULE
+	// P3 CPU optimization: when Vulkan Hardware Ray Tracing owns shadows (Mode 2 Path Traced,
+	// or Mode 1 Hybrid with r_rtShadows 1), skip CPU stencil shadow-volume generation cleanly.
+	// Interaction::AddActiveInteraction calls FreeSurfaces() automatically if RT is later
+	// disabled or forced into fallback, preserving 100% toggle safety.
+	const int rtMode = r_rayTracing.GetInteger();
+	if ( r_shadows.GetBool() && r_shadowMapSkipStencilShadows.GetBool()
+			&& ( rtMode == 2 || ( rtMode == 1 && r_rtShadows.GetBool() ) )
+			&& r_rayTracingAvailable.GetBool() && !r_rtForceFallback.GetBool()
+			&& lightDef != NULL && !lightDef->parms.noShadows && !lightDef->parms.noDynamicShadows
+			&& lightDef->lightShader != NULL && !lightDef->lightShader->IsAmbientLight()
+			&& lightDef->lightShader->LightCastsShadows()
+			&& ( !applySubviewPolicy || tr.viewDef == NULL
+				|| ( !tr.viewDef->isSubview && ( tr.viewDef->renderFlags & RF_PORTAL_SKY ) == 0 ) )
+			&& R_ShadowMapReceiversAllowMaps( lightDef ) ) {
+		return true;
+	}
+#endif
 	if ( !r_shadowMapSkipStencilShadows.GetBool() || !r_useShadowMap.GetBool() || !r_shadows.GetBool() ) {
 		return false;
 	}
@@ -3557,6 +3587,22 @@ const float *R_SetupDrawSurfShaderRegisters( const viewEntity_t *space, const re
 		shaderParms = generatedShaderParms;
 	}
 
+	// Prey can place an entity in an independently scaled time group; apply that
+	// alternate clock here so main drawSurfs, shadow-map casters, and R_LinkLightSurf
+	// all evaluate registers identically.
+	const float oldFloatTime = tr.viewDef->floatTime;
+	const int oldRenderTime = tr.viewDef->renderView.time;
+	const bool swappedTimeGroup = distanceEntity != NULL && distanceEntity->timeGroup != 0;
+	if ( swappedTimeGroup ) {
+#ifdef OPENQ4_RENDERER_MODULE
+		const int groupTime = R_RendererGetTimeGroupTime( distanceEntity->timeGroup, oldRenderTime );
+#else
+		const int groupTime = game != NULL ? game->GetTimeGroupTime( distanceEntity->timeGroup ) : oldRenderTime;
+#endif
+		tr.viewDef->floatTime = groupTime * 0.001f;
+		tr.viewDef->renderView.time = groupTime;
+	}
+
 	// GetStage(0) below returns &stages[0], which is NULL-based when the material
 	// has no stages (idMaterial only allocates the stage array when numStages>0),
 	// so require at least one stage before reading pStage->color.registers.
@@ -3574,6 +3620,11 @@ const float *R_SetupDrawSurfShaderRegisters( const viewEntity_t *space, const re
 	}
 
 	shader->EvaluateRegisters( regs, shaderParms, tr.viewDef, soundEmitter );
+
+	if ( swappedTimeGroup ) {
+		tr.viewDef->floatTime = oldFloatTime;
+		tr.viewDef->renderView.time = oldRenderTime;
+	}
 
 	if ( memoSpace != NULL
 			&& memoSpace->numShaderRegisterMemos < (int)( sizeof( memoSpace->shaderRegisterMemoMaterials ) / sizeof( memoSpace->shaderRegisterMemoMaterials[0] ) ) ) {
@@ -3680,22 +3731,7 @@ void R_AddDrawSurf( const srfTriangles_t *tri, const viewEntity_t *space, const 
 	}
 
 	// Keep shadow-caster and main draw-surf material evaluation on the same code path.
-	// Prey can place an entity in an independently scaled time group; only material
-	// register evaluation observes that alternate clock.
-	const float oldFloatTime = tr.viewDef->floatTime;
-	const int oldRenderTime = tr.viewDef->renderView.time;
-	if ( renderEntity != NULL && renderEntity->timeGroup != 0 ) {
-#ifdef OPENQ4_RENDERER_MODULE
-		const int groupTime = R_RendererGetTimeGroupTime( renderEntity->timeGroup, oldRenderTime );
-#else
-		const int groupTime = game != NULL ? game->GetTimeGroupTime( renderEntity->timeGroup ) : oldRenderTime;
-#endif
-		tr.viewDef->floatTime = groupTime * 0.001f;
-		tr.viewDef->renderView.time = groupTime;
-	}
 	drawSurf->shaderRegisters = R_SetupDrawSurfShaderRegisters( space, renderEntity, shader );
-	tr.viewDef->floatTime = oldFloatTime;
-	tr.viewDef->renderView.time = oldRenderTime;
 	drawSurf->area = tr.viewDef->skipDrawSurfAreaResolve ? R_FallbackDrawSurfArea( space ) : R_ResolveDrawSurfArea( tri, space );
 
 	R_FinalizeDrawSurf( drawSurf );
@@ -3773,6 +3809,7 @@ static bool R_ShouldUseExpandedDeformScissor( const idMaterial *shader ) {
 		case DFRM_RECTSPRITE:
 		case DFRM_TUBE:
 		case DFRM_FLARE:
+		case DFRM_CORONA:
 		case DFRM_BEAM:
 		case DFRM_JITTER:
 			return true;
@@ -4762,8 +4799,15 @@ static bool R_ThroughWorldOutlineEntityAllowed( const idRenderEntityLocal *def )
 			return false;
 		}
 	}
+	if ( tr.viewDef->renderView.viewSpiritEntities ) {
+		if ( def->parms.onlyInvisibleInSpirit ) {
+			return false;
+		}
+	} else if ( def->parms.onlyVisibleInSpirit ) {
+		return false;
+	}
 	if ( R_ShouldSuppressViewModelForLevelshot( effectiveViewID,
-			def->parms.allowSurfaceInViewID, def->parms.weaponDepthHackInViewID ) ) {
+			def->parms.allowSurfaceInViewID, def->parms.weaponDepthHackInViewID, def->parms.weaponDepthHack ) ) {
 		return false;
 	}
 	// Off screen stays off screen. tr.viewDef->frustum is the unconstrained view

@@ -2101,9 +2101,11 @@ void R_ModernShadowPlanner_PrepareReceiverMaps( const viewDef_t *viewDef ) {
 		modernShadowLightDescriptor_t &d = *viewDescriptors[i];
 		d.arb2PointCubeReady = d.arb2AtlasSlotReady = d.currentFrameMapReady = false;
 	}
+	RB_ModernShadowMapBatchBegin( viewDef );
 	for ( int i = 0; i < eligibleDescriptors.Num(); ++i ) {
 		RB_ModernShadowMapRender( viewDef, *eligibleDescriptors[i] );
 	}
+	RB_ModernShadowMapBatchEnd();
 }
 
 const modernShadowPlannerStats_t &R_ModernShadowPlanner_Stats( void ) {
@@ -3786,7 +3788,7 @@ bool RendererShadowProjectedDiagnostic_RunSelfTest( void ) {
 	const float shadowTexelSizeY = shadowTexelSizeX;
 	const float cascadeBlend = idMath::ClampFloat( 0.0f, 0.5f, r_shadowMapCascadeBlend.GetFloat() );
 	const int filterTaps = idMath::ClampInt( 1, 13, r_shadowMapFilterTaps.GetInteger() );
-	const int filterMode = idMath::ClampInt( 0, 2, r_shadowMapFilterMode.GetInteger() );
+	const int filterMode = idMath::ClampInt( 0, 3, r_shadowMapFilterMode.GetInteger() );
 
 	common->Printf(
 		"SM projected-diagnostic scene=synthetic-flashlight light=%d shader='%s' classification=%s ordinary=%d projectedCSM=%d csm=%d planner(map=%s policy=%s cascades=%d tiles=%d atlasDiv=%d size=%d tile0=%.4f,%.4f,%.4f,%.4f fallback=%s) arb2(cascades=%d tiles=%d atlasDiv=%d size=%d fallback=%d/%d) projectedTransform(pad=%.3f scale=%.6f baseS0=%.6f rawS0=%.6f) clipPlane0=%.6f,%.6f,%.6f,%.6f atlas0=%.4f,%.4f,%.4f,%.4f split0=%.3f split1=%.3f\n",

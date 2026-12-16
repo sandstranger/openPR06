@@ -38,7 +38,8 @@ template<class T> struct idList : std::vector<T> {
         return i == this->end() ? -1 : static_cast<int>(i - this->begin());
     }
 };
-struct Text : std::string { void Clear() { clear(); } };
+struct Text : std::string { void Clear() { clear(); } int Length() const { return static_cast<int>(size()); } };
+using idStr = Text;
 enum { WIN_CANFOCUS = 1, SE_MOUSE, SE_KEY, K_MOUSE1 = 187, K_MWHEELUP = 196,
        K_UPARROW = 133, K_DOWNARROW, K_LEFTARROW, K_RIGHTARROW, K_KP_UPARROW = 160, K_KP_DOWNARROW, K_KP_LEFTARROW,
        K_KP_RIGHTARROW, K_PGUP, K_PGDN, K_HOME, K_END, K_DEL, K_INS, K_BACKSPACE, K_ENTER };
@@ -190,6 +191,21 @@ int main() {
         CollectFocusWindows(&desk, order);
         const idList<idWindow*> expected = [&] { idList<idWindow*> list; for (idWindow* w : {&tier0, &tier1, &match0, &match1, &value, &button, &start, &back}) list.Append(w); return list; }();
         assert(order == expected);
+    }
+    {
+        // Clearing a hover path queues each exited window's command once,
+        // separated, and a window without a command adds no empty separator.
+        Gui queued; idWindow top(queued), mid(queued), leaf(queued, true), quiet(queued, true);
+        top.children = {&mid}; mid.children = {&leaf, &quiet};
+        top.overChild = &mid; mid.overChild = &leaf;
+        leaf.cmd.assign("leafCmd"); mid.cmd.assign("midCmd");
+        top.ClearMouseHover();
+        assert(queued.pending == "leafCmd ; midCmd" && leaf.cmd.empty() && mid.cmd.empty());
+        assert(!top.overChild && !mid.overChild && leaf.exits == 1 && mid.exits == 1);
+        mid.overChild = &quiet; top.ClearMouseHover();
+        assert(queued.pending == "leafCmd ; midCmd" && quiet.exits == 1);
+        queued.pending.clear(); top.overChild = &mid; mid.overChild = &quiet; top.ClearMouseHover();
+        assert(queued.pending.empty());
     }
     std::puts("menu_controller_navigation: behavioral checks passed");
 }

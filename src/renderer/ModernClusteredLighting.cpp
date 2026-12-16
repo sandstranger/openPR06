@@ -421,7 +421,10 @@ static int R_ModernClusteredLighting_DecalSurfaceKey( int gridIndex, const void 
 }
 
 static int R_ModernClusteredLighting_DecalCommandKey( int gridIndex, int commandIndex ) {
-	return ( gridIndex * 31337 ) ^ ( commandIndex * 73856093 );
+	// Unsigned: commandIndex * 73856093 passes INT_MAX from command 30.
+	const std::uint32_t key = static_cast<std::uint32_t>( gridIndex ) * 31337u
+		^ static_cast<std::uint32_t>( commandIndex ) * 73856093u;
+	return static_cast<int>( key & 0x7fffffffu );
 }
 
 static void R_ModernClusteredLighting_ResetDecalTransaction( void ) {
@@ -4012,7 +4015,7 @@ static int R_ModernClusteredLighting_GridIndexForView( const viewDef_t *viewDef 
 	return rg_clusteredLightingFrame.gridCount == 1 ? 0 : -1;
 }
 
-bool R_ModernClusteredLighting_FrameLossless( void ) {
+bool R_ModernClusteredLighting_FrameLossless( bool requireShadowAtlas ) {
 	return rg_clusteredLightingStats.frameValid
 		&& rg_clusteredLightingStats.buffersReady
 		&& rg_clusteredLightingStats.csrReady
@@ -4021,7 +4024,7 @@ bool R_ModernClusteredLighting_FrameLossless( void ) {
 		&& rg_clusteredLightingStats.overflowLights == 0
 		&& rg_clusteredLightingStats.overflowReferences == 0
 		&& rg_clusteredLightingStats.unsampledSpillReferences == 0
-		&& rg_clusteredLightingStats.shadowAtlasSlotBlockedLights == 0
+		&& ( !requireShadowAtlas || rg_clusteredLightingStats.shadowAtlasSlotBlockedLights == 0 )
 		&& rg_clusteredLightingStats.uploadedLights == rg_clusteredLightingStats.lightCount
 		&& rg_clusteredLightingStats.uploadedReferences == rg_clusteredLightingStats.lightReferences
 		&& rg_clusteredLightingStats.uploadedShadowDescriptors == rg_clusteredLightingStats.shadowDescriptorCount;

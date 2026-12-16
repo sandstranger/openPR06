@@ -167,6 +167,9 @@ const idEventDef *idEventDef::GetEventCommand( int eventnum ) {
 	return eventDefList[ eventnum ];
 }
 
+static idHashIndex eventDefNameHash;
+static int eventDefNameHashCount = 0;
+
 /*
 ================
 idEventDef::FindEvent
@@ -174,13 +177,23 @@ idEventDef::FindEvent
 */
 const idEventDef *idEventDef::FindEvent( const char *name ) {
 	idEventDef	*ev;
-	int			num;
 	int			i;
 
 	assert( name );
 
-	num = numEventDefs;
-	for( i = 0; i < num; i++ ) {
+	if ( eventDefNameHashCount != numEventDefs ) {
+		if ( eventDefNameHashCount > numEventDefs ) {
+			eventDefNameHash.Free();
+			eventDefNameHashCount = 0;
+		}
+		for ( i = eventDefNameHashCount; i < numEventDefs; i++ ) {
+			eventDefNameHash.Add( eventDefNameHash.GenerateKey( eventDefList[ i ]->name, true ), i );
+		}
+		eventDefNameHashCount = numEventDefs;
+	}
+
+	const int hash = eventDefNameHash.GenerateKey( name, true );
+	for ( i = eventDefNameHash.First( hash ); i != -1; i = eventDefNameHash.Next( i ) ) {
 		ev = eventDefList[ i ];
 		if ( strcmp( name, ev->name ) == 0 ) {
 			return ev;
@@ -669,13 +682,11 @@ void idEvent::Save( idSaveGame *savefile ) {
 				case D_EVENT_TRACE :
 					validTrace = *reinterpret_cast<bool *>( dataPtr );
 					savefile->WriteBool( validTrace );
-					size += sizeof( bool );
+					size += sizeof( bool ) + sizeof( trace_t ) + MAX_STRING_LEN;
 					if ( validTrace ) {
-						size += sizeof( trace_t );
 						const trace_t &t = *reinterpret_cast<trace_t *>( dataPtr + sizeof( bool ) );
 						SaveTrace( savefile, t );
 						if ( t.c.material ) {
-							size += MAX_STRING_LEN;
 							str = reinterpret_cast<char *>( dataPtr + sizeof( bool ) + sizeof( trace_t ) );
 							savefile->Write( str, MAX_STRING_LEN );
 						}
@@ -746,6 +757,7 @@ void idEvent::Restore( idRestoreGame *savefile ) {
 		}
 		if ( argsize ) {
 			event->data = eventDataAllocator.Alloc( argsize );
+			memset( event->data, 0, argsize );
 			format = event->eventdef->GetArgFormat();
 			assert( format );
 			for ( j = 0, size = 0; j < event->eventdef->GetNumArgs(); ++j) {
@@ -767,15 +779,14 @@ void idEvent::Restore( idRestoreGame *savefile ) {
 						break;
 					case D_EVENT_TRACE :
 						savefile->ReadBool( *reinterpret_cast<bool *>( dataPtr ) );
-						size += sizeof( bool );
+						size += sizeof( bool ) + sizeof( trace_t ) + MAX_STRING_LEN;
 						if ( *reinterpret_cast<bool *>( dataPtr ) ) {
-							size += sizeof( trace_t );
 							trace_t &t = *reinterpret_cast<trace_t *>( dataPtr + sizeof( bool ) );
-							RestoreTrace( savefile,  t) ;
+							RestoreTrace( savefile, t );
 							if ( t.c.material ) {
-								size += MAX_STRING_LEN;
 								str = reinterpret_cast<char *>( dataPtr + sizeof( bool ) + sizeof( trace_t ) );
 								savefile->Read( str, MAX_STRING_LEN );
+								str[ MAX_STRING_LEN - 1 ] = '\0';
 							}
 						}
 						break;
@@ -806,16 +817,28 @@ void idEvent::Restore( idRestoreGame *savefile ) {
  ================
  */
 void idEvent::RestoreTrace( idRestoreGame *savefile, trace_t &trace ) {
+	int contactType = 0;
+	int hasMaterial = 0;
+	int entityNum = ENTITYNUM_NONE;
+
+	memset( &trace, 0, sizeof( trace ) );
 	savefile->ReadFloat( trace.fraction );
 	savefile->ReadVec3( trace.endpos );
 	savefile->ReadMat3( trace.endAxis );
-	savefile->ReadInt( (int&)trace.c.type );
+	savefile->ReadInt( contactType );
+	trace.c.type = static_cast<contactType_t>( contactType );
 	savefile->ReadVec3( trace.c.point );
 	savefile->ReadVec3( trace.c.normal );
 	savefile->ReadFloat( trace.c.dist );
 	savefile->ReadInt( trace.c.contents );
-	savefile->ReadInt( (int&)trace.c.material );
-	savefile->ReadInt( trace.c.contents );
+	savefile->ReadInt( hasMaterial );
+	trace.c.material = ( hasMaterial != 0 ) ? reinterpret_cast<const idMaterial *>( static_cast<intptr_t>( 1 ) ) : NULL;
+	savefile->ReadInt( entityNum );
+	if ( entityNum < 0 || entityNum >= MAX_GENTITIES ) {
+		entityNum = ENTITYNUM_NONE;
+	}
+	trace.c.entityNum = entityNum;
+	trace.c.materialType = NULL;
 	savefile->ReadInt( trace.c.modelFeature );
 	savefile->ReadInt( trace.c.trmFeature );
 	savefile->ReadInt( trace.c.id );
@@ -830,6 +853,8 @@ void idEvent::RestoreTrace( idRestoreGame *savefile, trace_t &trace ) {
 ================
  */
 void idEvent::SaveTrace( idSaveGame *savefile, const trace_t &trace ) {
+	const int hasMaterial = ( trace.c.material != NULL ) ? 1 : 0;
+
 	savefile->WriteFloat( trace.fraction );
 	savefile->WriteVec3( trace.endpos );
 	savefile->WriteMat3( trace.endAxis );
@@ -838,8 +863,8 @@ void idEvent::SaveTrace( idSaveGame *savefile, const trace_t &trace ) {
 	savefile->WriteVec3( trace.c.normal );
 	savefile->WriteFloat( trace.c.dist );
 	savefile->WriteInt( trace.c.contents );
-	savefile->WriteInt( (int&)trace.c.material );
-	savefile->WriteInt( trace.c.contents );
+	savefile->WriteInt( hasMaterial );
+	savefile->WriteInt( trace.c.entityNum );
 	savefile->WriteInt( trace.c.modelFeature );
 	savefile->WriteInt( trace.c.trmFeature );
 	savefile->WriteInt( trace.c.id );

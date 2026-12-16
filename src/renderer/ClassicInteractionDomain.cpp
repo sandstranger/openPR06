@@ -2096,6 +2096,17 @@ static bool BuildShadowMapPasses(
 			|| !viewLight->lightShader->LightCastsShadows() ) {
 		return true;
 	}
+	// A fully faded light (r_shadowMapDistanceFade) gets no map on either
+	// legacy backend and is drawn unshadowed. Seal no pass for it either, or
+	// the Vulkan preflight finds the light unprepared and hands the whole
+	// view back. One that kept stencil volumes keeps its passes, since
+	// without them the volumes would shadow it here.
+	if ( viewLight->shadowMapFade >= 0.999f
+			&& r_shadowMapDebugMode.GetInteger() == 0
+			&& viewLight->globalShadows == NULL
+			&& viewLight->localShadows == NULL ) {
+		return true;
+	}
 
 	const shadowMapLightClassification_t classification =
 		R_ClassifyShadowMapLight( viewLight );
@@ -2112,9 +2123,10 @@ static bool BuildShadowMapPasses(
 		point.faceCount = 6;
 		const int maxTextureSize = glConfig.maxTextureSize > 0
 			? glConfig.maxTextureSize : 2048;
-		point.faceSize = idMath::ClampInt( 128,
+		const int maxPointSize = idMath::ClampInt( 128,
 			Min( maxTextureSize, 2048 ),
 			r_shadowMapPointSize.GetInteger() );
+		point.faceSize = R_ShadowMapPointFaceSize( viewLight, maxPointSize );
 		point.lightOrigin[0] = viewLight->globalLightOrigin[0];
 		point.lightOrigin[1] = viewLight->globalLightOrigin[1];
 		point.lightOrigin[2] = viewLight->globalLightOrigin[2];
@@ -2131,7 +2143,7 @@ static bool BuildShadowMapPasses(
 			Max( 0.0f, r_shadowMapPointFilterRadius.GetFloat() );
 		point.filterTaps = idMath::ClampInt( 1, 13,
 			r_shadowMapPointFilterTaps.GetInteger() );
-		point.filterMode = idMath::ClampInt( 0, 1,
+		point.filterMode = idMath::ClampInt( 0, 2,
 			r_shadowMapPointFilterMode.GetInteger() );
 		point.depthCompare = r_shadowMapPointDepthCompare.GetBool();
 		point.highPrecision = r_shadowMapPointHighPrecision.GetBool();
@@ -3233,6 +3245,13 @@ static bool PrepareSurfacePrimitives(
 				}
 				break;
 			case SL_DIFFUSE: {
+				if ( surfaceStage.hasAlphaTest ) {
+					SetError( error, CLASSIC_INTERACTION_FAILURE_UNSUPPORTED_STATE,
+						surfaceStage.lighting, -1, surface.drawPacketIndex,
+						light.sourceOrdinal, surface.receiverOrdinal,
+						surfaceStageIndex );
+					return false;
+				}
 				if ( work.diffuseImage != NULL
 						&& !SubmitPrimitive( base, work, surface,
 							lightArenaBase, surfaceArenaBase, error ) ) {

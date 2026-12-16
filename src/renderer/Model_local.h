@@ -176,6 +176,10 @@ public:
 	// such models so they are derived again from their source.
 	bool						HoldsGeneratedCacheContent() const { return generatedCacheContent; }
 	void						SetGeneratedCacheContent( bool value ) { generatedCacheContent = value; }
+	uint64_t					GetLruTransitionSeq() const { return lruTransitionSeq; }
+	void						SetLruTransitionSeq( uint64_t seq ) { lruTransitionSeq = seq; }
+	bool						IsRetainedInLru() const { return retainedInLru; }
+	void						SetRetainedInLru( bool value ) { retainedInLru = value; }
 
 	bool						LoadASE( const char *fileName );
 	bool						LoadLWO( const char *fileName );
@@ -195,6 +199,10 @@ public:
 	// createBackSides false finishes surfaces that already carry their back
 	// sides, such as MD5R surfaces rebuilt 1:1 from packed meshes
 	void						FinishSurfaces( bool createBackSides );
+	bool						PrepareSurfacesForFinish( bool createBackSides );
+	void						CompleteFinishedSurfaces();
+	void						LoadModelDeferredFinish( bool &outNeedsFinish, idStr &outCacheSettings );
+	void						FinishDeferredLoadCacheWrite( const idStr &cacheSettings );
 
 public:
 	idList<modelSurface_t>		surfaces;
@@ -217,6 +225,8 @@ protected:
 	bool						procSky;				// Quake 4 .proc / MD5RProc area needs portal-sky PVS
 	bool						generatedCacheContent;	// resident data came from the generated cache
 	bool						levelLoadReferenced;	// for determining if it needs to be freed
+	uint64_t					lruTransitionSeq = 0;	// last level transition that referenced this static model
+	bool						retainedInLru = false;	// kept resident across EndLevelLoad in the bounded LRU pool
 	ID_TIME_T						timeStamp;
 
 	static idCVar				r_mergeModelSurfaces;	// combine model surfaces with the same material

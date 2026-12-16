@@ -71,9 +71,11 @@ class idImage {public:
  bool GetPortableContent(imagePortableContent_t&)const;bool GetConsumedPolicy(imageConsumedPolicy_t&)const;void InvalidateConsumedPolicy();
 };
 inline int outputHashCalls=0;
+inline std::atomic<uint32_t> g_materialDeclGeneration{ 1u };
 class idBinaryImage {public:
  imageBinaryContent_t output{};imageFileContent_t file{};bool valid=true;
  bool GetContentIdentity(imageBinaryContent_t& out)const{++outputHashCalls;if(!valid)return false;out=output;return true;}
+ bool GetObservedBinaryContent(imageBinaryContent_t&)const{return false;}
  const imageFileContent_t& GetFileContent()const{return file;}
 };
 class idMaterial {public:

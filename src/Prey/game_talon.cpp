@@ -132,7 +132,7 @@ void hhTalon::Save(idSaveGame *savefile) const {
 	savefile->WriteVec3(velocity);
 	savefile->WriteVec3(acceleration);
 
-	savefile->WriteObject(talonTarget);
+	talonTarget.Save(savefile);
 	savefile->WriteVec3(talonTargetLoc);
 	savefile->WriteMat3(talonTargetAxis);
 	savefile->WriteVec3(lastCheckOrigin);
@@ -177,7 +177,7 @@ void hhTalon::Restore( idRestoreGame *savefile ) {
 	savefile->ReadVec3(velocity);
 	savefile->ReadVec3(acceleration);
 
-	savefile->ReadObject( reinterpret_cast<idClass *&>(talonTarget) );
+	talonTarget.Restore(savefile);
 	savefile->ReadVec3(talonTargetLoc);
 	savefile->ReadMat3(talonTargetAxis);
 	savefile->ReadVec3(lastCheckOrigin);
@@ -304,7 +304,7 @@ void hhTalon::SetOwner( hhPlayer *newOwner ) {
 }	
 
 void hhTalon::OwnerEnteredVehicle( void ) {
-	if ( talonTarget ) {
+	if ( talonTarget.IsValid() ) {
 		talonTarget->Left( this );
 	}
 
@@ -334,7 +334,7 @@ void hhTalon::FindTalonTarget( idEntity *skipEntity, hhTalonTarget *forceTarget,
 	talonTarget = NULL;
  	bestDist = spawnArgs.GetFloat( "perchDistance", "250" );
 
-	if ( owner->InVehicle() ) {
+	if ( owner.IsValid() && owner->InVehicle() ) {
 		bestDist *= 10;
 	}
 
@@ -365,6 +365,9 @@ void hhTalon::FindTalonTarget( idEntity *skipEntity, hhTalonTarget *forceTarget,
 				continue;
 			}
 
+			if ( !owner.IsValid() ) {
+				continue;
+			}
 			// Calculate the distance from the player to the perch spot		
 			dist = ( owner->GetEyePosition() - ent->GetPhysics()->GetOrigin() ).Length();
 
@@ -380,7 +383,7 @@ void hhTalon::FindTalonTarget( idEntity *skipEntity, hhTalonTarget *forceTarget,
 		}
 	}
 
-	if( !talonTarget && owner.IsValid() ) { // No perch spot, so use a spot close to the player
+	if( !talonTarget.IsValid() && owner.IsValid() ) { // No perch spot, so use a spot close to the player
 		owner->GetJointWorldTransform( "FX_bird", talonTargetLoc, talonTargetAxis );
 		talonTargetAxis = owner->viewAxis;
 	} else {
@@ -397,7 +400,7 @@ void hhTalon::FindTalonTarget( idEntity *skipEntity, hhTalonTarget *forceTarget,
 void hhTalon::CalculateTalonTargetLocation() {
 	trace_t tr;
 
-	if ( !talonTarget ) {
+	if ( !talonTarget.IsValid() ) {
 		return;
 	}
 
@@ -421,7 +424,7 @@ bool hhTalon::CheckReachedTarget( float distance ) {
 	idVec3			vec;
 
 	if(distance < spawnArgs.GetFloat( "distanceSlow", "80" ) ) {
-		if(talonTarget) {
+		if(talonTarget.IsValid()) {
 			velocity = (talonTargetLoc - GetOrigin()) * 0.05f; // Move more slowly when about to perch
 
 			if( !GetAnimator()->IsAnimPlaying( GetAnimator()->GetAnim( prelandAnim ) ) ) {
@@ -431,7 +434,7 @@ bool hhTalon::CheckReachedTarget( float distance ) {
 			bLanding = true;
 		}
 
-		if(talonTarget) {
+		if(talonTarget.IsValid()) {
 			if(distance < spawnArgs.GetFloat( "distancePerchEpsilon", "3" ) ) { // Perch on this spot
 				Event_LandAnim();
 				StartSound( "snd_land", SND_CHANNEL_BODY );
@@ -493,13 +496,13 @@ void hhTalon::CheckCollisions(float deltaTime) {
 
 void hhTalon::Think(void) {
 
-	if ( owner->InGravityZone() ) { // don't perch in gravity zones, unless gravity is "normal"
+	if ( owner.IsValid() && owner->InGravityZone() ) { // don't perch in gravity zones, unless gravity is "normal"
 		idVec3 gravity = owner->GetGravity();
 		gravity.Normalize();
 
 		float dot = gravity * idVec3( 0.0f, 0.0f, -1.0f );
 		if ( dot < 1.0f ) {
-			if ( talonTarget ) {
+			if ( talonTarget.IsValid() ) {
 				talonTarget->Left( this );
 			}
 
@@ -508,7 +511,7 @@ void hhTalon::Think(void) {
 	}
 
 	// Shadow suppression based upon the player
-	if ( g_showPlayerShadow.GetBool() ) {
+	if ( g_showPlayerShadow.GetBool() || !owner.IsValid() ) {
 		renderEntity.suppressShadowInViewID	= 0;
 	}
 	else {
@@ -632,7 +635,7 @@ void hhTalon::Portalled( idEntity *portal ) {
 	CancelEvents( &EV_TakeOffAnimB );
 
 	// If Talon is currently on a gui, inform the gui he is leaving
-	if ( talonTarget && ( state == StatePerch || state == StateVehicle ) ) { // CJR PCF 050306:  Only call Left() if Talon is perching on a console
+	if ( talonTarget.IsValid() && ( state == StatePerch || state == StateVehicle ) ) { // CJR PCF 050306:  Only call Left() if Talon is perching on a console
 		talonTarget->Left( this );
 	}
 
@@ -992,18 +995,18 @@ void hhTalon::EnterPerchState(void) {
 
 	velocity = vec3_zero;
 
-	if ( talonTarget ) {
+	if ( talonTarget.IsValid() ) {
 		CalculateTalonTargetLocation(); // Must recalculate the target location, as the target may have moved
 		SetOrigin( talonTargetLoc );
 
 		if ( talonTarget->IsBound() ) { // Only bind talon to this target, if it's bound to something
-			Bind( talonTarget, true );
+			Bind( talonTarget.GetEntity(), true );
 		}
 
 		GetPhysics()->SetLinearVelocity( vec3_zero );
 	}
 
-	if ( talonTarget && talonTarget->bShouldSquawk ) {
+	if ( talonTarget.IsValid() && talonTarget->bShouldSquawk ) {
 		float frequency = talonTarget->spawnArgs.GetFloat( "squawkFrequency", "5.0" );
 		PostEventSec( &EV_PerchSquawk, frequency );
 	}
@@ -1027,6 +1030,10 @@ void hhTalon::PerchTicker(void) {
 	float			deltaTime = MS2SEC(gameLocal.msec);
 
 	bLanding = false;
+
+	if ( !talonTarget.IsValid() ) {
+		return;
+	}
 
 	// Turn towards direction of perch spot
 	idVec3 toFace = talonTarget->GetPhysics()->GetAxis()[0];
@@ -1071,7 +1078,7 @@ void hhTalon::Event_PerchChatter(void) {
 //=============================================================================
 
 void hhTalon::Event_PerchSquawk(void) {
-	if ( !talonTarget ) {
+	if ( !talonTarget.IsValid() || !owner.IsValid() ) {
 		return;
 	}
 
@@ -1104,16 +1111,16 @@ void hhTalon::Event_PerchSquawk(void) {
 //=============================================================================
 
 void hhTalon::Event_CheckForTarget() {
-	hhTalonTarget *oldTarget = talonTarget;
+	idEntityPtr<hhTalonTarget> oldTarget = talonTarget;
 
 	// Determine if Talon should take off from his perch
 	if ( !bForcedTarget ) { // do not check if Talon is forced this this point
 		FindTalonTarget(NULL, NULL, false);
 
-		if( oldTarget != talonTarget ) {
+		if( oldTarget.GetEntity() != talonTarget.GetEntity() ) {
 			Event_TakeOffAnim();
 
-			if( oldTarget ) { // Inform the perch spot that talon is leaving
+			if( oldTarget.IsValid() ) { // Inform the perch spot that talon is leaving
 				oldTarget->Left(this);
 			}
 
@@ -1139,7 +1146,7 @@ void hhTalon::Event_CheckForEnemy() {
 		if ( FindEnemy() ) {
 			Event_TakeOffAnim();
 
-			if( talonTarget ) { // Inform the perch spot that talon is leaving
+			if( talonTarget.IsValid() ) { // Inform the perch spot that talon is leaving
 				talonTarget->Left( this );
 			}
 
@@ -1388,7 +1395,7 @@ void hhTalon::EnterVehicleState(void) {
 //=============================================================================
 
 void hhTalon::ExitVehicleState(void) {
-	if ( talonTarget ) {
+	if ( talonTarget.IsValid() ) {
 		talonTarget->Left( this );
 	}
 }
@@ -1404,7 +1411,7 @@ void hhTalon::ExitVehicleState(void) {
 
 void hhTalon::VehicleTicker(void) {
 	float		deltaTime = MS2SEC(gameLocal.msec);
-	hhTalonTarget *oldEnt = talonTarget;
+	idEntityPtr<hhTalonTarget> oldEnt = talonTarget;
 
 	if( GetAnimator()->IsAnimPlaying( GetAnimator()->GetAnim( prelandAnim ) ) ) {
 		return;
@@ -1412,11 +1419,11 @@ void hhTalon::VehicleTicker(void) {
 
 	FindTalonTarget( NULL, NULL, bReturnToTommy );
 	
-	if ( talonTarget == oldEnt ) { // No change to the target, so do nothing
+	if ( talonTarget.GetEntity() == oldEnt.GetEntity() ) { // No change to the target, so do nothing
 		return;
 	}
 
-	if ( !talonTarget ) { // No Talon Target, so hide Talon
+	if ( !talonTarget.IsValid() ) { // No Talon Target, so hide Talon
 		Hide();
 	} else { // have a target, to show the bird
 		Show();
@@ -1432,12 +1439,12 @@ void hhTalon::VehicleTicker(void) {
 	Event_LandAnim();
 
 	// Trigger the target
-	if ( talonTarget ) {
+	if ( talonTarget.IsValid() ) {
 		talonTarget->Reached( this ); // Reached the spot, but fly through it
 	}
 
 	// Inform the last talonTarget that Talon has left
-	if ( oldEnt ) {
+	if ( oldEnt.IsValid() ) {
 		oldEnt->Left( this );
 	}
 }
@@ -1506,7 +1513,7 @@ void hhTalon::Event_LandAnim(void) {
 	GetAnimator()->ClearAllAnims( gameLocal.time, TALON_BLEND );
 	GetAnimator()->PlayAnim( ANIMCHANNEL_ALL, landAnim, gameLocal.time, TALON_BLEND);
 
-	if ( talonTarget ) { // Different animation if landing on Tommy or not
+	if ( talonTarget.IsValid() ) { // Different animation if landing on Tommy or not
 		PostEventMS( &EV_IdleAnim, GetAnimator()->GetAnim( landAnim )->Length() + TALON_BLEND );
 	} else { // No target, so the bird must be landing on Tommy
 		PostEventMS( &EV_TommyIdleAnim, GetAnimator()->GetAnim( landAnim )->Length() + TALON_BLEND );

@@ -9,6 +9,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -60,7 +61,7 @@ static void TestNames() {
 	}
 	CHECK( IsSafeTag( "v0.15.0" ) && !IsSafeTag( "0.15.0" ) && !IsSafeTag( "v" ) && !IsSafeTag( "v1/2" ), "tags" );
 	CHECK( ReleaseAssetURL( "https://github.com/o/r", "v1.2.3", "a.zip" ) == "https://github.com/o/r/releases/download/v1.2.3/a.zip", "asset URL" );
-	CHECK( LatestManifestURL( "https://github.com/o/r", MANIFEST_ASSET ) == "https://github.com/o/r/releases/latest/download/openq4-update.json", "manifest URL" );
+	CHECK( LatestManifestURL( "https://github.com/o/r", MANIFEST_ASSET ) == "https://github.com/o/r/releases/latest/download/openpr06-update.json", "manifest URL" );
 
 	CHECK( IsSafeRelativePath( "basepr/pak0.pk4" ) && IsSafeRelativePath( "openQ4-client_x64.exe" ), "relative paths" );
 	for ( const char *bad : { "", "/abs", "a//b", "a/./b", "a/../b", "..", "c:/x", "a\\b", "a/b/", ".update/plan.txt", "x.", "x ", "a\tb" } ) {
@@ -149,7 +150,7 @@ static void TestPlan() {
 	CHECK( !ParsePlan( truncated, parsed, error ), "a plan without its end line is not applied" );
 	plan.files.push_back( "../outside.dll" );
 	CHECK( !ParsePlan( FormatPlan( plan ), parsed, error ), "a plan with an unsafe path is refused" );
-	CHECK( !ParsePlan( "openq4-update-plan 2\nend\n", parsed, error ), "another format is refused" );
+	CHECK( !ParsePlan( "openpr06-update-plan 2\nend\n", parsed, error ), "another format is refused" );
 
 	UpdateResult result;
 	result.succeeded = true;
@@ -208,6 +209,10 @@ static void TestFiles( const fs::path &scratch ) {
 	CHECK( WriteFileAtomically( scratch / "plan.txt", "hello", error ), "atomic write" );
 	std::string text;
 	CHECK( ReadSmallFile( scratch / "plan.txt", 16, text ) && text == "hello", "read back" );
+	CHECK( ReadSmallFile( scratch / "plan.txt", 5, text ) && text == "hello", "read back a file of exactly the bound" );
+	CHECK( !ReadSmallFile( scratch / "plan.txt", 4, text ) && text.empty(), "refuse a file over the bound" );
+	CHECK( ReadSmallFile( scratch / "plan.txt", std::numeric_limits<std::size_t>::max(), text ) && text == "hello",
+		"read back with no practical bound" );
 	CHECK( !fs::exists( scratch / "plan.txt.partial" ), "no partial file left" );
 
 	// Streaming SHA-256 matches the one-shot digest across chunk boundaries.

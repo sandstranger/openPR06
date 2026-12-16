@@ -3,6 +3,7 @@
 #pragma hdrstop
 
 #include "prey_local.h"
+#include "../game/gamesys/ScriptedDepthOfField.h"
 
 #define LETTERBOX_HEIGHT_TOP	50
 #define LETTERBOX_HEIGHT_BOTTOM	50
@@ -20,6 +21,14 @@ static const float WEAPON_EXAMINE_FOCUS_DISTANCE = 16.0f;
 // the thin lens the renderer is asked for; the f-number is chosen per frame
 // so the far scene's blur reaches r_depthOfFieldRadius
 static const float WEAPON_EXAMINE_FOCAL_LENGTH_MM = 50.0f;
+
+// openPR06: interactive world console / GUI focus lens (matching openQ4 RetainedViewEffects.inl)
+static const float GUI_FOCUS_FADE_IN_SECONDS = 0.25f;
+static const float GUI_FOCUS_FADE_OUT_SECONDS = 0.40f;
+static const float GUI_FOCUS_PULL_RATE = 10.0f;
+static const float GUI_FOCUS_FOCAL_LENGTH_MM = 50.0f;
+static const float GUI_FOCUS_FSTOP = 2.0f;
+static const float GUI_FOCUS_MAX_BLUR = 12.0f;
 
 idCVar r_depthOfFieldRadius( "r_depthOfFieldRadius", "9", CVAR_GAME | CVAR_ARCHIVE | CVAR_FLOAT,
 	"widest blur of the weapon-examine depth of field, in pixels of a 1080-line view; 0 turns it off (r_depthOfField turns off all depth of field)", 0.0f, 32.0f );
@@ -52,12 +61,18 @@ idCVar r_depthOfFieldRadius( "r_depthOfFieldRadius", "9", CVAR_GAME | CVAR_ARCHI
 hhPlayerView::hhPlayerView() {
 	// HUMANHEAD pdm: we don't use the tunnel vision or armor
 	bLetterBox = false;
+	mbAmplitude = 0.0f;
+	mbFinishTime = 0;
+	mbTotalTime = 0;
+	mbDirection.Zero();
+	lastDamageLocation = 0;
 	letterboxMaterial = declManager->FindMaterial( "_black" );
 	dirDmgLeftMaterial = declManager->FindMaterial( "textures/interface/directionalDamageLeft" );
 	dirDmgFrontMaterial = declManager->FindMaterial( "textures/interface/directionalDamageFront" );
 	spiritMaterial = NULL;
 	viewOverlayMaterial = NULL;
 	viewOverlayColor = colorWhite;
+	voFinishTime = 0;
 	voTotalTime = -1;
 	voRequiresScratchBuffer = false;
 	viewOffset.Zero();
@@ -74,6 +89,9 @@ hhPlayerView::hhPlayerView() {
 
 	weaponExamineFocus = 0.0f;
 	weaponExamineFocusTime = 0;
+	guiFocusBlend = 0.0f;
+	guiFocusDistance = 48.0f;
+	guiFocusTime = -1;
 }
 
 void hhPlayerView::Save(idSaveGame *savefile) const {
@@ -123,6 +141,17 @@ void hhPlayerView::Restore( idRestoreGame *savefile ) {
 	kickLastTime += gameLocal.time;
 	savefile->ReadAngles( kickSpeed );
 	savefile->ReadFloat( hurtValue );
+
+	vrComfort = 0.0f;
+	vrComfortYaw = 0.0f;
+	vrComfortTime = 0;
+	vrComfortGameTime = 0;
+	vrAimMarked = false;
+	weaponExamineFocus = 0.0f;
+	weaponExamineFocusTime = gameLocal.time;
+	guiFocusBlend = 0.0f;
+	guiFocusDistance = 48.0f;
+	guiFocusTime = gameLocal.time;
 }
 
 #define MAX_SCREEN_BLOBS_SYNC			2//MAX_SCREEN_BLOBS
@@ -293,8 +322,24 @@ void hhPlayerView::ClearEffects() {
 	// HUMANHEAD pdm
 	mbFinishTime = gameLocal.time;
 
+	vrComfort = 0.0f;
+	vrComfortYaw = 0.0f;
+	vrComfortTime = 0;
+	vrComfortGameTime = 0;
+	vrAimMarked = false;
+
 	weaponExamineFocus = 0.0f;
 	weaponExamineFocusTime = gameLocal.time;
+	guiFocusBlend = 0.0f;
+	guiFocusDistance = 48.0f;
+	guiFocusTime = gameLocal.time;
+}
+
+void hhPlayerView::ResetVRComfort( void ) {
+	vrComfort = 0.0f;
+	vrComfortYaw = 0.0f;
+	vrComfortTime = 0;
+	vrComfortGameTime = 0;
 }
 
 
@@ -360,6 +405,11 @@ void hhPlayerView::DamageImpulse( idVec3 localKickDir, const idDict *damageDef )
 			if ( kickAmplitude ) {
 				kickAngles *= kickAmplitude;
 			}
+			const idCVar *cvShake = cvarSystem->Find( "ui_cinematicShake" );
+			if ( cvShake != NULL ) {
+				kickAngles *= idMath::ClampFloat( 0.0f, 1.0f, cvShake->GetFloat() );
+			}
+			kickAngles *= idMath::ClampFloat( 0.0f, 1.0f, g_viewKick.GetFloat() );
 		}
 
 		//
@@ -487,7 +537,9 @@ void hhPlayerView::WeaponFireFeedback( const idDict *weaponDef ) {
 
 	pitch.x = pitch.x + gameLocal.random.RandomFloat()*(pitch.y - pitch.x);
 	yaw.x = yaw.x + gameLocal.random.RandomFloat()*(yaw.y - yaw.x);
-	angles=idAngles(-pitch.x,-yaw.x,0);
+	const float kickScale = idMath::ClampFloat( 0.0f, 1.0f, g_weaponMuzzleKick.GetFloat() )
+		* idMath::ClampFloat( 0.0f, 1.0f, g_viewKick.GetFloat() );
+	angles = idAngles( -pitch.x, -yaw.x, 0 ) * kickScale;
 	kickSpeed+=angles;
 	assert(!FLOAT_IS_NAN(kickSpeed.pitch) && !FLOAT_IS_NAN(kickSpeed.yaw) && !FLOAT_IS_NAN(kickSpeed.roll));
 }
@@ -521,10 +573,15 @@ idAngles hhPlayerView::AngleOffset(float kickSpring, float kickDamping) {
 		}
 	}
 #endif
-	if (frametime > 48.0f) {
-		frametime = 48.0f;
-	}
+	frametime = idMath::ClampFloat( 0.0f, 48.0f, frametime );
 	//HUMANHEAD END
+
+	if ( !std::isfinite( kickSpeed.pitch ) || !std::isfinite( kickSpeed.yaw ) || !std::isfinite( kickSpeed.roll ) ) {
+		kickSpeed.Zero();
+	}
+	if ( !std::isfinite( kickAngles.pitch ) || !std::isfinite( kickAngles.yaw ) || !std::isfinite( kickAngles.roll ) ) {
+		kickAngles.Zero();
+	}
 
 	assert(!FLOAT_IS_NAN(kickSpeed.pitch) && !FLOAT_IS_NAN(kickSpeed.yaw) && !FLOAT_IS_NAN(kickSpeed.roll));
 	assert(!FLOAT_IS_NAN(kickAngles.pitch) && !FLOAT_IS_NAN(kickAngles.yaw) && !FLOAT_IS_NAN(kickAngles.roll));
@@ -605,7 +662,8 @@ void hhPlayerView::DrawScreenBlobs( void ) {
 			fade = 1.0f;
 		}
 		if ( fade ) {
-			renderSystem->SetColor4( 1,1,1,fade );
+			const float alpha = cvarSystem->GetCVarBool( "ui_reducedFlashing" ) ? fade * 0.55f : fade;
+			renderSystem->SetColor4( 1, 1, 1, alpha );
 			renderSystem->DrawStretchPic( blob->x, blob->y, blob->w, blob->h, blob->s1, blob->t1, blob->s2, blob->t2, blob->material );
 		}
 	}
@@ -640,18 +698,27 @@ void hhPlayerView::UpdateViewOverlays( void ) {
 //	(allowCapture false) leaves it out, as openQ4 does with double vision
 //------------------------------------------------------
 void hhPlayerView::DrawViewOverlays( bool allowCapture ) {
+	const bool reducedFlashing = cvarSystem->GetCVarBool( "ui_reducedFlashing" );
 	//HUMANHEAD: aob
 	if( viewOverlayMaterial && ( allowCapture || !voRequiresScratchBuffer ) ) {
 		if ( voRequiresScratchBuffer ) {
 			renderSystem->CaptureRenderToImage( "_scratch" );
 		}
-		renderSystem->SetColor4( viewOverlayColor[0], viewOverlayColor[1], viewOverlayColor[2], viewOverlayColor[3] );
+		idVec4 overlayColor = viewOverlayColor;
+		if ( reducedFlashing ) {
+			overlayColor[0] = Min( overlayColor[0], 0.72f );
+			overlayColor[1] = Min( overlayColor[1], 0.72f );
+			overlayColor[2] = Min( overlayColor[2], 0.72f );
+			overlayColor[3] = Min( overlayColor[3], 0.45f );
+		}
+		renderSystem->SetColor4( overlayColor[0], overlayColor[1], overlayColor[2], overlayColor[3] );
 		renderSystem->DrawStretchPic(0, 0, 640, 480, 0, 1, 1, 0, viewOverlayMaterial);
 	}
 	//HUMANHEAD END
 
 	if ( player->health > 0 && player->health < 25 && static_cast<hhPlayer*>(player)->IsSpiritOrDeathwalking()==false ) {
-		renderSystem->SetColor4( hurtValue/25.0f, 1, 1, 1 );
+		const float hurtParm = reducedFlashing ? Max( hurtValue / 25.0f, 0.55f ) : ( hurtValue / 25.0f );
+		renderSystem->SetColor4( hurtParm, 1, 1, reducedFlashing ? 0.60f : 1.0f );
 		renderSystem->DrawStretchPic(0, 0, 640, 480, 0, 1, 1, 0, hurtMaterial);
 	}
 }
@@ -730,7 +797,16 @@ float hhPlayerView::VRComfortVignette( float trackingYaw ) {
 	vrComfortYaw = trackingYaw;
 	vrComfortTime = now;
 	vrComfortGameTime = gameLocal.time;
-	const float speed = gameMoved ? player->GetPhysics()->GetLinearVelocity().Length() : 0.0f;
+	float speed = 0.0f;
+	if ( gameMoved ) {
+		const idPhysics *physics = player->GetPhysics();
+		const idVec3 &velocity = physics->GetLinearVelocity();
+		if ( static_cast<hhPlayer *>( player )->VRRoomScaleStepping() ) {
+			speed = idMath::Fabs( velocity * physics->GetGravityNormal() );
+		} else {
+			speed = velocity.Length();
+		}
+	}
 	const float target = setting > 0.0f ? VR_ComfortMotion( speed, turnRate ) : 0.0f;
 	vrComfort = VR_ComfortEase( vrComfort, target, seconds );
 	return vrComfort * setting;
@@ -749,7 +825,7 @@ float hhPlayerView::VRComfortVignette( float trackingYaw ) {
 bool hhPlayerView::GetVRAimMarker( const vrFrameState_t &frame, const idVec3 &headOrigin, bool weaponHeld,
 		const idVec3 &weaponOrigin, const idMat3 &weaponAxis, vrAimMarker_t &marker ) {
 	hhPlayer *hhplayer = static_cast<hhPlayer *>( player );
-	if ( frame.aimMode != VR_AIM_HAND || frame.aimLaser == VR_AIM_LASER_OFF || player->health <= 0 || player->spectating ) {
+	if ( frame.aimMode != VR_AIM_HAND || frame.aimLaser == VR_AIM_LASER_OFF || player->IsDead() || player->spectating ) {
 		return false;
 	}
 	if ( !hhplayer->CrosshairWanted() ) {
@@ -768,6 +844,10 @@ bool hhPlayerView::GetVRAimMarker( const vrFrameState_t &frame, const idVec3 &he
 	}
 	marker.target = trace.endpos;
 	marker.hit = trace.fraction < 1.0f;
+	// If the held muzzle pokes past a very close surface, collapse the beam start to the hit so it never points backwards
+	if ( ( marker.target - start ) * aimAxis[0] < ( marker.muzzle - start ) * aimAxis[0] ) {
+		marker.muzzle = marker.target;
+	}
 
 	// round a corner the hand can see what the head can't
 	marker.hidden = false;
@@ -799,11 +879,13 @@ bool hhPlayerView::VRView( idUserInterface *hud, const renderView_t *view, const
 	}
 	hhPlayer *hhplayer = static_cast<hhPlayer *>( player );
 
-	// the tracking space: at the eye, in the player's gravity frame
-	const idVec3 eyeOrigin = hhplayer->GetEyePosition();
+	// the tracking space: at the lifted eye, in the player's gravity frame
 	const idMat3 eyeAxis = hhplayer->GetEyeAxis();
+	const idVec3 eyeOrigin = hhplayer->GetEyePosition() + eyeAxis[2] * hhplayer->VRCrouchLift( frame );
 	const idMat3 tracking = VR_TrackingAxis( trackingYaw ) * eyeAxis;
 	const idVec3 correction = VR_HeadOffsetCorrection( frame );
+
+	cvarSystem->SetCVarBool( "vr_weaponPistolGrip", hhplayer->IsVRPistolGrip() );
 
 	// the listener follows the tracked head, and the vignette centres on
 	// where it looks, in both eyes
@@ -827,9 +909,27 @@ bool hhPlayerView::VRView( idUserInterface *hud, const renderView_t *view, const
 	const idMaterial *whiteMaterial = declManager->FindMaterial( "_white" );
 	vrAimMarker_t aimMarker;
 	vrAimMarked = GetVRAimMarker( frame, headOrigin, weaponHeld, weaponOrigin, weaponAxis, aimMarker );
-	const int aimLaser = frame.aimLaser;
+	const bool drawAimMarker = !frame.menuPointer && !frame.menuUp && vrAimMarked;
+	const int pointing = frame.weaponHand == VR_HAND_LEFT ? VR_HAND_LEFT : VR_HAND_RIGHT;
+	const bool pointerValid = frame.menuPointer && frame.aim[pointing].valid;
+	idVec3 pointerHand( vec3_origin ), pointerForward( vec3_origin ), pointerEnd( vec3_origin );
+	if ( pointerValid ) {
+		const idVec3 headCorrection = VR_HeadOffsetCorrection( frame );
+		vrPose_t handPose = frame.aim[pointing];
+		handPose.origin += headCorrection;
+		idMat3 handAxis, endAxis;
+		VR_PoseToWorld( handPose, vec3_origin, trackingYaw, pointerHand, handAxis );
+		pointerHand = eyeOrigin + pointerHand * eyeAxis;
+		pointerForward = handAxis[0] * eyeAxis;
+		vrPose_t end = handPose;
+		end.origin = frame.menuPointerEnd + headCorrection;
+		VR_PoseToWorld( end, vec3_origin, trackingYaw, pointerEnd, endAxis );
+		pointerEnd = eyeOrigin + pointerEnd * eyeAxis;
+	}
 	const float zoomScale = VRZoomScale();
-	const float vignette = VRComfortVignette( trackingYaw );
+	// While zoomed, downgrade a laser beam to a dot so magnification never draws a fat ribbon in the eye
+	const int aimLaser = ( zoomScale < 1.0f && frame.aimLaser == VR_AIM_LASER_BEAM ) ? VR_AIM_LASER_DOT : frame.aimLaser;
+	const float vignette = VRComfortVignette( gameLocal.isMultiplayer ? frame.bodyYaw : trackingYaw );
 	const bool viewEffects = !g_skipViewEffects.GetBool();
 	if ( viewEffects ) {
 		UpdateViewOverlays();
@@ -875,13 +975,17 @@ bool hhPlayerView::VRView( idUserInterface *hud, const renderView_t *view, const
 		if ( viewEffects && !player->spectating ) {
 			DrawViewOverlays( false );
 			if ( spiritWalking ) {
-				renderSystem->SetColor4( 1, 1, 1, 1 );
+				const float spiritAlpha = cvarSystem->GetCVarBool( "ui_reducedFlashing" ) ? 0.55f : 1.0f;
+				renderSystem->SetColor4( 1, 1, 1, spiritAlpha );
 				renderSystem->DrawStretchPic( 0, 0, 640, 480, 0, 1, 1, 0, spiritMaterial );
 			}
 		}
 		VR_DrawComfortVignette( lensView, headAxis[0], vignette, vignette > 0.01f ? whiteMaterial : NULL );
-		if ( vrAimMarked ) {
+		if ( drawAimMarker ) {
 			VR_DrawAimMarker( eyeView, aimMarker, aimLaser, whiteMaterial );
+		}
+		if ( pointerValid ) {
+			VR_DrawPointerBeam( eyeView, pointerHand, pointerForward, pointerEnd, frame.menuPointerHit, whiteMaterial );
 		}
 		if ( viewEffects ) {
 			ScreenFade();
@@ -890,7 +994,59 @@ bool hhPlayerView::VRView( idUserInterface *hud, const renderView_t *view, const
 	renderSystem->SetVRRenderTarget( -1 );
 
 	// the virtual screen, in front of the eyes: the screen blobs here, then
-	// the HUD the caller draws
+	// the HUD the caller draws (suppressed while a session menu owns the virtual screen)
+	if ( !frame.menuUp && viewEffects && !player->spectating && !pm_thirdPerson.GetBool() ) {
+		DrawScreenBlobs();
+	}
+	return true;
+}
+
+//------------------------------------------------------
+// StereoView
+//	openPR06: desktop stereoscopic 3D (r_stereo3D / r_stereoExternalPanel).
+//	Renders each eye with Stereo_BuildEyeView onto the stereo eye targets,
+//	then draws 2D overlays/HUD onto the screen layer.
+//------------------------------------------------------
+bool hhPlayerView::StereoView( idUserInterface *hud, const renderView_t *view ) {
+	const bool wantStereo = cvarSystem->GetCVarInteger( "r_stereo3D" ) > 0
+		|| cvarSystem->GetCVarBool( "r_stereoExternalPanel" );
+	if ( !wantStereo || view == NULL || !renderSystem->SetVRRenderTarget( 0 ) ) {
+		return false;
+	}
+	hhPlayer *hhplayer = static_cast<hhPlayer *>( player );
+	const float separation = cvarSystem->GetCVarFloat( "r_stereoSeparation" );
+	const float convergence = cvarSystem->GetCVarFloat( "r_stereoConvergence" );
+	const bool viewEffects = !g_skipViewEffects.GetBool();
+	if ( viewEffects ) {
+		UpdateViewOverlays();
+	}
+	const bool spiritWalking = viewEffects && hhplayer->IsSpiritWalking();
+	if ( spiritWalking && !spiritMaterial ) {
+		spiritMaterial = declManager->FindMaterial( player->spawnArgs.GetString( "mtr_spiritwalk" ) );
+	}
+	gameSoundWorld->PlaceListener( view->vieworg, view->viewaxis, player->entityNumber + 1, gameLocal.time, hud ? hud->State().GetString( "location" ) : "Undefined" );
+	const idMat3 shake = ShakeAxis();
+	for ( int eye = 0; eye < 2; eye++ ) {
+		if ( eye > 0 && !renderSystem->SetVRRenderTarget( eye ) ) {
+			break;
+		}
+		renderView_t eyeView = *view;
+		eyeView.viewaxis = eyeView.viewaxis * shake;
+		Stereo_BuildEyeView( eye, separation, convergence, eyeView );
+		gameRenderWorld->RenderScene( &eyeView );
+		if ( viewEffects && !player->spectating ) {
+			DrawViewOverlays( false );
+			if ( spiritWalking && spiritMaterial != NULL ) {
+				const float spiritAlpha = cvarSystem->GetCVarBool( "ui_reducedFlashing" ) ? 0.55f : 1.0f;
+				renderSystem->SetColor4( 1, 1, 1, spiritAlpha );
+				renderSystem->DrawStretchPic( 0, 0, 640, 480, 0, 1, 1, 0, spiritMaterial );
+			}
+		}
+		if ( viewEffects ) {
+			ScreenFade();
+		}
+	}
+	renderSystem->SetVRRenderTarget( -1 );
 	if ( viewEffects && !player->spectating && !pm_thirdPerson.GetBool() ) {
 		DrawScreenBlobs();
 	}
@@ -943,7 +1099,8 @@ static void HH_GetMotionBlurCaptureSize( const renderView_t *view, int &captureW
 //------------------------------------------------------
 
 void hhPlayerView::MotionBlurVision(idUserInterface *hud, const renderView_t *view) {
-	if ( !g_doubleVision.GetBool() ) {
+	const float shakeScale = idMath::ClampFloat( 0.0f, 1.0f, g_screenShake.GetFloat() );
+	if ( !g_doubleVision.GetBool() || cvarSystem->GetCVarBool( "ui_reducedFlashing" ) || shakeScale <= 0.0f ) {
 		SingleView( hud, view );
 		return;
 	}
@@ -982,8 +1139,8 @@ void hhPlayerView::MotionBlurVision(idUserInterface *hud, const renderView_t *vi
 		alpha = curtime/mbTotalTime;
 		alpha = Hermite(alpha, N1, N2, S1, S2);	// Hermite parms: N1, N2, S1, S2
 		
-		xshift = blurfactor * scale * mbDirection.x * alpha * mbAmplitude;
-		yshift = blurfactor * scale * mbDirection.y * alpha * mbAmplitude;
+		xshift = blurfactor * scale * mbDirection.x * alpha * mbAmplitude * shakeScale;
+		yshift = blurfactor * scale * mbDirection.y * alpha * mbAmplitude * shakeScale;
 
 		#define CLIP(a) ((a)<0?0:(a)>1?1:(a))
 		renderSystem->SetColor4( 1,1,1, index==0 ? 1.0f : 0.2f );
@@ -1011,7 +1168,8 @@ void hhPlayerView::SpiritVision( idUserInterface *hud, const renderView_t *view 
 		spiritMaterial = declManager->FindMaterial( player->spawnArgs.GetString( "mtr_spiritwalk" ) );
 	}
 
-	renderSystem->SetColor4( 1, 1, 1, 1 );
+	const float spiritAlpha = cvarSystem->GetCVarBool( "ui_reducedFlashing" ) ? 0.55f : 1.0f;
+	renderSystem->SetColor4( 1, 1, 1, spiritAlpha );
 	renderSystem->DrawStretchPic(0, 0, 640, 480, 0, 1, 1, 0, spiritMaterial );
 
 	voTotalTime = oldTime;
@@ -1050,15 +1208,22 @@ void hhPlayerView::SetLetterBox(bool on) {
 }
 
 //------------------------------------------------------
-// UpdateWeaponExamineFocus
+// UpdateDepthOfField
 //
-// openPR06: the first time Tommy raises a weapon he turns it over in his hands
-// (the weapon's initialPickup anim, weapon_base::NewRaise). Pull the focus
-// onto the weapon while he does: the renderer blurs the world behind it and
-// keeps the view weapon sharp (idRenderSystem::SetViewDepthOfField,
-// r_depthOfField). Eased in game time, so a pause holds the focus where it is.
+// openPR06: composes depth of field in priority order:
+//   1. Weapon wheel (VIEW_DOF_FOCUS_VIEW_WEAPON)
+//   2. Interactive world console / GUI focus (50mm f/2, VIEW_DOF_SHARP_VIEW_WEAPON)
+//   3. First-pickup weapon examine (VIEW_DOF_SHARP_VIEW_WEAPON)
+//   4. Map-scripted DoF (ScriptedDepthOfField)
 //------------------------------------------------------
-void hhPlayerView::UpdateWeaponExamineFocus( void ) {
+void hhPlayerView::UpdateDepthOfField( const renderView_t *view ) {
+	if ( view == NULL || g_skipViewEffects.GetBool() || pm_thirdPerson.GetBool() || player->spectating ) {
+		guiFocusBlend = 0.0f;
+		weaponExamineFocus = 0.0f;
+		renderSystem->SetViewDepthOfField( renderViewDepthOfField_t() );
+		return;
+	}
+
 	const int now = gameLocal.time;
 	if ( now < weaponExamineFocusTime ) {
 		// a new map or a restored game restarted the clock
@@ -1067,10 +1232,13 @@ void hhPlayerView::UpdateWeaponExamineFocus( void ) {
 	const float seconds = idMath::ClampFloat( 0.0f, 0.1f, MS2SEC( now - weaponExamineFocusTime ) );
 	weaponExamineFocusTime = now;
 
+	hhPlayer *hhplayer = static_cast<hhPlayer *>( player );
+	const bool vrActive = vrSystem != NULL && vrSystem->IsActive();
+
 	float target = 0.0f;
 	const hhWeapon *weapon = player->weapon.GetEntity();
 	if ( weapon != NULL && !weapon->IsHidden() && player->CanShowWeaponViewmodel()
-			&& !player->spectating && !player->IsDead() && !gameLocal.inCinematic && !pm_thirdPerson.GetBool() ) {
+			&& !player->IsDead() && !gameLocal.inCinematic ) {
 		const int examineEnd = weapon->GetExamineEndTime();
 		if ( examineEnd - SEC2MS( WEAPON_EXAMINE_FOCUS_OUT_SEC ) > now ) {
 			target = 1.0f;
@@ -1083,21 +1251,36 @@ void hhPlayerView::UpdateWeaponExamineFocus( void ) {
 		weaponExamineFocus = Max( target, weaponExamineFocus - seconds / WEAPON_EXAMINE_FOCUS_OUT_SEC );
 	}
 
-	// smoothstep, so the pull starts and settles gently
+	// Interactive world console focus lens (flat-screen only; stereo headsets focus naturally).
+	idVec3 guiPoint;
+	const bool guiFocused = !vrActive && !player->IsDead() && !gameLocal.inCinematic && hhplayer->GetFocusGuiPoint( guiPoint );
+	const float guiElapsed = ( guiFocusTime < 0 || now < guiFocusTime ) ? 0.0f : idMath::ClampFloat( 0.0f, 0.1f, MS2SEC( now - guiFocusTime ) );
+	guiFocusTime = now;
+	if ( guiFocused ) {
+		const float targetDist = Max( ( guiPoint - view->vieworg ) * view->viewaxis[0], 4.0f );
+		if ( guiFocusBlend <= 0.0f ) {
+			guiFocusDistance = targetDist;
+		} else {
+			guiFocusDistance += ( targetDist - guiFocusDistance ) * ( 1.0f - idMath::Exp( -GUI_FOCUS_PULL_RATE * guiElapsed ) );
+		}
+		guiFocusBlend = Min( 1.0f, guiFocusBlend + guiElapsed / GUI_FOCUS_FADE_IN_SECONDS );
+	} else {
+		guiFocusBlend = Max( 0.0f, guiFocusBlend - guiElapsed / GUI_FOCUS_FADE_OUT_SECONDS );
+	}
+
+	// Base layer: map-scripted depth of field.
+	renderViewDepthOfField_t dof = vrActive ? renderViewDepthOfField_t() : ScriptedDepthOfField::Evaluate( view->vieworg, view->viewaxis );
+
+	// First-pickup weapon examine overrides scripted DoF while active.
 	const float eased = weaponExamineFocus * weaponExamineFocus * ( 3.0f - 2.0f * weaponExamineFocus );
 	const float radius = r_depthOfFieldRadius.GetFloat();
-	renderViewDepthOfField_t dof;
-	if ( eased > 0.0f && radius > 0.0f ) {
-		// The renderer's thin lens blurs a pixel at distance d by
-		// K * ( 1 - S / d ), S the focus distance, with
-		// K = f^2 / ( N * ( S - f ) ) / 36 mm * viewWidth (all in mm). Pick N
-		// so K is radius at the view's height (radius is in 1080-line pixels):
-		// the far scene is almost fully soft, nearer surfaces less so.
+	if ( !vrActive && eased > 0.0f && radius > 0.0f ) {
 		const float width = static_cast<float>( Max( 1, renderSystem->GetScreenWidth() ) );
 		const float height = static_cast<float>( Max( 1, renderSystem->GetScreenHeight() ) );
 		const float f = WEAPON_EXAMINE_FOCAL_LENGTH_MM;
 		const float focusMm = WEAPON_EXAMINE_FOCUS_DISTANCE * 25.4f;
 		const float k = radius * height / 1080.0f;
+		dof = renderViewDepthOfField_t();
 		dof.amount = eased;
 		dof.flags = VIEW_DOF_SHARP_VIEW_WEAPON;
 		dof.focusDistance = WEAPON_EXAMINE_FOCUS_DISTANCE;
@@ -1106,12 +1289,22 @@ void hhPlayerView::UpdateWeaponExamineFocus( void ) {
 		dof.maxBlur = radius;
 	}
 
-	// openPR06: an open weapon wheel wins: the view weapon and the world near
-	// it stay sharp and the rest goes out of focus behind the ring
-	// (game_weaponwheel.cpp). The player's Depth of Field setting gates it in
-	// the renderer, as it does the examine focus.
-	const float wheel = static_cast<hhPlayer *>( player )->GetWeaponWheelBlend();
-	if ( wheel > 0.0f && !player->spectating && !pm_thirdPerson.GetBool() ) {
+	// Interactive console focus overrides examine / scripted DoF so the screen being read stays crisp.
+	if ( !vrActive && guiFocusBlend > 0.0f ) {
+		const float guiEased = guiFocusBlend * guiFocusBlend * ( 3.0f - 2.0f * guiFocusBlend );
+		dof = renderViewDepthOfField_t();
+		dof.amount = guiEased;
+		dof.flags = VIEW_DOF_SHARP_VIEW_WEAPON;
+		dof.focusDistance = guiFocusDistance;
+		dof.focalLength = GUI_FOCUS_FOCAL_LENGTH_MM;
+		dof.fStop = GUI_FOCUS_FSTOP;
+		dof.focusRange = idMath::ClampFloat( 8.0f, 24.0f, guiFocusDistance * 0.3f );
+		dof.maxBlur = GUI_FOCUS_MAX_BLUR;
+	}
+
+	// Highest priority: open weapon wheel softens the world behind the radial ring.
+	const float wheel = hhplayer->GetWeaponWheelBlend();
+	if ( !vrActive && wheel > 0.0f ) {
 		dof = renderViewDepthOfField_t();
 		dof.amount = wheel * wheel * ( 3.0f - 2.0f * wheel );
 		dof.flags = VIEW_DOF_FOCUS_VIEW_WEAPON;
@@ -1127,17 +1320,22 @@ void hhPlayerView::RenderPlayerView( idUserInterface *hud ) {
 	const bool previousUseUIViewportFor2D = renderSystem->GetUseUIViewportFor2D();
 
 	// before any RenderScene below: the renderer latches it onto each view
-	UpdateWeaponExamineFocus();
+	UpdateDepthOfField( view );
 
 	// Retail PREY.exe emits view damage/effect overlays as fullscreen 2D passes,
 	// not HUD quads constrained to the UI viewport safe-area.
 	renderSystem->SetUseUIViewportFor2D( false );
 
-	// openPR06 VR: the eyes take the first-person view while a headset presents
+	// openPR06 VR & desktop stereo 3D: the eyes take the first-person view while active
 	vrFrameState_t vrFrame;
 	float vrTrackingYaw = 0.0f;
 	vrAimMarked = false;
-	if ( GetVRView( vrFrame, vrTrackingYaw ) && VRView( hud, view, vrFrame, vrTrackingYaw ) ) {
+	const bool vrRendered = GetVRView( vrFrame, vrTrackingYaw ) && VRView( hud, view, vrFrame, vrTrackingYaw );
+	if ( vrRendered ) {
+		if ( !g_skipViewEffects.GetBool() ) {
+			ApplyLetterBox( view );
+		}
+	} else if ( StereoView( hud, view ) ) {
 		if ( !g_skipViewEffects.GetBool() ) {
 			ApplyLetterBox( view );
 		}
@@ -1159,8 +1357,8 @@ void hhPlayerView::RenderPlayerView( idUserInterface *hud ) {
 
 	renderSystem->SetUseUIViewportFor2D( previousUseUIViewportFor2D );
 
-	// HUMANHEAD: Draw the HUD after all over overlay effects.
-	if (hud) {
+	// HUMANHEAD: Draw the HUD after all over overlay effects (suppressed while VR session menu owns the screen).
+	if ( hud && !( vrRendered && vrFrame.menuUp ) ) {
 		hud->SetStateBool("letterbox", bLetterBox);
 		player->DrawHUD( hud );
 	}

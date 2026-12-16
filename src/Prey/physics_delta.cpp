@@ -27,13 +27,13 @@ bool hhPhysics_Delta::Evaluate( int timeStepMSec, int endTimeMSec ) {
 	idVec3 velocity;
 
 
-	timeStep = MS2SEC( timeStepMSec );
-	velocity = delta / timeStep;
-
-	if ( delta == vec3_zero ) {
+	if ( delta == vec3_zero || timeStepMSec <= 0 ) {
 		Rest();
 		return( false );
 	}
+
+	timeStep = MS2SEC( timeStepMSec );
+	velocity = delta / timeStep;
 
 	clipModel->Unlink();				// Taken from monster
 

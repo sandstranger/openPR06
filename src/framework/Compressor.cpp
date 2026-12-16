@@ -619,12 +619,8 @@ int idCompressor_BitStream::Read( void *outData, int outLength ) {
 
 	InitDecompress( outData, outLength );
 
-	for ( i = 0; i < outLength && readLength >= 0 && !readDry; i++ ) {
-		const int byteValue = ReadBits( 8 );
-		if ( readDry ) {
-			break;
-		}
-		WriteBits( byteValue, 8 );
+	for ( i = 0; i < outLength && readLength >= 0; i++ ) {
+		WriteBits( ReadBits( 8 ), 8 );
 	}
 	return i;
 }
@@ -742,7 +738,7 @@ int idCompressor_RunLength::Read( void *outData, int outLength ) {
 
 	InitDecompress( outData, outLength );
 
-	while( writeByte <= writeLength && readLength >= 0 ) {
+	while( ( writeByte < writeLength || ( writeByte == writeLength && writeBit != 0 ) ) && readLength >= 0 ) {
 		bits = ReadBits( wordLength );
 		if ( bits == runLengthCode ) {
 			bits = ReadBits( wordLength );
@@ -750,7 +746,7 @@ int idCompressor_RunLength::Read( void *outData, int outLength ) {
 			if ( bits != runLengthCode ) {
 				count += 3;
 			}
-			while( count-- ) {
+			while( count-- > 0 && ( writeByte < writeLength || ( writeByte == writeLength && writeBit != 0 ) ) ) {
 				WriteBits( bits, wordLength );
 			}
 		} else {
@@ -828,11 +824,11 @@ int idCompressor_RunLength_ZeroBased::Read( void *outData, int outLength ) {
 
 	InitDecompress( outData, outLength );
 
-	while( writeByte <= writeLength && readLength >= 0 ) {
+	while( ( writeByte < writeLength || ( writeByte == writeLength && writeBit != 0 ) ) && readLength >= 0 ) {
 		bits = ReadBits( wordLength );
 		if ( bits == 0 ) {
 			count = ReadBits( wordLength ) + 1;
-			while( count-- > 0 ) {
+			while( count-- > 0 && ( writeByte < writeLength || ( writeByte == writeLength && writeBit != 0 ) ) ) {
 				WriteBits( 0, wordLength );
 			}
 		} else {
@@ -1397,9 +1393,24 @@ int idCompressor_Huffman::Read( void *outData, int outLength ) {
 
 	for ( i = 0; i < outLength; i++ ) {
 		ch = 0;
-		// don't overflow reading from the file
+		// don't overflow reading from the file; refill when crossing a 64 KiB boundary
 		if ( ( bloc >> 3 ) >= blocMax ) {
-			break;
+			const int nextChunk = ( bloc >> 3 ) >> 16;
+			if ( nextChunk != blocIn ) {
+				const int readBytes = file->Read( seq, sizeof( seq ) );
+				if ( readBytes > 0 ) {
+					if ( readBytes < (int)sizeof( seq ) ) {
+						memset( seq + readBytes, 0, sizeof( seq ) - readBytes );
+					}
+					blocMax += readBytes;
+				} else {
+					memset( seq, 0, sizeof( seq ) );
+				}
+				blocIn = nextChunk;
+			}
+			if ( ( bloc >> 3 ) >= blocMax ) {
+				break;
+			}
 		}
 		Receive( tree, &ch );				/* Get a character */
 		if ( ch == NYT ) {					/* We got a NYT, get the symbol associated with it */

@@ -40,13 +40,14 @@ def body(text: str, signature: str) -> str:
 def static_checks() -> list[str]:
     failures = []
     source = (ROOT / "src/aas/AASFile.cpp").read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n")
-    validate = body(source, "bool idAASFileLocal::ValidateReferences( void ) const")
+    # openQ4 moved the checks into FindReferenceProblem, which ValidateReferences reports
+    validate = body(source, "const char *idAASFileLocal::FindReferenceProblem( int &problemIndex ) const")
     for loop, what in (("for ( i = 1; i < edges.Num() && !problem; i++ )", "edge"),
                        ("for ( i = 1; i < faces.Num() && !problem; i++ )", "face"),
                        ("for ( i = 1; i < clusters.Num() && !problem; i++ )", "cluster"),
                        ("for ( i = 1; i < portals.Num() && !problem; i++ )", "portal")):
         if loop not in validate:
-            failures.append(f"ValidateReferences checks the reserved {what} 0, which Prey's AAS files leave uninitialised")
+            failures.append(f"FindReferenceProblem checks the reserved {what} 0, which Prey's AAS files leave uninitialised")
     return failures
 
 
@@ -60,6 +61,10 @@ def read_member(z: zipfile.ZipFile, info: zipfile.ZipInfo) -> bytes:
         info.orig_filename = info.filename
         with z.open(info) as f:
             return f.read()
+
+
+# an area's reachability: travel type, target area, start, end, edge, travel time
+REACH = re.compile(r"^\t\t-?\d+ -?\d+ \([^)]*\) \([^)]*\) (-?\d+) -?\d+\s*$", re.M)
 
 
 def entries(text: str, name: str, limit: int | None = None) -> list[list[int]]:
@@ -113,6 +118,21 @@ def retail_problem(text: str) -> str | None:
     for i, (plane, c0, c1) in enumerate(n[:3] for n in nodes):
         if (plane | 1) >= len(planes) or any((c >= len(nodes)) if c > 0 else outside(c, len(areas)) for c in (c0, c1)):
             return f"node {i}"
+    # openQ4's tree check: a child node follows its parent and has one parent
+    has_parent = [False] * len(nodes)
+    for i, (_, c0, c1) in enumerate(n[:3] for n in nodes):
+        for c in (c0, c1):
+            if c > 0 and (c <= i or has_parent[c]):
+                return f"node {i} tree"
+            if c > 0:
+                has_parent[c] = True
+    # openQ4's reachability check: every reachability's edge, either sign
+    m = re.search(r"\nareas \d+ \{\n", text)
+    if m:
+        end = text.find("\n}\n", m.end() - 1)
+        for r in REACH.finditer(text[m.end():end if end >= 0 else len(text)]):
+            if outside(int(r.group(1)), len(edges)):
+                return "reachability edge"
     for i in range(1, len(portals)):
         area, c0, c1, ca0, ca1 = portals[i][:5]
         if not 0 <= area < len(areas) or any(not (0 <= c < len(clusters) and 0 <= ca < clusters[c][0]) for c, ca in ((c0, ca0), (c1, ca1))):

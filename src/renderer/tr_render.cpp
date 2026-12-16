@@ -971,6 +971,13 @@ void RB_CreateSingleDrawInteractionsFiltered( const drawSurf_t *surf, void (*Dra
 		inter.specularImage = NULL;
 		inter.diffuseImage = NULL;
 		inter.alphaTestThreshold = -1.0f;
+		inter.vertexColor = SVC_IGNORE;
+		inter.bumpMatrix[0].Set( 1.0f, 0.0f, 0.0f, 0.0f );
+		inter.bumpMatrix[1].Set( 0.0f, 1.0f, 0.0f, 0.0f );
+		inter.diffuseMatrix[0].Set( 1.0f, 0.0f, 0.0f, 0.0f );
+		inter.diffuseMatrix[1].Set( 0.0f, 1.0f, 0.0f, 0.0f );
+		inter.specularMatrix[0].Set( 1.0f, 0.0f, 0.0f, 0.0f );
+		inter.specularMatrix[1].Set( 0.0f, 1.0f, 0.0f, 0.0f );
 		inter.diffuseColor[0] = inter.diffuseColor[1] = inter.diffuseColor[2] = inter.diffuseColor[3] = 0;
 		inter.specularColor[0] = inter.specularColor[1] = inter.specularColor[2] = inter.specularColor[3] = 0;
 		inter.flatDiffuseParams.Zero();
@@ -1050,6 +1057,8 @@ void RB_CreateSingleDrawInteractionsFiltered( const drawSurf_t *surf, void (*Dra
 						// The retail program uses KIL; bias by one texture step to
 						// preserve GL_GREATER semantics at 8-bit alpha precision.
 						inter.alphaTestThreshold = surfaceRegs[ surfaceStage->alphaTestRegister ] + ( 1.0f / 255.0f );
+					} else {
+						inter.alphaTestThreshold = -1.0f;
 					}
 					inter.vertexColor = surfaceStage->vertexColor;
 					break;
@@ -1081,6 +1090,13 @@ void RB_CreateSingleDrawInteractionsFiltered( const drawSurf_t *surf, void (*Dra
 					inter.diffuseImage = NULL;
 					inter.specularImage = NULL;
 					inter.alphaTestThreshold = -1.0f;
+					inter.vertexColor = SVC_IGNORE;
+					inter.bumpMatrix[0].Set( 1.0f, 0.0f, 0.0f, 0.0f );
+					inter.bumpMatrix[1].Set( 0.0f, 1.0f, 0.0f, 0.0f );
+					inter.diffuseMatrix[0].Set( 1.0f, 0.0f, 0.0f, 0.0f );
+					inter.diffuseMatrix[1].Set( 0.0f, 1.0f, 0.0f, 0.0f );
+					inter.specularMatrix[0].Set( 1.0f, 0.0f, 0.0f, 0.0f );
+					inter.specularMatrix[1].Set( 0.0f, 1.0f, 0.0f, 0.0f );
 					inter.diffuseColor.Zero();
 					inter.specularColor.Zero();
 					inter.flatDiffuseParams.Zero();

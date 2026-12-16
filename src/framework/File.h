@@ -283,13 +283,17 @@ public:
 	virtual void			Flush( void );
 	virtual int				Seek( long offset, fsOrigin_t origin );
 
+	// true when the member reads its pack's read-only memory mapping; otherwise
+	// it holds an OS file handle of its own until it is closed
+	bool					IsMemoryMapped( void ) const;
+
 private:
 	bool					BeginSeekCache( void );
 	bool					FillSeekCache( int end );
 
 	idStr					name;			// name of the file in the pak
 	idStr					fullPath;		// full file path including pak file name
-	uint32_t				zipFilePos;		// classic-ZIP central-directory position
+	uint64_t				zipFilePos;		// central-directory position (supports Zip64)
 	int						fileSize;		// size of the file
 	int						containerChecksum;
 	uint32_t				contentCrc;		// zip CRC-32 of the member's uncompressed bytes

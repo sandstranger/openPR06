@@ -103,6 +103,10 @@ protected:
 	// that present the entry elsewhere (the Remastered chat input).
 	int					CursorPosition() const { return cursorPos; }
 	void				SetCursorPosition( int position ) { cursorPos = idMath::ClampInt( 0, text.Length(), position ); }
+	// openPR06: for a derived editor that never scrolls its text vertically
+	// and scrolls its own content (idChatWindow): removes the scroller child.
+	// PREY.exe draws a scroller 50 u or taller even with nothing to scroll.
+	void				DropScroller();
 };
 
 #endif /* !__EDITWINDOW_H__ */

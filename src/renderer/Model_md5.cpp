@@ -204,10 +204,6 @@ static void R_CopyAndReverseTriangles( const srfTriangles_t *src, srfTriangles_t
 
 ***********************************************************************/
 
-static int c_numVerts = 0;
-static int c_numWeights = 0;
-static int c_numWeightJoints = 0;
-
 typedef struct vertexWeight_s {
 	int							vert;
 	int							joint;
@@ -1188,13 +1184,6 @@ void idMD5Mesh::BuildFromParsedMesh( const md5ParsedMesh_s &parsed, int numJoint
 		weightIndex[count * 2 - 1] = 1;
 	}
 
-	c_numVerts += texCoords.Num();
-	c_numWeights += numWeights;
-	c_numWeightJoints++;
-	for ( i = 0; i < numWeights; i++ ) {
-		c_numWeightJoints += weightIndex[i * 2 + 1];
-	}
-
 	// Heap, not _alloca16: this is sized by the mesh's vertex count, and a large
 	// enough mesh walked off the end of the thread stack. Android runs the engine
 	// on an SDL thread with a 1MB stack, where a ~17k vertex mesh is a megabyte
@@ -1575,7 +1564,8 @@ void idMD5Mesh::UpdateSurface( const struct renderEntity_s *ent, const idJointMa
 			GPU_SKINNING_JOINT_FLOATS, false, gpuSkinningFallback, gpuSkinningJointBound );
 	}
 
-	const uint64 cpuSkinStart = R_GpuSkinning_ReadMicroseconds();
+	const bool trackCpuSkinStats = r_gpuSkinning.GetBool() || r_rendererMetrics.GetInteger() > 0;
+	const uint64 cpuSkinStart = trackCpuSkinStats ? R_GpuSkinning_ReadMicroseconds() : 0;
 
 	if ( useLegacySkinScale ) {
 		TransformScaledVerts( tri->verts, entJoints, ent->shaderParms[ SHADERPARM_MD5_SKINSCALE ] );
@@ -1652,11 +1642,13 @@ void idMD5Mesh::UpdateSurface( const struct renderEntity_s *ent, const idJointMa
 		R_DeriveTangents( tri );
 	}
 
-	const uint64 cpuSkinEnd = R_GpuSkinning_ReadMicroseconds();
-	const uint64 elapsedMicroseconds = cpuSkinEnd >= cpuSkinStart
-		? cpuSkinEnd - cpuSkinStart : 0;
-	R_GpuSkinning_RecordCpuSkinning( elapsedMicroseconds, tri->numVerts,
-		gpuSkinningContractAttached );
+	if ( trackCpuSkinStats ) {
+		const uint64 cpuSkinEnd = R_GpuSkinning_ReadMicroseconds();
+		const uint64 elapsedMicroseconds = cpuSkinEnd >= cpuSkinStart
+			? cpuSkinEnd - cpuSkinStart : 0;
+		R_GpuSkinning_RecordCpuSkinning( elapsedMicroseconds, tri->numVerts,
+			gpuSkinningContractAttached );
+	}
 	R_TemporalPresentation_MarkPositionsDrawn( tri );
 }
 

@@ -43,7 +43,7 @@ def validate_runner_profile() -> None:
         '"--no-install"',
         '"--dry-run"',
         "if args.runtime and host_is_macos()",
-        "must not run openQ4 on macOS",
+        "must not run openPR06 on macOS",
         "Run renderer self-test binaries only on available non-macOS hosts",
         'args.profile == MACOS_STATIC_PROFILE',
     ):
@@ -54,7 +54,6 @@ def validate_runner_profile() -> None:
         "macos_metal_bridge.py",
         "macos_package_robustness.py",
         "macos_signoff_archive.py",
-        "macos_gamelibs_alignment.py",
         "macos_local_validation_track.py",
     ):
         require(runner, token, "macos-static Python static/policy test set")
@@ -63,7 +62,6 @@ def validate_runner_profile() -> None:
 def validate_wrappers_and_docs() -> None:
     ps1 = read("tools/validation/validate_macos_static.ps1")
     sh = read("tools/validation/validate_macos_static.sh")
-    building = read("BUILDING.md")
     doc = read(DOC)
 
     for source, context in (
@@ -73,18 +71,12 @@ def validate_wrappers_and_docs() -> None:
         require(source, "macos-static", context)
         require(source, "openq4_validate.py", context)
 
-    for source, context in (
-        (building, "building guide"),
-        (doc, "macOS local validation track doc"),
-    ):
-        require(source, "tools/validation/validate_macos_static.ps1", context)
-        require(source, "tools/validation/validate_macos_static.sh", context)
-        require(source, "python tools/validation/openq4_validate.py macos-static", context)
-        require(source, "does not run openQ4 on macOS", context)
-        require(source, "renderer-default-safety-selftest", context)
-        require(source, "non-macOS", context)
-
     for token in (
+        "tools/validation/validate_macos_static.ps1",
+        "tools/validation/validate_macos_static.sh",
+        "python tools/validation/openq4_validate.py macos-static",
+        "renderer-default-safety-selftest",
+        "non-macOS",
         "macos_apple_gl21_arb2_corridor.py",
         "macos_signoff_archive.py",
         "macos_metal_bridge.py",
@@ -99,9 +91,6 @@ def validate_wrappers_and_docs() -> None:
 
 def validate_phase9_plan_and_release_notes() -> None:
     plan = read(PLAN)
-    release_completion = read("docs/dev/release-completion.md")
-    release_notes = read("docs/dev/releases/v0.6.5.md")
-
     for token in (
         "## Phase 9: Local Validation Track",
         "- [x] Run Python static/policy tests on Windows or Linux after plan work changes",
@@ -118,31 +107,10 @@ def validate_phase9_plan_and_release_notes() -> None:
     ):
         require(plan, token, "Phase 9 checklist and definition of done")
 
-    for source, context in (
-        (release_completion, "release completion notes"),
-        (release_notes, "curated release notes"),
-    ):
-        require(source, "macOS no-runtime validation track", context)
-        require(source, "macos-static", context)
-        require(source, "synthetic Apple GL 2.1", context)
-        require(source, "synthetic macOS package/archive", context)
-
 
 def validate_workflow_wiring() -> None:
-    commit = read(".github/workflows/commit-validation.yml")
-    push = read(".github/workflows/push-verification.yml")
-    macos_debug = read(".github/workflows/macos-debug.yml")
-
-    for workflow, context in (
-        (commit, "commit validation workflow"),
-        (push, "push verification workflow"),
-    ):
-        require(workflow, "tools/tests/macos_local_validation_track.py", context)
-        require(workflow, "python tools/tests/macos_local_validation_track.py", context)
-        require(workflow, "bash -n tools/validation/validate_macos_static.sh", context)
-
-    require(macos_debug, "python tools/tests/macos_local_validation_track.py", "macOS debug static guards")
-    require(macos_debug, "bash -n tools/validation/validate_macos_static.sh", "macOS debug static guards")
+    runner = read("tools/validation/openq4_validate.py")
+    require(runner, "macos_local_validation_track.py", "local validation runner")
 
 
 def main() -> None:

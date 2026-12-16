@@ -48,8 +48,7 @@ PREY (2006) PK4s.
 
 ## Location
 
-Caches are written below the active game directory under `fs_savepath`, normally
-`<fs_savepath>/basepr/`:
+Caches are written below the active game directory under `fs_cachepath` (a separate OS cache root by default, or `<portable>/user/cache/basepr/` in portable mode; `clearCache` and **Options -> Game Options -> Files & Storage -> Clear Cache** clean both `fs_cachepath` and any legacy cache left under `fs_savepath`):
 
 ```text
 generated/manifests/       learned per-map source lists
@@ -60,7 +59,8 @@ generated/animations/      parsed MD5 animation data
 ```
 
 With the standard unified game directory, the full animation root is
-`<fs_savepath>/basepr/generated/animations/`.
+`<fs_savepath>/basepr/generated/animations/` (engine-side manifests, models,
+worlds, and collision caches use `<fs_cachepath>/basepr/generated/`).
 
 Manifest and model/world/collision filenames are opaque hashes of their
 validated keys. Animation files retain the normalized source path and add a
@@ -114,17 +114,24 @@ com_levelLoadCacheReport 0
   model/world/collision files from being written while valid existing files can
   still be read.
 - Generated cache files are written on a background thread
-  (`com_levelLoadCacheAsyncWrite 1`) and flushed to disk before they replace
-  the old file (`com_levelLoadCacheSync 1`). Set either to `0` to write during
-  the load or to skip the flush.
+  (`com_levelLoadCacheAsyncWrite 1`). Disk flush before atomic rename defaults
+  off (`com_levelLoadCacheSync 0`) because generated caches are disposable and
+  rebuilt automatically if incomplete; set `com_levelLoadCacheSync 1` to force
+  a synchronous flush on every write.
 - Set `com_levelLoadCache 0` before loading a map to bypass learned manifests
   and generated model/world/collision caches completely.
 - Set `com_levelLoadCacheReport 1` for per-map hit, miss, replay, byte,
   framing/integrity decode, cancellation, and staging/decoded-memory diagnostics
   in the log.
+- **Fast map parsing & parallel loading (enabled by default):** `com_fastMapParse 1`
+  uses an entity-only streaming `.map` scanner when a matching `.cm` collision
+  file is present (falling back automatically to a full parse if needed),
+  `fs_mmapPacks 1` enables lock-free memory-mapped PK4 reads, and the PREY game
+  module loads `.aas` navigation files and `.md5anim` animation sets in parallel
+  across worker threads.
 
 Advanced staging limits are available as
-`com_levelLoadPreloadMaxEntries`, `com_levelLoadPreloadMaxFileMB`,
+`com_levelLoadPreloadMaxEntries` (default `512`), `com_levelLoadPreloadMaxFileMB`,
 `com_levelLoadPreloadMaxStagingMB`, `com_levelLoadPreloadMaxDecodeMB`,
 `com_levelLoadPreloadReadChunkKB`, and
 `com_levelLoadPreloadDecodeChunkKB`. Their defaults are deliberately bounded;

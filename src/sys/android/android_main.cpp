@@ -89,7 +89,10 @@ const char *Sys_DefaultSavePath( void ) {
 		return savepath.c_str();
 	}
 
-	const char *saveRoot = getenv( OPENQ4_ANDROID_SAVE_ROOT_ENV );
+	const char *saveRoot = getenv( "OPENPR06_SAVE_ROOT" );
+	if ( saveRoot == NULL || saveRoot[0] != '/' ) {
+		saveRoot = getenv( OPENQ4_ANDROID_SAVE_ROOT_ENV );
+	}
 	if ( saveRoot != NULL && saveRoot[0] == '/' ) {
 		savepath = saveRoot;
 		// Preserve the root itself while removing redundant trailing slashes.
@@ -103,7 +106,7 @@ const char *Sys_DefaultSavePath( void ) {
 	if ( userFiles != NULL && userFiles[0] == '/' ) {
 		savepath = userFiles;
 		savepath.StripTrailing( '/' );
-		savepath += "/quake4";
+		savepath += "/openpr06";
 	} else {
 		const char *internalStorage = SDL_GetAndroidInternalStoragePath();
 		savepath = internalStorage != NULL ? internalStorage : Posix_Cwd();
@@ -140,14 +143,17 @@ const char *Sys_EXEPath( void ) {
 		return exepath.c_str();
 	}
 
-	const char *nativeLibs = getenv( OPENQ4_ANDROID_NATIVE_LIBS_ENV );
+	const char *nativeLibs = getenv( "OPENPR06_NATIVE_LIBS" );
+	if ( nativeLibs == NULL || nativeLibs[0] != '/' ) {
+		nativeLibs = getenv( OPENQ4_ANDROID_NATIVE_LIBS_ENV );
+	}
 	if ( nativeLibs != NULL && nativeLibs[0] == '/' ) {
 		exepath = nativeLibs;
 		exepath.StripTrailing( '/' );
-		exepath += "/openq4";
+		exepath += "/openpr06";
 	} else {
 		exepath = Posix_Cwd();
-		exepath += "/openq4";
+		exepath += "/openpr06";
 	}
 	return exepath.c_str();
 }
@@ -178,7 +184,10 @@ bool Sys_GetGameModuleRootDirectory( char *moduleRoot, int moduleRootSize ) {
 	}
 	moduleRoot[0] = '\0';
 
-	const char *nativeLibs = getenv( OPENQ4_ANDROID_NATIVE_LIBS_ENV );
+	const char *nativeLibs = getenv( "OPENPR06_NATIVE_LIBS" );
+	if ( nativeLibs == NULL || nativeLibs[0] != '/' ) {
+		nativeLibs = getenv( OPENQ4_ANDROID_NATIVE_LIBS_ENV );
+	}
 	if ( nativeLibs == NULL || nativeLibs[0] != '/' ) {
 		return false;
 	}
@@ -328,6 +337,45 @@ Sys_OpenURL
 */
 void idSysLocal::OpenURL( const char *url, bool quit ) {
 	common->Printf( "OpenURL: not supported on Android (%s)\n", url ? url : "" );
+}
+
+const char *Sys_DefaultCachePath( void ) {
+	static idStr cachepath;
+	const char *cacheRoot = getenv( "OPENPR06_ANDROID_CACHE_ROOT" );
+	if ( cacheRoot == NULL || cacheRoot[0] != '/' ) {
+		cacheRoot = getenv( "OPENQ4_ANDROID_CACHE_ROOT" );
+	}
+	if ( cacheRoot != NULL && cacheRoot[0] == '/' ) {
+		cachepath = cacheRoot;
+		while ( cachepath.Length() > 1 && cachepath[cachepath.Length() - 1] == '/' ) {
+			cachepath.CapLength( cachepath.Length() - 1 );
+		}
+		return cachepath.c_str();
+	}
+	cachepath.Clear();
+	return cachepath.c_str();
+}
+
+const char *Sys_DefaultPicturesPath( void ) {
+	return "";
+}
+
+const char *Sys_DefaultVideosPath( void ) {
+	return "";
+}
+
+bool Sys_CanOpenFileManager( void ) {
+	return false;
+}
+
+bool Sys_OpenDirectory( const char *osPath ) {
+	(void)osPath;
+	return false;
+}
+
+bool Sys_RevealFile( const char *osPath ) {
+	(void)osPath;
+	return false;
 }
 
 /*

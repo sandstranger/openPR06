@@ -129,9 +129,9 @@ idTypeDef::idTypeDef( etype_t etype, idVarDef *edef, const char *ename, int esiz
 	size		= esize;
 	auxType		= aux;
 	
-	parmTypes.SetGranularity( 1 );
-	parmNames.SetGranularity( 1 );
-	functions.SetGranularity( 1 );
+	parmTypes.SetGranularity( 4 );
+	parmNames.SetGranularity( 4 );
+	functions.SetGranularity( 16 );
 }
 
 /*
@@ -149,14 +149,15 @@ idTypeDef::operator=
 ================
 */
 void idTypeDef::operator=( const idTypeDef& other ) {
-	type		= other.type;
-	def			= other.def;
-	name		= other.name;
-	size		= other.size;
-	auxType		= other.auxType;
-	parmTypes	= other.parmTypes;
-	parmNames	= other.parmNames;
-	functions	= other.functions;
+	type				= other.type;
+	def					= other.def;
+	name				= other.name;
+	size				= other.size;
+	auxType				= other.auxType;
+	parmTypes			= other.parmTypes;
+	parmNames			= other.parmNames;
+	functions			= other.functions;
+	functionNameHash	= other.functionNameHash;
 }
 
 /*
@@ -168,7 +169,7 @@ size_t idTypeDef::Allocated( void ) const {
 	size_t memsize;
 	int i;
 
-	memsize = name.Allocated() + parmTypes.Allocated() + parmNames.Allocated() + functions.Allocated();
+	memsize = name.Allocated() + parmTypes.Allocated() + parmNames.Allocated() + functions.Allocated() + functionNameHash.Allocated();
 	for( i = 0; i < parmTypes.Num(); i++ ) {
 		memsize += parmNames[ i ].Allocated();
 	}
@@ -527,17 +528,32 @@ idTypeDef::AddFunction
 ================
 */
 void idTypeDef::AddFunction( const function_t *func ) {
-	int i;
+	const char *funcName = func->def->Name();
+	const int hash = functionNameHash.GenerateKey( funcName, true );
 
-	for( i = 0; i < functions.Num(); i++ ) {
-		if ( !strcmp( functions[ i ]->def->Name(), func->def->Name() ) ) {
+	for ( int i = functionNameHash.First( hash ); i != -1; i = functionNameHash.Next( i ) ) {
+		if ( !strcmp( functions[ i ]->def->Name(), funcName ) ) {
 			if ( func->def->TypeDef()->MatchesVirtualFunction( *functions[ i ]->def->TypeDef() ) ) {
 				functions[ i ] = func;
 				return;
 			}
 		}
 	}
-	functions.Append( func );
+	const int idx = functions.Append( func );
+	functionNameHash.Add( hash, idx );
+}
+
+/*
+================
+idTypeDef::InheritFunctions
+================
+*/
+void idTypeDef::InheritFunctions( const idTypeDef *parentType ) {
+	if ( !parentType || parentType->functions.Num() == 0 ) {
+		return;
+	}
+	functions = parentType->functions;
+	functionNameHash = parentType->functionNameHash;
 }
 
 //HUMANHEAD: aob
@@ -582,7 +598,9 @@ idTypeDefFloat::idTypeDefFloat( etype_t etype, idVarDef *edef, const char *ename
 
 void idTypeDefFloat::PushOntoStack( const char* parm, hhThread* thread ) const {
 	float f = 0.0f;
-	sscanf( parm, "%f", &f );	// openPR06: was "%.2f", which scanf does not take (nothing was read)
+	if ( parm ) {
+		sscanf( parm, "%f", &f );
+	}
 	thread->PushFloat( f );
 }
 	
@@ -591,11 +609,7 @@ const char* idTypeDefFloat::GetReturnValueAsString( idProgram& program ) const {
 }
 
 bool idTypeDefFloat::VerifyData( const char* data ) const {
-	if( idStr::IsNumeric(data) ) {
-		return false;
-	}
-
-	return true;
+	return data != NULL && idStr::IsNumeric( data );
 }
 
 idTypeDefEntity::idTypeDefEntity( const idTypeDef &other ) : idTypeDef( other ) {}
@@ -730,9 +744,10 @@ idVarDef::SetObject
 */
 void idVarDef::SetObject( idScriptObject *object ) {
 	assert( typeDef );
-	initialized = initialized;
+	initialized = initializedVariable;
 	assert( typeDef->Inherits( &type_object ) );
-	*value.objectPtrPtr = object;
+	assert( object == NULL );
+	*value.entityNumberPtr = 0;
 }
 
 /*
@@ -1569,6 +1584,54 @@ void idProgram::InvalidateResultIndex( void ) {
 	resultIndexValid = false;
 }
 
+static ID_INLINE int DefScopeHashKey( int nameHash, const idVarDef *scope ) {
+	const uintptr_t ptr = reinterpret_cast<uintptr_t>( scope );
+	return nameHash ^ static_cast<int>( ( ptr >> 4 ) ^ ( ptr >> 16 ) );
+}
+
+void idProgram::InvalidateDefScopeIndex( void ) {
+	defScopeDefs.Clear();
+	defScopeHash.Free();
+	defScopeIndexValid = false;
+}
+
+void idProgram::AddDefToScopeIndex( idVarDef *def ) const {
+	if ( !defScopeIndexValid || def == NULL || def->scope == NULL ) {
+		return;
+	}
+	const int nameHash = defScopeHash.GenerateKey( def->Name(), true );
+	const int hash = DefScopeHashKey( nameHash, def->scope );
+	defScopeHash.Add( hash, defScopeDefs.Append( def ) );
+}
+
+void idProgram::RemoveDefFromScopeIndex( idVarDef *def ) {
+	if ( !defScopeIndexValid || def == NULL || def->scope == NULL ) {
+		return;
+	}
+	const int nameHash = defScopeHash.GenerateKey( def->Name(), true );
+	const int hash = DefScopeHashKey( nameHash, def->scope );
+	for ( int i = defScopeHash.First( hash ); i != -1; i = defScopeHash.Next( i ) ) {
+		if ( defScopeDefs[ i ] == def ) {
+			defScopeHash.Remove( hash, i );
+			defScopeDefs[ i ] = NULL;
+			return;
+		}
+	}
+}
+
+void idProgram::EnsureDefScopeIndex( void ) const {
+	if ( defScopeIndexValid ) {
+		return;
+	}
+	defScopeDefs.Clear();
+	defScopeHash.Free();
+	defScopeDefs.SetGranularity( 4096 );
+	defScopeIndexValid = true;
+	for ( int i = 0; i < varDefs.Num(); i++ ) {
+		AddDefToScopeIndex( varDefs[ i ] );
+	}
+}
+
 /*
 ============
 idProgram::AddDefToNameList
@@ -1610,6 +1673,9 @@ idVarDef *idProgram::AllocDef( idTypeDef *type, const char *name, idVarDef *scop
 
 	// add the def to the list with defs with this name and set the name pointer
 	AddDefToNameList( def, name );
+	if ( defScopeIndexValid ) {
+		AddDefToScopeIndex( def );
+	}
 	if ( resultIndexValid && !strcmp( name, RESULT_STRING ) ) {
 		AddResultToIndex( def );
 	}
@@ -1700,21 +1766,24 @@ idVarDef *idProgram::AllocDef( idTypeDef *type, const char *name, idVarDef *scop
 		//
 		// global variable
 		//
+		const int globalSize = ( !constant && def->TypeDef()->Inherits( &type_object ) )
+			? Max( def->TypeDef()->Size(), type_object.Size() )
+			: def->TypeDef()->Size();
 		def->value.bytePtr = &variables[ numVariables ];
-		numVariables += def->TypeDef()->Size();
+		numVariables += globalSize;
 		if ( numVariables > sizeof( variables ) ) {
 			throw idCompileError( va( "Exceeded global memory size (%d bytes)", (int)sizeof( variables ) ) );
 		}
 
 #ifdef _HH_GLOBAL_COUNTER //HUMANHEAD rww
 		if (globalOutputFile) {
-			globalOutputFile->Printf("%i. (%ib)		%s\r\n", globalOutputUnique, def->TypeDef()->Size(), def->Name());
+			globalOutputFile->Printf("%i. (%ib)		%s\r\n", globalOutputUnique, globalSize, def->Name());
 			globalOutputUnique++;
-			globalOutputRunningSize += def->TypeDef()->Size();
+			globalOutputRunningSize += globalSize;
 		}
 #endif //HUMANHEAD END
 
-		memset( def->value.bytePtr, 0, def->TypeDef()->Size() );
+		memset( def->value.bytePtr, 0, globalSize );
 	}
 
 	return def;
@@ -1728,30 +1797,40 @@ If type is NULL, it will match any type
 ============
 */
 idVarDef *idProgram::GetDef( const idTypeDef *type, const char *name, const idVarDef *scope ) const {
-	idVarDef		*def;
-	idVarDef		*bestDef;
-	int				bestDepth;
-	int				depth;
+	idVarDef *bestDef = NULL;
 
-	bestDepth = 0;
-	bestDef = NULL;
-	for( def = GetDefList( name ); def != NULL; def = def->Next() ) {
-		if ( def->scope->Type() == ev_namespace ) {
-			depth = def->DepthOfScope( scope );
-			if ( !depth ) {
-				// not in the same namespace
-				continue;
+	EnsureDefScopeIndex();
+	const int nameHash = defScopeHash.GenerateKey( name, true );
+
+	// Check exact scope first (depth == 1, matches any scope type).
+	if ( scope != NULL ) {
+		const int hash = DefScopeHashKey( nameHash, scope );
+		for ( int i = defScopeHash.First( hash ); i != -1; i = defScopeHash.Next( i ) ) {
+			idVarDef *def = defScopeDefs[ i ];
+			if ( def != NULL && def->scope == scope && idStr::Cmp( def->Name(), name ) == 0 ) {
+				bestDef = def;
+				break;
 			}
-		} else if ( def->scope != scope ) {
-			// in a different function
-			continue;
-		} else {
-			depth = 1;
 		}
 
-		if ( !bestDef || ( depth < bestDepth ) ) {
-			bestDepth = depth;
-			bestDef = def;
+		// Walk ancestor namespaces in increasing depth order; first match has minimal depth.
+		if ( !bestDef ) {
+			for ( const idVarDef *anc = scope->scope; anc != NULL; anc = anc->scope ) {
+				if ( anc->Type() != ev_namespace ) {
+					continue;
+				}
+				const int ancHash = DefScopeHashKey( nameHash, anc );
+				for ( int i = defScopeHash.First( ancHash ); i != -1; i = defScopeHash.Next( i ) ) {
+					idVarDef *def = defScopeDefs[ i ];
+					if ( def != NULL && def->scope == anc && idStr::Cmp( def->Name(), name ) == 0 ) {
+						bestDef = def;
+						break;
+					}
+				}
+				if ( bestDef ) {
+					break;
+				}
+			}
 		}
 	}
 
@@ -1794,13 +1873,18 @@ void idProgram::FreeDef( idVarDef *def, const idVarDef *scope ) {
 		}
 	}
 
-	varDefs.RemoveIndex( def->num );
-	for( i = def->num; i < varDefs.Num(); i++ ) {
-		varDefs[ i ]->num = i;
+	if ( def->num == varDefs.Num() - 1 ) {
+		varDefs.SetNum( def->num, false );
+	} else {
+		varDefs.RemoveIndex( def->num );
+		for( i = def->num; i < varDefs.Num(); i++ ) {
+			varDefs[ i ]->num = i;
+		}
 	}
 
 	RemoveImmediateFromIndex( def );
 	RemoveResultFromIndex( def );
+	RemoveDefFromScopeIndex( def );
 	delete def;
 }
 
@@ -2304,6 +2388,7 @@ void idProgram::FreeData( void ) {
 	// free the defs
 	InvalidateImmediateIndex();
 	InvalidateResultIndex();
+	InvalidateDefScopeIndex();
 	varDefs.DeleteContents( true );
 	varDefNames.DeleteContents( true );
 	varDefNameHash.Free();
@@ -2555,6 +2640,7 @@ void idProgram::Restart( void ) {
 
 	InvalidateImmediateIndex();
 	InvalidateResultIndex();
+	InvalidateDefScopeIndex();
 	for( i = top_defs; i < varDefs.Num(); i++ ) {
 		delete varDefs[ i ];
 	}

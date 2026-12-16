@@ -29,12 +29,26 @@ layout(set=0, binding=0, std140) uniform OQ4MaterialUniforms {
     vec4 textureOrientation;
 } oq4;
 )";
+const char *UniformDeclarationWithArrays = R"(
+layout(set=0, binding=0, std140) uniform OQ4MaterialUniforms {
+    vec4 parameters[32];
+    mat4 modelView;
+    mat4 projection;
+    mat4 textureMatrix[8];
+    vec4 stageColor;
+    vec4 controls;
+    mat4 modelViewProjection;
+    mat4 modelViewProjectionVulkan;
+    vec4 textureOrientation;
+    vec4 arrayParameters[128];
+} oq4;
+)";
 
 // Authored coordinates follow OpenGL's bottom-up rows. Images that Vulkan
 // rendered keep top-down rows, so their 2D lookups flip Y (and the Y
 // gradients) per texture slot. Bias forms only exist in fragment shaders.
 const char *FlipHelpers = R"(
-bool oq4Flipped(int b) { return (uint(oq4.textureOrientation.x) & (1u << uint(b))) != 0u; }
+bool oq4Flipped(int b) { return b >= 0 && (uint(oq4.textureOrientation.x) & (1u << uint(b))) != 0u; }
 vec2 oq4FlipY(int b, vec2 c) { return oq4Flipped(b) ? vec2(c.x, 1.0 - c.y) : c; }
 vec3 oq4FlipYProj(int b, vec3 c) { return oq4Flipped(b) ? vec3(c.x, c.z - c.y, c.z) : c; }
 vec4 oq4FlipYProj(int b, vec4 c) { return oq4Flipped(b) ? vec4(c.x, c.w - c.y, c.z, c.w) : c; }
@@ -60,6 +74,7 @@ const char *FlipFunction(const std::string &name) {
     static const std::map<std::string, const char *> functions = {
         {"texture2D", "oq4FlipTexture2D"}, {"texture2DProj", "oq4FlipTexture2DProj"},
         {"texture2DLod", "oq4FlipTexture2DLod"}, {"texture2DProjLod", "oq4FlipTexture2DProjLod"},
+        {"texture2DGrad", "oq4FlipTexture2DGrad"}, {"texture2DProjGrad", "oq4FlipTexture2DProjGrad"},
         {"texture2DGradARB", "oq4FlipTexture2DGrad"}, {"texture2DProjGradARB", "oq4FlipTexture2DProjGrad"},
     };
     const auto found = functions.find(name);
@@ -71,6 +86,11 @@ struct Process {
     std::mutex mutex;
     ~Process() { if (initialized) { glslang::FinalizeProcess(); } }
 };
+
+Process &CompilerProcess() {
+    static Process process;
+    return process;
+}
 
 struct Token {
     std::string text;
@@ -147,6 +167,7 @@ struct Rewrite {
     std::string source;
     std::string initialization;
     std::map<std::string, std::string> samplers;
+    uint32_t arrayParameterMask = 0;
     bool flips = false;
 };
 
@@ -160,8 +181,17 @@ int AttributeLocation(const std::string &name) {
 std::string Builtin(const std::string &name, bool vertex) {
     static const std::map<std::string, std::string> common = {
         {"gl_ModelViewProjectionMatrix", "oq4.modelViewProjection"},
+        {"gl_ModelViewProjectionMatrixInverse", "inverse(oq4.modelViewProjection)"},
+        {"gl_ModelViewProjectionMatrixTranspose", "transpose(oq4.modelViewProjection)"},
+        {"gl_ModelViewProjectionMatrixInverseTranspose", "transpose(inverse(oq4.modelViewProjection))"},
         {"gl_ModelViewMatrix", "oq4.modelView"},
+        {"gl_ModelViewMatrixInverse", "inverse(oq4.modelView)"},
+        {"gl_ModelViewMatrixTranspose", "transpose(oq4.modelView)"},
+        {"gl_ModelViewMatrixInverseTranspose", "transpose(inverse(oq4.modelView))"},
         {"gl_ProjectionMatrix", "oq4.projection"},
+        {"gl_ProjectionMatrixInverse", "inverse(oq4.projection)"},
+        {"gl_ProjectionMatrixTranspose", "transpose(oq4.projection)"},
+        {"gl_ProjectionMatrixInverseTranspose", "transpose(inverse(oq4.projection))"},
         {"gl_TextureMatrix", "oq4.textureMatrix"},
         {"gl_NormalMatrix", "transpose(inverse(mat3(oq4.modelView)))"},
         {"gl_TexCoord", "oq4TexCoord"},
@@ -171,6 +201,8 @@ std::string Builtin(const std::string &name, bool vertex) {
         {"texture2DProj", "textureProj"},
         {"texture2DLod", "textureLod"}, {"textureCubeLod", "textureLod"},
         {"texture2DProjLod", "textureProjLod"},
+        {"texture2DGrad", "textureGrad"}, {"textureCubeGrad", "textureGrad"},
+        {"texture2DProjGrad", "textureProjGrad"},
         {"texture2DGradARB", "textureGrad"}, {"textureCubeGradARB", "textureGrad"},
         {"texture2DProjGradARB", "textureProjGrad"},
         // Volumes (GLSL 1.10) and arrays (EXT_texture_array)
@@ -186,6 +218,9 @@ std::string Builtin(const std::string &name, bool vertex) {
         if (name == "gl_Vertex") { return "oq4Position"; }
         if (name == "gl_Normal") { return "oq4Normal.xyz"; }
         if (name == "gl_MultiTexCoord0") { return "oq4InputTexCoord"; }
+        if (name.size() == 17 && name.rfind("gl_MultiTexCoord", 0) == 0 && name[16] >= '1' && name[16] <= '7') {
+            return "vec4(0.0, 0.0, 0.0, 1.0)";
+        }
     } else {
         if (name == "gl_FragColor") { return "oq4FragColor"; }
         if (name == "gl_FragCoord") { return "vec4(gl_FragCoord.x, oq4LowerOrigin ? gl_FragCoord.y : oq4.controls.w - gl_FragCoord.y, gl_FragCoord.zw)"; }
@@ -193,15 +228,169 @@ std::string Builtin(const std::string &name, bool vertex) {
     return name;
 }
 
+bool IsPrecisionQualifier(const std::string &text) {
+    return text == "highp" || text == "mediump" || text == "lowp";
+}
+
+bool IsParamQualifier(const std::string &text) {
+    return text == "in" || text == "out" || text == "inout" || text == "const" || IsPrecisionQualifier(text);
+}
+
+bool IsControlKeyword(const std::string &text) {
+    return text == "if" || text == "for" || text == "while" || text == "switch" || text == "return"
+        || text == "struct" || text == "uniform" || text == "attribute" || text == "varying" || text == "main";
+}
+
+struct SamplerHelperScan {
+    // (funcName, paramCount) -> sorted 0-based indices of sampler2D params
+    std::map<std::pair<std::string, int>, std::vector<int>> signatures;
+    // Names of functions that have at least one sampler2D overload
+    std::set<std::string> names;
+    // Token indices of function-header names (excluded from call-site rewriting)
+    std::set<size_t> headerNameTokens;
+    // Token index where a parameter declaration starts -> text to insert before it ("int oq4FlipSlot_<p>, " or "int, ")
+    std::map<size_t, std::string> paramInserts;
+    // Token index of function body '{' -> map of sampler2D param name -> "oq4FlipSlot_<name>"
+    std::map<size_t, std::map<std::string, std::string>> bodyParams;
+};
+
+SamplerHelperScan ScanSamplerHelpers(const std::vector<Token> &tokens) {
+    struct Candidate {
+        std::string funcName;
+        int paramCount = 0;
+        size_t headerToken = 0;
+        size_t bodyBrace = 0;
+        bool hasBody = false;
+        std::vector<int> samplerIndices;
+        std::map<size_t, std::string> localInserts;
+        std::map<std::string, std::string> localBodyParams;
+    };
+    std::vector<Candidate> candidates;
+    std::map<std::pair<std::string, int>, std::vector<int>> seen;
+    std::set<std::pair<std::string, int>> ambiguous;
+    int depth = 0;
+    for (size_t i = 0; i < tokens.size(); ++i) {
+        if (tokens[i].text == "{") { ++depth; continue; }
+        if (tokens[i].text == "}") { --depth; continue; }
+        if (depth != 0) { continue; }
+        // Match top-level "<retType> <funcName> ( ... ) { or ;"
+        if (i == 0 || i + 2 >= tokens.size()) { continue; }
+        if (tokens[i + 1].text != "(") { continue; }
+        const std::string &funcName = tokens[i].text;
+        const std::string &prev = tokens[i - 1].text;
+        if (!Identifier(funcName) || IsControlKeyword(funcName)) { continue; }
+        if (prev == ";" || prev == "{" || prev == "}" || prev == "(" || prev == "," || prev == ")" || prev[0] == '#') { continue; }
+        // Find matching ')'
+        int pdepth = 1;
+        size_t rparen = i + 2;
+        while (rparen < tokens.size() && pdepth > 0) {
+            if (tokens[rparen].text == "(") { ++pdepth; }
+            else if (tokens[rparen].text == ")") { --pdepth; if (pdepth == 0) { break; } }
+            ++rparen;
+        }
+        if (rparen >= tokens.size() || rparen + 1 >= tokens.size()) { continue; }
+        const std::string &after = tokens[rparen + 1].text;
+        if (after != "{" && after != ";") { continue; }
+        // Split parameter list into comma-separated segments
+        std::vector<std::pair<size_t, size_t>> params;
+        if (rparen > i + 2) {
+            size_t segStart = i + 2;
+            int nested = 0;
+            for (size_t k = i + 2; k < rparen; ++k) {
+                const std::string &t = tokens[k].text;
+                if (t == "(" || t == "[") { ++nested; }
+                else if (t == ")" || t == "]") { --nested; }
+                else if (t == "," && nested == 0) {
+                    params.push_back({segStart, k});
+                    segStart = k + 1;
+                }
+            }
+            params.push_back({segStart, rparen});
+        }
+        Candidate cand;
+        cand.funcName = funcName;
+        cand.paramCount = static_cast<int>(params.size());
+        cand.headerToken = i;
+        cand.hasBody = (after == "{");
+        cand.bodyBrace = rparen + 1;
+        for (int p = 0; p < cand.paramCount; ++p) {
+            size_t k = params[p].first;
+            const size_t end = params[p].second;
+            while (k < end && IsParamQualifier(tokens[k].text)) { ++k; }
+            if (k < end && tokens[k].text == "sampler2D") {
+                cand.samplerIndices.push_back(p);
+                std::string pname;
+                if (k + 1 < end && Identifier(tokens[k + 1].text)) {
+                    pname = tokens[k + 1].text;
+                }
+                if (!pname.empty()) {
+                    const std::string slotVar = "oq4FlipSlot_" + pname;
+                    cand.localInserts[params[p].first] = "int " + slotVar + ", ";
+                    cand.localBodyParams[pname] = slotVar;
+                } else {
+                    cand.localInserts[params[p].first] = "int, ";
+                }
+            }
+        }
+        const auto sigKey = std::make_pair(cand.funcName, cand.paramCount);
+        auto existing = seen.find(sigKey);
+        if (existing != seen.end() && existing->second != cand.samplerIndices) {
+            ambiguous.insert(sigKey);
+        } else {
+            seen[sigKey] = cand.samplerIndices;
+        }
+        if (!cand.samplerIndices.empty()) {
+            candidates.push_back(std::move(cand));
+        }
+    }
+    SamplerHelperScan scan;
+    for (auto &cand : candidates) {
+        const auto sigKey = std::make_pair(cand.funcName, cand.paramCount);
+        if (ambiguous.count(sigKey) != 0) { continue; }
+        scan.signatures[sigKey] = cand.samplerIndices;
+        scan.names.insert(cand.funcName);
+        scan.headerNameTokens.insert(cand.headerToken);
+        for (const auto &ins : cand.localInserts) { scan.paramInserts[ins.first] = ins.second; }
+        if (cand.hasBody) { scan.bodyParams[cand.bodyBrace] = std::move(cand.localBodyParams); }
+    }
+    return scan;
+}
+
+bool ParsePositiveInt(const std::string &text, int &value) {
+    if (text.empty()) { return false; }
+    int parsed = 0;
+    for (unsigned char c : text) {
+        if (!std::isdigit(c)) { return false; }
+        if (parsed > 100000) { return false; }
+        parsed = parsed * 10 + (c - '0');
+    }
+    if (parsed <= 0) { return false; }
+    value = parsed;
+    return true;
+}
+
 bool Translate(const std::string &source, bool vertex, const std::map<std::string, int> &parameters,
+               const std::map<std::string, int> &arrayParameters,
                const std::map<std::string, int> &textures, Rewrite &rewrite, std::string &error) {
     const auto tokens = Tokens(source);
+    const SamplerHelperScan helpers = ScanSamplerHelpers(tokens);
+    std::map<std::string, std::string> currentSamplerParams;
+    std::map<size_t, std::string> callArgPrefix;
+    std::map<size_t, std::string> tokenSuffix;
     size_t cursor = 0;
     int depth = 0;
     for (size_t i = 0; i < tokens.size(); ++i) {
         const Token &token = tokens[i];
         rewrite.source += source.substr(cursor, token.begin - cursor);
         cursor = token.end;
+        const auto paramIns = helpers.paramInserts.find(i);
+        if (paramIns != helpers.paramInserts.end()) {
+            rewrite.source += paramIns->second;
+        }
+        const auto argIns = callArgPrefix.find(i);
+        if (argIns != callArgPrefix.end()) {
+            rewrite.source += argIns->second;
+        }
         if (token.text.rfind("#version", 0) == 0) {
             // No silent reinterpretation of a newer language as compatibility GLSL.
             const std::string version = token.text.substr(8);
@@ -222,9 +411,24 @@ bool Translate(const std::string &source, bool vertex, const std::map<std::strin
             continue;
         }
         if (token.text.rfind("oq4", 0) == 0) { error = "reserved compiler identifier: " + token.text; return false; }
-        if (depth == 0 && (token.text == "uniform" || token.text == "attribute" || token.text == "varying")) {
-            const std::string qualifier = token.text;
+        // Optional leading centroid/invariant qualifiers before varying at file scope.
+        std::string varyingQualifiers;
+        size_t qualIdx = i;
+        if (depth == 0) {
+            while (qualIdx < tokens.size() && (tokens[qualIdx].text == "centroid" || tokens[qualIdx].text == "invariant")) {
+                varyingQualifiers += tokens[qualIdx].text + " ";
+                ++qualIdx;
+            }
+        }
+        const bool isVaryingWithPrefix = !varyingQualifiers.empty() && qualIdx < tokens.size() && tokens[qualIdx].text == "varying";
+        if (depth == 0 && (isVaryingWithPrefix || token.text == "uniform" || token.text == "attribute" || token.text == "varying")) {
+            const size_t startTokenBegin = token.begin;
+            if (isVaryingWithPrefix) { i = qualIdx; }
+            const std::string qualifier = tokens[i].text;
             if (++i >= tokens.size()) { error = "incomplete interface declaration"; return false; }
+            if (IsPrecisionQualifier(tokens[i].text)) {
+                if (++i >= tokens.size()) { error = "incomplete interface declaration"; return false; }
+            }
             const std::string type = tokens[i].text;
             std::string replacement;
             for (;;) {
@@ -237,14 +441,36 @@ bool Translate(const std::string &source, bool vertex, const std::map<std::strin
                         rewrite.samplers[name] = type;
                         replacement += "layout(set=1, binding=" + std::to_string(binding->second) + ") uniform " + type + " " + name + ";";
                     } else {
-                        const int width = type == "float" ? 1 : type == "vec2" ? 2 : type == "vec3" ? 3 : type == "vec4" ? 4 : 0;
-                        if (!width) { error = "unsupported shaderParm type '" + type + "' for " + name; return false; }
-                        replacement += type + " " + name + ";";
-                        const auto binding = parameters.find(name);
-                        const char *swizzles[] = {"", ".x", ".xy", ".xyz", ""};
-                        const std::string value = binding == parameters.end() ? type + "(0.0)" :
-                            "oq4.parameters[" + std::to_string(binding->second) + "]" + swizzles[width];
-                        rewrite.initialization += name + " = " + value + ";\n";
+                        const auto arrayBinding = arrayParameters.find(name);
+                        if (i + 1 < tokens.size() && tokens[i + 1].text == "[" && arrayBinding != arrayParameters.end()) {
+                            if (type != "vec4") { error = "unsupported array shaderParm type '" + type + "' for " + name; return false; }
+                            int count = 0;
+                            if (i + 3 >= tokens.size() || !ParsePositiveInt(tokens[i + 2].text, count)
+                                || tokens[i + 3].text != "]" || count > MaxArrayElements) {
+                                error = "unsupported array size for shaderParm " + name;
+                                return false;
+                            }
+                            i += 3;
+                            const int baseIndex = arrayBinding->second * MaxArrayElements;
+                            rewrite.arrayParameterMask |= 1u << arrayBinding->second;
+                            replacement += "vec4 " + name + "[" + std::to_string(count) + "];";
+                            rewrite.initialization += "for (int oq4Idx = 0; oq4Idx < " + std::to_string(count)
+                                + "; ++oq4Idx) { " + name + "[oq4Idx] = oq4.arrayParameters["
+                                + std::to_string(baseIndex) + " + oq4Idx]; }\n";
+                        } else {
+                            if (arrayBinding != arrayParameters.end()) {
+                                error = "array shaderParm must be declared as a vec4 array: " + name;
+                                return false;
+                            }
+                            const int width = type == "float" ? 1 : type == "vec2" ? 2 : type == "vec3" ? 3 : type == "vec4" ? 4 : 0;
+                            if (!width) { error = "unsupported shaderParm type '" + type + "' for " + name; return false; }
+                            replacement += type + " " + name + ";";
+                            const auto binding = parameters.find(name);
+                            const char *swizzles[] = {"", ".x", ".xy", ".xyz", ""};
+                            const std::string value = binding == parameters.end() ? type + "(0.0)" :
+                                "oq4.parameters[" + std::to_string(binding->second) + "]" + swizzles[width];
+                            rewrite.initialization += name + " = " + value + ";\n";
+                        }
                     }
                 } else if (qualifier == "attribute") {
                     const int location = AttributeLocation(name);
@@ -256,27 +482,66 @@ bool Translate(const std::string &source, bool vertex, const std::map<std::strin
                     replacement += type + " " + name + ";";
                     rewrite.initialization += name + " = " + inputs[location] + swizzles[width] + ";\n";
                 } else {
-                    replacement += std::string(vertex ? "out " : "in ") + type + " " + name + ";";
+                    replacement += varyingQualifiers + std::string(vertex ? "out " : "in ") + type + " " + name + ";";
                 }
                 if (++i >= tokens.size()) { error = "unterminated interface declaration"; return false; }
                 if (tokens[i].text == ";") { break; }
                 if (tokens[i].text != ",") { error = "arrays or initializers are unsupported in material interface: " + name; return false; }
             }
             // Keep the original number of newlines for diagnostics after a rewrite.
-            for (size_t p = token.begin; p < tokens[i].end; ++p) { if (source[p] == '\n') { replacement += '\n'; } }
+            for (size_t p = startTokenBegin; p < tokens[i].end; ++p) { if (source[p] == '\n') { replacement += '\n'; } }
             rewrite.source += replacement;
             cursor = tokens[i].end;
             continue;
         }
-        if (token.text == "{") { ++depth; }
-        if (token.text == "}") { --depth; }
-        // texture2D(Image, ...) on a declared 2D sampler becomes
-        // oq4FlipTexture2D(<slot>, Image, ...). A sampler reached through a
-        // function parameter keeps the plain lookup.
+        if (token.text == "{") {
+            if (depth == 0) {
+                const auto bodyIt = helpers.bodyParams.find(i);
+                if (bodyIt != helpers.bodyParams.end()) {
+                    currentSamplerParams = bodyIt->second;
+                } else {
+                    currentSamplerParams.clear();
+                }
+            }
+            ++depth;
+        }
+        if (token.text == "}") {
+            --depth;
+            if (depth == 0) { currentSamplerParams.clear(); }
+        }
+        // Indexed texture-matrix inverse/transpose built-ins:
+        // gl_TextureMatrixInverse[idx] -> inverse(oq4.textureMatrix[idx])
+        if ((token.text == "gl_TextureMatrixInverse" || token.text == "gl_TextureMatrixTranspose"
+                || token.text == "gl_TextureMatrixInverseTranspose")
+            && i + 1 < tokens.size() && tokens[i + 1].text == "[") {
+            int bdepth = 1;
+            size_t closeBracket = i + 2;
+            while (closeBracket < tokens.size() && bdepth > 0) {
+                if (tokens[closeBracket].text == "[") { ++bdepth; }
+                else if (tokens[closeBracket].text == "]") { --bdepth; if (bdepth == 0) { break; } }
+                ++closeBracket;
+            }
+            if (closeBracket < tokens.size()) {
+                if (token.text == "gl_TextureMatrixInverse") {
+                    rewrite.source += "inverse(oq4.textureMatrix";
+                    tokenSuffix[closeBracket] += ")";
+                } else if (token.text == "gl_TextureMatrixTranspose") {
+                    rewrite.source += "transpose(oq4.textureMatrix";
+                    tokenSuffix[closeBracket] += ")";
+                } else {
+                    rewrite.source += "transpose(inverse(oq4.textureMatrix";
+                    tokenSuffix[closeBracket] += "))";
+                }
+                continue;
+            }
+        }
+        // texture2D(Image, ...) on a declared 2D sampler or helper sampler2D
+        // parameter becomes oq4FlipTexture2D(<slot>, Image, ...).
         const char *flip = FlipFunction(token.text);
         if (flip != nullptr && i + 2 < tokens.size() && tokens[i + 1].text == "(") {
-            const auto sampler = rewrite.samplers.find(tokens[i + 2].text);
-            const auto binding = textures.find(tokens[i + 2].text);
+            const std::string &argName = tokens[i + 2].text;
+            const auto sampler = rewrite.samplers.find(argName);
+            const auto binding = textures.find(argName);
             if (sampler != rewrite.samplers.end() && sampler->second == "sampler2D" && binding != textures.end()) {
                 rewrite.source += flip;
                 rewrite.source += source.substr(cursor, tokens[i + 1].begin - cursor);
@@ -286,16 +551,74 @@ bool Translate(const std::string &source, bool vertex, const std::map<std::strin
                 ++i;
                 continue;
             }
+            const auto paramSlot = currentSamplerParams.find(argName);
+            if (paramSlot != currentSamplerParams.end()) {
+                rewrite.source += flip;
+                rewrite.source += source.substr(cursor, tokens[i + 1].begin - cursor);
+                rewrite.source += "(" + paramSlot->second + ", ";
+                cursor = tokens[i + 1].end;
+                rewrite.flips = true;
+                ++i;
+                continue;
+            }
+        }
+        // Propagate texture-slot flip identity into helper functions taking sampler2D parameters.
+        if (depth > 0 && helpers.names.count(token.text) && !helpers.headerNameTokens.count(i)
+            && i + 1 < tokens.size() && tokens[i + 1].text == "(") {
+            int pdepth = 1;
+            size_t rparen = i + 2;
+            std::vector<std::pair<size_t, size_t>> args;
+            size_t argStart = i + 2;
+            while (rparen < tokens.size() && pdepth > 0) {
+                const std::string &t = tokens[rparen].text;
+                if (t == "(") { ++pdepth; }
+                else if (t == ")") {
+                    --pdepth;
+                    if (pdepth == 0) {
+                        if (rparen > argStart) { args.push_back({argStart, rparen}); }
+                        break;
+                    }
+                } else if (t == "," && pdepth == 1) {
+                    args.push_back({argStart, rparen});
+                    argStart = rparen + 1;
+                }
+                ++rparen;
+            }
+            if (rparen < tokens.size()) {
+                const auto sig = helpers.signatures.find({token.text, static_cast<int>(args.size())});
+                if (sig != helpers.signatures.end()) {
+                    for (int idx : sig->second) {
+                        const auto &range = args[idx];
+                        std::string slotExpr = "-1";
+                        if (range.second == range.first + 1) {
+                            const std::string &argName = tokens[range.first].text;
+                            const auto sampler = rewrite.samplers.find(argName);
+                            const auto binding = textures.find(argName);
+                            const auto paramSlot = currentSamplerParams.find(argName);
+                            if (sampler != rewrite.samplers.end() && sampler->second == "sampler2D" && binding != textures.end()) {
+                                slotExpr = std::to_string(binding->second);
+                            } else if (paramSlot != currentSamplerParams.end()) {
+                                slotExpr = paramSlot->second;
+                            }
+                        }
+                        callArgPrefix[range.first] = slotExpr + ", ";
+                    }
+                }
+            }
         }
         rewrite.source += Builtin(token.text, vertex);
+        const auto suf = tokenSuffix.find(i);
+        if (suf != tokenSuffix.end()) {
+            rewrite.source += suf->second;
+        }
     }
     rewrite.source += source.substr(cursor);
     return true;
 }
 
-std::string Interface(bool vertex, const std::set<std::string> &builtins) {
+std::string Interface(bool vertex, const std::set<std::string> &builtins, bool hasArrays) {
     std::string result = "#version 450\n";
-    result += UniformDeclaration;
+    result += hasArrays ? UniformDeclarationWithArrays : UniformDeclaration;
     const char *direction = vertex ? "out " : "in ";
     if (builtins.count("gl_TexCoord")) { result += std::string(direction) + "vec4 oq4TexCoord[8];\n"; }
     const bool colors = builtins.count("gl_Color") || builtins.count("gl_FrontColor") || builtins.count("gl_BackColor");
@@ -332,8 +655,8 @@ vec4 oq4VertexColor() {
     return result;
 }
 
-std::string Wrap(const Rewrite &rewrite, bool vertex, const std::set<std::string> &builtins) {
-    std::string result = Interface(vertex, builtins);
+std::string Wrap(const Rewrite &rewrite, bool vertex, const std::set<std::string> &builtins, bool hasArrays) {
+    std::string result = Interface(vertex, builtins, hasArrays);
     if (rewrite.flips) {
         result += FlipHelpers;
         if (!vertex) { result += FlipBiasHelpers; }
@@ -401,12 +724,28 @@ bool CompilePair(const std::string &vertex, const std::string &fragment, const C
     if (!spirv) {
         for (int i = 0; i < program.getNumUniformVariables(); ++i) {
             const auto &uniform = program.getUniform(i);
+            std::string baseName = uniform.name;
+            const size_t bracket = baseName.find('[');
+            if (bracket != std::string::npos) { baseName.erase(bracket); }
             for (const Binding &binding : request.parameters) {
-                if (binding.name == uniform.name && binding.components != 0 &&
+                if (binding.name == baseName && binding.components != 0 &&
                     uniform.getType() != nullptr &&
-                    uniform.getType()->getVectorSize() != binding.components) {
+                    (uniform.getType()->isArray() || uniform.getType()->getVectorSize() != binding.components)) {
                     result.diagnostic = "shaderParm component count mismatch: " + binding.name;
                     return false;
+                }
+            }
+            for (const Binding &binding : request.arrayParameters) {
+                if (binding.name == baseName && uniform.getType() != nullptr) {
+                    const auto *type = uniform.getType();
+                    const int outerSize = type->isArray() ? type->getOuterArraySize() : 0;
+                    const bool multiDim = type->isArray() && type->getArraySizes() != nullptr
+                        && type->getArraySizes()->getNumDims() != 1;
+                    if (!type->isArray() || multiDim || type->getVectorSize() != 4 ||
+                        outerSize < 1 || outerSize > MaxArrayElements) {
+                        result.diagnostic = "array shaderParm type or size mismatch: " + binding.name;
+                        return false;
+                    }
                 }
             }
         }
@@ -444,6 +783,10 @@ bool CompilePair(const std::string &vertex, const std::string &fragment, const C
 
 } // namespace
 
+bool WarmupGLSLCompiler() {
+    return CompilerProcess().initialized;
+}
+
 bool CompileGLSL(const CompileRequest &request, CompileResult &result) {
     result = {};
     for (const std::string *source : {&request.vertexSource, &request.fragmentSource}) {
@@ -452,34 +795,54 @@ bool CompileGLSL(const CompileRequest &request, CompileResult &result) {
             return false;
         }
     }
-    std::map<std::string, int> parameters, textures;
+    std::map<std::string, int> parameters, arrayParameters, textures;
     if (!Bindings(request.parameters, MaxParameters, parameters, result.diagnostic) ||
+        !Bindings(request.arrayParameters, MaxArrayParameters, arrayParameters, result.diagnostic) ||
         !Bindings(request.textures, MaxTextures, textures, result.diagnostic)) { return false; }
     for (const auto &parameter : parameters) {
-        if (textures.count(parameter.first)) { result.diagnostic = "shaderParm/shaderTexture name collision: " + parameter.first; return false; }
+        if (textures.count(parameter.first) || arrayParameters.count(parameter.first)) {
+            result.diagnostic = "shaderParm/shaderTexture name collision: " + parameter.first;
+            return false;
+        }
     }
-    static Process process;
+    for (const auto &arrayParam : arrayParameters) {
+        if (textures.count(arrayParam.first)) {
+            result.diagnostic = "shaderParm/shaderTexture name collision: " + arrayParam.first;
+            return false;
+        }
+    }
+    Process &process = CompilerProcess();
     std::lock_guard<std::mutex> lock(process.mutex);
     if (!process.initialized) { result.diagnostic = "glslang process initialization failed"; return false; }
-    // Validate the original language before making uniforms writable globals.
-    // Otherwise, illegal writes to an authored uniform could become valid code.
-    if (!CompilePair(request.vertexSource, request.fragmentSource, request, false, result)) { return false; }
     std::string vertex, fragment;
-    if (!Preprocess(EShLangVertex, request.vertexSource, request.vertexName, vertex, result.diagnostic) ||
-        !Preprocess(EShLangFragment, request.fragmentSource, request.fragmentName, fragment, result.diagnostic)) { return false; }
+    if (request.translatedFromARB) {
+        // ARBTranslator emits clean, comment-free, macro-free GLSL 1.20 with
+        // read-only vec4 uniforms, so skip the redundant GLSL 1.10 pre-compile
+        // and preprocessing passes and validate once on the Vulkan 450 pair.
+        vertex = request.vertexSource;
+        fragment = request.fragmentSource;
+    } else {
+        // Validate the original language before making uniforms writable globals.
+        // Otherwise, illegal writes to an authored uniform could become valid code.
+        if (!CompilePair(request.vertexSource, request.fragmentSource, request, false, result)) { return false; }
+        if (!Preprocess(EShLangVertex, request.vertexSource, request.vertexName, vertex, result.diagnostic) ||
+            !Preprocess(EShLangFragment, request.fragmentSource, request.fragmentName, fragment, result.diagnostic)) { return false; }
+    }
     std::set<std::string> builtins;
     for (const auto *source : {&vertex, &fragment}) {
         for (const Token &token : Tokens(*source)) { builtins.insert(token.text); }
     }
     Rewrite vs, fs;
-    if (!Translate(vertex, true, parameters, textures, vs, result.diagnostic)) {
+    if (!Translate(vertex, true, parameters, arrayParameters, textures, vs, result.diagnostic)) {
         result.diagnostic = request.vertexName + ": " + result.diagnostic;
         return false;
     }
-    if (!Translate(fragment, false, parameters, textures, fs, result.diagnostic)) {
+    if (!Translate(fragment, false, parameters, arrayParameters, textures, fs, result.diagnostic)) {
         result.diagnostic = request.fragmentName + ": " + result.diagnostic;
         return false;
     }
+    result.arrayParameterMask = vs.arrayParameterMask | fs.arrayParameterMask;
+    const bool hasArrays = result.arrayParameterMask != 0;
     std::map<std::string, std::string> samplers = vs.samplers;
     samplers.insert(fs.samplers.begin(), fs.samplers.end());
     for (const auto &sampler : samplers) {
@@ -489,8 +852,8 @@ bool CompileGLSL(const CompileRequest &request, CompileResult &result) {
         if (sampler.second == "sampler3D") { result.volumeTextureMask |= bit; }
         if (sampler.second == "sampler2DArray") { result.arrayTextureMask |= bit; }
     }
-    result.vertexSource = Wrap(vs, true, builtins);
-    result.fragmentSource = Wrap(fs, false, builtins);
+    result.vertexSource = Wrap(vs, true, builtins, hasArrays);
+    result.fragmentSource = Wrap(fs, false, builtins, hasArrays);
     return CompilePair(result.vertexSource, result.fragmentSource, request, true, result);
 }
 

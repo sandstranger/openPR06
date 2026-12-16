@@ -15,6 +15,7 @@ version.
 #ifndef ID_DEDICATED
 
 #include "../sys_update.h"
+#include "../PlatformIdentity.h"
 
 #include <cerrno>
 #include <cstdlib>
@@ -22,20 +23,28 @@ version.
 #include <fstream>
 #include <mutex>
 
+#if defined( __APPLE__ )
+#include <TargetConditionals.h>
+#include <mach-o/dyld.h>
+#endif
+
+#if defined( __ANDROID__ ) || ( defined( __APPLE__ ) && defined( TARGET_OS_IPHONE ) && TARGET_OS_IPHONE )
+#define OPENQ4_POSIX_UPDATE_WHOLE_PACKAGE 1
+#else
+#define OPENQ4_POSIX_UPDATE_WHOLE_PACKAGE 0
+#endif
+
 #include <dlfcn.h>
-#if !defined( __ANDROID__ )
-// Android packages are replaced whole and never start the helper; posix_spawn
-// arrives only with API 28, above openQ4's API 24 floor.
+#include <fcntl.h>
+#if !OPENQ4_POSIX_UPDATE_WHOLE_PACKAGE
+// Mobile packages are replaced whole and never start the helper; posix_spawn
+// arrives only with Android API 28 and is unavailable on iOS/visionOS.
 #include <spawn.h>
 #endif
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
-#if defined( __APPLE__ )
-#include <mach-o/dyld.h>
-#endif
 
 extern char **environ;
 
@@ -231,7 +240,7 @@ sysHttpsResult_t Sys_UpdateHttpsGet( const std::string &url, std::uint64_t maxBy
 	transfer_t transfer = { &api, curl, &onData, &onProgress, maxBytes, 0, false, false, false };
 	api.easySetopt( curl, CURLOPT_URL, url.c_str() );
 	api.easySetopt( curl, CURLOPT_ERRORBUFFER, errorBuffer );
-	api.easySetopt( curl, CURLOPT_USERAGENT, "openQ4-updater/1" );
+	api.easySetopt( curl, CURLOPT_USERAGENT, "openpr06-updater/1" );
 	api.easySetopt( curl, CURLOPT_NOSIGNAL, 1L );
 	api.easySetopt( curl, CURLOPT_FOLLOWLOCATION, 1L );
 	api.easySetopt( curl, CURLOPT_MAXREDIRS, 8L );
@@ -331,15 +340,15 @@ std::uint64_t Sys_UpdateProcessId( void ) {
 	return static_cast<std::uint64_t>( getpid() );
 }
 
-#if defined( __ANDROID__ )
+#if OPENQ4_POSIX_UPDATE_WHOLE_PACKAGE
 
 bool Sys_UpdateStartDetached( const std::filesystem::path &, const std::vector<std::string> &, std::string &error ) {
-	error = "Android packages are updated whole";
+	error = "Mobile app packages are updated whole";
 	return false;
 }
 
 bool Sys_UpdateExtractTar( const std::filesystem::path &, const std::filesystem::path &, std::string &error ) {
-	error = "Android packages are updated whole";
+	error = "Mobile app packages are updated whole";
 	return false;
 }
 
@@ -382,6 +391,41 @@ bool Sys_UpdateStartDetached( const std::filesystem::path &executable,
 	return true;
 }
 
+// The tar listing pipe. Both ends are close-on-exec, so a process another
+// thread starts meanwhile cannot inherit the write end and keep the listing
+// read from ever seeing end-of-file. The write end is also kept off
+// STDOUT_FILENO: the child's dup2 onto stdout and the close after it would
+// otherwise leave tar with no stdout.
+static bool OpenTarListingPipe( int fds[ 2 ] ) {
+#if defined( __linux__ )
+	if ( pipe2( fds, O_CLOEXEC ) != 0 ) {
+		return false;
+	}
+#else
+	if ( pipe( fds ) != 0 ) {
+		return false;
+	}
+	for ( int i = 0; i < 2; ++i ) {
+		const int flags = fcntl( fds[ i ], F_GETFD );
+		if ( flags < 0 || fcntl( fds[ i ], F_SETFD, flags | FD_CLOEXEC ) != 0 ) {
+			close( fds[ 0 ] );
+			close( fds[ 1 ] );
+			return false;
+		}
+	}
+#endif
+	if ( fds[ 1 ] == STDOUT_FILENO ) {
+		const int moved = fcntl( fds[ 1 ], F_DUPFD_CLOEXEC, STDERR_FILENO + 1 );
+		close( fds[ 1 ] );
+		fds[ 1 ] = moved;
+		if ( moved < 0 ) {
+			close( fds[ 0 ] );
+			return false;
+		}
+	}
+	return true;
+}
+
 bool Sys_UpdateExtractTar( const std::filesystem::path &archive, const std::filesystem::path &destination, std::string &error ) {
 	// The player unpacked the original .tar.xz package, so tar and xz are
 	// present. The archive's SHA-256 was checked against the signed manifest
@@ -393,20 +437,23 @@ bool Sys_UpdateExtractTar( const std::filesystem::path &archive, const std::file
 	} else if ( access( "/bin/tar", X_OK ) == 0 ) {
 		tarBinary = "/bin/tar";
 	}
+	// GNU tar reads an archive name with a colon before its first '/' as a
+	// remote host:path. Its --force-local is unknown to BusyBox tar and bsdtar,
+	// so give the name a leading '/' or "./" instead.
 	std::string archiveText = archive.string();
+	if ( archiveText.empty() || archiveText[ 0 ] != '/' ) {
+		archiveText.insert( 0, "./" );
+	}
 	std::string destinationText = destination.string();
 	char tarName[] = "tar";
 	char noSameOwner[] = "--no-same-owner";
 	char noSamePerms[] = "--no-same-permissions";
-#if defined( __linux__ )
-	char forceLocal[] = "--force-local";
-#endif
 
 	// Pre-flight entry listing: reject symlinks, hardlinks, devices, or FIFOs
 	// before writing anything to disk.
 	{
 		int pipeFds[ 2 ] = { -1, -1 };
-		if ( pipe( pipeFds ) != 0 ) {
+		if ( !OpenTarListingPipe( pipeFds ) ) {
 			error = "cannot inspect the update archive";
 			return false;
 		}
@@ -422,13 +469,7 @@ bool Sys_UpdateExtractTar( const std::filesystem::path &archive, const std::file
 		posix_spawn_file_actions_addclose( &actions, pipeFds[ 1 ] );
 
 		char listFlag[] = "-tvJf";
-		char *listArgv[] = {
-			tarName,
-#if defined( __linux__ )
-			forceLocal,
-#endif
-			listFlag, archiveText.data(), nullptr
-		};
+		char *listArgv[] = { tarName, listFlag, archiveText.data(), nullptr };
 		pid_t listPid = 0;
 		const int listStarted = tarBinary != nullptr
 			? posix_spawn( &listPid, tarBinary, &actions, nullptr, listArgv, environ )
@@ -490,11 +531,7 @@ bool Sys_UpdateExtractTar( const std::filesystem::path &archive, const std::file
 	char extract[] = "-xJf";
 	char into[] = "-C";
 	char *argv[] = {
-		tarName,
-#if defined( __linux__ )
-		forceLocal,
-#endif
-		noSameOwner, noSamePerms, extract, archiveText.data(), into, destinationText.data(), nullptr
+		tarName, noSameOwner, noSamePerms, extract, archiveText.data(), into, destinationText.data(), nullptr
 	};
 	posix_spawnattr_t attr;
 	posix_spawnattr_t *attrPtr = nullptr;
@@ -529,7 +566,7 @@ bool Sys_UpdateExtractTar( const std::filesystem::path &archive, const std::file
 	return true;
 }
 
-#endif /* __ANDROID__ */
+#endif /* OPENQ4_POSIX_UPDATE_WHOLE_PACKAGE */
 
 bool Sys_UpdateMakeExecutable( const std::filesystem::path &path ) {
 	std::error_code ec;
@@ -543,7 +580,19 @@ const char *Sys_UpdateManagedBy( void ) {
 #if defined( __ANDROID__ )
 	return "Android package";
 #elif defined( __APPLE__ )
-	return "macOS app bundle";
+	const bool isVision =
+#if defined( TARGET_OS_VISION ) && TARGET_OS_VISION
+		true;
+#else
+		false;
+#endif
+	const bool isIphone =
+#if defined( TARGET_OS_IPHONE ) && TARGET_OS_IPHONE
+		true;
+#else
+		false;
+#endif
+	return openq4::AppleUpdateManagedByLabel( isVision, isIphone );
 #else
 	if ( std::getenv( "APPIMAGE" ) != nullptr ) {
 		return "AppImage";
@@ -555,6 +604,14 @@ const char *Sys_UpdateManagedBy( void ) {
 		return "Snap";
 	}
 	return nullptr;
+#endif
+}
+
+bool Sys_UpdateChecksDisabled( void ) {
+#if defined( __APPLE__ ) && defined( TARGET_OS_IPHONE ) && TARGET_OS_IPHONE
+	return true;
+#else
+	return false;
 #endif
 }
 

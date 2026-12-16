@@ -404,8 +404,7 @@ commands and the multiplayer main menu.
 
 ## Follow-ups
 
-- Keep one loaded library across a mode change instead of reloading it, once no
-  module-lifetime state depends on the mode.
+- **Closed (CORE-12):** resident in-place library reuse across SP ↔ MP / Arena mode changes is verified on Windows x64 and Linux x64.
 - Remove engine-side workarounds for the split: the multiplayer menu cvars the
   engine declares for the single-player module (`Session_DeclareMultiplayerMenuGameCVars`)
   and the comments that explain the other module's settings as bare console cvars.

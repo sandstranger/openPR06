@@ -1403,6 +1403,8 @@ bool	idRenderWorldLocal::ReadRenderLight( ) {
 			return false;
 		}
 	}
+	// the viewer's r_forceAmbient light may hold this recorded handle
+	YieldForcedAmbientLightHandle( index );
 	UpdateLightDef( index, &light );
 
 	if ( r_showDemo.GetBool() ) {

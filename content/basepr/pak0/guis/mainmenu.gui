@@ -133,6 +133,9 @@ windowDef desktop {
 
 	// The retained home's hand-offs (idSessionLocal::HandleRetainedSessionRequest):
 	// each opens the stock page as its own navigation entry does.
+	onNamedEvent retainedPage_singlePlayer {
+		resetTime "Newgame_AnimIn" "0" ;
+	}
 	onNamedEvent retainedPage_loadGame {
 		resetTime "Loadgame_AnimIn" "0" ;
 	}

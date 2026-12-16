@@ -32,15 +32,13 @@ void hhAnimator::CycleAnim( int channelNum, int anim, int currentTime, int blend
 	
 
 	hhAnim *animPtr = (hhAnim *)GetAnim( anim );
-	//HUMANHEAD rww - crash here, can't repro. putting extra logic in for non-gold builds to check.
+	if ( !animPtr ) {
 #if !GOLD
-	if (!animPtr) {
 		assert(0);
 		common->Warning("hhAnimator::CycleAnim anim index %i returned NULL for GetAnim.", anim);
+#endif
 		return;
 	}
-#endif
-//HUMANHEAD END
 
 	// If the anim was an exact match to the requested name, if so, just return
 	if ( animPtr->exactMatch ) {
@@ -133,13 +131,17 @@ void hhAnimator::CheckCycleRotate() {
 				int remainingBlend = ( blend->blendStartTime + blend->blendDuration ) -
 					gameLocal.time;
 				if ( remainingBlend < 0 ) { remainingBlend = 0; }
+				const idAnim *rotateAnim = GetAnim( anim );
+				if ( !rotateAnim ) {
+					continue;
+				}
 				blend->CycleAnim( modelDef, anim, gameLocal.time, remainingBlend );
 				entity->BecomeActive( TH_ANIMATE );
 				
-				blend->rotateTime = gameLocal.time + GetAnim( anim )->Length();
+				blend->rotateTime = gameLocal.time + rotateAnim->Length();
 				blend->rotateEvent = event;
 
-				entity->PostEventMS( &EV_CheckCycleRotate, GetAnim( anim )->Length() );
+				entity->PostEventMS( &EV_CheckCycleRotate, rotateAnim->Length() );
 
 				// Process any change events
 				if ( event ) {
@@ -370,7 +372,7 @@ int	hhAnimator::NumBlendAnims( int currentTime ) {
 	num = 0;
 	// HUMANHEAD END
 
-	if ( !modelDef->ModelHandle() ) {
+	if ( !modelDef || !modelDef->ModelHandle() ) {
 		return false;
 	}
 

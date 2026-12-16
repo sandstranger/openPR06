@@ -35,8 +35,116 @@ const int 	MAX_OBSTACLE_PATH			= 64;
 typedef struct obstacle_s {
 	idVec2				bounds[2];
 	idWinding2D			winding;
+	idVec3				planes[MAX_POINTS_ON_WINDING_2D];	// precomputed normalized edge planes
+	int					numPlanes;
 	idEntity *			entity;
 } obstacle_t;
+
+static ID_INLINE void BuildObstaclePlanes( obstacle_t &obstacle ) {
+	const int numPoints = obstacle.winding.GetNumPoints();
+	obstacle.numPlanes = ( numPoints >= 3 && numPoints <= MAX_POINTS_ON_WINDING_2D ) ? numPoints : 0;
+	for ( int i = 0; i < obstacle.numPlanes; i++ ) {
+		obstacle.planes[i] = idWinding2D::Plane2DFromPoints( obstacle.winding[i], obstacle.winding[( i + 1 ) % numPoints], true );
+	}
+}
+
+static ID_INLINE bool SegmentIntersectsObstacle2D( const obstacle_t &ob, const idVec2 &start, const idVec2 &dir, float &scale1, float &scale2, int edgeNums[2] ) {
+	const int numPlanes = ob.numPlanes;
+	if ( numPlanes < 3 ) {
+		return false;
+	}
+
+	float tEnter = -idMath::INFINITY;
+	float tExit = idMath::INFINITY;
+	int enterEdge = -1;
+	int exitEdge = -1;
+
+	for ( int i = 0; i < numPlanes; i++ ) {
+		const idVec3 &plane = ob.planes[i];
+		const float dist = plane.x * start.x + plane.y * start.y + plane.z;
+		const float denom = plane.x * dir.x + plane.y * dir.y;
+
+		if ( idMath::Fabs( denom ) < 1e-6f ) {
+			if ( dist > 0.0f ) {
+				return false;
+			}
+			continue;
+		}
+
+		const float t = -dist / denom;
+		if ( denom < 0.0f ) {
+			if ( t > tEnter ) {
+				tEnter = t;
+				enterEdge = i;
+			}
+		} else {
+			if ( t < tExit ) {
+				tExit = t;
+				exitEdge = i;
+			}
+		}
+
+		if ( tEnter > tExit ) {
+			return false;
+		}
+	}
+
+	if ( enterEdge < 0 || exitEdge < 0 ) {
+		return false;
+	}
+
+	scale1 = tEnter;
+	scale2 = tExit;
+	if ( edgeNums ) {
+		edgeNums[0] = enterEdge;
+		edgeNums[1] = exitEdge;
+	}
+	return true;
+}
+
+static ID_INLINE bool PointInsideObstaclePlanes( const obstacle_t &ob, const idVec2 &point, const float epsilon ) {
+	if ( ob.numPlanes < 3 ) {
+		return false;
+	}
+	for ( int i = 0; i < ob.numPlanes; i++ ) {
+		const idVec3 &plane = ob.planes[i];
+		if ( plane.x * point.x + plane.y * point.y + plane.z > epsilon ) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool LineIntersectsWall( const obstacle_t *obstacles, int numObstacles, const idVec2 &start, const idVec2 &end ) {
+	const idVec2 delta = end - start;
+	if ( delta.LengthSqr() < 1e-6f ) {
+		return false;
+	}
+
+	idVec2 bounds[2];
+	bounds[0] = start - idVec2( CM_BOX_EPSILON, CM_BOX_EPSILON );
+	bounds[1] = start + idVec2( CM_BOX_EPSILON, CM_BOX_EPSILON );
+	bounds[FLOATSIGNBITNOTSET( delta.x )].x += delta.x;
+	bounds[FLOATSIGNBITNOTSET( delta.y )].y += delta.y;
+
+	float scale1, scale2;
+	int edgeNums[2];
+	for ( int i = 0; i < numObstacles; i++ ) {
+		if ( obstacles[i].entity != NULL ) {
+			continue;
+		}
+		if ( bounds[0].x > obstacles[i].bounds[1].x || bounds[0].y > obstacles[i].bounds[1].y ||
+				bounds[1].x < obstacles[i].bounds[0].x || bounds[1].y < obstacles[i].bounds[0].y ) {
+			continue;
+		}
+		if ( SegmentIntersectsObstacle2D( obstacles[i], start, delta, scale1, scale2, edgeNums ) ) {
+			if ( scale2 > 0.01f && scale1 < 0.99f ) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
 
 typedef struct pathNode_s {
 	int					dir;
@@ -74,6 +182,10 @@ bool LineIntersectsPath( const idVec2 &start, const idVec2 &end, const pathNode_
 	float d0, d1, d2, d3;
 	idVec3 plane1, plane2;
 
+	if ( !node ) {
+		return false;
+	}
+
 	plane1 = idWinding2D::Plane2DFromPoints( start, end );
 	d0 = plane1.x * node->pos.x + plane1.y * node->pos.y + plane1.z;
 	while( node->parent ) {
@@ -107,7 +219,7 @@ int PointInsideObstacle( const obstacle_t *obstacles, const int numObstacles, co
 			continue;
 		}
 
-		if ( !obstacles[i].winding.PointInside( point, 0.1f ) ) {
+		if ( !PointInsideObstaclePlanes( obstacles[i], point, 0.1f ) ) {
 			continue;
 		}
 
@@ -125,7 +237,6 @@ GetPointOutsideObstacles
 void GetPointOutsideObstacles( const obstacle_t *obstacles, const int numObstacles, idVec2 &point, int *obstacle, int *edgeNum ) {
 	int i, j, k, n, bestObstacle, bestEdgeNum, queueStart, queueEnd, edgeNums[2];
 	float d, bestd, scale[2];
-	idVec3 plane, bestPlane;
 	idVec2 newPoint, dir, bestPoint;
 	int *queue;
 	bool *obstacleVisited;
@@ -143,26 +254,33 @@ void GetPointOutsideObstacles( const obstacle_t *obstacles, const int numObstacl
 		return;
 	}
 
-	const idWinding2D &w = obstacles[bestObstacle].winding;
+	const bool startedInWall = ( obstacles[bestObstacle].entity == NULL );
+	const obstacle_t &bestOb = obstacles[bestObstacle];
 	bestd = idMath::INFINITY;
-	bestEdgeNum = 0;
-	for ( i = 0; i < w.GetNumPoints(); i++ ) {
-		plane = idWinding2D::Plane2DFromPoints( w[(i+1)%w.GetNumPoints()], w[i], true );
-		d = plane.x * point.x + plane.y * point.y + plane.z;
+	bestEdgeNum = -1;
+	bestPoint = point;
+	// Try every edge of the containing obstacle (nearest clear & wall-safe push wins)
+	// so being pressed near a wall does not trap the AI when the closest edge crosses that wall.
+	for ( i = 0; i < bestOb.numPlanes; i++ ) {
+		const idVec3 &outPlane = bestOb.planes[i];
+		d = -( outPlane.x * point.x + outPlane.y * point.y + outPlane.z );
 		if ( d < bestd ) {
-			bestd = d;
-			bestPlane = plane;
-			bestEdgeNum = i;
+			newPoint = point + ( d + PUSH_OUTSIDE_OBSTACLES ) * outPlane.ToVec2();
+			if ( PointInsideObstacle( obstacles, numObstacles, newPoint ) == -1 &&
+					( startedInWall || !LineIntersectsWall( obstacles, numObstacles, point, newPoint ) ) ) {
+				bestd = d;
+				bestPoint = newPoint;
+				bestEdgeNum = i;
+			}
 		}
 		// if this is a wall always try to pop out at the first edge
-		if ( obstacles[bestObstacle].entity == NULL ) {
+		if ( startedInWall ) {
 			break;
 		}
 	}
 
-	newPoint = point - ( bestd + PUSH_OUTSIDE_OBSTACLES ) * bestPlane.ToVec2();
-	if ( PointInsideObstacle( obstacles, numObstacles, newPoint ) == -1 ) {
-		point = newPoint;
+	if ( bestEdgeNum != -1 ) {
+		point = bestPoint;
 		if ( obstacle ) {
 			*obstacle = bestObstacle;
 		}
@@ -183,7 +301,9 @@ void GetPointOutsideObstacles( const obstacle_t *obstacles, const int numObstacl
 	obstacleVisited[bestObstacle] = true;
 
 	bestd = idMath::INFINITY;
-	for ( i = queue[0]; queueStart < queueEnd; i = queue[++queueStart] ) {
+	const float bfsBoundsPad = PUSH_OUTSIDE_OBSTACLES + 0.25f;
+	while ( queueStart < queueEnd ) {
+		i = queue[queueStart++];
 		w1 = obstacles[i].winding;
 		w1.Expand( PUSH_OUTSIDE_OBSTACLES );
 
@@ -192,9 +312,12 @@ void GetPointOutsideObstacles( const obstacle_t *obstacles, const int numObstacl
 			if ( obstacleVisited[j] ) {
 				continue;
 			}
-			// if the bounds do not intersect
-			if ( obstacles[j].bounds[0].x > obstacles[i].bounds[1].x || obstacles[j].bounds[0].y > obstacles[i].bounds[1].y ||
-					obstacles[j].bounds[1].x < obstacles[i].bounds[0].x || obstacles[j].bounds[1].y < obstacles[i].bounds[0].y ) {
+			// Include obstacles separated by <= PUSH_OUTSIDE_OBSTACLES + 0.25f so adjacent blockers
+			// overlapping the expanded w1 winding are explored.
+			if ( obstacles[j].bounds[0].x > obstacles[i].bounds[1].x + bfsBoundsPad ||
+					obstacles[j].bounds[0].y > obstacles[i].bounds[1].y + bfsBoundsPad ||
+					obstacles[j].bounds[1].x < obstacles[i].bounds[0].x - bfsBoundsPad ||
+					obstacles[j].bounds[1].y < obstacles[i].bounds[0].y - bfsBoundsPad ) {
 				continue;
 			}
 
@@ -265,9 +388,9 @@ bool GetFirstBlockingObstacle( const obstacle_t *obstacles, int numObstacles, in
 				bounds[1].x < obstacles[i].bounds[0].x || bounds[1].y < obstacles[i].bounds[0].y ) {
 			continue;
 		}
-		if ( obstacles[i].winding.RayIntersection( startPos, delta, scale1, scale2, edgeNums ) ) {
-			if ( scale1 < blockingScale && scale1 * dist > -0.01f && scale2 * dist > 0.01f ) {
-				blockingScale = scale1;
+		if ( SegmentIntersectsObstacle2D( obstacles[i], startPos, delta, scale1, scale2, edgeNums ) ) {
+			if ( scale2 * dist > 0.01f && scale1 < blockingScale ) {
+				blockingScale = Max( 0.0f, scale1 );
 				blockingObstacle = i;
 				blockingEdgeNum = edgeNums[0];
 			}
@@ -312,7 +435,7 @@ int GetObstacles( const idPhysics *physics, const idAAS *aas, const idEntity *ig
 	// find all obstacles touching the clip bounds
 	numListedClipModels = gameLocal.clip.ClipModelsTouchingBounds( clipBounds, clipMask, clipModelList, MAX_GENTITIES );
 
-	for ( i = 0; i < numListedClipModels && numObstacles < MAX_OBSTACLES; i++ ) {
+	for ( i = 0; i < numListedClipModels && numObstacles < maxObstacles; i++ ) {
 		clipModel = clipModelList[i];
 		obEnt = clipModel->GetEntity();
 
@@ -377,6 +500,7 @@ int GetObstacles( const idPhysics *physics, const idAAS *aas, const idEntity *ig
 		// expand the 2D winding for collision with a 2D box
 		obstacle.winding.ExpandForAxialBox( expBounds );
 		obstacle.winding.GetBounds( obstacle.bounds );
+		BuildObstaclePlanes( obstacle );
 		obstacle.entity = obEnt;
 	}
 
@@ -394,28 +518,77 @@ int GetObstacles( const idPhysics *physics, const idAAS *aas, const idEntity *ig
 
 	// create obstacles for AAS walls
 	if ( aas ) {
-		float halfBoundsSize = ( expBounds[ 1 ].x - expBounds[ 0 ].x ) * 0.5f;
+		const float halfBoundsSize = ( expBounds[ 1 ].x - expBounds[ 0 ].x ) * 0.5f;
+		const float clipMinX = clipBounds[0].x - halfBoundsSize - 2.0f;
+		const float clipMinY = clipBounds[0].y - halfBoundsSize - 2.0f;
+		const float clipMaxX = clipBounds[1].x + halfBoundsSize + 2.0f;
+		const float clipMaxY = clipBounds[1].y + halfBoundsSize + 2.0f;
 
-		numWallEdges = aas->GetWallEdges( areaNum, clipBounds, TFL_WALK, wallEdges, MAX_AAS_WALL_EDGES );
+		numWallEdges = aas->GetWallEdges( areaNum, clipBounds, TFL_WALK | TFL_AIR, wallEdges, MAX_AAS_WALL_EDGES );
 		aas->SortWallEdges( wallEdges, numWallEdges );
 
-		lastVerts[0] = lastVerts[1] = 0;
+		lastVerts[0] = lastVerts[1] = -1;
 		lastEdgeNormal.Zero();
-		nextVerts[0] = nextVerts[1] = 0;
-		for ( i = 0; i < numWallEdges && numObstacles < MAX_OBSTACLES; i++ ) {
-            aas->GetEdge( wallEdges[i], start, end );
-			aas->GetEdgeVertexNumbers( wallEdges[i], verts );
-			edgeDir = end.ToVec2() - start.ToVec2();
-			edgeDir.Normalize();
-			edgeNormal.x = edgeDir.y;
-			edgeNormal.y = -edgeDir.x;
-			if ( i < numWallEdges-1 ) {
+		bool hasNextEdge = false;
+		bool nextEdgeValid = false;
+		nextVerts[0] = nextVerts[1] = -1;
+		nextEdgeDir.Zero();
+		nextEdgeNormal.Zero();
+
+		for ( i = 0; i < numWallEdges && numObstacles < maxObstacles; i++ ) {
+			bool edgeValid;
+			if ( hasNextEdge ) {
+				start = nextStart;
+				end = nextEnd;
+				verts[0] = nextVerts[0];
+				verts[1] = nextVerts[1];
+				edgeDir = nextEdgeDir;
+				edgeNormal = nextEdgeNormal;
+				edgeValid = nextEdgeValid;
+			} else {
+				aas->GetEdge( wallEdges[i], start, end );
+				aas->GetEdgeVertexNumbers( wallEdges[i], verts );
+				edgeDir = end.ToVec2() - start.ToVec2();
+				edgeValid = ( edgeDir.Normalize() >= 1e-4f );
+				if ( edgeValid ) {
+					edgeNormal.x = edgeDir.y;
+					edgeNormal.y = -edgeDir.x;
+				}
+			}
+
+			if ( i < numWallEdges - 1 ) {
 				aas->GetEdge( wallEdges[i+1], nextStart, nextEnd );
 				aas->GetEdgeVertexNumbers( wallEdges[i+1], nextVerts );
 				nextEdgeDir = nextEnd.ToVec2() - nextStart.ToVec2();
-				nextEdgeDir.Normalize();
-				nextEdgeNormal.x = nextEdgeDir.y;
-				nextEdgeNormal.y = -nextEdgeDir.x;
+				nextEdgeValid = ( nextEdgeDir.Normalize() >= 1e-4f );
+				if ( nextEdgeValid ) {
+					nextEdgeNormal.x = nextEdgeDir.y;
+					nextEdgeNormal.y = -nextEdgeDir.x;
+				} else {
+					nextVerts[0] = nextVerts[1] = -1;
+				}
+				hasNextEdge = true;
+			} else {
+				hasNextEdge = false;
+				nextEdgeValid = false;
+				nextVerts[0] = nextVerts[1] = -1;
+			}
+
+			if ( !edgeValid ) {
+				lastVerts[0] = lastVerts[1] = -1;
+				continue;
+			}
+
+			// Cull distant wall edges whose 2D AABB lies completely outside clipBounds.
+			const float edgeMinX = Min( start.x, end.x );
+			const float edgeMaxX = Max( start.x, end.x );
+			const float edgeMinY = Min( start.y, end.y );
+			const float edgeMaxY = Max( start.y, end.y );
+			if ( edgeMaxX < clipMinX || edgeMinX > clipMaxX || edgeMaxY < clipMinY || edgeMinY > clipMaxY ) {
+				lastVerts[0] = verts[0];
+				lastVerts[1] = verts[1];
+				lastEdgeNormal = edgeNormal;
+				continue;
 			}
 
 			obstacle_t &obstacle = obstacles[numObstacles++];
@@ -435,9 +608,11 @@ int GetObstacles( const idPhysics *physics, const idAAS *aas, const idEntity *ig
 				obstacle.winding[0] += edgeDir;
 			}
 			obstacle.winding.GetBounds( obstacle.bounds );
+			BuildObstaclePlanes( obstacle );
 			obstacle.entity = NULL;
 
-			memcpy( lastVerts, verts, sizeof( lastVerts ) );
+			lastVerts[0] = verts[0];
+			lastVerts[1] = verts[1];
 			lastEdgeNormal = edgeNormal;
 		}
 	}
@@ -510,15 +685,21 @@ bool GetPathNodeDelta( pathNode_t *node, const obstacle_t *obstacles, const idVe
 	pathNode_t *n;
 
 	numPoints = obstacles[node->obstacle].winding.GetNumPoints();
+	if ( numPoints < 2 ) {
+		return false;
+	}
 
 	// get delta along the current edge
-	while( 1 ) {
+	for ( int attempts = 0; attempts < numPoints; attempts++ ) {
 		edgeNum = ( node->edgeNum + node->dir ) % numPoints;
 		node->delta = obstacles[node->obstacle].winding[edgeNum] - node->pos;
 		if ( node->delta.LengthSqr() > 0.01f ) {
 			break;
 		}
 		node->edgeNum = ( node->edgeNum + numPoints + ( 2 * node->dir - 1 ) ) % numPoints;
+	}
+	if ( node->delta.LengthSqr() <= 0.01f ) {
+		return false;
 	}
 
 	// if not blocked
@@ -744,6 +925,10 @@ int OptimizePath( const pathNode_t *root, const pathNode_t *leafNode, const obst
 			curPos = curNode->pos;
 			curDelta = nextNode->pos - curPos;
 			curLength = curDelta.Length();
+			if ( curLength < 1e-4f ) {
+				break;
+			}
+			const float invCurLength = 1.0f / curLength;
 
 			// get bounds for the current movement delta
 			bounds[0] = curPos - idVec2( CM_BOX_EPSILON, CM_BOX_EPSILON );
@@ -751,17 +936,18 @@ int OptimizePath( const pathNode_t *root, const pathNode_t *leafNode, const obst
 			bounds[FLOATSIGNBITNOTSET(curDelta.x)].x += curDelta.x;
 			bounds[FLOATSIGNBITNOTSET(curDelta.y)].y += curDelta.y;
 
-			// test if the shortcut intersects with any obstacles
+			// test if the shortcut intersects with any obstacles using exact interval overlap
+			// [scale1, scale2] against [minT, maxT] (allows grazing curNode/nextNode corners
+			// while rejecting segments wholly inside an obstacle where scale1 < 0 && scale2 > 1).
 			for ( i = 0; i < numObstacles; i++ ) {
 				if ( bounds[0].x > obstacles[i].bounds[1].x || bounds[0].y > obstacles[i].bounds[1].y ||
 						bounds[1].x < obstacles[i].bounds[0].x || bounds[1].y < obstacles[i].bounds[0].y ) {
 					continue;
 				}
-				if ( obstacles[i].winding.RayIntersection( curPos, curDelta, scale1, scale2, edgeNums ) ) {
-					if ( scale1 >= 0.0f && scale1 <= 1.0f && ( i != nextNode->obstacle || scale1 * curLength < curLength - 0.5f ) ) {
-						break;
-					}
-					if ( scale2 >= 0.0f && scale2 <= 1.0f && ( i != nextNode->obstacle || scale2 * curLength < curLength - 0.5f ) ) {
+				if ( SegmentIntersectsObstacle2D( obstacles[i], curPos, curDelta, scale1, scale2, edgeNums ) ) {
+					const float minT = ( i == curNode->obstacle ) ? Min( 0.5f, 0.5f * invCurLength ) : 0.0f;
+					const float maxT = ( i == nextNode->obstacle ) ? Max( 0.5f, 1.0f - 0.5f * invCurLength ) : 1.0f;
+					if ( scale1 < maxT && scale2 > minT ) {
 						break;
 					}
 				}
@@ -769,6 +955,10 @@ int OptimizePath( const pathNode_t *root, const pathNode_t *leafNode, const obst
 			if ( i >= numObstacles ) {
 				break;
 			}
+		}
+
+		if ( numPathPoints >= MAX_OBSTACLE_PATH ) {
+			break;
 		}
 
 		// store the next position along the optimized path
@@ -794,7 +984,7 @@ float PathLength( idVec2 optimizedPath[MAX_OBSTACLE_PATH], int numPathPoints, co
 	}
 
 	// add penalty if this path does not go in the current direction
-	if ( curDir * ( optimizedPath[1] - optimizedPath[0] ) < 0.0f ) {
+	if ( numPathPoints >= 2 && curDir * ( optimizedPath[1] - optimizedPath[0] ) < 0.0f ) {
 		pathLength += 100.0f;
 	}
 	return pathLength;
@@ -827,16 +1017,18 @@ bool FindOptimalPath( const pathNode_t *root, const obstacle_t *obstacles, int n
 	node = root;
 	while( node ) {
 
-		pathToGoalExists |= ( node->dist < 0.1f );
+		const bool nodeAtGoal = ( node->dist < 0.1f );
+		const bool bestAtGoal = ( bestNode->dist < 0.1f );
+		pathToGoalExists |= nodeAtGoal;
 
-		if ( node->dist <= bestNode->dist ) {
+		if ( node != root && ( ( nodeAtGoal && !bestAtGoal ) || ( nodeAtGoal == bestAtGoal && node->dist < bestNode->dist + 0.1f ) ) ) {
 
-			if ( idMath::Fabs( node->dist - bestNode->dist ) < 0.1f ) {
+			if ( nodeAtGoal == bestAtGoal && idMath::Fabs( node->dist - bestNode->dist ) < 0.1f ) {
 
 				if ( !optimizedPathCalculated ) {
 					bestNumPathPoints = OptimizePath( root, bestNode, obstacles, numObstacles, optimizedPath );
 					bestPathLength = PathLength( optimizedPath, bestNumPathPoints, curDir.ToVec2() );
-					seekPos.ToVec2() = optimizedPath[1];
+					seekPos.ToVec2() = ( bestNumPathPoints > 1 ) ? optimizedPath[1] : optimizedPath[0];
 				}
 
 				numPathPoints = OptimizePath( root, node, obstacles, numObstacles, optimizedPath );
@@ -846,7 +1038,7 @@ bool FindOptimalPath( const pathNode_t *root, const obstacle_t *obstacles, int n
 					bestNode = node;
 					bestNumPathPoints = numPathPoints;
 					bestPathLength = pathLength;
-					seekPos.ToVec2() = optimizedPath[1];
+					seekPos.ToVec2() = ( numPathPoints > 1 ) ? optimizedPath[1] : optimizedPath[0];
 				}
 				optimizedPathCalculated = true;
 
@@ -881,8 +1073,8 @@ bool FindOptimalPath( const pathNode_t *root, const obstacle_t *obstacles, int n
 		}
 		//HUMANHEAD END
 	} else if ( !optimizedPathCalculated ) {
-		OptimizePath( root, bestNode, obstacles, numObstacles, optimizedPath );
-		seekPos.ToVec2() = optimizedPath[1];
+		numPathPoints = OptimizePath( root, bestNode, obstacles, numObstacles, optimizedPath );
+		seekPos.ToVec2() = ( numPathPoints > 1 ) ? optimizedPath[1] : optimizedPath[0];
 	}
 
 	if ( ai_showObstacleAvoidance.GetBool() ) {
@@ -931,7 +1123,9 @@ bool idAI::FindPathAroundObstacles( const idPhysics *physics, const idAAS *aas, 
 
 	// get the AAS area number and a valid point inside that area
 	areaNum = aas->PointReachableAreaNum( path.startPosOutsideObstacles, bounds, (AREA_REACHABLE_WALK|AREA_REACHABLE_FLY) );
-	aas->PushPointIntoAreaNum( areaNum, path.startPosOutsideObstacles );
+	if ( areaNum > 0 ) {
+		aas->PushPointIntoAreaNum( areaNum, path.startPosOutsideObstacles );
+	}
 
 	// get all the nearby obstacles
 	numObstacles = GetObstacles( physics, aas, ignore, areaNum, path.startPosOutsideObstacles, path.seekPosOutsideObstacles, obstacles, MAX_OBSTACLES, clipBounds );
@@ -1056,7 +1250,11 @@ bool PathTrace( const idEntity *ent, const idAAS *aas, const idVec3 &start, cons
 
 			trace.fraction = aasTrace.fraction;
 			trace.endPos = aasTrace.endpos;
-			trace.normal = aas->GetPlane( aasTrace.planeNum ).Normal();
+			if ( aasTrace.lastAreaNum != 0 && aasTrace.planeNum > 0 ) {
+				trace.normal = aas->GetPlane( aasTrace.planeNum ).Normal();
+			} else {
+				trace.normal.Zero();
+			}
 			trace.blockingEntity = gameLocal.world;
 
 			if ( aasTrace.fraction < 1.0f ) {
@@ -1128,6 +1326,16 @@ bool idAI::PredictPath( const idEntity *ent, const idAAS *aas, const idVec3 &sta
 		invGravityDir = idVec3( 0, 0, 1 );
 		maxStepHeight = 14.0f;
 		minFloorCos = 0.7f;
+	}
+
+	// Do not apply downward gravity during path prediction for flyers or zero-gravity entities.
+	if ( ent && ent->GetPhysics() ) {
+		const bool zeroGravPhys = ( ent->GetPhysics()->GetGravity().LengthSqr() < 1e-4f );
+		const bool flyingAI = ent->IsType( idAI::Type ) &&
+			( static_cast<const idAI *>( ent )->GetMoveType() == MOVETYPE_FLY );
+		if ( zeroGravPhys || flyingAI ) {
+			gravity.Zero();
+		}
 	}
 
 	path.endPos = start;
@@ -1203,8 +1411,13 @@ bool idAI::PredictPath( const idEntity *ent, const idAAS *aas, const idVec3 &sta
 					break;
 				}
 
-				// save last result
+				// save last result; raise at most twice (2x maxStepHeight above lineStart) so a
+				// sub-step can climb two risers, since no forward trace would follow a third raise
 				lastEnd = trace.endPos;
+				if ( step >= 2 ) {
+					curStart = lastEnd;
+					break;
+				}
 
 				// step up
 				stepUp = invGravityDir * maxStepHeight;
@@ -1327,6 +1540,10 @@ Returns the maximum hieght of a given trajectory
 static float HeightForTrajectory( const idVec3 &start, float zVel, float gravity ) {
 	float maxHeight, t;
 
+	if ( idMath::Fabs( gravity ) < 0.001f || ( gravity < 0.0f && zVel <= 0.0f ) ) {
+		return start.z;
+	}
+
 	t = zVel / gravity;
 	// maximum height of projectile
 	maxHeight = start.z - 0.5f * gravity * ( t * t );
@@ -1346,35 +1563,44 @@ bool idAI::TestTrajectory( const idVec3 &start, const idVec3 &end, float zVel, f
 	trace_t trace;
 	bool result;
 
-	t = zVel / gravity;
-	// maximum height of projectile
-	maxHeight = start.z - 0.5f * gravity * ( t * t );
-	// time it takes to fall from the top to the end height
-	t = idMath::Sqrt( ( maxHeight - end.z ) / ( 0.5f * -gravity ) );
-
 	// start of parabolic
 	points[0] = start;
 
-	if ( t < time ) {
-		numSegments = 4;
-		// point in the middle between top and start
-		t2 = ( time - t ) * 0.5f;
-		points[1].ToVec2() = start.ToVec2() + (end.ToVec2() - start.ToVec2()) * ( t2 / time );
-		points[1].z = start.z + t2 * zVel + 0.5f * gravity * t2 * t2;
-		// top of parabolic
-		t2 = time - t;
-		points[2].ToVec2() = start.ToVec2() + (end.ToVec2() - start.ToVec2()) * ( t2 / time );
-		points[2].z = start.z + t2 * zVel + 0.5f * gravity * t2 * t2;
-		// point in the middel between top and end
-		t2 = time - t * 0.5f;
-		points[3].ToVec2() = start.ToVec2() + (end.ToVec2() - start.ToVec2()) * ( t2 / time );
-		points[3].z = start.z + t2 * zVel + 0.5f * gravity * t2 * t2;
+	if ( idMath::Fabs( gravity ) < 0.001f || time <= 0.0f ) {
+		numSegments = 1;
 	} else {
-		numSegments = 2;
-		// point halfway through
-		t2 = time * 0.5f;
-		points[1].ToVec2() = start.ToVec2() + ( end.ToVec2() - start.ToVec2() ) * 0.5f;
-		points[1].z = start.z + t2 * zVel + 0.5f * gravity * t2 * t2;
+		if ( gravity < 0.0f && zVel <= 0.0f ) {
+			maxHeight = start.z;
+		} else {
+			t = zVel / gravity;
+			// maximum height of projectile
+			maxHeight = start.z - 0.5f * gravity * ( t * t );
+		}
+		// time it takes to fall from the top to the end height
+		const float fallHeight = Max( 0.0f, maxHeight - end.z );
+		t = ( gravity < 0.0f ) ? idMath::Sqrt( fallHeight / ( 0.5f * -gravity ) ) : time;
+
+		if ( t < time ) {
+			numSegments = 4;
+			// point in the middle between top and start
+			t2 = ( time - t ) * 0.5f;
+			points[1].ToVec2() = start.ToVec2() + (end.ToVec2() - start.ToVec2()) * ( t2 / time );
+			points[1].z = start.z + t2 * zVel + 0.5f * gravity * t2 * t2;
+			// top of parabolic
+			t2 = time - t;
+			points[2].ToVec2() = start.ToVec2() + (end.ToVec2() - start.ToVec2()) * ( t2 / time );
+			points[2].z = start.z + t2 * zVel + 0.5f * gravity * t2 * t2;
+			// point in the middel between top and end
+			t2 = time - t * 0.5f;
+			points[3].ToVec2() = start.ToVec2() + (end.ToVec2() - start.ToVec2()) * ( t2 / time );
+			points[3].z = start.z + t2 * zVel + 0.5f * gravity * t2 * t2;
+		} else {
+			numSegments = 2;
+			// point halfway through
+			t2 = time * 0.5f;
+			points[1].ToVec2() = start.ToVec2() + ( end.ToVec2() - start.ToVec2() ) * 0.5f;
+			points[1].z = start.z + t2 * zVel + 0.5f * gravity * t2 * t2;
+		}
 	}
 
 	// end of parabolic

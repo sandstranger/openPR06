@@ -21,6 +21,39 @@ END_CLASS
 //
 //=============================================================================
 
+hhDeathWraith::hhDeathWraith()
+	: circleDist( 100.0f )
+	, circleSpeed( 10.0f )
+	, circleHeight( 100.0f )
+	, circleClockwise( true )
+	, attackTimeMin( 240 )
+	, attackTimeDelta( 240 )
+	, chargeAxis( mat3_identity )
+	, healthWraith( false ) {
+}
+
+void hhDeathWraith::Save( idSaveGame *savefile ) const {
+	savefile->WriteFloat( circleDist );
+	savefile->WriteFloat( circleSpeed );
+	savefile->WriteFloat( circleHeight );
+	savefile->WriteBool( circleClockwise );
+	savefile->WriteInt( attackTimeMin );
+	savefile->WriteInt( attackTimeDelta );
+	savefile->WriteMat3( chargeAxis );
+	savefile->WriteBool( healthWraith );
+}
+
+void hhDeathWraith::Restore( idRestoreGame *savefile ) {
+	savefile->ReadFloat( circleDist );
+	savefile->ReadFloat( circleSpeed );
+	savefile->ReadFloat( circleHeight );
+	savefile->ReadBool( circleClockwise );
+	savefile->ReadInt( attackTimeMin );
+	savefile->ReadInt( attackTimeDelta );
+	savefile->ReadMat3( chargeAxis );
+	savefile->ReadBool( healthWraith );
+}
+
 void hhDeathWraith::Spawn() {
 	// Each wraith is assigned a random distance, rotation speed, and height around the enemy
 	idVec3 minCircleInfo = spawnArgs.GetVector( "min_circleInfo", "100 10 100" ); // dist, speed, height
@@ -80,6 +113,10 @@ gameRenderWorld->DebugLine(colorWhite, GetOrigin(), GetOrigin()+idVec3(0,0,5), 5
 	//		and we want the wraiths to try to target the player's proxy.
 	//		We could either have this check via a heartbeat, or have some type of broadcast message when the player spiritwalks (?)
 	Event_FindEnemy( false );
+
+	if ( !enemy.IsValid() ) {
+		return;
+	}
 
 	// Ensure that the wraith is on the correct path, and if not, then set the wraith's velocity and angle to return to the path
 	origin = GetOrigin();

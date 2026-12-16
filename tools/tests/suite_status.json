@@ -3,26 +3,11 @@
   "about": "Scripts in tools/tests/ that a plain full run cannot judge. tools/validation/run_test_suite.py skips the listed groups by default and reports them apart, so a failure outside them is new drift. Remove a script from a group as soon as it is ported, or delete it if it has no openPR06 subject. Every other script must pass when run bare from the repository root.",
   "groups": {
     "deferred-release-lane": {
-      "reason": "Inherited openQ4 macOS, packaging and release-lane fixtures. They pin the DISABLED openQ4 workflows, openQ4 package names, split game-sp/game-mp modules or openQ4 evidence documents. They are kept for the lane rebuild tracked as TODO-RELEASE-LANES in docs/dev/prey-rebase/status-ledger.md, and are not openPR06 checks until then.",
+      "reason": "Remaining inherited openQ4 release-lane fixtures that require openQ4-era issue templates, multi-release changelog history, or large Q4 packaging fixtures tracked under TODO-RELEASE-LANES in docs/dev/prey-rebase/status-ledger.md.",
       "tests": [
-        "macos_apple_gl21_arb2_corridor",
-        "macos_dedicated_server_smoke_contract",
-        "macos_evidence_plumbing",
-        "macos_intel_ci",
-        "macos_local_validation_track",
-        "macos_matrix_policy",
         "macos_metal_bridge",
-        "macos_native_backend_containment",
-        "macos_openal_provider_policy",
-        "macos_package_policy",
-        "macos_package_robustness",
-        "macos_renderer_backend_policy",
-        "macos_shadow_policy",
         "macos_support_claim_policy",
         "macos_support_intake",
-        "macos_symbolication_policy",
-        "macos_universal2_assembly",
-        "macos_universal2_runtime",
         "release_tooling_safety"
       ]
     },
@@ -38,6 +23,7 @@
         "generate_compressor_test",
         "generate_dict_identity_test",
         "generate_file_memory_test",
+        "generate_frustum_test",
         "png_codec",
         "renderer_hdr_output",
         "renderer_vulkan_ray_tracing",

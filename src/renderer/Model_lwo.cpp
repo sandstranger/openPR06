@@ -1025,7 +1025,7 @@ read requests until flen is reset.
 
 #define FLEN_ERROR -9999
 
-static int flen;
+static thread_local int flen;
 
 void set_flen( int i ) { flen = i; }
 

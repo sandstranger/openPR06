@@ -1171,11 +1171,15 @@ void idProjectile::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 	idVec3 pushVel = physicsObj.GetPushedLinearVelocity();
 
 	//HUMANHEAD rww - i have seen this happen, not yet sure what causes it.
-	assert(newState <= COLLIDED);
+	if ( msg.IsReadOverflowed() || newState < SPAWNED || newState > COLLIDED ) {
+		return;
+	}
 	//HUMANHEAD END
 
-	if (state != EXPLODED && state != FIZZLED || state != COLLIDED) { //HUMANHEAD rww
-		while( state != newState ) {
+	if ( state != EXPLODED && state != FIZZLED && state != COLLIDED ) { //HUMANHEAD rww
+		int maxTransitions = 8;
+		while( state != newState && --maxTransitions >= 0 ) {
+			const projectileState_t prevState = state;
 			switch( state ) {
 				case SPAWNED: {
 					//HUMANHEAD rww - supply origin/axis
@@ -1192,6 +1196,9 @@ void idProjectile::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 						ax = hhSelf->launchQuat.ToMat3();
 						Create( owner.GetEntity(), origin, ax );
 						hhSelf->Launch(origin, ax, pushVel);
+					} else {
+						Create( owner.GetEntity(), origin, ax );
+						Launch( origin, ax[0], pushVel );
 					}
 					//HUMAMHEAD END
 					break;
@@ -1246,6 +1253,9 @@ void idProjectile::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 					state = SPAWNED;
 					break;
 				}
+			}
+			if ( state == prevState ) {
+				break;
 			}
 		}
 	}

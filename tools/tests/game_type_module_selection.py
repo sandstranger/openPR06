@@ -75,11 +75,13 @@ def validate_shutdown_lifecycle_contract(common: str) -> None:
 
     reject(unload, "game->Shutdown();", "binary-only game module unload")
     reject(unload, "game->ShutdownAfterDecls();", "binary-only game module unload")
-    # Two engine-driven paths: ShutdownGame, and the campaign remount, which
-    # unloads the module without tearing the rest of the engine down.
-    if common.count("game->Shutdown();") != 2:
+    # Three engine-driven paths: ShutdownGame, the campaign remount (which
+    # unloads the module without tearing the rest of the engine down), and the
+    # resident game mode switch (which switches SP/MP in place without unloading
+    # the module or tearing the rest of the engine down).
+    if common.count("game->Shutdown();") != 3:
         raise AssertionError("game module must receive exactly one engine-driven early shutdown per lifecycle path")
-    if common.count("game->ShutdownAfterDecls();") != 2:
+    if common.count("game->ShutdownAfterDecls();") != 3:
         raise AssertionError("game module must receive exactly one engine-driven late finalization per lifecycle path")
     remount = function_body(common, "bool idCommonLocal::RemountCampaign( const char *gameDir, const char *gameBase )",
         "campaign remount")
@@ -103,9 +105,27 @@ def validate_shutdown_lifecycle_contract(common: str) -> None:
         raise AssertionError("campaign remount must retire the game module, its decls and the search path in order")
     for guard in ("if ( game != NULL && !gameShutdownCalled )", "if ( game != NULL && !gameShutdownAfterDeclsCalled )"):
         require(remount, guard, "campaign remount one-shot game lifecycle")
-    shutdown_without_remount = common.replace(remount, "")
+    mode_switch = function_body(common, "void idCommonLocal::SwitchGameModeInPlace( const char *requestedModule, bool &oldShutdownComplete, bool &newInitStarted )",
+        "resident game mode switch")
+    mode_switch_order = [
+        "openQ4_singleplayerGameModuleReady.store( false, std::memory_order_release );",
+        "gameShutdownCalled = true;",
+        "game->Shutdown();",
+        "collisionModelManager->Shutdown();",
+        "DeclManager_ReleaseModuleDecls();",
+        "gameShutdownAfterDeclsCalled = true;",
+        "game->ShutdownAfterDecls();",
+        "LoadGameDLL();",
+    ]
+    mode_switch_positions = [mode_switch.find(token) for token in mode_switch_order]
+    if -1 in mode_switch_positions or mode_switch_positions != sorted(mode_switch_positions):
+        raise AssertionError("resident game mode switch must retire the game module and its decls in order before reloading")
+    for guard in ("if ( game != NULL && !gameShutdownCalled )", "if ( game != NULL && !gameShutdownAfterDeclsCalled )"):
+        require(mode_switch, guard, "resident game mode switch one-shot game lifecycle")
+    reject(mode_switch, "UnloadGameDLL();", "resident game mode switch keeps game_<arch> loaded")
+    shutdown_without_remount = common.replace(remount, "").replace(mode_switch, "")
     if shutdown_without_remount.count("game->Shutdown();") != 1 or shutdown_without_remount.count("game->ShutdownAfterDecls();") != 1:
-        raise AssertionError("game module must receive exactly one engine-driven early shutdown outside the remount")
+        raise AssertionError("game module must receive exactly one engine-driven early shutdown outside the remount and mode switch")
 
     for token in (
         "gameShutdownCalled = false;",
@@ -736,7 +756,7 @@ def validate_decl_source_scanner_contract() -> None:
 
 def validate_renderer_module_fail_closed_contract() -> None:
     api = read(ROOT / "src" / "renderer" / "RenderModuleAPI.h")
-    require(api, "#define RENDER_API_VERSION\t\t\t43", "current renderer ABI")
+    require(api, "#define RENDER_API_VERSION\t\t\t44", "current renderer ABI")
 
     loader = read(ROOT / "src" / "renderer" / "RendererModule.cpp")
     require(
@@ -759,6 +779,123 @@ def validate_renderer_module_fail_closed_contract() -> None:
     )
 
 
+def validate_unified_sp_mp_mode_isolation() -> None:
+    session = read(ROOT / "src" / "framework" / "Session.cpp")
+    session_menu = read(ROOT / "src" / "framework" / "Session_menu.cpp")
+    async_net = read(ROOT / "src" / "framework" / "async" / "AsyncNetwork.cpp")
+    net_sys = read(ROOT / "src" / "framework" / "async" / "NetworkSystem.cpp")
+    mvd = read(ROOT / "src" / "framework" / "async" / "MultiViewDemo.cpp")
+    editor = read(ROOT / "src" / "framework" / "LevelEditor.cpp")
+
+    sp_support = cxx_function_body(
+        session, "[[maybe_unused]] static bool Session_ModuleSupportsSingleplayer("
+    )
+    require(sp_support, '"game"', "single-player module support")
+    reject(sp_support, '"game_mp"', "single-player module support")
+
+    mp_map = cxx_function_body(session, "bool Session_IsMultiplayerMapPath(")
+    for token in ('"Deathmatch"', '"Team DM"', '"game/dm"', '"mp/"'):
+        require(mp_map, token, "Prey multiplayer map classifier")
+
+    devmap = cxx_function_body(session, "static void Session_DevMap_f(")
+    require(
+        devmap,
+        "Session_IsMultiplayerMapPath( map.c_str(), entityFilter.c_str() )",
+        "devmap SP/MP map gating",
+    )
+
+    start_new = cxx_function_body(session, "void idSessionLocal::StartNewGame(")
+    if start_new.count('SetCVarString( "si_gameType", "singleplayer" )') < 2:
+        raise AssertionError(
+            "StartNewGame must reset si_gameType to 'singleplayer' for unified-module SP starts"
+        )
+    if start_new.rfind('SetCVarString( "si_gameType", "singleplayer" )') < start_new.index(
+        "SetupReloadGameModule"
+    ):
+        raise AssertionError(
+            "StartNewGame resets si_gameType only inside the split-module reload branch"
+        )
+
+    load_game = cxx_function_body(session, "bool idSessionLocal::LoadGame(")
+    if load_game.count('SetCVarString( "si_gameType", "singleplayer" )') < 2:
+        raise AssertionError(
+            "LoadGame must reset si_gameType to 'singleplayer' for unified-module SP save loads"
+        )
+    if load_game.rfind('SetCVarString( "si_gameType", "singleplayer" )') < load_game.index(
+        "SetupReloadGameModule"
+    ):
+        raise AssertionError(
+            "LoadGame resets si_gameType only inside the split-module reload branch"
+        )
+
+    lightgrid_mp = cxx_function_body(
+        session, "static bool Session_IsLightGridBakeMultiplayerMap("
+    )
+    require(lightgrid_mp, "Session_IsMultiplayerMapPath(", "Prey lightgrid MP map detection")
+
+    load_gui = cxx_function_body(session, "void idSessionLocal::LoadLoadingGui(")
+    require(load_gui, "Session_IsMultiplayerMapPath(", "loading GUI MP map detection")
+    require(load_gui, "idAsyncNetwork::IsActive()", "loading GUI active-network MP detection")
+
+    mp_load = cxx_function_body(session_menu, "static bool Session_MultiplayerMapLoad(")
+    require(mp_load, "Session_IsMultiplayerMapPath(", "retained prefetch MP map detection")
+    require(mp_load, "idAsyncNetwork::IsActive()", "retained prefetch active-network MP detection")
+
+    create_default = cxx_function_body(
+        session_menu, "static int Session_RetainedCreateDefaultValue("
+    )
+    reject(create_default, '"singleplayer"', "unified-module si_pure default")
+
+    update_create_gt = cxx_function_body(
+        session_menu, "static void Session_UpdateRetainedCreateGameType("
+    )
+    require(
+        update_create_gt,
+        'idStr::Icmp( current, "singleplayer" ) != 0',
+        "Create Server preserves singleplayer si_gameType until createStart",
+    )
+
+    for fn in ("void idAsyncNetwork::SpawnServer_f(", "void idAsyncNetwork::Connect_f(", "void idAsyncNetwork::Reconnect_f("):
+        body = cxx_function_body(async_net, fn)
+        require(body, "AsyncNetwork_IsSupportedMultiplayerGameType(", f"{fn} gametype validation")
+
+    set_loading = cxx_function_body(net_sys, "void idNetworkSystem::SetLoadingText(")
+    require(set_loading, "Session_IsMultiplayerMapPath(", "NetworkSystem MP map detection")
+    require(set_loading, "OPENPR06_SI_GAMETYPE_DEATHMATCH", "NetworkSystem Prey deathmatch token")
+
+    prepare_mvd = cxx_function_body(mvd, "bool idMultiViewDemo::PrepareRecordedCampaign(")
+    require(prepare_mvd, '"game"', "MVD unified module support")
+    reject(prepare_mvd, 'SetCVarString( "com_nextGameModule", "game_mp" )', "MVD unified module reload")
+    play_mvd = cxx_function_body(mvd, "void idMultiViewDemo::Play_f(")
+    require(play_mvd, '"game"', "MVD Play_f unified module support")
+
+    editor_play = cxx_function_body(editor, "bool idLevelEditorSession::Play(")
+    require(editor_play, '"singleplayer"', "LevelEditor SP Play sets singleplayer si_gameType")
+
+    game_local_path = GAME_LIBS_ROOT / "src" / "game" / "Game_local.cpp"
+    if game_local_path.is_file():
+        game_local = read(game_local_path)
+        map_shutdown = cxx_function_body(game_local, "void idGameLocal::MapShutdown( void )")
+        for token in (
+            "isServer = false;",
+            "isClient = false;",
+            "isMultiplayer = false;",
+            "gameType = GAME_SP;",
+        ):
+            require(map_shutdown, token, "idGameLocal::MapShutdown mode reset")
+
+        init_new = cxx_function_body(game_local, "void idGameLocal::InitFromNewMap(")
+        if init_new.index("MapShutdown();") > init_new.index("this->isMultiplayer = nextMultiplayer;"):
+            raise AssertionError("InitFromNewMap must assign isMultiplayer after MapShutdown()")
+
+        init_save = cxx_function_body(game_local, "bool idGameLocal::InitFromSaveGame(")
+        if init_save.index("isMultiplayer = false;") > init_save.index("LoadMap( mapName, 0 );"):
+            raise AssertionError("InitFromSaveGame must reset isMultiplayer before LoadMap/InhibitEntitySpawn")
+
+        set_userinfo = cxx_function_body(game_local, "const idDict* idGameLocal::SetUserInfo(")
+        require(set_userinfo, "if ( !isClient && isMultiplayer )", "SetUserInfo MP-only EnterGame guard")
+
+
 def main() -> int:
     validate_unified_module_selection()
     validate_game_type_default()
@@ -768,6 +905,7 @@ def main() -> int:
     validate_async_module_state()
     validate_decl_source_scanner_contract()
     validate_renderer_module_fail_closed_contract()
+    validate_unified_sp_mp_mode_isolation()
     print("game_type_module_selection: ok")
     return 0
 

@@ -213,8 +213,10 @@ void hhTractorBeam::RequestState(bool wantsActive) {
 void hhTractorBeam::Activate() {
 	bActive = true;
 	beamClientPredictTime = gameLocal.time + USERCMD_MSEC*4;
-	owner->StartSound("snd_tractor", SND_CHANNEL_TRACTORBEAM);
-	owner->StartSound("snd_tractor_start", SND_CHANNEL_ANY);
+	if ( owner.IsValid() ) {
+		owner->StartSound("snd_tractor", SND_CHANNEL_TRACTORBEAM);
+		owner->StartSound("snd_tractor_start", SND_CHANNEL_ANY);
+	}
 }
 
 void hhTractorBeam::Deactivate() {
@@ -226,9 +228,10 @@ void hhTractorBeam::Deactivate() {
 		}
 		if ( velocity.Length() > GetTarget()->spawnArgs.GetFloat( "tractor_kill_speed", "800" ) ) {
 			if ( targetAI ) {
+				const float speedScale = targetAI->spawnArgs.GetFloat( "tractor_speed_scale", "15" );
 				targetAI->Damage( NULL, NULL, idVec3( 0,0,0 ), "damage_monsterfall", 1, INVALID_JOINT ); 
-				if ( targetAI->GetAFPhysics() ) {
-					targetAI->GetAFPhysics()->SetLinearVelocity( velocity * GetTarget()->spawnArgs.GetFloat( "tractor_speed_scale", "15" ) );
+				if ( GetTarget() == targetAI && targetAI->GetAFPhysics() ) {
+					targetAI->GetAFPhysics()->SetLinearVelocity( velocity * speedScale );
 				}
 			}
 		}
@@ -363,6 +366,9 @@ void hhTractorBeam::AttachTarget(idEntity *target, trace_t &results) {
 
 void hhTractorBeam::Update() {
 	trace_t results;
+	memset( &results, 0, sizeof( results ) );
+	results.fraction = 1.0f;
+	results.c.entityNum = ENTITYNUM_NONE;
 
 	if (Exists()) {
 		if (IsActive()) {
@@ -703,32 +709,20 @@ void hhShuttle::UpdateEffects( const idVec3& localThrust ) {
 	int directionMask = localThrust.DirectionMask();
 	if ( GetPilot() && GetPilot()->IsType( idAI::Type ) ) { 
 		idVec3 vel = GetPhysics()->GetLinearVelocity();
-		if ( -GetAxis()[2] * vel > 0 ) {
-			thrusters[THRUSTER_TOP]->SetThruster( true );
-			thrusters[THRUSTER_TOP]->Update( localThrust );
-		} else {
-			thrusters[THRUSTER_TOP]->SetThruster( false );
+		if ( thrusters[THRUSTER_TOP].IsValid() ) {
+			thrusters[THRUSTER_TOP]->SetThruster( -GetAxis()[2] * vel > 0 );
 			thrusters[THRUSTER_TOP]->Update( localThrust );
 		}
-		if ( GetAxis()[2] * vel > 0 ) {
-			thrusters[THRUSTER_BOTTOM]->SetThruster( true );
-			thrusters[THRUSTER_BOTTOM]->Update( localThrust );
-		} else {
-			thrusters[THRUSTER_BOTTOM]->SetThruster( false );
+		if ( thrusters[THRUSTER_BOTTOM].IsValid() ) {
+			thrusters[THRUSTER_BOTTOM]->SetThruster( GetAxis()[2] * vel > 0 );
 			thrusters[THRUSTER_BOTTOM]->Update( localThrust );
 		}
-		if ( GetAxis()[1] * vel > 0 ) {
-			thrusters[THRUSTER_RIGHT]->SetThruster( true );
-			thrusters[THRUSTER_RIGHT]->Update( localThrust );
-		} else {
-			thrusters[THRUSTER_RIGHT]->SetThruster( false );
+		if ( thrusters[THRUSTER_RIGHT].IsValid() ) {
+			thrusters[THRUSTER_RIGHT]->SetThruster( GetAxis()[1] * vel > 0 );
 			thrusters[THRUSTER_RIGHT]->Update( localThrust );
 		}
-		if ( -GetAxis()[1] * vel > 0 ) {
-			thrusters[THRUSTER_LEFT]->SetThruster( true );
-			thrusters[THRUSTER_LEFT]->Update( localThrust );
-		} else {
-			thrusters[THRUSTER_LEFT]->SetThruster( false );
+		if ( thrusters[THRUSTER_LEFT].IsValid() ) {
+			thrusters[THRUSTER_LEFT]->SetThruster( -GetAxis()[1] * vel > 0 );
 			thrusters[THRUSTER_LEFT]->Update( localThrust );
 		}
 	} else {
@@ -825,7 +819,7 @@ void hhShuttle::DrawHUD( idUserInterface* _hud ) {
 		return;
 	}
 
-	float spawnPower = spawnArgs.GetInt( "maxPower" );
+	const float spawnPower = static_cast<float>( spawnArgs.GetInt( "maxPower" ) );
 	bool bDocked = dock.IsValid();
 	bool bDockedInTransporter = bDocked && dock->IsType(hhShuttleTransport::Type);
 	bool bDockLocked = bDocked && dock->IsLocked();
@@ -835,10 +829,10 @@ void hhShuttle::DrawHUD( idUserInterface* _hud ) {
 	_hud->SetStateBool( "docklocked", bDockLocked );
 	_hud->SetStateBool( "recharging", bNeedsRecharge && bDocked && dock->Recharges() );
 	_hud->SetStateBool( "crosshair", fireController && fireController->UsesCrosshair() );
-	_hud->SetStateBool( "lowhealth", health/(float)spawnHealth < 0.20f );
-	_hud->SetStateBool( "lowpower", currentPower/spawnPower < 0.20f );
+	_hud->SetStateBool( "lowhealth", spawnHealth > 0 && ( health / static_cast<float>( spawnHealth ) < 0.20f ) );
+	_hud->SetStateBool( "lowpower", spawnPower > 0.0f && ( currentPower / spawnPower < 0.20f ) );
 
-	float velfrac = physicsObj.GetLinearVelocity().LengthSqr() / terminalVelocitySquared;
+	float velfrac = ( terminalVelocitySquared > 0.0f ) ? ( physicsObj.GetLinearVelocity().LengthSqr() / terminalVelocitySquared ) : 0.0f;
 //	float velfrac = controller.GetThrustBooster();
 	velfrac = idMath::ClampFloat( 0.0f, 1.0f, velfrac );
 	_hud->SetStateFloat( "velocityfraction", velfrac );
@@ -996,7 +990,7 @@ void hhShuttle::RecoverFromDying() {
 void hhShuttle::PerformDeathAction(int deathAction, idActor *savedPilot, idEntity *attacker, idVec3 &dir) {
 	switch(deathAction) {
 		case 2:		// Teleport pilot
-			if (!gameLocal.isMultiplayer) { //rww - fall through on purpose
+			if (!gameLocal.isMultiplayer && savedPilot) { //rww - fall through on purpose
 				if (savedPilot->IsType(hhPlayer::Type)) {
 					idVec3 origin;
 					idMat3 axis;

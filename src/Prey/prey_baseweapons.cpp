@@ -2,6 +2,7 @@
 #pragma hdrstop
 
 #include "prey_local.h"
+#include "../framework/VRBody.h"
 
 #define WEAPON_DEBUG if(g_debugWeapon.GetBool()) gameLocal.Warning
 
@@ -112,6 +113,13 @@ hhWeapon::hhWeapon() {
 	//HUMANHEAD END
 	vrHoldKnown = false;
 	vrHoldGrip.Zero();
+	vrHoldGripLeft.Zero();
+	vrHoldNativeLeft = false;
+	nozzleGlowHandle = -1;
+	nozzleGlowShader = NULL;
+	nozzleGlowRadius = 0.0f;
+	nozzleGlowColor.Zero();
+	nozzleGlowOffset.Zero();
 
 	Clear();
 }
@@ -163,8 +171,9 @@ hhWeapon::~hhWeapon() {
 	SAFE_DELETE_PTR( fireController );
 	SAFE_DELETE_PTR( altFireController );
 
-	if ( nozzleFx && nozzleGlowHandle != -1 ) {
+	if ( nozzleGlowHandle != -1 ) {
 		gameRenderWorld->FreeLightDef( nozzleGlowHandle );
+		nozzleGlowHandle = -1;
 	}
 }
 
@@ -213,7 +222,7 @@ void hhWeapon::Save( idSaveGame *savefile ) const {
 
 	savefile->WriteVec3( pushVelocity );
 
-	savefile->WriteString( weaponDef->GetName() );
+	savefile->WriteString( weaponDef ? weaponDef->GetName() : "" );
 
 	savefile->WriteString( icon );
 
@@ -359,8 +368,11 @@ void hhWeapon::Clear( void ) {
 
 	// nozzle fx
 	nozzleFx = false;
+	if ( nozzleGlowHandle != -1 ) {
+		gameRenderWorld->FreeLightDef( nozzleGlowHandle );
+		nozzleGlowHandle = -1;
+	}
 	memset( &nozzleGlow, 0, sizeof( nozzleGlow ) );
-	nozzleGlowHandle		= -1;
 	nozzleJointHandle.Clear();
 
 	memset( &refSound, 0, sizeof( refSound_t ) );
@@ -675,7 +687,9 @@ This returns the offset and axis of a weapon bone in world space, suitable for a
 bool hhWeapon::GetJointWorldTransform( const weaponJointHandle_t& handle, idVec3 &offset, idMat3 &axis, bool muzzleOnly ) {
 	//FIXME: this seems to work but may need revisiting
 	//FIXME: totally forgot about mirrors and portals.  This may not work.
-	if( (!pm_thirdPerson.GetBool() && owner == gameLocal.GetLocalPlayer()) || (gameLocal.GetLocalPlayer() && gameLocal.GetLocalPlayer()->spectating && gameLocal.GetLocalPlayer()->spectator == owner->entityNumber) || (gameLocal.isServer && !muzzleOnly)) { //rww - mp server should always create projectiles from the viewmodel
+	idPlayer *localPlayer = gameLocal.GetLocalPlayer();
+	const bool isSpectatedOwner = ( localPlayer && localPlayer->spectating && owner.IsValid() && localPlayer->spectator == owner->entityNumber );
+	if( (!pm_thirdPerson.GetBool() && owner.IsValid() && owner == localPlayer) || isSpectatedOwner || (gameLocal.isServer && !muzzleOnly)) { //rww - mp server should always create projectiles from the viewmodel
 		// view model
 		if ( hhAnimatedEntity::GetJointWorldTransform(handle.view, offset, axis) ) {
 			return true;
@@ -722,7 +736,7 @@ in the first frame of the idle animation; a model without one is gripped
 behind and under its barrel joint.
 ================
 */
-void hhWeapon::GetVRHold( idVec3 &barrel, idVec3 &grip ) {
+void hhWeapon::GetVRHold( idVec3 &barrel, idVec3 &grip, bool leftHand ) {
 	barrel.Set( 1.0f, 0.0f, 0.0f );
 	if ( !vrHoldKnown ) {
 		vrHoldKnown = true;
@@ -730,7 +744,7 @@ void hhWeapon::GetVRHold( idVec3 &barrel, idVec3 &grip ) {
 		vrHoldGrip.Set( 13.0f, -5.0f, -7.0f );
 		idAnimator *animator = GetAnimator();
 		const idDict *weaponDict = dict != NULL ? dict : &spawnArgs;
-		const bool leftHanded = !idStr::Icmp( weaponDict->GetString( "joint_attach" ), "Lattach_gun" );
+		vrHoldNativeLeft = !idStr::Icmp( weaponDict->GetString( "joint_attach" ), "Lattach_gun" );
 		const idRenderModel *model = animator != NULL ? animator->ModelHandle() : NULL;
 		const int idleAnim = animator != NULL ? animator->GetAnim( "idle" ) : 0;
 		const idAnim *idle = idleAnim ? animator->GetAnim( idleAnim ) : NULL;
@@ -741,7 +755,7 @@ void hhWeapon::GetVRHold( idVec3 &barrel, idVec3 &grip ) {
 			idJointMat *joints = ( idJointMat * )_alloca16( numJoints * sizeof( joints[0] ) );
 			gameEdit->ANIM_CreateAnimFrame( model, md5, numJoints, joints, 0,
 				animator->ModelDef()->GetVisualOffset(), animator->RemoveOrigin() );
-			const jointHandle_t wrist = animator->GetJointHandle( leftHanded ? "L_Wrist" : "R_Wrist" );
+			const jointHandle_t wrist = animator->GetJointHandle( vrHoldNativeLeft ? "L_Wrist" : "R_Wrist" );
 			const jointHandle_t barrelJoint = fireController != NULL ? fireController->GetBarrelJointView() : INVALID_JOINT;
 			if ( wrist != INVALID_JOINT && wrist < numJoints ) {
 				vrHoldGrip = joints[ wrist ].ToVec3();
@@ -750,9 +764,14 @@ void hhWeapon::GetVRHold( idVec3 &barrel, idVec3 &grip ) {
 				vrHoldGrip.Set( Max( 4.0f, muzzle.x - 10.0f ), muzzle.y, muzzle.z - 3.0f );
 			}
 		}
+		vrHoldGripLeft = vrHoldGrip;
+		if ( !vrHoldNativeLeft ) {
+			const idVec3 mirrorNormal = VRBody_BarrelNormal( barrel );
+			vrHoldGripLeft = VRBody_MirrorPoint( vrHoldGrip, vec3_origin, mirrorNormal );
+		}
 		gameLocal.DPrintf( "VR hold %s: grip %s\n", weaponDict->GetString( "classname" ), vrHoldGrip.ToString( 1 ) );
 	}
-	grip = vrHoldGrip;
+	grip = ( leftHand && !vrHoldNativeLeft ) ? vrHoldGripLeft : vrHoldGrip;
 }
 
 /*
@@ -772,7 +791,8 @@ bool hhWeapon::GetVRMuzzle( const idVec3 &weaponOrigin, const idMat3 &weaponAxis
 	if ( joint == INVALID_JOINT || animator == NULL || !animator->GetJointTransform( joint, gameLocal.time, jointOrigin, jointAxis ) ) {
 		return false;
 	}
-	muzzle = weaponOrigin + jointOrigin * weaponAxis;
+	const float scale = owner.IsValid() ? owner->GetVRWeaponScale() : 1.0f;
+	muzzle = weaponOrigin + ( jointOrigin * scale ) * weaponAxis;
 	return true;
 }
 
@@ -790,8 +810,9 @@ void hhWeapon::PresentVRHold( const idVec3 &origin, const idMat3 &axis ) {
 	if ( modelDefHandle == -1 || IsHidden() ) {
 		return;
 	}
+	const float scale = owner.IsValid() ? owner->GetVRWeaponScale() : 1.0f;
 	renderEntity.origin = origin;
-	renderEntity.axis = axis;
+	renderEntity.axis = axis * scale;
 	gameRenderWorld->UpdateEntityDef( modelDefHandle, &renderEntity );
 }
 
@@ -819,6 +840,9 @@ hhWeapon::Raise
 void hhWeapon::Raise( void ) {
 	WEAPON_RAISEWEAPON = true;
 	WEAPON_ASIDEWEAPON = false;
+	if ( owner.IsValid() ) {
+		owner->VRVibrate( true, false, 0.22f, 28 );
+	}
 }
 
 /*
@@ -888,6 +912,9 @@ hhWeapon::Reload
 */
 void hhWeapon::Reload( void ) {
 	WEAPON_RELOAD = true;
+	if ( owner.IsValid() ) {
+		owner->VRVibrate( true, false, 0.28f, 35 );
+	}
 }
 
 /*
@@ -1075,7 +1102,7 @@ hhWeapon::ShowCrosshair
 */
 bool hhWeapon::ShowCrosshair( void ) const {
 	//HUMANHEAD: aob - added cinematic check
-	return !( state == idStr( WP_RISING ) || state == idStr( WP_LOWERING ) || state == idStr( WP_HOLSTERED ) ) && !owner->InCinematic();
+	return ( status != WP_RISING && status != WP_LOWERING && status != WP_HOLSTERED ) && ( !owner.IsValid() || !owner->InCinematic() );
 }
 
 /*
@@ -1962,7 +1989,15 @@ bool hhWeapon::GetPhysicsToVisualTransform( idVec3 &origin, idMat3 &axis ) {
 	assert(!FLOAT_IS_NAN(cameraShakeOffset.z));
 
 	if( !cameraShakeOffset.Compare(vec3_zero, VECTOR_EPSILON) ) {
-		origin = (bResult) ? cameraShakeOffset + origin : cameraShakeOffset;
+		if ( !g_weaponMuzzleKick.GetBool() ) {
+			return bResult;
+		}
+		const float shakeScale = idMath::ClampFloat( 0.0f, 1.0f, g_screenShake.GetFloat() );
+		if ( shakeScale <= 0.0f ) {
+			return bResult;
+		}
+		const idVec3 scaledShake = cameraShakeOffset * shakeScale;
+		origin = (bResult) ? scaledShake + origin : scaledShake;
 		origin *= GetPhysics()->GetAxis().Transpose();
 		if( !bResult ) { axis = mat3_identity; }
 		return true;
@@ -2401,7 +2436,8 @@ HUMANHEAD: aob
 */
 void hhWeapon::SetViewAnglesSensitivity( float fov ) {
 	if( owner.IsValid() ) {
-		owner->SetViewAnglesSensitivity( fov / g_fov.GetFloat() );
+		const float baseFov = idMath::ClampFloat( 50.0f, 140.0f, g_fov.GetFloat() );
+		owner->SetViewAnglesSensitivity( fov / baseFov );
 	}
 }
 

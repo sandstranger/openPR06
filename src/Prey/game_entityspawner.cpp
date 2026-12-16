@@ -66,6 +66,7 @@ void hhEntitySpawner::Event_SpawnEntity( void ) {
 
 	// Can't spawn anymore
 	if(maxSpawnCount >= 0 && currSpawnCount >= maxSpawnCount) {
+		idThread::ReturnInt( false );
 		return;
 	}
 
@@ -83,6 +84,7 @@ void hhEntitySpawner::Event_SpawnEntity( void ) {
 		else {
 			gameLocal.Warning( "Unknown Def '%s'", entDefName.c_str() );
 		}
+		idThread::ReturnInt( false );
 		return;
 	}
 	entDef->GetVector( "size", "0", entSize );

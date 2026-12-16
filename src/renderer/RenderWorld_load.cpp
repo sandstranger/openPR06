@@ -1513,6 +1513,10 @@ idRenderWorldLocal::FreeWorld
 */
 void idRenderWorldLocal::FreeWorld() {
 	R_RenderThread_Sync( "world" );
+#ifdef OPENQ4_RENDERER_VK_MODULE
+	extern void VK_RayTracing_OnWorldChanged( void );
+	VK_RayTracing_OnWorldChanged();
+#endif
 	// the overlap snapshot's retained versions describe this world's geometry
 	R_ClearRetainedSnapshotStreams();
 	int i;
@@ -1630,7 +1634,7 @@ void idRenderWorldLocal::TouchWorldModels( void ) {
 idRenderWorldLocal::ParseModel
 ================
 */
-idRenderModel *idRenderWorldLocal::ParseModel( Lexer *src, int appendAreaNum ) {
+idRenderModel *idRenderWorldLocal::ParseModel( Lexer *src, int appendAreaNum, bool deferFinish ) {
 	idRenderModel	*model;
 	idToken			token;
 	int				i, j;
@@ -1746,7 +1750,9 @@ idRenderModel *idRenderWorldLocal::ParseModel( Lexer *src, int appendAreaNum ) {
 
 	src->ExpectTokenString( "}" );
 
-	model->FinishSurfaces();
+	if ( !deferFinish ) {
+		model->FinishSurfaces();
+	}
 
 	return model;
 }
@@ -2595,6 +2601,7 @@ bool idRenderWorldLocal::InitFromMapAppending( const char *name, const char *app
 		if ( !src->ReadToken( &token ) || token.Icmp( PROC_FILEVERSION ) ) {
 			common->Printf( "idRenderWorldLocal::InitFromMap: bad version '%s' instead of '%s'\n", token.c_str(), PROC_FILEVERSION );
 			delete src;
+			ClearWorld();
 			return false;
 		}
 		if ( src->ReadToken( &token ) ) {
@@ -2605,6 +2612,8 @@ bool idRenderWorldLocal::InitFromMapAppending( const char *name, const char *app
 	}
 
 	// parse the file
+	const bool deferProcSurfaceFinish = ( common->GetParallelWorkerCount() > 0 );
+	idList<idRenderModelStatic *> deferredProcModels;
 	while ( 1 ) {
 		// The loading screen keeps presenting between the world's models.
 		common->LoadingCheckpoint();
@@ -2613,13 +2622,16 @@ bool idRenderWorldLocal::InitFromMapAppending( const char *name, const char *app
 		}
 
 		if ( token == "model" ) {
-			lastModel = ParseModel( src );
+			lastModel = ParseModel( src, -1, deferProcSurfaceFinish );
 
 			// add it to the model manager list
 			renderModelManager->AddModel( lastModel );
 
 			// save it in the list to free when clearing this map
 			localModels.Append( lastModel );
+			if ( deferProcSurfaceFinish && lastModel != NULL ) {
+				deferredProcModels.Append( static_cast<idRenderModelStatic *>( lastModel ) );
+			}
 			continue;
 		}
 
@@ -2648,6 +2660,51 @@ bool idRenderWorldLocal::InitFromMapAppending( const char *name, const char *app
 	}
 
 	delete src;
+
+	if ( deferredProcModels.Num() > 0 ) {
+		struct procSurfaceCleanupTask_t {
+			srfTriangles_t *		geometry;
+			bool					generateNormals;
+			bool					useUnsmoothedTangents;
+			triSurfCleanupResult_t	result;
+		};
+		idList<idRenderModelStatic *> preparedModels;
+		idList<procSurfaceCleanupTask_t> cleanupTasks;
+		preparedModels.SetGranularity( 64 );
+		cleanupTasks.SetGranularity( 256 );
+		for ( int modelIdx = 0; modelIdx < deferredProcModels.Num(); ++modelIdx ) {
+			idRenderModelStatic *procModel = deferredProcModels[modelIdx];
+			if ( procModel->PrepareSurfacesForFinish( true ) ) {
+				preparedModels.Append( procModel );
+				for ( int surfIdx = 0; surfIdx < procModel->surfaces.Num(); ++surfIdx ) {
+					const modelSurface_t &surf = procModel->surfaces[surfIdx];
+					procSurfaceCleanupTask_t task = {};
+					task.geometry = surf.geometry;
+					task.generateNormals = surf.geometry->generateNormals;
+					task.useUnsmoothedTangents = surf.shader->UseUnsmoothedTangents();
+					cleanupTasks.Append( task );
+				}
+			}
+		}
+		if ( cleanupTasks.Num() > 0 ) {
+			common->RunParallelFor( cleanupTasks.Num(), []( int index, void *userData ) {
+				procSurfaceCleanupTask_t *tasks = static_cast<procSurfaceCleanupTask_t *>( userData );
+				procSurfaceCleanupTask_t &task = tasks[index];
+				R_CleanupTrianglesWorker(
+					task.geometry,
+					task.generateNormals,
+					true,
+					task.useUnsmoothedTangents,
+					task.result );
+			}, cleanupTasks.Ptr(), 2, true );
+			for ( int taskIdx = 0; taskIdx < cleanupTasks.Num(); ++taskIdx ) {
+				R_ReportCleanupTrianglesResult( cleanupTasks[taskIdx].result );
+			}
+		}
+		for ( int modelIdx = 0; modelIdx < preparedModels.Num(); ++modelIdx ) {
+			preparedModels[modelIdx]->CompleteFinishedSurfaces();
+		}
+	}
 
 	// the level appended after the map's areas
 	bool appendFailed = false;

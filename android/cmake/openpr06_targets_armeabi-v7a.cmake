@@ -401,6 +401,7 @@ set(OPR06_VORBISFILE_C_OPTIONS
 set(OPR06_OPENQ4_RETAINED_UI_SOURCES
     "${OPR06_ROOT}/src/ui/retained/Runtime.cpp"
     "${OPR06_ROOT}/src/ui/retained/Document.cpp"
+    "${OPR06_ROOT}/src/ui/retained/ColorText.cpp"
     "${OPR06_ROOT}/src/ui/retained/DocumentEdit.cpp"
     "${OPR06_ROOT}/src/ui/retained/Presentation.cpp"
     "${OPR06_ROOT}/src/ui/retained/Behavior.cpp"
@@ -923,6 +924,8 @@ set(OPR06_OPENPR06_SOURCES
     "${OPR06_ROOT}/src/framework/Unzip.cpp"
     "${OPR06_ROOT}/src/framework/Updater.cpp"
     "${OPR06_ROOT}/src/framework/UsercmdGen.cpp"
+    "${OPR06_ROOT}/src/framework/UserStorage.cpp"
+    "${OPR06_ROOT}/src/framework/VRConfigProfile.cpp"
     "${OPR06_ROOT}/src/framework/VRSystem.cpp"
     "${OPR06_ROOT}/src/framework/VideoCapture.cpp"
     "${OPR06_ROOT}/src/framework/VideoEncoder.cpp"

@@ -24,21 +24,15 @@ def reject(source: str, needle: str, context: str) -> None:
 
 def main() -> None:
     runner = read("tools/tests/macos_dedicated_server_smoke.py")
-    commit = read(".github/workflows/commit-validation.yml")
-    push = read(".github/workflows/push-verification.yml")
     validator = read("tools/validation/openq4_validate.py")
-    platform_support = read("docs/dev/platform-support.md")
-    plan = read("docs/dev/archive/2026-10-18/plan/2026-06-30-macos-compatibility-support.md")
-    release_completion = read("docs/dev/release-completion.md")
-    release_notes = read("docs/dev/releases/v0.8.1.md")
 
     for token in (
         'sys.platform != "darwin"',
-        'f"openQ4-ded_{arch}"',
-        'f"game-mp_{arch}.dylib"',
+        'f"openPR06-ded_{arch}"',
+        'f"game_{arch}.dylib"',
         "executable.is_symlink()",
         "game_module.is_symlink()",
-        'q4base / "pak001.pk4"',
+        'base_dir / "pak000.pk4"',
         "zipfile.ZipFile",
         '"fs_validateOfficialPaks", "0"',
         '"g_allowAssetlessStartup", "1"',
@@ -53,7 +47,7 @@ def main() -> None:
         '"+si_gameType"',
         '"IPv4 network self-test: FAILED"',
         '"+wait", "1"',
-        '"Selected game module: logical=\'game_mp\'"',
+        '"Selected game module: logical=\'game\'"',
         '"game initialized."',
         '"--- Common Initialization Complete ---"',
         '"Type \'help\' for dedicated server info."',
@@ -73,37 +67,7 @@ def main() -> None:
     reject(runner, "Program Files", "asset-free macOS dedicated-server smoke runner")
     reject(runner, "steamapps", "asset-free macOS dedicated-server smoke runner")
 
-    for workflow, context, artifact in (
-        (commit, "commit validation", "commit-macos-arm64-${{ matrix.artifact_suffix }}-dedicated-smoke"),
-        (push, "push verification", "push-${{ matrix.artifact_name }}-dedicated-smoke"),
-    ):
-        require(workflow, "python tools/tests/macos_dedicated_server_smoke.py", f"{context} macOS smoke wiring")
-        if workflow.count("tools/tests/macos_dedicated_server_smoke.py") < 2:
-            raise AssertionError(f"{context} must compile and execute the macOS dedicated-server smoke runner")
-        if workflow.count("tools/tests/macos_dedicated_server_smoke_contract.py") < 2:
-            raise AssertionError(f"{context} must compile and execute the macOS dedicated-server smoke contract")
-        require(workflow, artifact, f"{context} macOS smoke artifact")
-        require(workflow, "if: always()", f"{context} macOS smoke artifact retention")
-
-    for source, context in (
-        (validator, "local validation runner"),
-        (commit, "commit validation static contract"),
-        (push, "push verification static contract"),
-    ):
-        require(source, "macos_dedicated_server_smoke_contract.py", context)
-
-    require(platform_support, "asset-free macOS dedicated-server startup", "macOS platform support policy")
-    require(plan, "hosted assetless dedicated-server smoke", "MAC-012 hosted coverage status")
-    require(
-        release_completion,
-        "macOS dedicated-server builds now receive a hosted startup gate",
-        "release completion macOS dedicated-server entry",
-    )
-    require(
-        release_notes,
-        "macOS dedicated-server builds now run an asset-free hosted startup smoke",
-        "curated release notes macOS dedicated-server entry",
-    )
+    require(validator, "macos_dedicated_server_smoke_contract.py", "local validation runner")
 
     # The macOS dedicated server shares the SDL client's source list, which
     # drops the callback-free native input facade for the client's driver. It

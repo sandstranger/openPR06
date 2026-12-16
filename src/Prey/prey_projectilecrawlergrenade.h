@@ -71,6 +71,8 @@ class hhProjectileStickyCrawlerGrenade : public hhProjectileCrawlerGrenade {
 	CLASS_PROTOTYPE( hhProjectileStickyCrawlerGrenade );
 
 	public:
+		void			Save( idSaveGame *savefile ) const;
+		void			Restore( idRestoreGame *savefile );
 		int				ProcessCollision( const trace_t* collision, const idVec3& velocity );
 		idMat3			DetermineCollisionAxis( const idMat3& collisionAxis );
 		void			Event_Activate( idEntity *pActivator );

@@ -15,9 +15,9 @@ openPR06 desktop/icon payloads. Linux x64 test jobs run beside the build lanes:
 `tools/validation/run_test_suite.py --shard` (the groups in
 `tools/tests/suite_status.json` are skipped; any other failure, or a committed
 file the suite changed, fails the push or pull request), and **Meson Unit
-Tests** builds with `-Dbuild_native_tests=true` and runs `meson test`, the native
-unit tests and the generator checks for the retained UI, its textures and the menu
-scene, skipping Meson's `known-failure` suite (tests that already fail on main).
+Tests** builds with `-Dbuild_native_tests=true` and runs `meson test` on both
+Linux x64 and Windows x64, covering the native unit tests and the generator
+checks for the retained UI, its textures and the menu scene.
 Both upload their logs as an artifact when they fail.
 
 `manual-release.yml` publishes openPR06 releases. It is adapted from openQ4's and

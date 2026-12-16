@@ -7,7 +7,7 @@ openPR06 can use DDS texture-pack replacements without changing the original PRE
 
 ## Where files belong
 
-Put your `.dds` files under a `dds/` folder inside `basepr` (loose, or at the root of a PK4 you drop in `basepr`). Mirror the original asset path underneath it and change the extension:
+Put your `.dds` files under a `dds/` folder inside `basepr` (loose, or at the root of a PK4 you drop in `basepr`). Mirror the original asset path underneath it and change the extension. openPR06 reads 64-bit and Zip64 PK4 archives larger than 2 GB / 4 GB or containing more than 65,535 entries, so large BC7 texture packs no longer need to be split across multiple 2 GB archives:
 
 ```text
 Original asset:  textures/stone/wall01.tga

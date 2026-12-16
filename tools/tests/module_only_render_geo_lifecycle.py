@@ -89,7 +89,7 @@ def main() -> None:
     )
     require_order(shutdown_game, "R_ShutdownTriSurfData();", "fileSystem->Shutdown( reloading );", "game shutdown")
 
-    require(tri_surf, "static bool\t\t\ttriSurfDataInitialized;", "triangle allocator lifecycle state")
+    require(tri_surf, "static bool\t\t\t\t\t\ttriSurfDataInitialized;", "triangle allocator lifecycle state")
     require(tri_surf, "if ( triSurfDataInitialized )", "idempotent triangle allocator initialization")
     require(tri_surf, "if ( !triSurfDataInitialized )", "idempotent triangle allocator shutdown")
     require(tri_surf, "silEdges = NULL;", "released silhouette-edge storage")

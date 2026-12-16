@@ -118,6 +118,8 @@ public:
 								idAASLocal( void );
 	virtual						~idAASLocal( void );
 	virtual bool				Init( const idStr &mapName, unsigned int mapFileCRC );
+	virtual bool				InitWithLoadedFile( const idStr &mapName, unsigned int mapFileCRC, idAASFile *loadedFile );
+	virtual bool				MatchesLoadedFile( const idStr &mapName, unsigned int mapFileCRC ) const;
 	virtual void				Shutdown( void );
 	virtual void				Stats( void ) const;
 	virtual void				Test( const idVec3 &origin );
@@ -168,6 +170,9 @@ private:	// routing data
 	unsigned short *			goalAreaTravelTimes;	// travel times to goal areas
 	unsigned short *			areaTravelTimes;		// travel times through the areas
 	int							numAreaTravelTimes;		// number of area travel times
+	idReachability **			areaReachTable;			// flat O(1) reachability lookup table across all areas
+	int *						areaReachOffset;		// start index into areaReachTable per area
+	unsigned short *			areaReachCount;			// number of reachabilities per area (up to MAX_REACH_PER_AREA)
 	mutable idRoutingCache *	cacheListStart;			// start of list with cache sorted from oldest to newest
 	mutable idRoutingCache *	cacheListEnd;			// end of list with cache sorted from oldest to newest
 	mutable int					totalCacheMemory;		// total cache memory used

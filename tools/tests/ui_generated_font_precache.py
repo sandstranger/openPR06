@@ -30,7 +30,7 @@ struct idStr : std::string {
     }
     int Icmp(const char* other) const{return Icmpn(other,static_cast<int>(size())+1);}
 };
-enum { DECL_MATERIAL,DECL_ENTITYDEF,DECL_SKIN };
+enum { DECL_MATERIAL,DECL_ENTITYDEF,DECL_SKIN,DECL_MAPDEF };
 static bool initialized=true,insideLoad=false,tool=false;
 static int warnings=0;
 static struct {
@@ -62,6 +62,12 @@ int main(){
             assert(warnings==((type==DECL_MATERIAL && generated && implicit)?0:1));
         }
     }
+    // mapDef metadata is read on demand by menus and map loads; it never warns.
+    for(const char* name:{"game/airdefense1","_retained/_ttfatlasx_fonts_english_marine_48"})
+        for(bool generated:{false,true})for(bool implicit:{false,true}){
+            Decl decl;decl.name=name;decl.type=DECL_MAPDEF;decl.generatedDefaultText=generated;decl.implicit=implicit;
+            warnings=0;decl.ParseWarning();assert(!warnings);
+        }
     for(const char* name:{"_retained/fonts/marine.tga","guis/assets/fontpage","textures/missing",
         "_retained/_ttfatlasxyz_fonts_marine_48","_retained/_ttfatlasxfonts_marine_48",
         "prefix_retained/_ttfatlasx_fonts_marine_48","_ttfatlasx_fonts_marine_48","_retainedSolidOther",
@@ -82,8 +88,10 @@ def main():
     source = (ROOT/'src/framework/DeclManager.cpp').read_text(encoding='utf-8')
     guard = re.search(r'\tconst bool generatedRetainedResource = [\s\S]*?;',source)
     assert guard
+    mapdef = re.search(r'\tconst bool mapDefMetadata = \( type == DECL_MAPDEF \);',source)
+    assert mapdef
     # A campaign remount parses decls again with the engine up; it warns of none.
-    branch = function_body(source,'if ( common->IsInitialized() && !declManagerLocal.GetInsideLoad() && !declManagerLocal.IsRemounting() &&\n\t\t\t!openQ4_IsAnyToolActive() && !generatedRetainedResource )')
+    branch = function_body(source,'if ( common->IsInitialized() && !declManagerLocal.GetInsideLoad() && !declManagerLocal.IsRemounting() &&\n\t\t\t!openQ4_IsAnyToolActive() && !generatedRetainedResource && !mapDefMetadata )')
     fonts = (ROOT/'src/renderer/tr_fontTTF.cpp').read_text(encoding='utf-8')
     for prefix in ('_ttfatlas_','_ttfatlasx_'):
         assert f'va( "{prefix}%s_%i"' in fonts
@@ -92,7 +100,7 @@ def main():
     if not compiler: raise RuntimeError('C++ compiler required')
     with tempfile.TemporaryDirectory(prefix='font-precache-',dir=ROOT/'.tmp') as temp:
         source = Path(temp)/'guard.cpp'
-        source.write_text(SUPPORT.replace('// PRODUCTION_GUARD',guard.group()+'\n'+branch),encoding='utf-8')
+        source.write_text(SUPPORT.replace('// PRODUCTION_GUARD',guard.group()+'\n'+mapdef.group()+'\n'+branch),encoding='utf-8')
         binary = Path(temp)/'guard.exe';env=dict(os.environ,TEMP=temp,TMP=temp)
         subprocess.run([compiler,'-std=c++17',str(source),'-o',str(binary)],check=True,env=env)
         subprocess.run([str(binary)],check=True,env=env)

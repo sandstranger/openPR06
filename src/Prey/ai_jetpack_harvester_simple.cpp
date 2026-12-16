@@ -453,6 +453,7 @@ void hhJetpackHarvesterSimple::Event_NumMines() {
 	for ( int i=0;i<mineList.Num();i++ ) {
 		if ( !mineList[i].IsValid() || mineList[i].GetEntity()->health <= 0 ) {
 			mineList.RemoveIndex(i);
+			--i;
 		}
 	}
 	idThread::ReturnFloat( float(mineList.Num()) );

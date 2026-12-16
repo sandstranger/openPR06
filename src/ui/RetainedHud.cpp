@@ -99,7 +99,8 @@ std::shared_ptr<const Catalog> SharedCatalog() {
 // its own reference) and parses the artwork on a worker meanwhile.
 void PrefetchCatalog() {
 	catalog.reset();
-	if (cvarSystem->GetCVarBool("ui_retained")) UI_RetainedPrefetchDocuments(&Artwork,1);
+	if (cvarSystem->GetCVarBool("ui_retained") && fileSystem && fileSystem->ReadFile(Artwork,nullptr)>=0)
+		UI_RetainedPrefetchDocuments(&Artwork,1);
 }
 }
 struct idRetainedHud::Impl {
@@ -190,6 +191,7 @@ bool idRetainedHud::Eligible(const char* source) {
 }
 bool idRetainedHud::Covers(const char* source) {
 	if (!source) return false;
+	if (!fileSystem || fileSystem->ReadFile(Artwork,nullptr)<0) return false;
 	static const std::set<std::string> roots={
 		"guis/hud.gui","guis/hud_strogg.gui","guis/cursor.gui","guis/mphud.gui",
 		"guis/wristcomm.gui","guis/wristcomm_strogg.gui","guis/scoreboard.gui","guis/summary.gui","guis/mpmsgmode.gui",
@@ -227,6 +229,7 @@ bool idRetainedHud::Draw(const char* source,std::vector<openq4::ui::HudPrimitive
 	impl->drawn=false;
 	if (!Prepare(source) || !RetainedUI_PrepareView(impl->view)) return false;
 	Viewport viewport; if (!RetainedUI_DefaultViewport(viewport)) return false;
+	viewport.textScale = 1.f;
 	auto& items=captured;
 	int vectors=0,glyphs=0,images=0;
 	for (auto& item:items) {
@@ -470,15 +473,20 @@ struct idRemasteredHud::Impl {
 	// HUD text reaches the stock GUI with its color and icon escapes. A key
 	// escape (^ikHH or ^iKHH, HH the bound key's number in hex) reaches the
 	// document whole: the retained state names the key, or gives a prompt's
-	// chip its glyph (UserInterfaceRetained.cpp). Every other escape goes.
+	// chip its glyph (UserInterfaceRetained.cpp). Color escapes stay intact
+	// for retained rainbow rendering; non-keybind icons and repeats are removed.
 	static idStr PlainText(const char* value) {
 		if (!value || !std::strchr(value,'^')) return idStr(value ? value : "");
 		idStr text=value;
 		text.Replace("^ik","\x01k");
 		text.Replace("^iK","\x01K");
-		text.RemoveEscapes();
+		text.Replace("^ij","\x01j");
+		text.Replace("^iJ","\x01J");
+		text.RemoveEscapes(S_ESCAPE_ICON | S_ESCAPE_COMMAND);
 		text.Replace("\x01k","^ik");
 		text.Replace("\x01K","^iK");
+		text.Replace("\x01j","^ij");
+		text.Replace("\x01J","^iJ");
 		return text;
 	}
 	void Forward(const char* name,const char* value) {
@@ -554,7 +562,12 @@ const char* idRemasteredHud::Document() const { return impl->document.c_str(); }
 const char* idRemasteredHud::DocumentFor(const char* source) {
 	if (!source) return nullptr;
 	const auto key=Key(source);
-	for (const auto& route:RemasteredRoutes) if (key==route.source) return route.document;
+	for (const auto& route:RemasteredRoutes) {
+		if (key==route.source) {
+			if (!fileSystem || fileSystem->ReadFile(route.document,nullptr)<0) return nullptr;
+			return route.document;
+		}
+	}
 	return nullptr;
 }
 bool idRemasteredHud::Enabled() {
@@ -577,9 +590,11 @@ void idRemasteredHud::Rejoin() {
 const char* idRemasteredHud::AirDocumentFor(const char* source) {
 	if (!source) return nullptr;
 	const auto key=Key(source);
-	if (key=="guis/hud.gui" || key=="guis/q4xhud.gui") return "guis/hud/air_marine.rui";
-	if (key=="guis/hud_strogg.gui" || key=="guis/q4xhud_strogg.gui") return "guis/hud/air_strogg.rui";
-	return nullptr;
+	const char* doc = nullptr;
+	if (key=="guis/hud.gui" || key=="guis/q4xhud.gui") doc = "guis/hud/air_marine.rui";
+	else if (key=="guis/hud_strogg.gui" || key=="guis/q4xhud_strogg.gui") doc = "guis/hud/air_strogg.rui";
+	if (!doc || !fileSystem || fileSystem->ReadFile(doc,nullptr)<0) return nullptr;
+	return doc;
 }
 void idRemasteredHud::Preload(const char* source) {
 	if (impl->gui || impl->failed || (session && session->IsLoadingSaveGame())) return;
@@ -658,16 +673,24 @@ bool idRemasteredHud::Draw(const idUserInterfaceLocal& legacy,int time) {
 		{viewport.safeLeft,viewport.safeTop,viewport.safeRight,viewport.safeBottom},ui_hudWidth.GetInteger(),
 		safeInset ? safeInset->GetFloat() : 0.f,hudScale ? hudScale->GetFloat() : 1.f);
 	float top=layout.top,bottom=layout.bottom;
+	// Touch plates and mobile shell top-corner chrome span the SDL window; the
+	// HUD may occupy an inset, scaled drawable viewport. Keep top readouts
+	// below active touch chrome and portrait bottom readouts above thumb decks
+	// without altering saved safe-area preferences.
+	float touchTopPts=Sys_GetTouchHudTopInset();
+	float deckEdgePts=Sys_GetTouchHudBottomEdge();
 #if defined(__ANDROID__)
-	// Touch plates span the SDL window; the HUD may occupy an inset, scaled
-	// drawable viewport. Keep top readouts below the active targets without
-	// changing the player's saved safe-area preference.
-	const float touchTop=AndroidTouchControls_HudTop()*viewport.pixelDensityY;
-	top=Max(top,Max(0.f,touchTop-viewport.originY)/ratio);
-	// In portrait the bottom readouts rise above the thumb deck (section 13.6).
-	const float deckEdge=AndroidTouchControls_HudBottomEdge()*viewport.pixelDensityY;
-	if (deckEdge>0) bottom=Max(bottom,Max(0.f,viewport.originY+float(viewport.height)-deckEdge)/ratio);
+	touchTopPts=Max(touchTopPts,AndroidTouchControls_HudTop());
+	deckEdgePts=Max(deckEdgePts,AndroidTouchControls_HudBottomEdge());
 #endif
+	if (touchTopPts>0) {
+		const float touchTop=touchTopPts*viewport.pixelDensityY;
+		top=Max(top,Max(0.f,touchTop-viewport.originY)/ratio);
+	}
+	if (deckEdgePts>0) {
+		const float deckEdge=deckEdgePts*viewport.pixelDensityY;
+		bottom=Max(bottom,Max(0.f,viewport.originY+float(viewport.height)-deckEdge)/ratio);
+	}
 	const float nextHudLayout[8]={layout.width,layout.height,layout.left,layout.right,top,bottom,layout.scale,layout.centerScale};
 	static const char* const hudLayoutKeys[8]={"hud.width","hud.height","hud.left","hud.right","hud.top","hud.bottom","hud.scale","hud.centerScale"};
 	for (int i=0;i<8;++i) {
@@ -863,7 +886,8 @@ bool idLegacyHudLayout::ModOwns(const char* source) {
 	if (!source || !source[0]) return false;
 	for (const char* cvar:{"fs_game","fs_game_base"}) {
 		const char* mod=cvarSystem->GetCVarString(cvar);
-		if (!mod[0] || !idStr::Icmp(mod,"baseoq4") || !idStr::Icmp(mod,"q4base") || !idStr::Icmp(mod,"q4xbase")) continue;
+		if (!mod[0] || !idStr::Icmp(mod,"basepr") || !idStr::Icmp(mod,"base") ||
+			!idStr::Icmp(mod,"baseoq4") || !idStr::Icmp(mod,"q4base") || !idStr::Icmp(mod,"q4xbase")) continue;
 		idFile* file=fileSystem->OpenFileRead(source,false,mod);
 		if (file) { fileSystem->CloseFile(file); return true; }
 	}

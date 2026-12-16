@@ -1419,6 +1419,9 @@ void idAI::KickObstacles( const idVec3 &dir, float force, idEntity *alwaysKick )
 
 		if ( obEnt->IsType( idMoveable::Type ) && obEnt->GetPhysics()->IsPushable() ) {
 			delta = obEnt->GetPhysics()->GetOrigin() - org;
+			if ( delta.LengthSqr() < 1e-6f ) {
+				delta = ( dir.LengthSqr() >= 1e-6f ) ? dir : idVec3( 1.0f, 0.0f, 0.0f );
+			}
 			delta.NormalizeFast();
 			perpendicular.x = -delta.y;
 			perpendicular.y = delta.x;
@@ -1431,6 +1434,9 @@ void idAI::KickObstacles( const idVec3 &dir, float force, idEntity *alwaysKick )
 
 	if ( alwaysKick ) {
 		delta = alwaysKick->GetPhysics()->GetOrigin() - org;
+		if ( delta.LengthSqr() < 1e-6f ) {
+			delta = ( dir.LengthSqr() >= 1e-6f ) ? dir : idVec3( 1.0f, 0.0f, 0.0f );
+		}
 		delta.NormalizeFast();
 		perpendicular.x = -delta.y;
 		perpendicular.y = delta.x;
@@ -2238,17 +2244,20 @@ bool idAI::StepDirection( float dir ) {
 
 	if ( ( move.moveType == MOVETYPE_FLY ) && ( path.endEvent == SE_BLOCKED ) ) {
 		float z;
+		const idVec3 origHorizDir = move.moveDir;
 
-		move.moveDir = path.endVelocity * 1.0f / 48.0f;
-
-		// trace down to the floor and see if we can go forward
+		// trace down to the floor and see if we can go forward around an overhang
 		idAI::PredictPath( this, aas, org, idVec3( 0.0f, 0.0f, -1024.0f ), 1000, 1000, SE_BLOCKED, path );
 
 		idVec3 floorPos = path.endPos;
-		idAI::PredictPath( this, aas, floorPos, move.moveDir * 48.0f, 1000, 1000, SE_BLOCKED, path );
-		if ( !path.endEvent ) {
-			move.moveDir.z = -1.0f;
-			return true;
+		if ( floorPos.z < org.z - 8.0f ) {
+			idAI::PredictPath( this, aas, floorPos, origHorizDir * 48.0f, 1000, 1000, SE_BLOCKED, path );
+			if ( !path.endEvent ) {
+				move.moveDir = origHorizDir;
+				move.moveDir.z = -1.0f;
+				move.moveDir.Normalize();
+				return true;
+			}
 		}
 
 		// trace up to see if we can go over something and go forward
@@ -2256,18 +2265,23 @@ bool idAI::StepDirection( float dir ) {
 
 		idVec3 ceilingPos = path.endPos;
 
-		for( z = org.z; z <= ceilingPos.z + 64.0f; z += 64.0f ) {
+		for( z = org.z + 64.0f; z <= ceilingPos.z + 64.0f; z += 64.0f ) {
 			idVec3 start;
 			if ( z <= ceilingPos.z ) {
 				start.x = org.x;
 				start.y = org.y;
-                start.z = z;
+				start.z = z;
 			} else {
 				start = ceilingPos;
+				if ( start.z <= org.z + 8.0f ) {
+					break;
+				}
 			}
-			idAI::PredictPath( this, aas, start, move.moveDir * 48.0f, 1000, 1000, SE_BLOCKED, path );
+			idAI::PredictPath( this, aas, start, origHorizDir * 48.0f, 1000, 1000, SE_BLOCKED, path );
 			if ( !path.endEvent ) {
+				move.moveDir = origHorizDir;
 				move.moveDir.z = 1.0f;
+				move.moveDir.Normalize();
 				return true;
 			}
 		}
@@ -2286,6 +2300,19 @@ bool idAI::NewWanderDir( const idVec3 &dest ) {
 	float	deltax, deltay;
 	float	d[ 3 ];
 	float	tdir, olddir, turnaround;
+	unsigned int testedMask = 0u;
+	auto tryDir = [&]( float yaw ) -> bool {
+		if ( yaw == DI_NODIR ) {
+			return false;
+		}
+		const int slot = ( (int)( idMath::AngleNormalize360( yaw ) / 45.0f + 0.5f ) ) & 7;
+		const unsigned int bit = 1u << slot;
+		if ( testedMask & bit ) {
+			return false;
+		}
+		testedMask |= bit;
+		return StepDirection( yaw );
+	};
 
 	move.nextWanderTime = gameLocal.time + ( gameLocal.random.RandomFloat() * 500 + 500 );
 
@@ -2316,10 +2343,10 @@ bool idAI::NewWanderDir( const idVec3 &dest ) {
 		if ( d[ 1 ] == 0 ) {
 			tdir = d[ 2 ] == 90 ? 45 : 315;
 		} else {
-			tdir = d[ 2 ] == 90 ? 135 : 215;
+			tdir = d[ 2 ] == 90 ? 135 : 225;
 		}
 
-		if ( tdir != turnaround && StepDirection( tdir ) ) {
+		if ( tdir != turnaround && tryDir( tdir ) ) {
 			return true;
 		}
 	}
@@ -2331,35 +2358,35 @@ bool idAI::NewWanderDir( const idVec3 &dest ) {
 		d[ 2 ] = tdir;
 	}
 
-	if ( d[ 1 ] != DI_NODIR && d[ 1 ] != turnaround && StepDirection( d[1] ) ) {
+	if ( d[ 1 ] != DI_NODIR && d[ 1 ] != turnaround && tryDir( d[1] ) ) {
 		return true;
 	}
 
-	if ( d[ 2 ] != DI_NODIR && d[ 2 ] != turnaround	&& StepDirection( d[ 2 ] ) ) {
+	if ( d[ 2 ] != DI_NODIR && d[ 2 ] != turnaround	&& tryDir( d[ 2 ] ) ) {
 		return true;
 	}
 
 	// there is no direct path to the player, so pick another direction
-	if ( olddir != DI_NODIR && StepDirection( olddir ) ) {
+	if ( olddir != DI_NODIR && tryDir( olddir ) ) {
 		return true;
 	}
 
 	 // randomly determine direction of search
 	if ( gameLocal.random.RandomInt() & 1 ) {
 		for( tdir = 0; tdir <= 315; tdir += 45 ) {
-			if ( tdir != turnaround && StepDirection( tdir ) ) {
+			if ( tdir != turnaround && tryDir( tdir ) ) {
                 return true;
 			}
 		}
 	} else {
 		for ( tdir = 315; tdir >= 0; tdir -= 45 ) {
-			if ( tdir != turnaround && StepDirection( tdir ) ) {
+			if ( tdir != turnaround && tryDir( tdir ) ) {
 				return true;
 			}
 		}
 	}
 
-	if ( turnaround != DI_NODIR && StepDirection( turnaround ) ) {
+	if ( turnaround != DI_NODIR && tryDir( turnaround ) ) {
 		return true;
 	}
 

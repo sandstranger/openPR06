@@ -432,7 +432,7 @@ static int CM_PointContentsInternal( const idVec3 &p, const idCollisionModelLoca
 	if ( materialOut != NULL ) {
 		*materialOut = NULL;
 	}
-	if ( model == NULL || model->node == NULL ) {
+	if ( model == NULL || model->node == NULL || !CM_Vec3Finite( p ) ) {
 		return 0;
 	}
 
@@ -509,6 +509,10 @@ idCollisionModelManagerLocal::TransformedPointContents
 ==================
 */
 int	idCollisionModelManagerLocal::TransformedPointContents( const idVec3 &p, idCollisionModel* model, const idVec3 &origin, const idMat3 &modelAxis ) {
+	if ( !CM_Vec3Finite( p ) || !CM_Vec3Finite( origin ) ||
+			!CM_Vec3Finite( modelAxis[0] ) || !CM_Vec3Finite( modelAxis[1] ) || !CM_Vec3Finite( modelAxis[2] ) ) {
+		return 0;
+	}
 	idVec3 p_l;
 
 	// subtract origin offset
@@ -541,7 +545,7 @@ int idCollisionModelManagerLocal::ContentsTrm( trace_t *results, const idVec3 &s
 		return 0;
 	}
 	if ( !CM_Vec3Finite( start ) || !CM_Vec3Finite( modelOrigin ) ) {
-		memset( results, 0, sizeof( *results ) );
+		memset( static_cast<void *>( results ), 0, sizeof( *results ) );
 		results->fraction = 1.0f;
 		results->endpos = start;
 		results->endAxis = trmAxis;

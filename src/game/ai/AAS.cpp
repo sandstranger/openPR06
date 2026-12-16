@@ -30,6 +30,21 @@ idAASLocal::idAASLocal
 */
 idAASLocal::idAASLocal( void ) {
 	file = NULL;
+	areaCacheIndex = NULL;
+	areaCacheIndexSize = 0;
+	portalCacheIndex = NULL;
+	portalCacheIndexSize = 0;
+	areaUpdate = NULL;
+	portalUpdate = NULL;
+	goalAreaTravelTimes = NULL;
+	areaTravelTimes = NULL;
+	numAreaTravelTimes = 0;
+	areaReachTable = NULL;
+	areaReachOffset = NULL;
+	areaReachCount = NULL;
+	cacheListStart = NULL;
+	cacheListEnd = NULL;
+	totalCacheMemory = 0;
 }
 
 /*
@@ -43,31 +58,62 @@ idAASLocal::~idAASLocal( void ) {
 
 /*
 ============
+idAASLocal::MatchesLoadedFile
+============
+*/
+bool idAASLocal::MatchesLoadedFile( const idStr &mapName, unsigned int mapFileCRC ) const {
+	return file != NULL && mapName.Icmp( file->GetName() ) == 0 && mapFileCRC == file->GetCRC();
+}
+
+/*
+============
+idAASLocal::InitWithLoadedFile
+============
+*/
+bool idAASLocal::InitWithLoadedFile( const idStr &mapName, unsigned int mapFileCRC, idAASFile *loadedFile ) {
+	if ( MatchesLoadedFile( mapName, mapFileCRC ) ) {
+		if ( loadedFile != NULL ) {
+			AASFileManager->FreeAAS( loadedFile );
+		}
+		common->Printf( "Keeping %s\n", file->GetName() );
+		RemoveAllObstacles();
+		return true;
+	}
+	Shutdown();
+	file = loadedFile;
+	if ( !file ) {
+		common->DWarning( "Couldn't load AAS file: '%s'", mapName.c_str() );
+		return false;
+	}
+	SetupRouting();
+	return true;
+}
+
+/*
+============
 idAASLocal::Init
 ============
 */
 bool idAASLocal::Init( const idStr &mapName, unsigned int mapFileCRC ) {
-	if ( file && mapName.Icmp( file->GetName() ) == 0 && mapFileCRC == file->GetCRC() ) {
+	if ( MatchesLoadedFile( mapName, mapFileCRC ) ) {
 		common->Printf( "Keeping %s\n", file->GetName() );
 		RemoveAllObstacles();
+		return true;
 	}
-	else {
-		Shutdown();
+	Shutdown();
 
-		// Prey maps only ship the AAS variants used by their resident AI.  The
-		// registered type list is a superset, so an absent variant is optional.
-		if ( fileSystem->ReadFile( mapName, NULL, NULL ) < 0 ) {
-			return false;
-		}
-
-		file = AASFileManager->LoadAAS( mapName, mapFileCRC );
-		if ( !file ) {
-			common->DWarning( "Couldn't load AAS file: '%s'", mapName.c_str() );
-			return false;
-		}
-		SetupRouting();
+	// Prey maps only ship the AAS variants used by their resident AI.  The
+	// registered type list is a superset, so an absent variant is optional.
+	if ( fileSystem->ReadFile( mapName, NULL, NULL ) < 0 ) {
+		return false;
 	}
-	return true;
+
+	idAASFile *loaded = AASFileManager->LoadAAS( mapName, mapFileCRC );
+	if ( !loaded ) {
+		common->DWarning( "Couldn't load AAS file: '%s'", mapName.c_str() );
+		return false;
+	}
+	return InitWithLoadedFile( mapName, mapFileCRC, loaded );
 }
 
 /*

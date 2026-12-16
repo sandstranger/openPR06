@@ -29,6 +29,7 @@ layout(set = 7, binding = 2) uniform samplerCube shadowRawMap;
 layout(set = 7, binding = 3) uniform sampler2D shadowMomentMapR;
 layout(set = 7, binding = 4) uniform sampler2D shadowMomentMapG;
 layout(set = 7, binding = 5) uniform sampler2D shadowMomentMapB;
+layout(set = 7, binding = 6) uniform sampler2D shadowBlueNoiseMap;
 
 layout(push_constant) uniform InteractionPushConstants {
     mat4 mvp;
@@ -66,7 +67,7 @@ layout(set = 7, binding = 1, std140) uniform ShadowBlock {
     vec4 lightOriginFar; // xyz: world-space light origin, w: far envelope
     vec4 biasParams;     // x: constant bias, y: normal bias, z: texel depth bias, w: per-distance normal-offset factor
     vec4 filterParams;   // x: radius, y: taps, z: mode, w: cube texel scale
-    vec4 samplingParams; // x: hardware compare enabled
+    vec4 samplingParams; // x: hardware compare enabled, y: blue-noise temporal phase [0..1), z: shadow distance fade [0..1]
     vec4 debugParams;    // x: r_shadowMapDebugMode, y: receiver fallback reason
     vec4 momentRect;     // xy: face-block origin UV, z: face tile UV size (<= 0: no moments), w: 1 / moment atlas size
     vec4 momentParams;   // x: density, y: min variance, z: bleed reduction, w: filter radius in texels
@@ -175,12 +176,22 @@ float ShadowReceiverBias() {
     return max(max(scalarBias, 0.0), max(texelBias, 0.0));
 }
 
-float PointShadowCompareDepth(vec3 direction, float compareDepth) {
-    if (shadow.samplingParams.x > 0.5) {
-        return texture(shadowCompareMap, vec4(direction, compareDepth));
+float ApplyPointShadowFade(float shadowFactor) {
+    if (shadow.samplingParams.z > 0.0) {
+        return mix(shadowFactor, 1.0, clamp(shadow.samplingParams.z, 0.0, 1.0));
     }
-    float storedDepth = texture(shadowRawMap, direction).r;
-    return compareDepth <= storedDepth ? 1.0 : 0.0;
+    return shadowFactor;
+}
+
+float PointShadowCompareDepth(vec3 direction, float compareDepth) {
+    float lit;
+    if (shadow.samplingParams.x > 0.5) {
+        lit = texture(shadowCompareMap, vec4(direction, compareDepth));
+    } else {
+        float storedDepth = texture(shadowRawMap, direction).r;
+        lit = compareDepth <= storedDepth ? 1.0 : 0.0;
+    }
+    return ApplyPointShadowFade(lit);
 }
 
 // The plane is evaluated before divergent control flow. Smooth vertex normals
@@ -322,6 +333,9 @@ float PointShadowGatherQuad(vec3 face, vec3 axisS, vec3 axisT,
 // own ray's point on the receiver plane, and given the same weight; taken tap
 // by tap that cost four face selections and four lookups for each of the
 // nine taps, most of them repeats of a texel already read.
+// The distance fade is affine and the weights sum to nine, so fading the
+// scaled sum matches GL, which fades every tap. The per-texel loop fades its
+// in-face texels itself; PointShadowCompareDepth fades its seam texels.
 // (GL shadow_point_interaction.fs SamplePointShadowGrid.)
 float SamplePointShadowGrid(vec3 direction, float depth) {
     float bias = ShadowReceiverBias();
@@ -372,7 +386,7 @@ float SamplePointShadowGrid(vec3 direction, float depth) {
                 + dot(g10, vec4(1.0, wS3, wS3 * wT0, wT0))
                 + dot(g01, vec4(wS0 * wT3, wT3, 1.0, wS0))
                 + dot(g11, vec4(wT3, wS3 * wT3, wS3, 1.0));
-            return lit * (1.0 / 9.0);
+            return ApplyPointShadowFade(lit * (1.0 / 9.0));
         }
         float lit = 0.0;
         for (int j = -1; j <= 1; j++) {
@@ -382,7 +396,7 @@ float SamplePointShadowGrid(vec3 direction, float depth) {
                     vec4(rowBase + axisS * (st.x + float(i) * texelScale), compareDepth));
             }
         }
-        return lit * (1.0 / 9.0);
+        return ApplyPointShadowFade(lit * (1.0 / 9.0));
     }
 
     float denom0 = dot(gPointReceiverPlane.xyz, face);
@@ -400,7 +414,7 @@ float SamplePointShadowGrid(vec3 direction, float depth) {
             denom0, dS, dT, depth, bias, wS0, 1.0, 1.0, wT3);
         lit += PointShadowGatherQuad(face, axisS, axisT, s2, s3, t2, t3,
             denom0, dS, dT, depth, bias, 1.0, wS3, 1.0, wT3);
-        return lit * (1.0 / 9.0);
+        return ApplyPointShadowFade(lit * (1.0 / 9.0));
     }
 
     float lit = 0.0;
@@ -423,7 +437,7 @@ float SamplePointShadowGrid(vec3 direction, float depth) {
                     / (abs(denominator) > 1.0e-5 ? denominator : 1.0);
                 float texelDepth = (abs(denominator) > 1.0e-5 && planeDepth > 0.0 && planeDepth < 1.0)
                     ? planeDepth : depth;
-                texelLit = texture(shadowCompareMap, vec4(texel, texelDepth - bias));
+                texelLit = ApplyPointShadowFade(texture(shadowCompareMap, vec4(texel, texelDepth - bias)));
             }
             lit += texelLit * weightS * weightT;
         }
@@ -452,6 +466,13 @@ vec2 PointMomentUv(vec3 direction) {
 
 // GL SamplePointTranslucentShadow with SampleFilteredPointMoments: the center
 // plus four half-offset taps around the receiver direction.
+vec3 ApplyPointTranslucentShadowFade(vec3 transmittance) {
+    if (shadow.samplingParams.z > 0.0) {
+        return mix(transmittance, vec3(1.0), clamp(shadow.samplingParams.z, 0.0, 1.0));
+    }
+    return transmittance;
+}
+
 vec3 SamplePointTranslucentShadow() {
     float far = shadow.lightOriginFar.w;
     if (shadow.momentRect.z <= 0.0 || !(far > 0.0)) {
@@ -487,10 +508,10 @@ vec3 SamplePointTranslucentShadow() {
         momentsG *= 0.2;
         momentsB *= 0.2;
     }
-    return vec3(
+    return ApplyPointTranslucentShadowFade(vec3(
         ResolveTranslucentShadowMoments(momentsR, depth, shadow.momentParams),
         ResolveTranslucentShadowMoments(momentsG, depth, shadow.momentParams),
-        ResolveTranslucentShadowMoments(momentsB, depth, shadow.momentParams));
+        ResolveTranslucentShadowMoments(momentsB, depth, shadow.momentParams)));
 }
 
 float SampleShadowFactor() {
@@ -528,6 +549,33 @@ float SampleShadowFactor() {
     float bias = ShadowReceiverBias();
     float texelScale = shadow.filterParams.w;
     bool hardwareCompare = shadow.samplingParams.x > 0.5;
+
+    if (shadow.filterParams.z > 1.5) {
+        if (shadow.filterParams.y <= 1.0) {
+            return PointShadowFilteredCompare(direction, depth, bias, texelScale, hardwareCompare);
+        }
+        const float kGoldenCos = -0.73736888;
+        const float kGoldenSin = 0.67549029;
+        int sampleCount = clamp(int(floor(shadow.filterParams.y + 0.5)), 1, 13);
+        float invCount = 1.0 / float(sampleCount);
+        float noise = textureLod(shadowBlueNoiseMap, gl_FragCoord.xy * (1.0 / 64.0), 0.0).r;
+        float phi = fract(noise + shadow.samplingParams.y) * 6.2831853;
+        vec2 dir = vec2(cos(phi), sin(phi));
+        float vogelResult = 0.0;
+        for (int i = 0; i < 13; i++) {
+            if (i >= sampleCount) {
+                break;
+            }
+            float r = sqrt((float(i) + 0.5) * invCount);
+            vec2 offset = dir * r;
+            vogelResult += PointShadowFilteredCompare(
+                SafeNormalize(direction + tapTangent * offset.x + tapBitangent * offset.y),
+                depth, bias, texelScale, hardwareCompare);
+            dir = vec2(dir.x * kGoldenCos - dir.y * kGoldenSin,
+                dir.x * kGoldenSin + dir.y * kGoldenCos);
+        }
+        return vogelResult * invCount;
+    }
 
     float result = PointShadowFilteredCompare(direction, depth, bias, texelScale, hardwareCompare);
     if (shadow.filterParams.y <= 1.0) {
@@ -799,13 +847,13 @@ void main() {
         lit = max(light.r, max(light.g, light.b)) > 0.0;
     }
 
-    vec3 diffuseSample = RetailTexture(diffuseMap, diffuseTexCoord, gPBRAlbedoDx, gPBRAlbedoDy).rgb;
+    vec4 diffuseTex = RetailTexture(diffuseMap, diffuseTexCoord, gPBRAlbedoDx, gPBRAlbedoDy);
     vec3 specularSample = RetailTexture(specularMap, specularTexCoord, gPBRDataDx, gPBRDataDy).rgb;
-    if (!lit) {
+    if (!lit || (inter.diffuseColor.a >= 0.0 && diffuseTex.a < inter.diffuseColor.a)) {
         discard;
     }
 
-    vec3 diffuse = diffuseSample * inter.diffuseColor.rgb;
+    vec3 diffuse = diffuseTex.rgb * inter.diffuseColor.rgb;
     diffuse = ApplyFlatDiffuseSweep(diffuse, vLightFalloffTexCoord.z);
 
     vec3 halfAngle = SafeNormalize(vHalfAngleVector);

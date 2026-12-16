@@ -14,8 +14,7 @@ the death menu.
   defaultMap's; "none", g_deathwalk 0, multiplayer and missing files give
   none), the render world loads with it (InitFromMapAppending), and both
   serverinfo keys say what the world holds before the game reads them.
-- Renderer (render API 43 here, 42 in upstream: 42 is the retained
-  interface atlas format on Android): AppendProcArea makes the level's one area model
+- Renderer (render API 42, now 44): AppendProcArea makes the level's one area model
   the area after the map's last and, as PREY's renderer did, puts one node in
   front of the map's area tree: the plane z = 100000, the area above it.
 - Collision: AppendMap loads the level's .cm under its own name, and the
@@ -115,7 +114,7 @@ def check_session(failures: list[str]) -> None:
 
 def check_renderer(failures: list[str]) -> None:
     api = read("src/renderer/RenderModuleAPI.h")
-    require(failures, "#define RENDER_API_VERSION\t\t\t43" in api, "render API is not 43")
+    require(failures, "#define RENDER_API_VERSION\t\t\t44" in api, "render API is not 44")
 
     world_h = strip_comments(read("src/renderer/RenderWorld.h"))
     keyframe = world_h.find("virtual void\t\t\tWriteDemoKeyframe(")

@@ -186,6 +186,12 @@ public:
 	virtual int				ClientGetIncomingRate( void );
 	virtual float			ClientGetIncomingPacketLoss( void );
 
+	// openPR06: appended after Prey's v7 vtable prefix so every v7 slot keeps
+	// its offset while allowing the in-tree game module to send voice across
+	// the DLL boundary.
+	virtual bool			ClientSendVoice( const idBitMsg &msg );
+	virtual bool			ServerSendVoice( int clientNum, const idBitMsg &msg );
+
 	// Engine-only helpers below are deliberately non-virtual. Adding them to the
 	// vtable would shift every Prey idNetworkSystem call across the DLL boundary.
 	const char *			GetServerAddress( void );
@@ -255,11 +261,6 @@ public:
 	bool			ServerIsMVDRecording( void ) const;
 	bool			ServerCopyMVDRecordingQPath( char *buffer, int bufferSize ) const;
 	bool			ServerCopyMVDRecordingResult( serverMVDRecordingResult_t &result ) const;
-	// Voice has exact recipients, no spectator/demo fanout and no reliable
-	// delivery. The server batches only the current frame, after snapshots.
-	// False means dropped; true never promises delivery of disposable media.
-	bool			ClientSendVoice( const idBitMsg &msg );
-	bool			ServerSendVoice( int clientNum, const idBitMsg &msg );
 	// False when no recording is active or the marker is malformed.
 	bool			ServerRecordMVDMarker( const serverMVDMarker_t &marker );
 	// openQ4 MP-22: Quake 4 sends decls by index. While a retail 1.4.2 network

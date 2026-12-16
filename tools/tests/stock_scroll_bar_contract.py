@@ -77,6 +77,20 @@ def main() -> None:
         body = function_body(slider, signature)
         require("drawRect.h < SLIDER_EMPTY_RANGE_MIN_HEIGHT" in body, f"{signature} must draw a tall slider with an empty range")
 
+    # That rule draws any edit field's scroller once it is 50 u tall. No stock
+    # editDef is; the engine's chat control (idChatWindow, 640x480 over the
+    # multiplayer HUD and the chat line) is, and scrolls its own history, so
+    # it drops the scroller before PostParse's InitScroller can draw it.
+    edit = read("src/ui/EditWindow.cpp")
+    drop = function_body(edit, "void idEditWindow::DropScroller(")
+    require("RemoveChild( scroller )" in drop and "scroller = NULL;" in drop,
+            "idEditWindow::DropScroller must remove and forget the scroller")
+    require("scroller != NULL" in function_body(edit, "void idEditWindow::InitScroller"),
+            "idEditWindow::InitScroller must do nothing once the scroller is dropped")
+    chat = function_body(read("src/ui/ChatWindow.cpp"), "idChatWindow::idChatWindow(")
+    require(chat.find("DropScroller();") > chat.find("Parse(&parser);") >= 0,
+            "idChatWindow must drop its scroller after parsing its definition")
+
     # PREY ships no scrollbarh; it is a known missing retail image, not a warning.
     require('"guis/assets/scrollbarh",' in read("src/renderer/Image_load.cpp"), "guis/assets/scrollbarh must be a known missing retail image")
 

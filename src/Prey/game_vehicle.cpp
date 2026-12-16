@@ -325,6 +325,10 @@ END_CLASS
 hhAIVehicleInterface::hhAIVehicleInterface(void) {
 	stateFiring = false;
 	stateAltFiring = false;
+	stateOrientSpeed = 0.0f;
+	stateThrustSpeed = 0.0f;
+	stateOrientDestination.Zero();
+	stateThrustDestination.Zero();
 }
 
 void hhAIVehicleInterface::Save(idSaveGame *savefile) const {
@@ -385,7 +389,11 @@ void hhAIVehicleInterface::RetrievePilotInput( usercmd_t& cmds, idAngles& viewAn
 	cmds = bufferedCmds;
 	viewAngles = bufferedViewAngles;
 
-	idVec3 eyePos = GetPilot()->GetEyePosition();
+	idActor *pilot = GetPilot();
+	if ( !pilot ) {
+		return;
+	}
+	idVec3 eyePos = pilot->GetEyePosition();
 
 	// Now, Override the buffered input with any script/ai requests
 	// Based on current script requests, construct a command packet
@@ -562,7 +570,7 @@ void hhPlayerVehicleInterface::TakeControl( hhVehicle* vehicle, idActor* pilot )
 					isPilotLocal = true;
 				}
 			}
-			if (isPilotLocal) {
+			if ( hud != NULL && isPilotLocal ) {
 				translationAlpha.Init( gameLocal.time, 0, 0.0f, 0.0f );
 				hud->Activate( true, gameLocal.GetTime() );
 				pilot->fl.clientEvents = true; //rww - hack
@@ -578,9 +586,12 @@ void hhPlayerVehicleInterface::TakeControl( hhVehicle* vehicle, idActor* pilot )
 }
 
 void hhPlayerVehicleInterface::ReleaseControl() {
+	if ( hud != NULL && uniqueHud ) {
+		uiManager->DeAlloc( hud );
+	}
+	hud = NULL;
+	uniqueHud = true;
 	if( vehicle.IsValid() ) {
-		hud = NULL;
-		uniqueHud = true;
 		if (!gameLocal.isClient) {
 			RemoveHand();
 		} else {
@@ -649,6 +660,7 @@ hhVehicle::~hhVehicle() {
 			EjectPilot();
 		}
 	}
+	SAFE_DELETE_PTR( fireController );
 }
 
 void hhVehicle::Spawn() {
@@ -900,10 +912,13 @@ void hhVehicle::AcceptPilot( hhPilotVehicleInterface* pilotInterface ) {
 }
 
 void hhVehicle::RestorePilot( hhPilotVehicleInterface* pilotInterface) { 
-	const idDict *infoDict = gameLocal.FindEntityDefDict( spawnArgs.GetString("def_fireInfo"), false );
+	this->pilotInterface = pilotInterface;
+	const bool isAIPilot = ( GetPilot() && GetPilot()->IsType( idAI::Type ) );
+	const idDict *infoDict = gameLocal.FindEntityDefDict( spawnArgs.GetString( isAIPilot ? "def_fireInfoAI" : "def_fireInfo" ), false );
 	assert( infoDict );
-	fireController->SetWeaponDict( infoDict );
-	this->pilotInterface = pilotInterface; 
+	if ( fireController && infoDict ) {
+		fireController->SetWeaponDict( infoDict );
+	}
 }
 
 
@@ -1445,6 +1460,7 @@ void hhVehicle::Damage( idEntity *inflictor, idEntity *attacker, const idVec3 &d
 			hhPlayer *playerPilot = static_cast<hhPlayer*>(GetPilotInterface()->GetPilot());
 			playerPilot->viewAxis.ProjectVector( damage_from, localDamageVector );
 			playerPilot->playerView.DamageImpulse( localDamageVector, damageDef );
+			playerPilot->VRVibrate( true, true, idMath::ClampFloat( 0.25f, 0.9f, damageScale * 0.45f ), 110, idMath::ClampFloat( -1.0f, 1.0f, -localDamageVector.y ) );
 
 			// Track last attacker for use in displaying HUD hit indicator
 			if (!gameLocal.isClient) {
@@ -1697,10 +1713,10 @@ void hhVehicle::RemoveVehicle() {
 
 void hhVehicle::WriteToSnapshot( idBitMsgDelta &msg ) const {
 	physicsObj.WriteToSnapshot( msg );
-	assert(currentPower < (1<<20));
-	msg.WriteBits(currentPower, 20);
-	assert(health < (1<<12));
-	msg.WriteBits(health, 12);
+	const int clampedPower = idMath::ClampInt( 0, ( 1 << 20 ) - 1, currentPower );
+	msg.WriteBits( clampedPower, 20 );
+	const int clampedHealth = idMath::ClampInt( 0, ( 1 << 12 ) - 1, health );
+	msg.WriteBits( clampedHealth, 12 );
 	msg.WriteBits(bHeadlightOn, 1);
 
 	idCQuat modelQuat = modelAxis.ToCQuat();
@@ -1847,6 +1863,7 @@ void hhVehicle::Event_FireCannon() {
 		if (GetPilot() && GetPilot()->IsType(hhPlayer::Type)) {
 			// Only players get weapon fire feedback, so monster shuttles aren't pushed back into docks
 			fireController->WeaponFeedback();
+			static_cast<hhPlayer *>( GetPilot() )->VRVibrate( true, false, 0.45f, 65 );
 		}
 	}
 }

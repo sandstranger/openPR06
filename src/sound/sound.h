@@ -83,13 +83,13 @@ static const int	SSF_NO_PORTAL_FLOW =	BIT( 18 );	// noportalflow: the emitter's 
 // OpenQ4-only runtime classifications. Keep these out of the retail flag range
 // because game modules and shipped Q4 data use bits 10/11 for Doppler/no-random-start.
 static const int	SSF_VO =				BIT( 22 ); // VO - direct a portion of the sound through the center channel (set automatically on shaders that contain files that start with "sound/vo/")
-static const int	SSF_VOICEAMPLITUDE =	SSF_VO;	 // Prey jawflap/amplitude-query alias
 static const int	SSF_MUSIC =				BIT( 23 ); // Music - Muted when the player is playing his own music
 static const int	SSF_CREATURE_SPEECH =	BIT( 24 ); // A hostile creature speaks (the game sets it): captioned only from a transcript, never a marker or script line
 static const int	SSF_LOCAL_ONLY =		BIT( 25 ); // falls off from its emitter even where its shader says global (multiplayer effect sounds)
 static const int	SSF_NO_CAPTION =		BIT( 26 ); // never captioned, transcript or not (the game sets it: the multiplayer announcer)
 static const int	SSF_MP_ANNOUNCER =		BIT( 27 ); // multiplayer announcer / award voice (scaled by s_announcerVolume, independent of s_dialogueVolume)
 static const int	SSF_MP_AMBIENT =		BIT( 28 ); // multiplayer map ambience (speaker/light/ambient effect sounds; scaled by s_mpAmbientVolume)
+static const int	SSF_VOICEAMPLITUDE =	BIT( 29 ); // Prey jawflap / spoken character dialogue amplitude flag
 
 typedef struct
 {
@@ -690,6 +690,18 @@ public:
 	// resident sample loops in OpenAL without main-thread service anyway.
 	virtual bool			StartLoadingMusic( const char* shaderName ) = 0;
 	virtual void			StopLoadingMusic() = 0;
+
+	// Unified per-resource residency accounting snapshot (CORE-13 / TOOL-06).
+	virtual void			GetResidencyStats( int64 *residentBytes, int64 *staticBytes, int64 *dynamicBytes,
+								int *residentCount, int *staticCount, int *dynamicCount, int64 *evictionCount ) const {
+		if ( residentBytes ) *residentBytes = 0;
+		if ( staticBytes ) *staticBytes = 0;
+		if ( dynamicBytes ) *dynamicBytes = 0;
+		if ( residentCount ) *residentCount = 0;
+		if ( staticCount ) *staticCount = 0;
+		if ( dynamicCount ) *dynamicCount = 0;
+		if ( evictionCount ) *evictionCount = 0;
+	}
 };
 
 extern idSoundSystem*	soundSystem;

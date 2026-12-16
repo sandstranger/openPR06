@@ -60,6 +60,8 @@ typedef struct vkExecDefaultOutput_s {
 	int					vrTarget;			// 0 virtual screen, 1/2 eyes (< VK_EXEC_VR_TARGETS)
 } vkExecDefaultOutput_t;
 bool				VK_Exec_SetDefaultOutput( const vkExecDefaultOutput_t *output );
+// RT-13: active stereo/VR eye index (0 for mono/virtual-screen/left eye, 1 for right eye)
+int					VK_Exec_ActiveVREye( void );
 // r_brightness/r_gamma on the default output, once per frame for each VR
 // target; the window's mapping at present is then skipped for its mirror
 bool				VK_Exec_MapDefaultOutputColor( void );
@@ -108,11 +110,22 @@ bool				VK_Exec_CaptureViewDepth( const viewDef_t *viewDef );
 
 VkPipelineLayout	VK_Exec_InteractionPipelineLayout( void );
 VkDescriptorSetLayout VK_Exec_SingleImageSetLayout( void );
+VkDescriptorSetLayout VK_Exec_PBRBlendSetLayout( void );
 VkDescriptorSetLayout VK_Exec_InteractionUniformSetLayout( void );
 VkPipeline			VK_Exec_CreateRTShadowInteractionPipeline( VkShaderModule vertModule,
-							VkShaderModule fragModule, VkPipelineLayout layout, bool transparent );
+							VkShaderModule fragModule, VkShaderModule hdrFragModule,
+							VkPipelineLayout layout, bool transparent, bool pbrBlend );
+VkPipeline			VK_Exec_CreateRTShadowVisibilityPipeline( VkShaderModule vertModule,
+							VkShaderModule fragModule, VkShaderModule hdrFragModule,
+							VkPipelineLayout layout );
+VkPipeline			VK_Exec_CreateRTVolumetricPipeline( VkShaderModule vertModule,
+							VkShaderModule fragModule, VkPipelineLayout layout );
+VkPipeline			VK_Exec_CreateRTLitParticlePipeline( VkShaderModule vertModule,
+							VkShaderModule fragModule, VkPipelineLayout layout, int stateBits );
 bool				VK_Exec_CaptureViewColor( const viewDef_t *viewDef );
 bool				VK_Exec_DrawFullViewTexture( const viewDef_t *viewDef, VkDescriptorSet imageSet );
+bool				VK_Exec_DrawFullViewTextureCAS( const viewDef_t *viewDef, VkDescriptorSet imageSet,
+							VkShaderModule casFragModule, float sharpness, bool linearInput );
 VkPipeline VK_Exec_ProbeEnvironmentPipeline( bool transparent );
 VkPipelineLayout VK_Exec_ProbeEnvironmentPipelineLayout();
 // Source-alpha variants of the interaction pipelines; shadowMode is
@@ -130,7 +143,7 @@ void VK_Exec_InteractionUniformRestore( int checkpoint );
 bool VK_Exec_AuthoredUniformAlloc( const void *data, int bytes, VkDescriptorBufferInfo &buffer );
 VkPipeline VK_Exec_AuthoredMaterialPipeline( int identity, VkShaderModule vertex,
     VkShaderModule fragment, VkPipelineLayout layout, int stateBits,
-    bool separateColor, unsigned int vertexInputMask );
+    bool separateColor, unsigned int vertexInputMask, int texCoordSource = 0 );
 // Destroys every cached pipeline of an evicted authored version. The caller
 // guarantees no frame in flight still references them.
 void VK_Exec_ReleaseAuthoredMaterialPipelines( int identity );
@@ -140,6 +153,14 @@ VkPipeline			VK_Exec_PostPipeline( int kind, VkShaderModule vertModule,
 VkPipeline			VK_Exec_ExtraPipeline( int kind, VkShaderModule vertModule,
 							VkShaderModule fragModule, int stateBits, int vertexLayout, int flags );
 void				VK_Exec_TransitionImageForSampling( idImage *image );
+// globalImages->cinematicImage residency, shared by every writer: each records
+// its upload, so no residency check trusts a frame another cinematic replaced.
+class idCinematic;
+void				VK_Exec_NoteCinematicUpload( const idCinematic *cinematic, int frameSerial );
+bool				VK_Exec_CinematicResident( const idCinematic *cinematic, int frameSerial );
+idImage *			VK_Exec_ResolveCinematicImage( const idCinematic *cinematic, const byte *image, int imageWidth, int imageHeight, int frameSerial );
+// The pool image that holds this cinematic's last uploaded frame, or NULL.
+idImage *			VK_Exec_CinematicPoolImage( const idCinematic *cinematic );
 // Queue one compact luminance sample per slot. Completion is delivered only
 // after that slot's existing frame fence, without an extra GPU wait. The
 // diagnostic synchronous mode submits and resumes this frame without presenting.
@@ -196,9 +217,46 @@ bool				VK_Exec_BindPreviousPositions( VkCommandBuffer cmd, int slot, const draw
 // streams vertices into the frame's vertex ring and binds them as binding 0
 bool				VK_Exec_BindTransientVertices( VkCommandBuffer cmd, const void *data, int bytes );
 void				VK_BuildSurfMVP( const viewDef_t *viewDef, const drawSurf_t *drawSurf, float outMvp[ 16 ] );
+// OpenGL enters weapon depth hack ([0, 0.5]) before model depth hack ([0, 1]),
+// so a non-zero modelDepthHack overrides both the projection matrix and the
+// weapon depth range. Match that precedence across every Vulkan 3D pass.
+static inline bool	VK_UsesWeaponDepthRange( const viewEntity_t *space ) {
+	return space != NULL && space->weaponDepthHack && space->modelDepthHack == 0.0f;
+}
 void				VK_Exec_SetSurfScissor( VkCommandBuffer cmd, const viewDef_t *viewDef,
 							const drawSurf_t *drawSurf, int fbHeight );
 void				VK_Exec_SetViewScissor( VkCommandBuffer cmd, const viewDef_t *viewDef, int fbHeight );
+void				VK_Exec_InvalidateScissorCache( void );
+void				VK_Exec_SetScissorClampedCached( VkCommandBuffer cmd, const VkRect2D &scissor );
+// Hierarchical stage-split command-buffer state/bind cache (VK-06, r_vkStateCache).
+void				VK_Exec_InvalidateStateCache( void );
+void				VK_Exec_InvalidateStateCacheDescriptors( void );
+void				VK_Exec_StateCacheBeginLight( void );
+void				VK_Exec_StateCacheBeginSpace( void );
+void				VK_Exec_StateCacheBeginMaterial( void );
+bool				VK_Exec_StateCacheEnabled( void );
+void				VK_Exec_CmdBindPipeline( VkCommandBuffer cmd, VkPipeline pipeline );
+void				VK_Exec_CmdBindDescSet0( VkCommandBuffer cmd, VkPipelineLayout layout, VkDescriptorSet set0 );
+void				VK_Exec_CmdBindDescriptorSetsStaticPrefix( VkCommandBuffer cmd, VkPipelineLayout layout,
+							bool layoutsCompatible, const VkDescriptorSet *sets, int staticSetCount,
+							int totalSetCount, uint32_t dynamicOffsetCount, const uint32_t *dynamicOffsets );
+VkDescriptorSet		VK_Exec_ImageDescriptorMemoized( int slot, unsigned int texnum, bool require2D );
+void				VK_Exec_CmdSetViewport( VkCommandBuffer cmd, const VkViewport &viewport );
+void				VK_Exec_CmdSetCullMode( VkCommandBuffer cmd, VkCullModeFlags cullMode );
+void				VK_Exec_CmdSetFrontFace( VkCommandBuffer cmd, VkFrontFace frontFace );
+void				VK_Exec_CmdSetDepthTestEnable( VkCommandBuffer cmd, VkBool32 enable );
+void				VK_Exec_CmdSetDepthWriteEnable( VkCommandBuffer cmd, VkBool32 enable );
+void				VK_Exec_CmdSetDepthCompareOp( VkCommandBuffer cmd, VkCompareOp op );
+void				VK_Exec_CmdSetDepthBiasEnable( VkCommandBuffer cmd, VkBool32 enable );
+void				VK_Exec_CmdSetDepthBias( VkCommandBuffer cmd, float constantFactor, float slopeFactor );
+void				VK_Exec_CmdSetDepthBoundsTestEnable( VkCommandBuffer cmd, VkBool32 enable );
+void				VK_Exec_CmdSetDepthBounds( VkCommandBuffer cmd, float minBounds, float maxBounds );
+void				VK_Exec_CmdSetStencilTestEnable( VkCommandBuffer cmd, VkBool32 enable );
+void				VK_Exec_CmdSetStencilOp( VkCommandBuffer cmd, VkStencilFaceFlags faceMask,
+							VkStencilOp failOp, VkStencilOp passOp, VkStencilOp depthFailOp, VkCompareOp compareOp );
+void				VK_Exec_CmdSetStencilCompareMask( VkCommandBuffer cmd, VkStencilFaceFlags faceMask, uint32_t mask );
+void				VK_Exec_CmdSetStencilWriteMask( VkCommandBuffer cmd, VkStencilFaceFlags faceMask, uint32_t mask );
+void				VK_Exec_CmdSetStencilReference( VkCommandBuffer cmd, VkStencilFaceFlags faceMask, uint32_t ref );
 // the 3D view's negative-height viewport, as VK_GuiExecutor_Draw3DView sets
 // it; maxDepth 0.5 is the weapon depth range
 bool				VK_Exec_SetViewViewport( VkCommandBuffer cmd, const viewDef_t *viewDef, float maxDepth );
@@ -283,6 +341,10 @@ void				VK_DebugTools_PrintStencilReadback( const byte *stencil, int width, int 
 */
 // Depth feedback captured for this view when no depth writes occurred since.
 idImage *			VK_Exec_CleanCurrentDepth( const viewDef_t *viewDef );
+// RT-11: returns the GPU-skinned idDrawVert buffer, generation, and byte offset in vertexRings[slot]
+// if VK_GpuSkinning_PrepareView materialized this surface on the GPU for the active frame.
+bool				VK_Exec_GetGpuSkinnedVertices( const srfTriangles_t *tri, int slot,
+						VkBuffer &outBuffer, uint32_t &outByteOffset, uint32_t &outRingGen );
 
 bool			VK_Exec_SurfaceMirrored( const drawSurf_t *drawSurf );
 VkFrontFace		VK_Exec_CanonicalFrontFace();
@@ -292,13 +354,13 @@ public:
 	vkSurfaceWinding_t( VkCommandBuffer cmd, const drawSurf_t *drawSurf, bool record = true )
 		: cmd( cmd ), flipped( record && cmd != VK_NULL_HANDLE && VK_Exec_SurfaceMirrored( drawSurf ) ) {
 		if ( flipped ) {
-			vkCmdSetFrontFace( cmd, VK_Exec_CanonicalFrontFace() == VK_FRONT_FACE_CLOCKWISE
+			VK_Exec_CmdSetFrontFace( cmd, VK_Exec_CanonicalFrontFace() == VK_FRONT_FACE_CLOCKWISE
 				? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE );
 		}
 	}
 	~vkSurfaceWinding_t() {
 		if ( flipped ) {
-			vkCmdSetFrontFace( cmd, VK_Exec_CanonicalFrontFace() );
+			VK_Exec_CmdSetFrontFace( cmd, VK_Exec_CanonicalFrontFace() );
 		}
 	}
 private:

@@ -174,6 +174,7 @@ private:
 	bool				connectProtocolKnown;		// it answered with our protocol
 	bool				connectChallengeDeferred;	// a challenge answer awaits that
 	bool				deferredServerInfo;			// connected; the game-init message brings the server info
+	bool				pureWaitActive;				// waiting on pure pak verification before loading map
 	int					serverId;					// server identification
 	int					serverChallenge;			// challenge from server
 	int					serverMessageSequence;		// sequence number of last server message
@@ -242,7 +243,7 @@ private:
 	void				ProcessDisconnectMessage( const netadr_t from, const idBitMsg &msg );
 	void				ProcessInfoResponseMessage( const netadr_t from, const idBitMsg &msg );
 	bool				CheckConnectServerProtocol( const netadr_t from, int challenge, int protocol );
-	void				ProcessPrintMessage( const netadr_t from, const idBitMsg &msg );
+	void				ProcessPrintMessage( const netadr_t from, const idBitMsg &msg, bool fromCurrentServer );
 	void				ProcessRemoteConsole2ChallengeResponse( const netadr_t from, const idBitMsg &msg );
 	void				ProcessRemoteConsole2Complete( const netadr_t from, const idBitMsg &msg );
 	void				ProcessServersListMessage( const netadr_t from, const idBitMsg &msg );

@@ -138,7 +138,15 @@
 //      UploadImage and UploadImageRegion encode the RGBA8 rectangles they get).
 // 43 - idRenderWorld gains InitFromMapAppending and AppendedMapName at its
 //      end: a map loads with the deathwalk level PREY appends to it.
-#define RENDER_API_VERSION			43
+// 43 - idCommon appends GetParallelWorkerCount and RunParallelFor so renderer
+//      modules can share the engine-owned idJobSystem worker pool (CORE-08).
+//      Upstream openQ4 numbers this 41.
+// 44 - renderModuleServices_t appends ResolveInteractiveScreenshotTarget and
+//      NotifyScreenshotSaved so interactive screenshots route through
+//      UserStorage (OS Pictures / portable mode / custom fs_screenshotPath) and
+//      trigger clipboard copy, shutter cue and capture notices. Upstream
+//      openQ4 numbers this 42.
+#define RENDER_API_VERSION			44
 #define RENDER_API_ENTRY_POINT		"GetRenderAPI"
 
 class idSys;
@@ -228,6 +236,17 @@ typedef struct renderModuleServices_s {
 	bool			( *GetVulkanPhysicalDeviceForVR )( void *instance, void **outPhysicalDevice );
 	bool			( *CreateVulkanDeviceForVR )( void *getInstanceProcAddr, void *physicalDevice, const void *createInfo,
 												  void **outDevice, int *outResult );
+
+	// --- version 44: UserStorage interactive screenshot routing and capture
+	// notifications (clipboard copy, shutter cue, menu/HUD toast) ---
+	bool			( *ResolveInteractiveScreenshotTarget )( const char *extension,
+															 char *outTargetPath, int outTargetPathSize,
+															 char *outOSPath, int outOSPathSize,
+															 char *outDisplayName, int outDisplayNameSize,
+															 bool *outIsOSPath );
+	void			( *NotifyScreenshotSaved )( const char *osPath, const char *displayName,
+												const unsigned char *rgbBottomUp, int width, int height,
+												const unsigned char *pngData, int pngBytes );
 } renderModuleServices_t;
 
 typedef enum {

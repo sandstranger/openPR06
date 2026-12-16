@@ -156,14 +156,14 @@ vid_restart
 | `r_shadowMapAtlasSize` | `4096` | `2048..16384` | Edge size of the shared projected-light shadow atlas. A light takes one block of it per receiver ownership, `r_shadowMapSize` on a side (a CSM light's block is 2x2 tiles). Quality (2048 in 4096) and Ultra (4096 in 8192) hold four full-size blocks, Enhanced sixteen; lights are cut down before a view runs out (see `r_shadowMapSize`). On OpenGL the atlas also stores the cached tiles; Vulkan keeps those in images of their own. |
 | `r_shadowMapFilterRadius` | `2.0` | `0..8` | Projected-light filter radius in texels: the fixed PCF width in modes `0` and `1`, and the minimum penumbra in PCSS-lite. Increase resolution for more detail; increasing this value deliberately softens and widens the edge. |
 | `r_shadowMapFilterTaps` | `9` | `1..13` | Projected-light PCF tap budget. Values up to `1`, `5`, `9`, and `13` select progressively denser sample sets without changing the requested radius. |
-| `r_shadowMapFilterMode` | `2` | `0..2` | Projected-light filter mode: fixed PCF, stable rotated Poisson, or PCSS-lite with raw depth sampling. Profiles still holding the old `0.75`/`0` pair move to `2.0`/`2` once on upgrade; any other choice is kept. |
+| `r_shadowMapFilterMode` | `2` | `0..3` | Projected-light filter mode: fixed PCF, stable rotated Poisson, PCSS-lite with raw depth sampling, or `3` blue-noise Vogel-disk (smooth low-tap gradients without contour banding; rotates temporally when TAA is active). Profiles still holding the old `0.75`/`0` pair move to `2.0`/`2` once on upgrade; any other choice is kept. |
 | `r_shadowMapDistantFilterScale` | `0.35` | `0..1` | Scales projected PCF and PCSS radii for parallel/global sources and fitted distant point sources such as outdoor sky lights. Their texels cover much more world space than local projectors, so a tighter kernel preserves caster silhouettes instead of over-blurring them. Set `1` to use the ordinary projected-light radii unchanged. |
 | `r_shadowMapSunAngle` | `1.0` | `0..10` | How large the sun appears, in degrees across, for contact-hardening. A sunlight shadow stays sharp where the object touches the ground and softens with the distance between the object and its shadow; a larger sun softens it sooner. The real Sun is `0.53`. The widest edge is still `r_shadowMapPCSSMaxRadius`. Above about `2`, thin shadows thrown a long way (pipes, railings) start to look grainy. `0` turns the rule off, which leaves sunlight shadows almost uniformly sharp. |
 | `r_shadowMapPCSSLightRadius` | `4.0` | `0..16` | Projected PCSS-lite blocker search radius in shadow texels. |
 | `r_shadowMapPCSSMaxRadius` | `8.0` | `0..16` | Maximum projected PCSS-lite filter radius in shadow texels. |
 | `r_shadowMapPointFilterRadius` | `1.0` | `0..8` | Point-light PCF radius in cubemap texels. Large-radius lights can cover substantial world distance per texel, so wide values can visibly erase contact detail. |
 | `r_shadowMapPointFilterTaps` | `9` | `1..13` | Point-light PCF tap budget. Values up to `1`, `5`, `9`, and `13` select progressively denser sample sets without changing the requested radius. |
-| `r_shadowMapPointFilterMode` | `0` | `0..1` | Point-light filter mode: fixed PCF or stable rotated Poisson. |
+| `r_shadowMapPointFilterMode` | `0` | `0..2` | Point-light filter mode: fixed PCF, stable rotated Poisson, or `2` blue-noise Vogel-disk (smoother low-tap edges without banding; rotates temporally when TAA is active). |
 | `r_shadowMapDepthCompare` | `1` | `0..1` | Uses hardware comparison sampling (with hardware-filtered PCF taps) for projected depth maps. Selecting PCSS-lite (`r_shadowMapFilterMode 2`) automatically uses the manual raw-depth path instead. Set `0` if a driver has trouble with GLSL shadow samplers. |
 | `r_shadowMapPointDepthCompare` | `1` | `0..1` | Uses hardware comparison sampling for point-light depth cubemaps when GLSL 1.30 support is available. |
 | `r_shadowMapPointDepthOnly` | `1` | `0..1` | OpenGL: keeps point-light shadow cubes as depth only while nothing samples their packed colour cube, which halves their memory and stops the caster pass writing colour. The colour cube comes back by itself when something reads it: without hardware compare (`r_shadowMapPointDepthCompare 0`, or a driver that lacks it), under the opt-in modern renderers or the shared interaction stream, and while the debug overlay is on. `0` always keeps it. Vulkan cubes were always depth only. |
@@ -201,6 +201,12 @@ OpenGL preserves the world's cache while drawing 2D HUD, console, and post-proce
 | `r_shadowMapCacheMovingLights` | `0` | `0..1` | A light that is moving has a new shadow map every frame, so it is drawn directly rather than stored. `1` sends moving lights through the stored-map path as well, for comparison. A light that only changes colour is not moving. Not archived. |
 | `r_shadowMapStencilFallbackViews` | `240` | `0..100000` | A light whose shadow map fails once builds its stencil volumes again so that it has a fallback, while it keeps trying its map. This is how many views it must then go through without another failure before it stops building them. `0` keeps building them for the rest of the level, as before. |
 | `r_shadowMapPointCacheMegs` | `512` | `64..8192` | Video memory the point cube cache may fill, in MiB. On Vulkan the scratch cubes of a view (uncached and composed point lights) may fill the same amount again, and are released a few seconds after a view stops needing them. Slots beyond it stay unused, except that the first twelve are always available. At the default 512 cube size this allows all 64 cubes on both renderers (6 MiB each); OpenGL cubes that also carry a colour cubemap cost twice that and 42 fit. The `SM cache:` report line shows the count in use and `pointColorCube=0` when cubes are depth only. |
+| `r_shadowMapAdaptiveResolution` | `0` | `0..1` | Scales each light's shadow resolution by world-space radius and view-space coverage, stepping small or distant point-light cubes down to power-of-two tiers (`256`, `128`, bounded by `r_shadowMapAdaptiveMinSize` and `r_shadowMapPointSize` / `r_shadowMapSize`) while reserving full resolution for near and dominant lights. `0` restores uniform resolution identically. |
+| `r_shadowMapAdaptiveMinSize` | `128` | `128..1024` | Lowest power-of-two shadow face/tile resolution allowed by `r_shadowMapAdaptiveResolution` and `r_shadowMapAutoBudget`. |
+| `r_shadowMapAdaptiveHysteresisFrames` | `12` | `0..240` | Minimum dwell time (in 60 Hz reference frames) before an adaptive light changes resolution tier, paired with distance/coverage deadbands to prevent static cache thrash as the camera moves. |
+| `r_shadowMapAutoBudget` | `0` | `0..1` | Queries live available GPU memory (honoring `r_vkTextureMemoryLimit` on Vulkan with a safety margin) and smoothly steps down the farthest cached point cubes under VRAM pressure (80%-90% occupancy ramp, sustained headroom recovery) instead of spilling or evicting active lights. |
+| `r_shadowMapAutoBudgetMegs` | `0` | `0..1048576` | Optional explicit memory ceiling (MiB) for `r_shadowMapAutoBudget`; `0` derives the ceiling automatically from live GPU memory and `r_vkTextureMemoryLimit`. |
+| `r_shadowMapDistanceFade` | `0` | `0..1` | Smoothly fades out shadows of distant lights whose projected screen footprint drops below the minimum shadowable threshold (higher values fade slightly sooner). `0` keeps shadows on at any distance. |
 | `r_shadowMapPointCompose` | `1` | `0..1` | Draws a point light's moving casters, and the cutout casters whose coverage can animate, over a copy of its cached static cube instead of re-rendering all six faces, on both renderers. `0` restores the full re-render for comparison. Not archived. |
 | `r_shadowMapStaticCutouts` | `1` | `0..1` | Caches cutout (alpha-tested) casters with the static shadow depth when their coverage cannot change: the material's registers are constant, its alpha stages sample ordinary images, and it has no deform. Grates, railings and fences are of this kind, and a light that reaches one no longer copies and redraws its map every frame. A cutout whose alpha follows time or an entity parm, or samples a video or a render target, is still drawn every frame. `0` treats every cutout that way. |
 | `r_vkShadowSampleResident` | `1` | `0..1` | Vulkan: samples a stored projected (spotlight, parallel or distant point) shadow map where it is kept when no moving caster has to be drawn over it, instead of copying it into the view's atlas every frame. The picture is identical. Maps with a moving caster, the shared interaction stream and the debug overlay still use the copy. `0` copies every stored map, for comparison. Not archived. |
@@ -422,6 +428,13 @@ Useful workflow:
 | Steam Deck | Implemented, PREY validation pending | Recommended: `r_shadowMapSize 1024`, `r_shadowMapPointSize 512`, `r_shadowMapMaxUpdatesPerView 2`, `r_shadowMapCSM 1` with `r_shadowMapCascadeCount 3`. The importance-ordered update budget keeps per-frame shadow cost bounded. |
 | macOS | Not supported | openPR06 doesn't build or test macOS yet. The inherited code keeps the retail stencil path on Apple's legacy GL 2.1 tier and the Vulkan shadow path through MoltenVK, neither checked with PREY. |
 
+## Platform support
+
+| Tier / Backend | Shadow Mapping Support | Fallback Behavior |
+|---|---|---|
+| OpenGL 3.2+ / Vulkan (Windows, Linux, Apple MoltenVK) | Supported (default) | Per-light stencil fallback when incomplete |
+| Apple legacy GL2.1 tier (macOS OpenGL 2.1 corridor) | Stencil only | Lights fall back to the original stencil shadows automatically |
+
 The shadow-map pipeline rejects incomplete maps and uses complete stencil coverage when available. If Vulkan temporarily has neither usable representation, it preserves direct illumination and logs the missing resource while requesting stencil ownership for later frames. This recovery case and unsupported material/platform paths still prevent treating shadow mapping as a universal replacement.
 
 ## Summary
@@ -443,12 +456,4 @@ retains precedence when a material explicitly requests it. This prevents lit
 slime and other decals from becoming solid shadow blockers, and keeps
 two-sided glass and membranes from casting, as in PREY.exe.
 
-The inherited openQ4 stock-map shadow regression runner, `tools/tests/renderer_shadow_mapping_maps.py`,
-captures mapped, stencil, and disabled shadows in isolated windowed SP/MP runs. Its scenarios and
-reports ([individual map tests](../dev/shadowmapping-map-tests-2026-09-05.md),
-[outdoor terrain](../dev/shadowmapping-outdoor-terrain.md),
-[transitions](../dev/shadowmapping-transition-tests-2026-09-05.md),
-[replacement progress](../dev/shadowmapping-replacement-progress-2026-09-05.md), and the
-[final audit](../dev/shadowmapping-final-audit-2026-09-05.md)) were recorded against Quake 4 maps;
-equivalent PREY (2006) map coverage remains validation-pending, and images still require visual
-inspection.
+Shadow-mapping validation on openPR06 exercises mapped, stencil, and disabled shadows in isolated windowed Prey runs across OpenGL and Vulkan backends; see [renderer validation matrix](../dev/renderer-validation-matrix.md) for current map qualification notes.

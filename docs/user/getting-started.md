@@ -2,8 +2,10 @@
 
 This guide gets openPR06 running against your copy of PREY (2006).
 
+**Since 0.16.0**, you can also keep all user files (configs, saves, screenshots, videos, logs, crash dumps and caches) beside openPR06 instead of in your OS profile folder by placing an empty `portable.txt` file next to the openPR06 executable, or by launching with `--portable` (or `+set fs_portable 1`). Everything is then stored under `user/` next to the executable (with regenerable caches separated in `user/cache/`). You can inspect and open every user folder, choose screenshot/video destinations, and clear regenerable caches from **Options -> Game Options -> Files & Storage** or with the `paths` and `clearCache` console commands.
+
 > [!IMPORTANT]
-> openPR06's first release is [0.15.0](https://github.com/themuffinator/openPR06/releases/tag/v0.15.0): Windows installers and zips (x64 and ARM64), Linux `.tar.xz` archives and AppImages (x64, and an ARM64 preview), and a macOS preview for Apple silicon. You can also build it yourself from this repository. The nightly builds from April 2026 further down the Releases page predate openPR06's move onto the openQ4 engine and don't match these guides. [Release status](release-status.md) lists what works today on each platform.
+> openPR06's latest release is [0.16.0, the Talon Edition](https://github.com/themuffinator/openPR06/releases/tag/v0.16.0): Windows installers and zips (x64 and ARM64), Linux `.tar.xz` archives and AppImages (x64, and an ARM64 preview), and a macOS preview for Apple silicon. You can also build it yourself from this repository. The nightly builds from April 2026 further down the Releases page predate openPR06's move onto the openQ4 engine and don't match these guides. [Release status](release-status.md) lists what works today on each platform.
 
 ## What You Need
 
@@ -86,7 +88,7 @@ openPR06's files sit in the `basepr/` folder inside it. To keep a separate set, 
 ### Windows
 
 - The staged package carries everything it needs: the static runtime, so no Visual C++ redistributable, and the `OpenAL32.dll` that [BUILDING.md](../../BUILDING.md#windows-openal-runtime) has you prepare before staging.
-- If openPR06 crashes, look in the `crashes/` folder beside the executable for the crash log and minidump.
+- If openPR06 crashes, look in `basepr/crashes/` inside your save folder (run `openCrashesFolder` in the console, or check the `crashes/` folder beside the executable if a crash happened before startup finished) for the crash log and minidump.
 - If openPR06 stops with an error window instead, the error and everything the window shows are saved to `basepr\logs\fatal.log` in your save folder, and the window's last line names the file. Each new error replaces it.
 
 ### Linux
@@ -115,6 +117,8 @@ Don't point it at `base/` or `basepr/` themselves.
 For more on paths and file layout, see the [Technical Reference](../../TECHNICAL.md#file-system-and-validation).
 
 ## Reporting a Problem
+
+Run `paths` in the console to print every active user, media, log, cache and crash directory, or use `openLogsFolder`, `openCrashesFolder`, `openSaveFolder`, `openConfigFolder`, `openScreenshotsFolder`, `openVideosFolder` and `openDemosFolder` to open them in your desktop file manager.
 
 Open an [issue](https://github.com/themuffinator/openPR06/issues) with your setup and a log. Launch with `+set logFile 2`, reproduce the problem, and attach the `qconsole.log` it writes to `basepr/` in your save folder. On Windows, attach anything new in `crashes/` too, and `basepr\logs\fatal.log` if the game stopped with an error window.
 

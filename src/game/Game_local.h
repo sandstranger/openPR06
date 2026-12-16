@@ -639,6 +639,10 @@ public:
 	virtual bool			PlayerIsDeathwalking( void );
 	virtual unsigned int	GetTimePlayed( void );
 	virtual void			ClearTimePlayed( void );
+	virtual bool			InCinematic( void ) const;
+	virtual void			HandleMainMenuCommands( const char *menuCommand, idUserInterface *gui );
+	virtual void			ServerReceiveVoice( int clientNum, const idBitMsg &msg );
+	virtual void			ClientReceiveVoice( const idBitMsg &msg );
 
 	void					KillBox( idEntity *ent, bool catch_teleport = false );
 	//HUMANHEAD PCF rww 05/15/06 - use a custom clipmask killbox (seperated due to pcf paranoia)
@@ -823,6 +827,7 @@ protected:	// HUMANHEAD
 	idList<int>				clientDeclRemap[MAX_CLIENTS][DECL_MAX_TYPES];
 
 	entityState_t *			clientEntityStates[MAX_CLIENTS][MAX_GENTITIES];
+	int						clientBaselineMismatchSpawnId[MAX_GENTITIES];
 	int						clientPVS[MAX_CLIENTS][ENTITY_PVS_SIZE];
 	snapshot_t *			clientSnapshots[MAX_CLIENTS];
 	idBlockAlloc<entityState_t,256>entityStateAllocator;

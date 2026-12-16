@@ -842,12 +842,19 @@ idLangDict::FilterProfanity
 ============
 */
 const char *idLangDict::FilterProfanity( const char *value ) const {
-	idStr &filtered = profanityScratch[profanityScratchIndex];
-	profanityScratchIndex = ( profanityScratchIndex + 1 ) & 3;
+	if ( value == NULL || strchr( value, '<' ) == NULL ) {
+		return value;
+	}
 
 	bool censorProfanity = true;
 	if ( idLib::cvarSystem != NULL ) {
-		censorProfanity = idLib::cvarSystem->GetCVarInteger( "com_profanity" ) == 0;
+		static idCVarSystem *cachedCVarSystem = NULL;
+		static idCVar *profanityCVar = NULL;
+		if ( cachedCVarSystem != idLib::cvarSystem || profanityCVar == NULL ) {
+			cachedCVarSystem = idLib::cvarSystem;
+			profanityCVar = idLib::cvarSystem->Find( "com_profanity" );
+		}
+		censorProfanity = ( profanityCVar != NULL ? profanityCVar->GetInteger() : idLib::cvarSystem->GetCVarInteger( "com_profanity" ) ) == 0;
 	}
 
 	const char *replacement = "!@#$";
@@ -859,7 +866,9 @@ const char *idLangDict::FilterProfanity( const char *value ) const {
 		}
 	}
 
+	idStr &filtered = profanityScratch[profanityScratchIndex];
 	if ( LangDict_BuildProfanityFilteredString( value, replacement, censorProfanity, filtered ) ) {
+		profanityScratchIndex = ( profanityScratchIndex + 1 ) & 15;
 		return filtered.c_str();
 	}
 	return value;
@@ -1071,7 +1080,7 @@ idLangDict::GetHashKey
 ============
 */
 int idLangDict::GetHashKey( const char *str ) const {
-	int hashKey = 0;
+	unsigned int hashKey = 0;
 	if ( str == NULL || idStr::Cmpn( str, STRTABLE_ID, STRTABLE_ID_LENGTH ) != 0 ) {
 		return 0;
 	}
@@ -1080,7 +1089,7 @@ int idLangDict::GetHashKey( const char *str ) const {
 			assert( str[0] >= '0' && str[0] <= '9' );
 			continue;
 		}
-		hashKey = hashKey * 10 + str[0] - '0';
+		hashKey = hashKey * 10u + static_cast<unsigned int>( str[0] - '0' );
 	}
-	return hashKey;
+	return static_cast<int>( hashKey );
 }

@@ -402,8 +402,10 @@ void hhCreatureX::Think() {
 					damaged = true;
 				}
 				leftRechargeBeam->Activate( false );
-				leftDamageBeam->Show();
-				leftDamageBeam->Activate( true );
+				if ( leftDamageBeam.IsValid() ) {
+					leftDamageBeam->Show();
+					leftDamageBeam->Activate( true );
+				}
 				leftRecharger->SetShaderParm( 6, 1.0f );
 				if ( rechargeLeftFx.IsValid() ) {	
 					rechargeLeftFx->SetParticleShaderParm( 6, 1.0f );
@@ -418,8 +420,10 @@ void hhCreatureX::Think() {
 					damaged = true;
 				}
 				rightRechargeBeam->Activate( false );
-				rightDamageBeam->Show();
-				rightDamageBeam->Activate( true );
+				if ( rightDamageBeam.IsValid() ) {
+					rightDamageBeam->Show();
+					rightDamageBeam->Activate( true );
+				}
 				rightRecharger->SetShaderParm( 6, 1.0f );
 				if ( rechargeRightFx.IsValid() ) {	
 					rechargeRightFx->SetParticleShaderParm( 6, 1.0f );
@@ -457,7 +461,7 @@ void hhCreatureX::Think() {
 			SAFE_REMOVE( rightRechargeBeam );
 			PostEventSec( &MA_RightGunDeath, spawnArgs.GetFloat("retract_delay", "1") );
 			const char *defName = spawnArgs.GetString( "fx_retract" );
-			if ( defName && defName[0] && leftDamageBeam.IsValid() ) {
+			if ( defName && defName[0] && rightDamageBeam.IsValid() ) {
 				hhFxInfo fxInfo;
 				fxInfo.RemoveWhenDone( true );
 				retractRightFx = SpawnFxLocal( defName, rightDamageBeam->GetTargetLocation(), mat3_identity, &fxInfo, gameLocal.isClient );
@@ -513,27 +517,29 @@ void hhCreatureX::Think() {
 	}
 
 	if ( enemy.IsValid() ) {
+		const float laserMoveDelta = spawnArgs.GetFloat( "laser_move_delta", "0.1" ) * ( 60.0f * USERCMD_ONE_OVER_HZ );
+		const float laserTrackDelta = spawnArgs.GetFloat( "laser_track_delta", "0.1" ) * ( 60.0f * USERCMD_ONE_OVER_HZ );
+		pastEnemy = GetEnemy()->GetOrigin() + idVec3( 0, 0, 30 );
+
 		//left laser
 		//HUMANHEAD jsh PCF 5/12/06 30hz issue with beam movement
-		targetAlpha_L += spawnArgs.GetFloat( "laser_move_delta", "0.1" ) * (60.0f * USERCMD_ONE_OVER_HZ);
+		targetAlpha_L += laserMoveDelta;
 		if ( targetAlpha_L > 1.0f ) {
 			targetAlpha_L = 1.0f;
 		}
 		targetCurrent_L = targetStart_L + targetAlpha_L * ( targetEnd_L - targetStart_L );
-		pastEnemy = GetEnemy()->GetOrigin() + idVec3( 0,0,30 );
 		//HUMANHEAD jsh PCF 5/12/06 30hz issue with beam movement
-		targetEnd_L += spawnArgs.GetFloat( "laser_track_delta", "0.1" ) * ( pastEnemy - targetEnd_L ) * (60.0f * USERCMD_ONE_OVER_HZ);
+		targetEnd_L += laserTrackDelta * ( pastEnemy - targetEnd_L );
 
 		//right laser
 		//HUMANHEAD jsh PCF 5/12/06 30hz issue with beam movement
-		targetAlpha_R += spawnArgs.GetFloat( "laser_move_delta", "0.1" ) * (60.0f * USERCMD_ONE_OVER_HZ);
+		targetAlpha_R += laserMoveDelta;
 		if ( targetAlpha_R > 1.0f ) {
 			targetAlpha_R = 1.0f;
 		}
 		targetCurrent_R = targetStart_R + targetAlpha_R * ( targetEnd_R - targetStart_R );
-		pastEnemy = GetEnemy()->GetOrigin() + idVec3( 0,0,30 );
 		//HUMANHEAD jsh PCF 5/12/06 30hz issue with beam movement
-		targetEnd_R += spawnArgs.GetFloat( "laser_track_delta", "0.1" ) * ( pastEnemy - targetEnd_R ) * (60.0f * USERCMD_ONE_OVER_HZ);
+		targetEnd_R += laserTrackDelta * ( pastEnemy - targetEnd_R );
 	}
 
 	if ( gameLocal.time > nextBeamTime ) {

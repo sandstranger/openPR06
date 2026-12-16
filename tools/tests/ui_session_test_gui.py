@@ -146,6 +146,11 @@ static bool RetainedUI_IsOpen() { return false; }
 static void RetainedUI_FrameInput() { assert(false); }
 static void ClearMenuControllerRepeatState() {}
 static void Session_SyncPreyOptionsVideoPreset(idUserInterface*) { assert(false); }
+// The video-mode confirmation countdown ticks every frame, whichever page is
+// up, so leaving the SETTINGS page cannot strand an unconfirmed mode. It is
+// handed the settings page (absent here) and does nothing while none is pending.
+static int videoConfirmTicks=0;
+static void Session_TickPreyVideoConfirm(idUserInterface* page) { assert(!page); ++videoConfirmTicks; }
 static void PumpControllerMenuNavigation(idSessionLocal*) {}
 static void PumpControllerDetailStick(idSessionLocal*) {}
 static void Session_UpdateVR() {}  // openPR06: VR's question and notices (Session_vr.cpp)
@@ -158,7 +163,7 @@ static void SyncMainMenuSettingsScrollPages(idUserInterface* gui) {
 struct Scenario {
     Manager manager;
     idSessionLocal session;
-    Scenario() { uiManager=&manager; events.clear(); synchronized.clear(); userCommands.inhibited=false; }
+    Scenario() { uiManager=&manager; events.clear(); synchronized.clear(); userCommands.inhibited=false; videoConfirmTicks=0; }
     ~Scenario() { manager.CheckRequests(); }
     idUserInterface* Active(const char* name) {
         auto* gui=manager.Make(name); gui->Activate(true,1234);
@@ -257,8 +262,10 @@ int main() {
         s.session.GuiFrameEvents();
         assert(test->retired && !s.session.guiTest && !s.session.guiActive && s.session.dispatches==1);
         assert(userCommands.inhibited && synchronized==std::vector<idUserInterface*>{nullptr});
+        assert(videoConfirmTicks==1);
         s.session.GuiFrameEvents();
         assert(!userCommands.inhibited && synchronized.size()==1 && s.session.dispatches==1);
+        assert(videoConfirmTicks==2); // ticked with no GUI up at all
     }
     {
         Scenario s;

@@ -276,6 +276,20 @@ endif
 if build_sigmatouch and sigmatouch_controls_root == ''
   error('sigmatouch_root requires sigmatouch_controls_root.')
 endif
+apple_mobile_lane = get_option('apple_mobile_lane')
+apple_deps_root = get_option('apple_deps_root').strip()
+is_apple_mobile = apple_mobile_lane != 'none'
+is_apple_visionos = apple_mobile_lane in ['xros-arm64', 'xrsimulator-arm64']
+if is_apple_mobile
+  if host_system != 'darwin'
+    error('apple_mobile_lane requires a Darwin cross build (tools/build/apple_mobile_cross.py).')
+  endif
+  if platform_backend != 'sdl3'
+    error('apple_mobile_lane requires platform_backend=sdl3.')
+  endif
+elif apple_deps_root != ''
+  error('apple_deps_root requires apple_mobile_lane != none.')
+endif
 # The Prey game library lives in this checkout (src/game, src/Prey and
 # src/preyengine) under the Prey SDK EULA; see LICENSING.md.
 game_libs_repo_root = meson.project_source_root()
@@ -309,6 +323,28 @@ if get_option('build_native_tests')
     files('tools/tests/native/ScreenTouchCoreTest.cpp'),
     include_directories: root_include_dir, install: false)
   test('openq4-screen-touch-core', screen_touch_core_test, timeout: 30)
+  host_mobile_services_test = executable('openq4-host-mobile-services-test',
+    files('tools/tests/native/HostMobileServicesTest.cpp'),
+    include_directories: root_include_dir, install: false)
+  test('openq4-host-mobile-services', host_mobile_services_test, timeout: 30)
+  apple_platform_policy_test = executable('openq4-apple-platform-policy-test',
+    files('tools/tests/native/ApplePlatformPolicyTest.cpp'),
+    include_directories: root_include_dir, install: false)
+  test('openq4-apple-platform-policy', apple_platform_policy_test, timeout: 30)
+  apple_mobile_core_test = executable('openq4-apple-mobile-core-test',
+    files('tools/tests/native/AppleMobileCoreTest.cpp'),
+    include_directories: root_include_dir, install: false)
+  test('openq4-apple-mobile-core', apple_mobile_core_test, timeout: 30)
+  apple_touch_bridge_test = executable('openq4-apple-touch-bridge-test',
+    files('tools/tests/native/AppleTouchBridgeTest.cpp'),
+    include_directories: root_include_dir, install: false)
+  test('openq4-apple-touch-bridge', apple_touch_bridge_test, timeout: 30)
+  vulkan_stereo_panel_test = executable('openq4-vulkan-stereo-panel-test',
+    files('tools/tests/native/VulkanStereoPanelTest.cpp'),
+    include_directories: root_include_dir, dependencies: dependency('threads'), install: false)
+  test('openq4-vulkan-stereo-panel', vulkan_stereo_panel_test, timeout: 30)
+  test('openq4-apple-ipa-package', py,
+    args: [files('tools/build/package_apple_ipa.py'), '--self-test'], timeout: 30)
   os_listing_cache_test = executable('openq4-os-listing-cache-test',
     files('tools/tests/native/OSListingCacheTest.cpp'),
     include_directories: root_include_dir, dependencies: dependency('threads'), install: false)
@@ -510,6 +546,34 @@ if get_option('build_native_tests')
   )
   test('openq4-idlist', openq4_idlist_test, timeout: 30)
 
+  openq4_frustum_under_test = custom_target(
+    'openq4-frustum-under-test',
+    input: files('src/idlib/bv/Bounds.cpp', 'src/idlib/bv/Frustum.cpp'),
+    output: 'FrustumUnderTest.inc',
+    command: [py, files('tools/tests/generate_frustum_test.py'), '@INPUT0@', '@INPUT1@', '@OUTPUT@'],
+    depend_files: files('tools/tests/async_drop_client_contract.py'),
+  )
+  openq4_frustum_constrain_test = executable(
+    'openq4-frustum-constrain-test',
+    [files('tools/tests/native/FrustumConstrainTest.cpp'), openq4_frustum_under_test],
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test('openq4-frustum-constrain', openq4_frustum_constrain_test, timeout: 30)
+
+  openq4_cmdargs_under_test = custom_target(
+    'openq4-cmdargs-under-test',
+    input: files('src/idlib/CmdArgs.cpp', 'src/idlib/CmdArgs.h', 'src/idlib/Lib.h'),
+    output: 'CmdArgsUnderTest.inc',
+    command: [py, files('tools/tests/cmdargs_append_contract.py'), '--generate-native', '@OUTPUT@'],
+  )
+  openq4_cmdargs_test = executable(
+    'openq4-cmdargs-test',
+    [files('tools/tests/native/CmdArgsTest.cpp'), openq4_cmdargs_under_test],
+    include_directories: root_include_dir, install: false,
+  )
+  test('openq4-cmdargs', openq4_cmdargs_test, timeout: 30)
+
 
 
   ui_engine_thread_source = custom_target(
@@ -537,6 +601,13 @@ if get_option('build_native_tests')
     depend_files: files('src/sys/sdl3/sdl3_backend.cpp', 'src/framework/Session.cpp', 'src/framework/KeyInput.cpp',
       'src/sound/SoundMemoryTrim.h'),
     command: [py, files('tools/tests/android_lifecycle.py'), '--generate-native', '@OUTPUT@'],
+  )
+  android_async_source = custom_target(
+    'openq4-android-async-source',
+    output: 'AndroidAsync.cpp',
+    depend_files: files('src/sys/sdl3/sdl3_backend.cpp', 'src/sys/android/android_main.cpp',
+      'src/framework/Common.cpp', 'src/framework/Common.h', 'tools/tests/presentation_clock_ownership.py'),
+    command: [py, files('tools/tests/android_async.py'), '--generate-native', '@OUTPUT@'],
   )
   android_savepath_source = custom_target(
     'openq4-android-savepath-source',
@@ -569,6 +640,11 @@ if get_option('build_native_tests')
   )
   test('openq4-android-interface-setup', android_interface_setup_test, timeout: 30)
   foreach platform : ['android', 'desktop']
+    android_async_test = executable(
+      'openq4-android-async-' + platform, android_async_source,
+      cpp_args: platform == 'android' ? ['-D__ANDROID__=1'] : [], install: false,
+    )
+    test('openq4-android-async-' + platform, android_async_test, timeout: 30)
 
     android_lifecycle_test = executable(
       'openq4-android-lifecycle-' + platform, android_lifecycle_source,
@@ -889,6 +965,32 @@ if get_option('build_native_tests')
     timeout: 30,
   )
 
+  openq4_ed25519_sign_test = executable(
+    'openq4-ed25519-sign-test',
+    files('tools/tests/native/Ed25519SignTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test('openq4-ed25519-sign', openq4_ed25519_sign_test, timeout: 30)
+
+  game_probe_cpp = meson.get_compiler('cpp')
+  foreach probe : ['string_allocation', 'binary_token_signed_char']
+    probe_args = []
+    if probe == 'binary_token_signed_char'
+      probe_args = game_probe_cpp.get_id() == 'msvc' ? ['/J', '/DOPENQ4_EXPECT_UNSIGNED_PLAIN_CHAR=1'] : ['-funsigned-char', '-DOPENQ4_EXPECT_UNSIGNED_PLAIN_CHAR=1']
+    endif
+    probe_exe = executable('openq4-' + probe + '-probe', files('tools/tests/' + probe + '_probe.cpp'),
+      cpp_args: probe_args, install: false)
+    test('openq4-' + probe, probe_exe, timeout: 30)
+  endforeach
+  if host_machine.system() == 'linux'
+    foreach probe : ['linux_portability', 'lp64_semantics', 'md4_checksum', 'md5_checksum', 'crc_checksum']
+      probe_exe = executable('openq4-' + probe + '-probe', files('tools/tests/' + probe + '_probe.cpp'),
+        cpp_args: game_probe_cpp.get_supported_arguments(['-Wno-unknown-pragmas', '-Wno-register']), install: false)
+      test('openq4-' + probe, probe_exe, timeout: 30)
+    endforeach
+  endif
+
   openq4_md5_mesh_refinement_core_test = executable(
     'openq4-md5-mesh-refinement-core-test',
     files('tools/tests/native/Md5MeshRefinementCoreTest.cpp'),
@@ -898,6 +1000,30 @@ if get_option('build_native_tests')
   test(
     'openq4-md5-mesh-refinement-core',
     openq4_md5_mesh_refinement_core_test,
+    timeout: 30,
+  )
+
+  openq4_blue_noise_core_test = executable(
+    'openq4-blue-noise-core-test',
+    files('tools/tests/native/BlueNoiseCoreTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test(
+    'openq4-blue-noise-core',
+    openq4_blue_noise_core_test,
+    timeout: 30,
+  )
+
+  openq4_shadow_map_adaptive_core_test = executable(
+    'openq4-shadow-map-adaptive-core-test',
+    files('tools/tests/native/ShadowMapAdaptiveCoreTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test(
+    'openq4-shadow-map-adaptive-core',
+    openq4_shadow_map_adaptive_core_test,
     timeout: 30,
   )
 
@@ -1087,7 +1213,7 @@ if build_engine or get_option('build_native_tests')
   libtess2_project = subproject('libtess2')
   openq4_retained_library = static_library(
     'openq4-retained-ui',
-    files('src/ui/retained/Runtime.cpp', 'src/ui/retained/Document.cpp', 'src/ui/retained/DocumentEdit.cpp', 'src/ui/retained/Presentation.cpp', 'src/ui/retained/Behavior.cpp', 'src/ui/retained/State.cpp', 'src/ui/retained/Motion.cpp', 'src/ui/retained/Interaction.cpp', 'src/ui/retained/ValueControlView.cpp', 'src/ui/retained/NumberControlView.cpp', 'src/ui/retained/Input.cpp', 'src/ui/retained/TextInput.cpp', 'src/ui/retained/TextEdit.cpp', 'src/ui/retained/TextEditCommand.cpp', 'src/ui/retained/TextInputBroker.cpp', 'src/ui/retained/TextRun.cpp', 'src/ui/retained/Vector.cpp', 'src/ui/retained/VectorElement.cpp', 'src/ui/retained/HudElement.cpp', 'src/ui/application/SettingsTransaction.cpp', 'src/ui/application/SettingsJournal.cpp', 'src/ui/application/SettingsEffectPlan.cpp', 'src/ui/application/SettingsDisplayController.cpp'),
+    files('src/ui/retained/Runtime.cpp', 'src/ui/retained/Document.cpp', 'src/ui/retained/DocumentEdit.cpp', 'src/ui/retained/Presentation.cpp', 'src/ui/retained/Behavior.cpp', 'src/ui/retained/State.cpp', 'src/ui/retained/Motion.cpp', 'src/ui/retained/Interaction.cpp', 'src/ui/retained/ValueControlView.cpp', 'src/ui/retained/NumberControlView.cpp', 'src/ui/retained/ColorText.cpp', 'src/ui/retained/Input.cpp', 'src/ui/retained/TextInput.cpp', 'src/ui/retained/TextEdit.cpp', 'src/ui/retained/TextEditCommand.cpp', 'src/ui/retained/TextInputBroker.cpp', 'src/ui/retained/TextRun.cpp', 'src/ui/retained/Vector.cpp', 'src/ui/retained/VectorElement.cpp', 'src/ui/retained/HudElement.cpp', 'src/ui/application/SettingsTransaction.cpp', 'src/ui/application/SettingsJournal.cpp', 'src/ui/application/SettingsEffectPlan.cpp', 'src/ui/application/SettingsDisplayController.cpp'),
     files('src/ui/retained/TextInputBrokerWire.cpp'),
     files('src/ui/retained/ModelScene.cpp'),
     files('src/ui/retained/PlayerSetupRequest.cpp'),
@@ -1144,6 +1270,22 @@ if build_engine or get_option('build_native_tests')
       files('tools/tests/native/UiScrollbarRuntimeTest.cpp'),
       include_directories: root_include_dir,
       dependencies: [openq4_retained_dep, rmlui_project.get_variable('rmlui_dep'), jsoncpp_project.get_variable('jsoncpp_dep')], install: false)
+    test('openq4-ui-scrollbar-runtime', openq4_ui_scrollbar_runtime_test, timeout: 60)
+    openq4_engine_thread_adoption_test = executable('openq4-engine-thread-adoption-test',
+      files(
+        'tools/tests/native/EngineThreadAdoptionTest.cpp',
+        'src/sys/EventDisposition.cpp',
+        'src/sys/EventQueueContinuity.cpp',
+      ),
+      include_directories: root_include_dir,
+      dependencies: [
+        openq4_retained_dep,
+        rmlui_project.get_variable('rmlui_dep'),
+        jsoncpp_project.get_variable('jsoncpp_dep'),
+        dependency('threads'),
+      ],
+      install: false)
+    test('openq4-engine-thread-adoption', openq4_engine_thread_adoption_test, timeout: 30)
     openq4_ui_choice_scroll_interaction_test = executable('openq4-ui-choice-scroll-interaction-test',
       files('tools/tests/native/UiChoiceScrollInteractionTest.cpp'),
       include_directories: [root_include_dir, include_directories('src/ui/retained')],
@@ -1153,6 +1295,7 @@ if build_engine or get_option('build_native_tests')
       files('tools/tests/native/UiChoiceScrollRuntimeTest.cpp'),
       include_directories: root_include_dir,
       dependencies: [openq4_retained_dep, rmlui_project.get_variable('rmlui_dep'), jsoncpp_project.get_variable('jsoncpp_dep')], install: false)
+    test('openq4-ui-choice-scroll-runtime', openq4_ui_choice_scroll_runtime_test, timeout: 180)
     openq4_ui_text_input_test = executable(
       'openq4-ui-text-input-test',
       files('tools/tests/native/UiTextInputTest.cpp'),
@@ -1294,6 +1437,8 @@ if build_engine or get_option('build_native_tests')
       dependencies: [openq4_retained_dep, rmlui_project.get_variable('rmlui_dep'), jsoncpp_project.get_variable('jsoncpp_dep')],
       install: false,
     )
+    test('openq4-ui-number-runtime', openq4_ui_number_runtime_test,
+      args: [meson.project_source_root() / 'tools/ui/fixtures/number-edit-smoke.rui'], timeout: 30)
     openq4_ui_text_field_test = executable(
       'openq4-ui-text-field-test',
       files('tools/tests/native/UiTextFieldTest.cpp'),
@@ -1354,6 +1499,9 @@ if build_engine or get_option('build_native_tests')
       args: [meson.project_source_root() / 'tools/tests/renderer_image_content.py',
         '--compiler', ui_test_cpp.cmd_array()[-1]], timeout: 180)
     foreach recovery_suite : ['owner', 'module', 'loader', 'codec', 'cold', 'lifecycle']
+      test('openq4-ui-image-recovery-' + recovery_suite, py,
+        args: [meson.project_source_root() / ('tools/tests/renderer_image_recovery_' + recovery_suite + '.py'),
+          '--compiler', ui_test_cpp.cmd_array()[-1]], timeout: 180)
     endforeach
     test('openq4-ui-native-input-route', py,
       args: [meson.project_source_root() / 'tools/tests/native_input_route.py',
@@ -1383,6 +1531,9 @@ if build_engine or get_option('build_native_tests')
       args: [meson.project_source_root() / 'tools/tests/sound_recovery.py',
         '--compiler', ui_test_cpp.cmd_array()[-1], '--no-mutations'], timeout: 180)
     foreach image_policy_suite : ['restart', 'metadata']
+      test('openq4-ui-image-policy-' + image_policy_suite, py,
+        args: [meson.project_source_root() / ('tools/tests/renderer_image_policy_' + image_policy_suite + '.py'),
+          '--compiler', ui_test_cpp.cmd_array()[-1]], timeout: 180)
     endforeach
     test('openq4-ui-input-disposition', py,
       args: [meson.project_source_root() / 'tools/tests/sdl3_input_disposition.py',
@@ -1399,13 +1550,6 @@ if build_engine or get_option('build_native_tests')
       install: false,
     )
     test('openq4-ui-performance-presets', openq4_ui_performance_presets_test, timeout: 30)
-    openq4_ui_system_presets_test = executable(
-      'openq4-ui-system-presets-test',
-      files('tools/tests/native/UiSystemPresetRuntimeTest.cpp', 'src/framework/PerformancePreset.cpp'),
-      include_directories: root_include_dir,
-      dependencies: [openq4_retained_dep, rmlui_project.get_variable('rmlui_dep'), jsoncpp_project.get_variable('jsoncpp_dep')],
-      install: false,
-    )
     test('openq4-ui-rendering-settings', py,
       args: [meson.project_source_root() / 'tools/tests/ui_rendering_settings.py'], timeout: 120)
     test('openq4-renderer-selection-startup', py,
@@ -1467,6 +1611,9 @@ if build_engine or get_option('build_native_tests')
       dependencies: openq4_retained_dep,
       install: false,
     )
+    test('openq4-retained-ui', openq4_retained_test,
+      args: [meson.project_source_root() / 'tools/ui/fixtures/interaction-smoke.rui',
+             meson.project_source_root() / 'tools/ui/fixtures/binding-smoke.rui'], timeout: 30)
     openq4_ui_generated_texture_test = executable(
       'openq4-ui-generated-texture-test',
       files('tools/tests/native/UiGeneratedTextureTest.cpp'),
@@ -1486,34 +1633,6 @@ if build_engine or get_option('build_native_tests')
       include_directories: root_include_dir, cpp_args: ['-UNDEBUG'], install: false,
     )
     test('openq4-ui-generated-adapter', openq4_ui_generated_adapter_test, timeout: 30)
-    # Image nodes, path blends and view-height canvases, then the production
-    # retained title, pause and loading screens (ui_retained).
-    # One test per group of documents (the groups in the test's main), so the
-    # suite runs them side by side.
-    # The two full page matrices cost 43-57 s on the fastest hosted runner and
-    # 100-175 s on the slowest (macOS Intel, Windows) and under ASan+UBSan, at
-    # an unchanged case count, so their bound is a hang guard for every host.
-    # 'menus' grew to 48-58 s on the fast runners with November's menu work and
-    # overran 120 s on macOS Intel, so it shares the page matrices' bound.
-    # 'pointer-reach' walks every control of every menu. The persisted Start
-    # Server page (0f7fdf523) roughly tripled it: 33 s to 93 s on Linux and
-    # 94 s to 161-240 s on Windows x64. Windows ARM64 and the macOS arm64
-    # lanes run it with no timeout multiplier and overran 120 s, so it has
-    # the longest bound.
-    retained_screens_groups = {'menus': 300, 'pause': 120, 'strogg-pause': 120, 'loading-hud': 120, 'pages': 300, 'strogg-pages': 120, 'mp-pages': 300, 'mp-card': 120,
-      'mp-vote-match': 120, 'mp-admin': 120, 'mp-settings-welcome': 120, 'pointer-reach': 420, 'optics': 240}
-    foreach group, timeout : retained_screens_groups
-    endforeach
-    # The menus inside the window's safe area (ui-visual-design.md 13.3), in
-    # two groups that run side by side.
-    # The retained SETTINGS page (UI-01).
-    # The retained CONTROLS settings page (UI-01).
-    # The retained GAME OPTIONS settings page (UI-01).
-    # The retained AUDIO settings page (UI-01).
-    # The match summary card (ui-visual-design.md 14.14).
-    # The multiplayer quick-chat wheel (ui-visual-design.md 14.6).
-    # The Remastered HUD documents (ui-visual-design.md 14.4-14.12) on their anchors, answering the stock events.
-    # The stock interface's HUD for The Awakening, generated from guis/hud.gui.
     openq4_ui_value_schema_test = executable(
       'openq4-ui-value-schema-test',
       files('tools/tests/native/UiValueControlSchemaTest.cpp'),
@@ -1562,58 +1681,6 @@ if build_engine or get_option('build_native_tests')
       files('tools/tests/native/RetainedFontCacheTest.cpp', 'src/renderer/RetainedFontCache.cpp'),
       include_directories: root_include_dir, install: false)
     test('openq4-ui-font-cache', openq4_ui_font_cache_test, timeout: 60)
-    openq4_ui_system_text_scale_test = executable('openq4-ui-system-text-scale-test',
-      files('tools/tests/native/UiSystemTextScaleTest.cpp', 'src/framework/PerformancePreset.cpp'),
-      include_directories: root_include_dir,
-      dependencies: [openq4_retained_dep, rmlui_project.get_variable('rmlui_dep'), jsoncpp_project.get_variable('jsoncpp_dep')],
-      install: false)
-    # Each SYSTEM page test runs once per shipped language. The layout code is
-    # the same on every platform, and English with the tests' 1.4x glyph
-    # expansion already stresses it, so the other languages form the
-    # 'locales' suite: about half of every lane's native test time. One Linux
-    # x64 lane per workflow runs it; the rest pass --skip-test-suite locales.
-    system_page_locales = ['english', 'spanish', 'polish', 'russian', 'french', 'italian', 'german']
-    system_page_locale_suite = {}
-    foreach locale : system_page_locales
-      system_page_locale_suite += {locale: locale == 'english' ? [] : ['locales']}
-    endforeach
-    foreach locale : system_page_locales
-    endforeach
-    openq4_ui_system_interface_settings_test = executable('openq4-ui-system-interface-settings-test',
-      files('tools/tests/native/UiSystemInterfaceSettingsTest.cpp', 'src/framework/PerformancePreset.cpp'),
-      include_directories: root_include_dir,
-      dependencies: [openq4_retained_dep, rmlui_project.get_variable('rmlui_dep'), jsoncpp_project.get_variable('jsoncpp_dep')],
-      install: false)
-    foreach locale : system_page_locales
-    endforeach
-    openq4_ui_system_render_options_test = executable('openq4-ui-system-render-options-test',
-      files('tools/tests/native/UiSystemRenderOptionsTest.cpp', 'src/framework/PerformancePreset.cpp'),
-      include_directories: root_include_dir,
-      dependencies: [openq4_retained_dep, rmlui_project.get_variable('rmlui_dep'), jsoncpp_project.get_variable('jsoncpp_dep')],
-      install: false)
-    foreach locale : system_page_locales
-    endforeach
-    openq4_ui_system_display_controls_test = executable('openq4-ui-system-display-controls-test',
-      files('tools/tests/native/UiSystemDisplayControlsTest.cpp', 'src/framework/PerformancePreset.cpp'),
-      include_directories: root_include_dir,
-      dependencies: [openq4_retained_dep, rmlui_project.get_variable('rmlui_dep'), jsoncpp_project.get_variable('jsoncpp_dep')],
-      install: false)
-    foreach locale : system_page_locales
-    endforeach
-    openq4_ui_system_display_catalog_test = executable('openq4-ui-system-display-catalog-test',
-      files('tools/tests/native/UiSystemDisplayCatalogTest.cpp', 'src/framework/PerformancePreset.cpp'),
-      include_directories: root_include_dir,
-      dependencies: [openq4_retained_dep, rmlui_project.get_variable('rmlui_dep'), jsoncpp_project.get_variable('jsoncpp_dep')],
-      install: false)
-    foreach locale : system_page_locales
-    endforeach
-    openq4_ui_system_dimensions_test = executable('openq4-ui-system-dimensions-test',
-      files('tools/tests/native/UiSystemDimensionsTest.cpp', 'src/framework/PerformancePreset.cpp'),
-      include_directories: root_include_dir,
-      dependencies: [openq4_retained_dep, rmlui_project.get_variable('rmlui_dep'), jsoncpp_project.get_variable('jsoncpp_dep')],
-      install: false)
-    foreach locale : system_page_locales
-    endforeach
     openq4_ui_model_scene_test = executable('openq4-ui-model-scene-test',
       files('tools/tests/native/UiModelSceneTest.cpp'),
       include_directories: root_include_dir,
@@ -1666,11 +1733,6 @@ if build_engine or get_option('build_native_tests')
       include_directories: [root_include_dir, include_directories('src/ui/retained')],
       dependencies: openq4_retained_dep, install: false)
     test('openq4-ui-popup-placement', openq4_ui_popup_placement_test, timeout: 30)
-    openq4_ui_popup_placement_runtime_test = executable('openq4-ui-popup-placement-runtime-test',
-      files('tools/tests/native/UiPopupPlacementRuntimeTest.cpp'),
-      include_directories: root_include_dir,
-      dependencies: [openq4_retained_dep, rmlui_project.get_variable('rmlui_dep'), jsoncpp_project.get_variable('jsoncpp_dep')],
-      install: false)
     # Windows ARM64 write-through I/O can exceed three minutes. Let the
     # harness's 600-second command timeout report the failure before Meson
     # kills it, allowing time for its three compiler invocations as well.
@@ -1688,6 +1750,12 @@ if build_engine or get_option('build_native_tests')
     test('openq4-save-codec', py,
       args: [meson.project_source_root() / 'tools/tests/save_codec.py',
         '--compiler', ui_test_cpp.cmd_array()[-1]], timeout: durable_file_timeout)
+    test('openq4-user-storage-phase1', py,
+      args: [meson.project_source_root() / 'tools/tests/user_storage_phase1.py'], timeout: 120)
+    test('openq4-user-storage-phase2', py,
+      args: [meson.project_source_root() / 'tools/tests/user_storage_phase2.py'], timeout: 120)
+    test('openq4-vr-config-profile', py,
+      args: [meson.project_source_root() / 'tools/tests/vr_config_profile.py'], timeout: 120)
     openq4_ui_state_test = executable(
       'openq4-ui-state-test',
       files('tools/tests/native/UiStateTest.cpp'),
@@ -1695,6 +1763,8 @@ if build_engine or get_option('build_native_tests')
       dependencies: openq4_retained_dep,
       install: false,
     )
+    test('openq4-ui-state', openq4_ui_state_test,
+      args: [meson.project_source_root() / 'tools/ui/fixtures/binding-smoke.rui'], timeout: 30)
     openq4_ui_vector_test = executable(
       'openq4-ui-vector-test',
       files('tools/tests/native/UiVectorTest.cpp'),
@@ -1870,12 +1940,28 @@ if build_engine and host_system == 'linux'
   endif
 endif
 
+# Static Vulkan renderer option: embeds the Vulkan renderer directly in the
+# client binary with no dynamic renderer modules. Required on Apple mobile
+# targets and supported on desktop for static-renderer validation.
+static_renderer_vk = build_engine and (get_option('static_renderer_vk') or is_apple_mobile)
+if static_renderer_vk
+  if not use_sdl3_backend
+    error('static_renderer_vk requires platform_backend=sdl3.')
+  endif
+  if host_system == 'android'
+    error('static_renderer_vk is not supported on Android.')
+  endif
+  if not get_option('build_renderer_vk')
+    error('static_renderer_vk requires build_renderer_vk=true.')
+  endif
+endif
+
 # Phase B8 F3: on SDL3 Windows/Linux the client executable sheds the
 # statically linked renderer and always loads the renderer-gl module
 # ('gl' resolves to the module there). macOS and the legacy backends keep
 # the static renderer; the dedicated targets keep it everywhere until the
 # server front-end story changes.
-renderer_module_only_client = build_engine and use_sdl3_backend and (host_system == 'android' or (get_option('build_renderer_gl') and (host_system == 'windows' or host_system == 'linux')))
+renderer_module_only_client = build_engine and use_sdl3_backend and (static_renderer_vk or host_system == 'android' or (get_option('build_renderer_gl') and (host_system == 'windows' or host_system == 'linux')))
 # Phase B7: the Windows SDL3 ded keeps the renderer front-end but links no GL
 windows_gl_free_ded = build_engine and host_system == 'windows' and use_sdl3_backend
 
@@ -2158,6 +2244,12 @@ if build_engine
     glew_sp = subproject('glew', default_options: glew_default_options)
     glew_dep = glew_sp.get_variable('glew_dep')
     glew_dedicated_dep = glew_sp.get_variable('glew_dedicated_dep')
+  elif is_apple_mobile
+    # No host pkg-config or CMake package describes an iOS or visionOS GLEW; a
+    # Homebrew glew would resolve with sysroot-prefixed host paths.
+    glew_sp = subproject('glew', default_options: glew_default_options)
+    glew_dep = glew_sp.get_variable('glew_dep')
+    glew_dedicated_dep = glew_sp.get_variable('glew_dedicated_dep')
   else
     glew_dep = dependency(
       'glew',
@@ -2235,7 +2327,7 @@ if build_engine
     # the host application's independently configured SDK and SDL defaults.
     android_native_api = cpp.get_define('__ANDROID_API__').to_int()
     if android_native_api < 24
-      error('openQ4 requires Android API 24 or later.')
+      error('openPR06 requires Android API 24 or later.')
     endif
     run_command(
       py, meson.project_source_root() / 'tools/build/android_elf.py',
@@ -2270,7 +2362,26 @@ if build_engine
       dependencies: cc.find_library('openal', dirs: [android_deps_root / 'lib'], required: true),
     )
   elif host_system == 'darwin'
-    if macos_openal_provider == 'apple_framework'
+    if is_apple_mobile
+      if apple_deps_root == ''
+        error('Apple mobile lanes require -Dapple_deps_root=<prefix>; prepare one with tools/build/prepare_apple_mobile_deps.sh.')
+      endif
+      foreach header : ['AL/al.h', 'SDL3/SDL.h']
+        if not fs_mod.is_file(apple_deps_root / 'include' / header)
+          error('Missing Apple mobile target dependency header: ' + apple_deps_root / 'include' / header)
+        endif
+      endforeach
+      foreach archive : ['libSDL3.a', 'libopenal.a', 'libMoltenVK.a']
+        if not fs_mod.is_file(apple_deps_root / 'lib' / archive)
+          error('Missing Apple mobile target archive: ' + apple_deps_root / 'lib' / archive)
+        endif
+      endforeach
+      apple_mobile_include_args = ['-I' + apple_deps_root / 'include']
+      openal_dep = declare_dependency(
+        compile_args: apple_mobile_include_args,
+        dependencies: cc.find_library('openal', dirs: [apple_deps_root / 'lib'], static: true, required: true),
+      )
+    elif macos_openal_provider == 'apple_framework'
       openal_dep = dependency('appleframeworks', modules: ['OpenAL'], required: true)
     else
       # The release provider specifically means an OpenAL Soft-style package.
@@ -2314,6 +2425,11 @@ if build_engine
       sdl3_dep = declare_dependency(
         compile_args: android_include_args,
         dependencies: cc.find_library('SDL3', dirs: [android_deps_root / 'lib'], required: true),
+      )
+    elif is_apple_mobile
+      sdl3_dep = declare_dependency(
+        compile_args: apple_mobile_include_args,
+        dependencies: cc.find_library('SDL3', dirs: [apple_deps_root / 'lib'], static: true, required: true),
       )
     elif host_system == 'linux' and not linux_x11_option.auto()
       # A system SDL's compiled video-driver set cannot be changed by a Meson
@@ -2380,30 +2496,46 @@ if build_engine
       deps += [linux_x11_dep, linux_xext_dep, linux_xxf86vm_dep]
     endif
   elif host_system == 'darwin'
-    if use_macos_metal_bridge
-      macos_graphics_bridge_dep = dependency(
-        'appleframeworks',
-        modules: ['Metal', 'QuartzCore'],
-        required: true,
-      )
-    endif
-    macos_framework_modules = ['Cocoa', 'OpenGL', 'ApplicationServices']
-    if not use_sdl3_backend
-      macos_framework_modules += ['Carbon']
-    endif
-    deps += [
-      dependency('threads', required: true),
-      dependency(
-        'appleframeworks',
-        modules: macos_framework_modules,
-        required: true,
-      ),
-    ]
-    if use_sdl3_backend
-      deps += [sdl3_dep]
-    endif
-    if use_macos_metal_bridge
-      deps += [macos_graphics_bridge_dep]
+    if is_apple_mobile
+      apple_mobile_frameworks = [
+        'UIKit', 'Foundation', 'CoreFoundation', 'CoreGraphics',
+        'QuartzCore', 'Metal', 'IOSurface', 'AudioToolbox',
+        'AVFoundation', 'CoreAudio', 'GameController', 'CoreHaptics',
+      ]
+      if not is_apple_visionos
+        apple_mobile_frameworks += ['CoreMotion']
+      endif
+      deps += [
+        dependency('threads', required: true),
+        dependency('appleframeworks', modules: apple_mobile_frameworks, required: true),
+        sdl3_dep,
+      ]
+    else
+      if use_macos_metal_bridge
+        macos_graphics_bridge_dep = dependency(
+          'appleframeworks',
+          modules: ['Metal', 'QuartzCore'],
+          required: true,
+        )
+      endif
+      macos_framework_modules = ['Cocoa', 'OpenGL', 'ApplicationServices']
+      if not use_sdl3_backend
+        macos_framework_modules += ['Carbon']
+      endif
+      deps += [
+        dependency('threads', required: true),
+        dependency(
+          'appleframeworks',
+          modules: macos_framework_modules,
+          required: true,
+        ),
+      ]
+      if use_sdl3_backend
+        deps += [sdl3_dep]
+      endif
+      if use_macos_metal_bridge
+        deps += [macos_graphics_bridge_dep]
+      endif
     endif
   endif
 endif
@@ -2431,6 +2563,23 @@ if renderer_module_only_client
     ]
   elif host_system == 'android'
     client_deps = deps
+  elif host_system == 'darwin'
+    if is_apple_mobile
+      client_deps += [
+        dependency('threads', required: true),
+        dependency('appleframeworks', modules: apple_mobile_frameworks, required: true),
+        sdl3_dep,
+      ]
+    else
+      client_deps += [
+        dependency('threads', required: true),
+        dependency('appleframeworks', modules: ['Cocoa', 'ApplicationServices'], required: true),
+        sdl3_dep,
+      ]
+      if use_macos_metal_bridge
+        client_deps += [macos_graphics_bridge_dep]
+      endif
+    endif
   else
     client_deps += [
       dependency('threads', required: true),
@@ -2687,13 +2836,13 @@ endif
 if host_system == 'darwin'
   shared_cpp_args += ['-DMACOS_X=1']
   shared_c_args += ['-DMACOS_X=1']
-  if macos_openal_provider == 'system'
+  if macos_openal_provider == 'system' or is_apple_mobile
     shared_cpp_args += ['-DUSE_OPENAL_SOFT_INCLUDES=1']
     shared_c_args += ['-DUSE_OPENAL_SOFT_INCLUDES=1']
     # One installed executable supports all three sanctioned layouts: direct
     # runs from .install, the copied app executable, and the loose diagnostic
-    # binary retained beside openQ4.app in release packages.
-    macos_openal_install_rpath = '@loader_path/Frameworks:@loader_path/../Frameworks:@loader_path/openQ4.app/Contents/Frameworks'
+    # binary retained beside openPR06.app in release packages.
+    macos_openal_install_rpath = '@loader_path/Frameworks:@loader_path/../Frameworks:@loader_path/openPR06.app/Contents/Frameworks'
   endif
   macos_compile_hardening_args = []
   foreach hardening_arg : ['-fstack-protector-strong', '-D_FORTIFY_SOURCE=2']
@@ -2904,8 +3053,21 @@ client_engine_cpp_args = engine_cpp_args
 if renderer_module_only_client
   client_engine_cpp_args += ['-DOPENQ4_RENDERER_MODULE_ONLY']
 endif
+if static_renderer_vk
+  client_engine_cpp_args += ['-DOPENQ4_RENDERER_MODULE_STATIC']
+endif
 engine_objcpp_args = shared_objcpp_args + ['-D__DOOM_DLL__']
 engine_objc_args = shared_objc_args
+# Keep below the engine_objcpp_args assignment: Meson rejects += on an
+# unassigned name, and a later assignment would drop these defines.
+if is_apple_mobile
+  client_engine_cpp_args += ['-DOPENQ4_APPLE_MOBILE=1']
+  engine_objcpp_args += ['-DOPENQ4_APPLE_MOBILE=1']
+  if is_apple_visionos
+    client_engine_cpp_args += ['-DOPENQ4_SWIFT_MAIN=1', '-DOPENQ4_VISIONOS_3D=1']
+    engine_objcpp_args += ['-DOPENQ4_SWIFT_MAIN=1', '-DOPENQ4_VISIONOS_3D=1']
+  endif
+endif
 bse_cpp_args = shared_cpp_args + common_header_cpp_args + linux_cross_dso_sanitizer_cpp_args
 bse_c_args = shared_c_args
 bse_library = disabler()
@@ -3002,7 +3164,147 @@ endif
 
 if build_engine
   client_link_with = [bse_library, imagetools_library, render_geo_library]
+  client_link_whole = []
   dedicated_link_with = [bse_library, imagetools_library, render_geo_library]
+
+  # Vulkan renderer configuration is evaluated before the client target so
+  # static_renderer_vk can compile and link openq4_renderer_vk_static directly
+  # into the client binary.
+  # Vulkan module availability needs the SDL3 window-services seam on every host.
+  # macOS is admitted through MoltenVK, a Vulkan-on-Metal translation layer, per
+  # docs/dev/archive/2026-10-18/macos-moltenvk-decision.md; the module is built and shipped there but
+  # stays opt-in behind r_renderApi vulkan with OpenGL as the default renderer.
+  # MoltenVK is not a native Metal renderer and must never be described as one.
+  build_renderer_vk = get_option('build_renderer_vk')
+  if build_renderer_vk and (platform_backend != 'sdl3' or host_system == 'android')
+    build_renderer_vk = false
+  endif
+  renderer_vk_binary_name = 'renderer-vk_' + binary_arch
+
+  if build_renderer_vk
+    # Keep device admission independent of renderer globals and the engine PCH.
+    # Native tests exercise this exact implementation through Vulkan query PFNs.
+    vk_device_selection = static_library('openq4-vulkan-device-selection',
+      'src/renderer/Vulkan/VulkanDeviceSelection.cpp',
+      include_directories: include_directories('src/external/vulkan/include'),
+      install: false)
+    vk_device_selection_dep = declare_dependency(link_with: vk_device_selection,
+      include_directories: include_directories('src/external/vulkan/include'))
+    if get_option('build_native_tests')
+      vk_device_selection_test = executable('openq4-vulkan-device-selection-test',
+        'tools/tests/native/VulkanDeviceSelectionTest.cpp',
+        dependencies: vk_device_selection_dep, install: false)
+      test('openq4-vulkan-device-selection', vk_device_selection_test, timeout: 30)
+      vk_window_reconcile_test = executable('openq4-vulkan-window-reconcile-test',
+        'tools/tests/native/VulkanWindowReconcileTest.cpp', install: false)
+      test('openq4-vulkan-window-reconcile', vk_window_reconcile_test, timeout: 30)
+      vk_diagnostics_core_test = executable('openq4-vulkan-diagnostics-core-test',
+        'tools/tests/native/VulkanDiagnosticsCoreTest.cpp',
+        include_directories: root_include_dir, install: false)
+      test('openq4-vulkan-diagnostics-core', vk_diagnostics_core_test, timeout: 30)
+    endif
+
+    # Compile authored material shaders in process. The pinned, static compiler
+    # follows the project's CRT/architecture settings; no SDK executable is used
+    # or installed at runtime. Keep optional tools and external dependencies out.
+    glslang_project = subproject('glslang')
+    glslang_deps = [glslang_project.get_variable('glslang_dep')]
+    install_data('LICENSES/glslang.txt', install_dir: install_root_dir / 'licenses')
+
+    material_compiler = static_library('openq4-material-compiler',
+      'src/renderer/materialprogram/GLSLCompiler.cpp',
+      'src/renderer/materialprogram/ARBTranslator.cpp',
+      dependencies: glslang_deps, install: false)
+    material_compiler_dep = declare_dependency(link_with: material_compiler,
+      dependencies: glslang_deps)
+    if get_option('build_native_tests')
+      material_compiler_test = executable('openq4-material-compiler-test',
+        'tools/tests/native/MaterialCompilerTest.cpp',
+        dependencies: material_compiler_dep, install: false)
+      test('openq4-material-compiler', material_compiler_test,
+        args: ['--retained', meson.project_source_root() / 'content/basepr/pak0/glprogs/glsl'], timeout: 60)
+      arb_translator_test = executable('openq4-arb-translator-test',
+        'tools/tests/native/ARBTranslatorTest.cpp',
+        dependencies: material_compiler_dep, install: false)
+      test('openq4-arb-translator', arb_translator_test, timeout: 60)
+    endif
+
+    renderer_vk_source_discovery = run_command(
+      py,
+      meson.project_source_root() / 'tools' / 'build' / 'meson_sources.py',
+      '--emit',
+      'renderer_vk',
+      check: true,
+    )
+    renderer_vk_source_paths = renderer_vk_source_discovery.stdout().strip().split('\n')
+    if renderer_vk_source_paths.length() == 0
+      error('tools/build/meson_sources.py returned no renderer_vk source files.')
+    endif
+    renderer_vk_sources = files(renderer_vk_source_paths)
+    renderer_vk_sources += files('src/external/volk/volk.c')
+
+    renderer_vk_include_dirs = [
+      engine_include_dirs,
+      include_directories(
+        'src/external/vulkan/include',
+        'src/external/volk',
+        'src/external/vma',
+      ),
+    ]
+    renderer_vk_module_args = engine_cpp_args + [
+      '-DOPENQ4_RENDERER_MODULE',
+      '-DOPENQ4_RENDERER_VK_MODULE',
+      '-DOPENQ4_RENDERER_BACKEND_NAME="vulkan"',
+      '-DOPENQ4_RENDERER_BACKEND_DESC="openPR06 native Vulkan renderer module"',
+      '-DVMA_STATIC_VULKAN_FUNCTIONS=0',
+      '-DVMA_DYNAMIC_VULKAN_FUNCTIONS=1',
+      # VK_KHR_portability_subset lives in vulkan_beta.h. Defined for every host so
+      # volk.h and the C++ translation units agree on the header set (volk exposes
+      # no beta entry points, so this adds declarations only).
+      '-DVK_ENABLE_BETA_EXTENSIONS',
+    ]
+    renderer_vk_c_args = engine_c_args + ['-DVK_ENABLE_BETA_EXTENSIONS']
+    if host_system == 'windows'
+      renderer_vk_module_args += ['-DVK_USE_PLATFORM_WIN32_KHR', '-DGLAPI=extern']
+      renderer_vk_c_args += ['-DGLAPI=extern']
+    elif host_system == 'linux'
+      if not static_renderer_vk
+        if cpp.has_argument('-fno-semantic-interposition')
+          renderer_vk_module_args += ['-fno-semantic-interposition']
+        endif
+        if cc.has_argument('-fno-semantic-interposition')
+          renderer_vk_c_args += ['-fno-semantic-interposition']
+        endif
+      endif
+    endif
+    renderer_vk_deps = [glew_dedicated_dep, material_compiler_dep, vk_device_selection_dep]
+    if host_system == 'linux'
+      renderer_vk_deps += [
+        cc.find_library('dl', required: false),
+        cc.find_library('m', required: false),
+      ]
+    endif
+
+    if static_renderer_vk
+      renderer_vk_static_args = renderer_vk_module_args + ['-DOPENQ4_RENDERER_MODULE_STATIC']
+      if is_apple_visionos
+        renderer_vk_static_args += ['-DOPENQ4_VISIONOS_3D=1']
+      endif
+      renderer_vk_static_library = static_library(
+        'openq4_renderer_vk_static',
+        renderer_vk_sources,
+        include_directories: renderer_vk_include_dirs,
+        cpp_args: renderer_vk_static_args,
+        c_args: renderer_vk_c_args,
+        cpp_pch: pch_headers,
+        dependencies: renderer_vk_deps,
+        pic: host_system == 'linux' or host_system == 'android',
+        install: false,
+      )
+      client_link_whole += [renderer_vk_static_library]
+      client_deps += renderer_vk_deps
+    endif
+  endif
 
   if build_sigmatouch
     # The external host uses its patched SDL callback/input API. Stock SDL3
@@ -3075,6 +3377,7 @@ if build_engine
       include_directories: engine_include_dirs,
       dependencies: client_deps,
       link_with: client_link_with,
+      link_whole: client_link_whole,
       cpp_args: client_engine_cpp_args,
       c_args: engine_c_args,
       cpp_pch: pch_headers,
@@ -3084,22 +3387,49 @@ if build_engine
       install_dir: install_root_dir,
     )
   elif host_system == 'darwin'
-    executable(
-      engine_client_binary_name,
-      openq4_engine_sources,
-      include_directories: engine_include_dirs,
-      dependencies: client_deps,
-      link_with: client_link_with,
-      cpp_args: client_engine_cpp_args,
-      c_args: engine_c_args,
-      objcpp_args: engine_objcpp_args,
-      objc_args: engine_objc_args,
-      cpp_pch: pch_headers,
-      link_args: engine_link_args,
-      install_rpath: macos_openal_install_rpath,
-      install: true,
-      install_dir: install_root_dir,
-    )
+    if is_apple_mobile
+      # Apple mobile apps are linked by Xcode (mobile/apple/project.yml) so the
+      # UIKit/SwiftUI shell, MoltenVK, SDL3, and OpenAL Soft assemble into one
+      # signed app binary; Meson produces libopenq4.a (plus libopenq4_renderer_vk_static.a)
+      # and the embedded game_arm64.dylib.
+      # Meson folds only uninstalled static libraries into an installed one,
+      # and zlib-ng installs its archive. Xcode links libopenq4.a with the SDK's
+      # libz, which has no zng_* symbols, so carry zlib-ng in the archive.
+      apple_mobile_link_whole = client_link_whole + [subproject('zlib-ng').get_variable('zlib_ng')]
+      static_library(
+        'openq4',
+        openq4_engine_sources,
+        include_directories: engine_include_dirs,
+        dependencies: client_deps,
+        link_with: client_link_with,
+        link_whole: apple_mobile_link_whole,
+        cpp_args: client_engine_cpp_args,
+        c_args: engine_c_args,
+        objcpp_args: engine_objcpp_args,
+        objc_args: engine_objc_args,
+        cpp_pch: pch_headers,
+        install: true,
+        install_dir: install_root_dir / 'lib',
+      )
+    else
+      executable(
+        engine_client_binary_name,
+        openq4_engine_sources,
+        include_directories: engine_include_dirs,
+        dependencies: client_deps,
+        link_with: client_link_with,
+        link_whole: client_link_whole,
+        cpp_args: client_engine_cpp_args,
+        c_args: engine_c_args,
+        objcpp_args: engine_objcpp_args,
+        objc_args: engine_objc_args,
+        cpp_pch: pch_headers,
+        link_args: engine_link_args,
+        install_rpath: macos_openal_install_rpath,
+        install: true,
+        install_dir: install_root_dir,
+      )
+    endif
   else
     executable(
       engine_client_binary_name,
@@ -3107,6 +3437,7 @@ if build_engine
       include_directories: engine_include_dirs,
       dependencies: client_deps,
       link_with: client_link_with,
+      link_whole: client_link_whole,
       cpp_args: client_engine_cpp_args,
       c_args: engine_c_args,
       cpp_pch: pch_headers,
@@ -3194,7 +3525,7 @@ if build_engine
       install: true,
       install_dir: install_root_dir,
     )
-  elif host_system == 'darwin'
+  elif host_system == 'darwin' and not is_apple_mobile
     executable(
       engine_ded_binary_name,
       openq4_dedicated_sources,
@@ -3211,7 +3542,8 @@ if build_engine
       install: true,
       install_dir: install_root_dir,
     )
-  elif host_system != 'android'
+  # Apple mobile lanes report host darwin and ship no dedicated server.
+  elif host_system != 'android' and not is_apple_mobile
     executable(
       engine_ded_binary_name,
       openq4_dedicated_sources,
@@ -3308,20 +3640,14 @@ endif
 # OPENQ4_SDL3_CONTEXT_IMPL and drives the engine window through
 # renderWindowServices_t).
 build_renderer_gl = get_option('build_renderer_gl')
-if build_renderer_gl and (host_system == 'darwin' or host_system == 'android' or platform_backend != 'sdl3')
+if build_renderer_gl and (static_renderer_vk or host_system == 'darwin' or host_system == 'android' or platform_backend != 'sdl3')
   build_renderer_gl = false
 endif
 
-# Vulkan module availability needs the SDL3 window-services seam on every host.
-# macOS is admitted through MoltenVK, a Vulkan-on-Metal translation layer, per
-# docs/dev/archive/2026-10-18/macos-moltenvk-decision.md; the module is built and shipped there but
-# stays opt-in behind r_renderApi vulkan with OpenGL as the default renderer.
-# MoltenVK is not a native Metal renderer and must never be described as one.
-build_renderer_vk = get_option('build_renderer_vk')
-if build_renderer_vk and (platform_backend != 'sdl3' or host_system == 'android')
+if not build_engine
   build_renderer_vk = false
+  renderer_vk_binary_name = 'renderer-vk_' + binary_arch
 endif
-renderer_vk_binary_name = 'renderer-vk_' + binary_arch
 
 renderer_gl_binary_name = 'renderer-gl_' + binary_arch
 
@@ -3329,7 +3655,7 @@ renderer_gl_binary_name = 'renderer-gl_' + binary_arch
 # desktop. Never silently ship an ANGLE copied from another installed product.
 renderer_gles_binary_name = 'renderer-gles_' + binary_arch
 gles_option = get_option('build_renderer_gles')
-build_renderer_gles = build_engine and (gles_option.enabled() or (host_system == 'android' and not gles_option.disabled()))
+build_renderer_gles = build_engine and not static_renderer_vk and (gles_option.enabled() or (host_system == 'android' and not gles_option.disabled()))
 if build_engine and host_system == 'android' and gles_option.disabled()
   error('Android requires the GLES renderer module.')
 endif
@@ -3356,7 +3682,7 @@ if build_renderer_gles
     gles_deps = [angle_gles_lib, cpp.find_library('EGL', dirs: gles_library_dirs, required: true)]
   endif
 endif
-if build_engine and (build_renderer_gl or build_renderer_vk or build_renderer_gles)
+if build_engine and (build_renderer_gl or (build_renderer_vk and not static_renderer_vk) or build_renderer_gles)
   # the modules' own idlib copy, compiled with engine flavor so codegen and
   # interface layout match the renderer sources
   renderer_idlib_library = static_library(
@@ -3477,7 +3803,7 @@ if build_renderer_gles
     '-DOPENQ4_RENDERER_GLES_MODULE',
     '-DOPENQ4_SDL3_CONTEXT_IMPL',
     '-DOPENQ4_RENDERER_BACKEND_NAME="gles"',
-    '-DOPENQ4_RENDERER_BACKEND_DESC="openQ4 OpenGL ES renderer module"',
+    '-DOPENQ4_RENDERER_BACKEND_DESC="openPR06 OpenGL ES renderer module"',
   ]
 
   renderer_gles_export_list = []
@@ -3530,108 +3856,12 @@ endif
 # with the GL backend replaced by the Vulkan backend. Mixed front-end TUs keep
 # their GL call sites satisfied by the hook-resolving GLEW flavor + the
 # module's GL stub TU; no GL and no SDL are linked.
-if build_renderer_vk and build_engine
-  # Keep device admission independent of renderer globals and the engine PCH.
-  # Native tests exercise this exact implementation through Vulkan query PFNs.
-  vk_device_selection = static_library('openq4-vulkan-device-selection',
-    'src/renderer/Vulkan/VulkanDeviceSelection.cpp',
-    include_directories: include_directories('src/external/vulkan/include'),
-    install: false)
-  vk_device_selection_dep = declare_dependency(link_with: vk_device_selection,
-    include_directories: include_directories('src/external/vulkan/include'))
-  if get_option('build_native_tests')
-    vk_device_selection_test = executable('openq4-vulkan-device-selection-test',
-      'tools/tests/native/VulkanDeviceSelectionTest.cpp',
-      dependencies: vk_device_selection_dep, install: false)
-    test('openq4-vulkan-device-selection', vk_device_selection_test, timeout: 30)
-    vk_window_reconcile_test = executable('openq4-vulkan-window-reconcile-test',
-      'tools/tests/native/VulkanWindowReconcileTest.cpp', install: false)
-    test('openq4-vulkan-window-reconcile', vk_window_reconcile_test, timeout: 30)
-  endif
-
-  # Compile authored material shaders in process. The pinned, static compiler
-  # follows the project's CRT/architecture settings; no SDK executable is used
-  # or installed at runtime. Keep optional tools and external dependencies out.
-  glslang_project = subproject('glslang')
-  glslang_deps = [glslang_project.get_variable('glslang_dep')]
-  install_data('LICENSES/glslang.txt', install_dir: install_root_dir / 'licenses')
-
-  material_compiler = static_library('openq4-material-compiler',
-    'src/renderer/materialprogram/GLSLCompiler.cpp',
-    'src/renderer/materialprogram/ARBTranslator.cpp',
-    dependencies: glslang_deps, install: false)
-  material_compiler_dep = declare_dependency(link_with: material_compiler,
-    dependencies: glslang_deps)
-  if get_option('build_native_tests')
-    material_compiler_test = executable('openq4-material-compiler-test',
-      'tools/tests/native/MaterialCompilerTest.cpp',
-      dependencies: material_compiler_dep, install: false)
-    arb_translator_test = executable('openq4-arb-translator-test',
-      'tools/tests/native/ARBTranslatorTest.cpp',
-      dependencies: material_compiler_dep, install: false)
-    test('openq4-arb-translator', arb_translator_test, timeout: 60)
-  endif
-
-  renderer_vk_source_discovery = run_command(
-    py,
-    meson.project_source_root() / 'tools' / 'build' / 'meson_sources.py',
-    '--emit',
-    'renderer_vk',
-    check: true,
-  )
-  renderer_vk_source_paths = renderer_vk_source_discovery.stdout().strip().split('\n')
-  if renderer_vk_source_paths.length() == 0
-    error('tools/build/meson_sources.py returned no renderer_vk source files.')
-  endif
-  renderer_vk_sources = files(renderer_vk_source_paths)
-  renderer_vk_sources += files('src/external/volk/volk.c')
-
-  renderer_vk_include_dirs = [
-    engine_include_dirs,
-    include_directories(
-      'src/external/vulkan/include',
-      'src/external/volk',
-      'src/external/vma',
-    ),
-  ]
-  renderer_vk_module_args = engine_cpp_args + [
-    '-DOPENQ4_RENDERER_MODULE',
-    '-DOPENQ4_RENDERER_VK_MODULE',
-    '-DOPENQ4_RENDERER_BACKEND_NAME="vulkan"',
-    '-DOPENQ4_RENDERER_BACKEND_DESC="openPR06 native Vulkan renderer module"',
-    '-DVMA_STATIC_VULKAN_FUNCTIONS=0',
-    '-DVMA_DYNAMIC_VULKAN_FUNCTIONS=1',
-    # VK_KHR_portability_subset lives in vulkan_beta.h. Defined for every host so
-    # volk.h and the C++ translation units agree on the header set (volk exposes
-    # no beta entry points, so this adds declarations only).
-    '-DVK_ENABLE_BETA_EXTENSIONS',
-  ]
-  renderer_vk_c_args = engine_c_args + ['-DVK_ENABLE_BETA_EXTENSIONS']
-  if host_system == 'windows'
-    renderer_vk_module_args += ['-DVK_USE_PLATFORM_WIN32_KHR', '-DGLAPI=extern']
-    renderer_vk_c_args += ['-DGLAPI=extern']
-  elif host_system == 'linux'
-    # Linux shared modules already build with hidden visibility and a version
-    # script exporting only GetRenderAPI. Disable GCC's default semantic
-    # interposition so PIC builds retain cross-function inlining and IPA parity
-    # with MSVC and Clang.
-    if cpp.has_argument('-fno-semantic-interposition')
-      renderer_vk_module_args += ['-fno-semantic-interposition']
-    endif
-    if cc.has_argument('-fno-semantic-interposition')
-      renderer_vk_c_args += ['-fno-semantic-interposition']
-    endif
-  endif
+if build_renderer_vk and build_engine and not static_renderer_vk
   renderer_vk_link_args = []
   renderer_vk_link_depends = []
-  renderer_vk_deps = [glew_dedicated_dep, material_compiler_dep, vk_device_selection_dep]
   if host_system == 'windows'
     renderer_vk_link_args += ['/FIXED:NO', '/LARGEADDRESSAWARE']
   elif host_system == 'linux'
-    renderer_vk_deps += [
-      cc.find_library('dl', required: false),
-      cc.find_library('m', required: false),
-    ]
     renderer_vk_link_args += linux_module_link_hardening_args
     if cpp.has_link_argument('-Wl,-z,defs')
       renderer_vk_link_args += '-Wl,-z,defs'
@@ -3940,8 +4170,10 @@ summary(
     'Unified game binary': build_games ? game_binary_name : '',
     'Legacy build_game_sp option': build_game_sp,
     'Legacy build_game_mp option': build_game_mp,
-    'Build Vulkan renderer module': build_renderer_vk and build_engine,
-    'Vulkan renderer binary': renderer_vk_binary_name,
+    'Build Vulkan renderer module': build_renderer_vk and build_engine and not static_renderer_vk,
+    'Static Vulkan renderer (client)': static_renderer_vk,
+    'Apple mobile lane': apple_mobile_lane,
+    'Vulkan renderer binary': static_renderer_vk ? '(static in client)' : renderer_vk_binary_name,
     'Resource compiler': resource_compiler.found(),
     'SDL3': use_sdl3_backend and sdl3_dep.found(),
     'Linux X11 helpers': linux_x11_helpers_enabled,
@@ -3951,7 +4183,7 @@ summary(
     'stb_vorbis': stb_vorbis_dep.found(),
     'libvorbisfile (Ogg recovery)': vorbisfile_dep.found(),
     'Precompiled headers': get_option('use_pch'),
-    'Dedicated server target': build_engine and host_system != 'android',
+    'Dedicated server target': build_engine and host_system != 'android' and not is_apple_mobile,
     'GLES renderer module': build_renderer_gles,
     'OpenXR VR (client)': build_openxr,
     'Sigma Touch host adapter': build_sigmatouch,

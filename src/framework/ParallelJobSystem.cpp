@@ -216,7 +216,16 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		}
 	}
 
-	void RefreshWaitingListsLocked() {
+	void NotifyWorkers( const std::size_t runnableJobs ) {
+		if ( runnableJobs == 1 ) {
+			workCondition.notify_one();
+		} else if ( runnableJobs > 1 ) {
+			workCondition.notify_all();
+		}
+	}
+
+	std::size_t RefreshWaitingListsLocked() {
+		std::size_t newlyRunnableJobs = 0;
 		std::size_t index = 0;
 		while ( index < activeLists.size() ) {
 			const std::shared_ptr<idJobListState> list = activeLists[ index ];
@@ -230,6 +239,8 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 				list->status = idJobListStatus::READY;
 				if ( list->jobs.empty() ) {
 					FinishLocked( list, idJobListStatus::COMPLETED );
+				} else {
+					newlyRunnableJobs += list->jobs.size() - list->nextJob;
 				}
 			}
 			// FinishLocked erases the current element.  In that case, inspect the
@@ -238,6 +249,7 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 				index++;
 			}
 		}
+		return newlyRunnableJobs;
 	}
 
 	bool HasRunnableWorkLocked() {
@@ -320,10 +332,10 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 		return true;
 	}
 
-	void CompleteWorkLocked( const idJobWork &work, const std::uint64_t elapsedMicroseconds, const bool failed ) {
+	std::size_t CompleteWorkLocked( const idJobWork &work, const std::uint64_t elapsedMicroseconds, const bool failed ) {
 		const std::shared_ptr<idJobListState> &list = work.list;
 		if ( list == nullptr ) {
-			return;
+			return 0;
 		}
 		if ( list->runningJobs > 0 ) {
 			list->runningJobs--;
@@ -358,8 +370,7 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 				FinishLocked( list, idJobListStatus::COMPLETED );
 			}
 		}
-		RefreshWaitingListsLocked();
-		workCondition.notify_all();
+		return RefreshWaitingListsLocked();
 	}
 
 	void WorkerMain( const unsigned int workerIndex ) {
@@ -394,8 +405,16 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			}
 			const std::uint64_t elapsed = JobClockMicroseconds() - start;
 
-			std::lock_guard<std::mutex> lock( mutex );
-			CompleteWorkLocked( work, elapsed, failed );
+			std::size_t newlyRunnableJobs = 0;
+			{
+				std::lock_guard<std::mutex> lock( mutex );
+				newlyRunnableJobs = CompleteWorkLocked( work, elapsed, failed );
+			}
+			// This worker immediately loops back to AcquireWorkLocked, so only wake
+			// additional sleeping workers when dependent lists just became runnable.
+			if ( newlyRunnableJobs > 1 ) {
+				NotifyWorkers( newlyRunnableJobs - 1 );
+			}
 		}
 	}
 
@@ -509,6 +528,7 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 			}
 		}
 
+		bool notifyWaiting = false;
 		{
 			std::lock_guard<std::mutex> lock( mutex );
 			list->runningJobs = 0;
@@ -523,51 +543,59 @@ struct idJobSystemImpl : public std::enable_shared_from_this<idJobSystemImpl> {
 				FinishLocked( list, idJobListStatus::COMPLETED );
 			}
 			RefreshWaitingListsLocked();
+			notifyWaiting = !activeLists.empty();
+		}
+		if ( notifyWaiting ) {
 			workCondition.notify_all();
 		}
 		return idJobSubmitResult::EXECUTED_SYNCHRONOUSLY;
 	}
 
 	idJobSubmitResult SubmitThreaded( const std::shared_ptr<idJobListState> &list ) {
-		std::lock_guard<std::mutex> lock( mutex );
-		if ( !initialized || !accepting ) {
-			metrics.rejectedSubmissions++;
-			return idJobSubmitResult::SYSTEM_UNAVAILABLE;
-		}
-		if ( list == nullptr || list->status != idJobListStatus::BUILDING ) {
-			metrics.rejectedSubmissions++;
-			return idJobSubmitResult::INVALID_STATE;
-		}
-		for ( const std::shared_ptr<idJobListState> &dependency : list->dependencies ) {
-			if ( dependency == nullptr || dependency->owner.lock().get() != this ||
-				dependency->status == idJobListStatus::BUILDING ) {
+		std::size_t runnableJobsToNotify = 0;
+		{
+			std::lock_guard<std::mutex> lock( mutex );
+			if ( !initialized || !accepting ) {
 				metrics.rejectedSubmissions++;
-				return idJobSubmitResult::INVALID_DEPENDENCY;
+				return idJobSubmitResult::SYSTEM_UNAVAILABLE;
 			}
-			if ( JobStatusIsDependencyFailure( dependency->status ) ) {
+			if ( list == nullptr || list->status != idJobListStatus::BUILDING ) {
 				metrics.rejectedSubmissions++;
-				return idJobSubmitResult::DEPENDENCY_FAILED;
+				return idJobSubmitResult::INVALID_STATE;
+			}
+			for ( const std::shared_ptr<idJobListState> &dependency : list->dependencies ) {
+				if ( dependency == nullptr || dependency->owner.lock().get() != this ||
+					dependency->status == idJobListStatus::BUILDING ) {
+					metrics.rejectedSubmissions++;
+					return idJobSubmitResult::INVALID_DEPENDENCY;
+				}
+				if ( JobStatusIsDependencyFailure( dependency->status ) ) {
+					metrics.rejectedSubmissions++;
+					return idJobSubmitResult::DEPENDENCY_FAILED;
+				}
+			}
+			if ( activeLists.size() >= config.maxQueuedLists ) {
+				metrics.rejectedSubmissions++;
+				return idJobSubmitResult::QUEUE_FULL;
+			}
+
+			list->submitSequence = nextSubmitSequence++;
+			list->submitTimeMicroseconds = JobClockMicroseconds();
+			list->status = DependenciesReadyLocked( *list ) ? idJobListStatus::READY : idJobListStatus::WAITING;
+			metrics.submittedLists++;
+			metrics.submittedJobs += list->jobs.size();
+			activeLists.push_back( list );
+			metrics.queuedLists = activeLists.size();
+			metrics.queueHighWatermark = ( std::max )( metrics.queueHighWatermark, metrics.queuedLists );
+
+			if ( list->jobs.empty() && list->status == idJobListStatus::READY ) {
+				FinishLocked( list, idJobListStatus::COMPLETED );
+				runnableJobsToNotify = RefreshWaitingListsLocked();
+			} else if ( list->status == idJobListStatus::READY ) {
+				runnableJobsToNotify = list->jobs.size();
 			}
 		}
-		if ( activeLists.size() >= config.maxQueuedLists ) {
-			metrics.rejectedSubmissions++;
-			return idJobSubmitResult::QUEUE_FULL;
-		}
-
-		list->submitSequence = nextSubmitSequence++;
-		list->submitTimeMicroseconds = JobClockMicroseconds();
-		list->status = DependenciesReadyLocked( *list ) ? idJobListStatus::READY : idJobListStatus::WAITING;
-		metrics.submittedLists++;
-		metrics.submittedJobs += list->jobs.size();
-		activeLists.push_back( list );
-		metrics.queuedLists = activeLists.size();
-		metrics.queueHighWatermark = ( std::max )( metrics.queueHighWatermark, metrics.queuedLists );
-
-		if ( list->jobs.empty() && list->status == idJobListStatus::READY ) {
-			FinishLocked( list, idJobListStatus::COMPLETED );
-			RefreshWaitingListsLocked();
-		}
-		workCondition.notify_all();
+		NotifyWorkers( runnableJobsToNotify );
 		return idJobSubmitResult::ACCEPTED;
 	}
 };

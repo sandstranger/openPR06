@@ -5,6 +5,9 @@ class hhDeathWraith : public hhWraith {
 	public:
 		CLASS_PROTOTYPE( hhDeathWraith );
 
+						hhDeathWraith();
+		void			Save( idSaveGame *savefile ) const;
+		void			Restore( idRestoreGame *savefile );
 		void 			Spawn();
 		virtual void	FlyToEnemy();
 		virtual void	SetEnemy( idActor *newEnemy ) { enemy = newEnemy; }

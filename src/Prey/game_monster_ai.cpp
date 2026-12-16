@@ -361,8 +361,11 @@ void hhMonsterAI::Think( void ) {
 	if(health > 0) {
 		idStr tmp;	
 		if ( developer.GetBool() && ai_showNoAAS.GetBool() && spawnArgs.GetString("use_aas", "", tmp) && spawnArgs.GetBool("noaas_warning","1") ) {
-			if(!aas) {
-				gameRenderWorld->DrawText("?", this->GetEyePosition() + idVec3(0.0f, 0.0f, 12.0f), 0.75f, colorYellow, gameLocal.GetLocalPlayer()->viewAngles.ToMat3());				
+			if ( !aas ) {
+				idPlayer *localPlayer = gameLocal.GetLocalPlayer();
+				if ( localPlayer ) {
+					gameRenderWorld->DrawText("?", this->GetEyePosition() + idVec3(0.0f, 0.0f, 12.0f), 0.75f, colorYellow, localPlayer->viewAngles.ToMat3());
+				}
 			}
 		}
 	}
@@ -405,29 +408,34 @@ void hhMonsterAI::Think( void ) {
 	if ( bBossBar ) {
 		idPlayer *player = gameLocal.GetLocalPlayer();
 		if ( player && player->hud ) {
-			player->hud->SetStateFloat( "progress", idMath::ClampFloat( 0.0f, 1.0f, float(health) / (float)spawnHealth ) );
+			const float frac = ( spawnHealth > 0 ) ? ( float( health ) / float( spawnHealth ) ) : 0.0f;
+			player->hud->SetStateFloat( "progress", idMath::ClampFloat( 0.0f, 1.0f, frac ) );
 			player->hud->StateChanged(gameLocal.time);
 			player->hud->Redraw( gameLocal.realClientTime );
 		}
 	}
 
 	if( ai_debugBrain.GetInteger() > 0 && !IsHidden() ) {
-		if ( enemy.IsValid() && enemy->GetHealth() > 0 ) {
-			gameRenderWorld->DebugArrow( colorWhite, GetOrigin(), enemy->GetOrigin(), 10 );
-			float dist = ( GetPhysics()->GetOrigin() - enemy->GetPhysics()->GetOrigin() ).LengthFast();
-			gameRenderWorld->DrawText( va("%i", int(dist)), this->GetEyePosition() + idVec3(0.0f, 0.0f, 60.0f), 0.75f, colorYellow, gameLocal.GetLocalPlayer()->viewAngles.ToMat3());
-		}
-		if ( state ) {
-			if ( physicsObj.GetClipMask() == 0 ) {
-				gameRenderWorld->DrawText(state->Name(), GetEyePosition() + idVec3(0.0f, 0.0f, 40.0f), 0.75f, colorRed, gameLocal.GetLocalPlayer()->viewAngles.ToMat3());
-			} else {
-				gameRenderWorld->DrawText(state->Name(), GetEyePosition() + idVec3(0.0f, 0.0f, 40.0f), 0.75f, colorGreen, gameLocal.GetLocalPlayer()->viewAngles.ToMat3());
+		idPlayer *debugPlayer = gameLocal.GetLocalPlayer();
+		if ( debugPlayer ) {
+			const idMat3 viewAxis = debugPlayer->viewAngles.ToMat3();
+			if ( enemy.IsValid() && enemy->GetHealth() > 0 ) {
+				gameRenderWorld->DebugArrow( colorWhite, GetOrigin(), enemy->GetOrigin(), 10 );
+				float dist = ( GetPhysics()->GetOrigin() - enemy->GetPhysics()->GetOrigin() ).LengthFast();
+				gameRenderWorld->DrawText( va("%i", int(dist)), this->GetEyePosition() + idVec3(0.0f, 0.0f, 60.0f), 0.75f, colorYellow, viewAxis );
 			}
-		}
-		gameRenderWorld->DrawText(torsoAnim.state, this->GetEyePosition() + idVec3(0.0f, 0.0f, 20.0f), 0.75f, colorYellow, gameLocal.GetLocalPlayer()->viewAngles.ToMat3());
-		gameRenderWorld->DrawText(legsAnim.state, this->GetEyePosition() + idVec3(0.0f, 0.0f, 0.0f), 0.75f, colorYellow, gameLocal.GetLocalPlayer()->viewAngles.ToMat3());
-		if ( !walkIK.IsActivated() ) {
-			gameRenderWorld->DrawText("ik disabled", GetEyePosition() + idVec3(0.0f, 0.0f, -20.0f), 0.75f, colorRed, gameLocal.GetLocalPlayer()->viewAngles.ToMat3());
+			if ( state ) {
+				if ( physicsObj.GetClipMask() == 0 ) {
+					gameRenderWorld->DrawText(state->Name(), GetEyePosition() + idVec3(0.0f, 0.0f, 40.0f), 0.75f, colorRed, viewAxis );
+				} else {
+					gameRenderWorld->DrawText(state->Name(), GetEyePosition() + idVec3(0.0f, 0.0f, 40.0f), 0.75f, colorGreen, viewAxis );
+				}
+			}
+			gameRenderWorld->DrawText(torsoAnim.state, this->GetEyePosition() + idVec3(0.0f, 0.0f, 20.0f), 0.75f, colorYellow, viewAxis );
+			gameRenderWorld->DrawText(legsAnim.state, this->GetEyePosition() + idVec3(0.0f, 0.0f, 0.0f), 0.75f, colorYellow, viewAxis );
+			if ( !walkIK.IsActivated() ) {
+				gameRenderWorld->DrawText("ik disabled", GetEyePosition() + idVec3(0.0f, 0.0f, -20.0f), 0.75f, colorRed, viewAxis );
+			}
 		}
 	}
 }
@@ -2041,7 +2049,10 @@ void hhMonsterAI::SendDamageToDDA() {
 
 	if ( gameLocal.GetDDA() && ddaIndex >= 0 ) { // Only include certain creatures in the DDA calculation (exclude such things as crawlers and NPCs)
 		gameLocal.GetDDA()->DDA_AddDamage( ddaIndex, totalDDADamage );
-		gameLocal.GetDDA()->DDA_AddSurvivalHealth( ddaIndex, gameLocal.GetLocalPlayer()->GetHealth() );
+		idPlayer *localPlayer = gameLocal.GetLocalPlayer();
+		if ( localPlayer ) {
+			gameLocal.GetDDA()->DDA_AddSurvivalHealth( ddaIndex, localPlayer->GetHealth() );
+		}
 	}
 
 	totalDDADamage = 0;

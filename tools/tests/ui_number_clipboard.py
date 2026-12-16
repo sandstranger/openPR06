@@ -330,7 +330,9 @@ def main():
     env={**os.environ,'TEMP':str(temp),'TMP':str(temp),'TMPDIR':str(temp)}
     digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
     paths=[p for p in (ROOT/'src/ui').rglob('*') if p.is_file()]+[ROOT/'tools/tests/ui_number_clipboard.py',ROOT/'tools/tests/ui_manager_lifecycle.py',ROOT/'tools/tests/ui_retained_adapter.py',ROOT/'tools/tests/ui_text_owner.py']
-    paths += list((ROOT/'content/baseoq4/pak0/strings').glob('*_openq4.lang'))
+    lang_files = sorted((ROOT/'content/basepr/pak0/strings').glob('*_openpr06.lang'))
+    assert len(lang_files) == 4, lang_files
+    paths += lang_files
     for language in paths:
         if language.suffix=='.lang':
             text=language.read_text(encoding='utf-8')
@@ -359,7 +361,7 @@ def main():
     try:
         for name,body,mutant in cases:
             source=temp/(name+'.cpp');source.write_text(body,encoding='utf-8',newline='\n');binary=temp/(name+('.exe' if os.name=='nt' else '-test'))
-            command=[compiler,'-std=c++20','-I',str(ROOT),str(source),str(ROOT/'src/ui/retained/TextInput.cpp'),str(ROOT/'src/ui/retained/TextEdit.cpp'),'-o',str(binary)]
+            command=[compiler,'-std=c++20','-I',str(ROOT),str(source),str(ROOT/'src/ui/retained/TextInput.cpp'),str(ROOT/'src/ui/retained/TextEdit.cpp'),str(ROOT/'src/ui/retained/ColorText.cpp'),'-o',str(binary)]
             if name.startswith('adapter'):command[1:1]=['-DUSE_SDL3'];command[-2:-2]=[str(ROOT/'src/ui/retained/Input.cpp'),str(ROOT/'src/ui/retained/TextEditCommand.cpp')]
             if name.startswith('interaction'):command[-2:-2]=[str(ROOT/'src/ui/retained'/n) for n in ('Interaction.cpp','ScrollGeometry.cpp','NativeTextDocument.cpp','NativeTextEditor.cpp')]
             if os.name!='nt':command[1:1]=['-fsanitize=address,undefined','-fno-omit-frame-pointer']

@@ -90,8 +90,8 @@ copies those packs into private storage;
 allow room for both the APK and extracted content, plus the retail installation
 and saves.
 
-Install the APK and open **openPR06 setup**. Choose English, German, Spanish or
-French, then **Choose game folder** and select `base` from your own PREY
+Install the APK and open **openPR06 setup**. Choose English, German, Spanish,
+French or Italian, then **Choose game folder** and select `base` from your own PREY
 installation (or the install folder that contains it). Either retail layout
 works: the CD/DVD set `pak000.pk4` to `pak004.pk4`, or the digital set
 `pak_data.pk4`, `pak_sound.pk4`, `pak_en_v.pk4` and `pak_en_t.pk4`. A subfolder

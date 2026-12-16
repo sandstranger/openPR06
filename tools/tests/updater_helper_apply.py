@@ -38,7 +38,7 @@ def escape(value: str) -> str:
 def write_plan(update_dir: Path, install: Path, relaunch: Path, files: list[str], removals: list[str],
                marker: Path, complete: bool = True, install_override: str | None = None) -> None:
     lines = [
-        "openq4-update-plan 1",
+        "openpr06-update-plan 1",
         "version\t0.15.0",
         "from\t0.14.1",
         "install\t" + escape(install_override or str(install)),
@@ -49,7 +49,7 @@ def write_plan(update_dir: Path, install: Path, relaunch: Path, files: list[str]
         "commandtail\t--marker " + escape(str(marker)),
         "arg\t--marker",
         "arg\t" + escape(str(marker)),
-        "restartfailed\tStart openQ4 again from its folder.",
+        "restartfailed\tStart openPR06 again from its folder.",
     ]
     lines += ["file\t" + escape(f) for f in files]
     lines += ["remove\t" + escape(r) for r in removals]
@@ -71,18 +71,18 @@ def tree_digest(root: Path) -> dict[str, str]:
 
 def make_install(root: Path, helper: Path, case: str) -> tuple[Path, Path]:
     # One folder per case: a relaunched copy from the case before may still be exiting.
-    install = root / case / "openQ4 \u00e9t\u00e9"
+    install = root / case / "openPR06 \u00e9t\u00e9"
     shutil.rmtree(install, ignore_errors=True)
-    (install / "baseoq4").mkdir(parents=True)
-    (install / "openQ4-client_x64.exe").write_bytes(b"old client")
-    (install / "baseoq4" / "game-sp_x64.dll").write_bytes(b"old game")
-    (install / "baseoq4" / "pak0.pk4").write_bytes(b"old pak0")
-    (install / "baseoq4" / "pak7.pk4").write_bytes(b"retired overlay")
+    (install / "basepr").mkdir(parents=True)
+    (install / "openPR06-client_x64.exe").write_bytes(b"old client")
+    (install / "basepr" / "game_x64.dll").write_bytes(b"old game")
+    (install / "basepr" / "pak0.pk4").write_bytes(b"old pak0")
+    (install / "basepr" / "pak7.pk4").write_bytes(b"retired overlay")
     (install / "keep.txt").write_bytes(b"untouched")
     relaunch = install / ("relaunch" + helper.suffix)
     shutil.copy2(helper, relaunch)
     update = install / ".update"
-    (update / "stage" / "baseoq4").mkdir(parents=True)
+    (update / "stage" / "basepr").mkdir(parents=True)
     return install, relaunch
 
 
@@ -125,7 +125,7 @@ def main() -> int:
     parser.add_argument("--scratch", default="")
     args = parser.parse_args()
     helper = Path(args.helper).resolve()
-    scratch = Path(args.scratch) if args.scratch else Path(tempfile.mkdtemp(prefix="openq4-updater-"))
+    scratch = Path(args.scratch) if args.scratch else Path(tempfile.mkdtemp(prefix="openpr06-updater-"))
     shutil.rmtree(scratch, ignore_errors=True)
     scratch.mkdir(parents=True, exist_ok=True)
     failures: list[str] = []
@@ -134,22 +134,22 @@ def main() -> int:
     install, relaunch = make_install(scratch, helper, "complete")
     update = install / ".update"
     files = stage(install, {
-        "openQ4-client_x64.exe": b"new client",
-        "baseoq4/game-sp_x64.dll": b"new game",
-        "baseoq4/pak0.pk4": b"new pak0",
+        "openPR06-client_x64.exe": b"new client",
+        "basepr/game_x64.dll": b"new game",
+        "basepr/pak0.pk4": b"new pak0",
         "docs/new.html": b"new doc",
         relaunch.name: relaunch.read_bytes(),
     })
     marker = scratch / "relaunched"
-    write_plan(update, install, relaunch, files, ["baseoq4/pak7.pk4"], marker)
+    write_plan(update, install, relaunch, files, ["basepr/pak7.pk4"], marker)
     code = run_helper(helper, update)
     check(code == 0, f"complete plan exits 0 (got {code})", failures)
-    check((install / "openQ4-client_x64.exe").read_bytes() == b"new client", "client replaced", failures)
-    check((install / "baseoq4" / "pak0.pk4").read_bytes() == b"new pak0", "pak0 replaced", failures)
+    check((install / "openPR06-client_x64.exe").read_bytes() == b"new client", "client replaced", failures)
+    check((install / "basepr" / "pak0.pk4").read_bytes() == b"new pak0", "pak0 replaced", failures)
     check((install / "docs" / "new.html").read_bytes() == b"new doc", "new file added", failures)
-    check(not (install / "baseoq4" / "pak7.pk4").exists(), "retired pack removed", failures)
-    check((update / "backup" / "baseoq4" / "pak7.pk4").read_bytes() == b"retired overlay", "retired pack kept in backup", failures)
-    check((update / "backup" / "openQ4-client_x64.exe").read_bytes() == b"old client", "old client kept in backup", failures)
+    check(not (install / "basepr" / "pak7.pk4").exists(), "retired pack removed", failures)
+    check((update / "backup" / "basepr" / "pak7.pk4").read_bytes() == b"retired overlay", "retired pack kept in backup", failures)
+    check((update / "backup" / "openPR06-client_x64.exe").read_bytes() == b"old client", "old client kept in backup", failures)
     check((install / "keep.txt").read_bytes() == b"untouched", "unlisted file untouched", failures)
     check(not (update / "plan.txt").exists(), "plan removed after use", failures)
     result = read_result(update)
@@ -163,17 +163,17 @@ def main() -> int:
     update = install / ".update"
     before = tree_digest(install)
     files = stage(install, {
-        "baseoq4/game-sp_x64.dll": b"new game",
-        "openQ4-client_x64.exe": b"new client",
+        "basepr/game_x64.dll": b"new game",
+        "openPR06-client_x64.exe": b"new client",
         "zz/blocked": b"cannot land",
     })
     (install / "zz" / "blocked").mkdir(parents=True)	# a folder in the way of the last file
     before = tree_digest(install)
-    write_plan(update, install, relaunch, files, ["baseoq4/pak7.pk4"], marker)
+    write_plan(update, install, relaunch, files, ["basepr/pak7.pk4"], marker)
     code = run_helper(helper, update)
     check(code != 0, "failed plan exits non-zero", failures)
     check(tree_digest(install) == before, "failed plan leaves the install exactly as it was", failures)
-    check((install / ".update" / "stage" / "openQ4-client_x64.exe").exists(), "undone files return to the stage", failures)
+    check((install / ".update" / "stage" / "openPR06-client_x64.exe").exists(), "undone files return to the stage", failures)
     result = read_result(update)
     check(result.get("status") == "failed" and "folder is in the way" in result.get("detail", ""), f"failed result ({result})", failures)
 
@@ -185,7 +185,7 @@ def main() -> int:
     ):
         install, relaunch = make_install(scratch, helper, label.replace(" ", "-"))
         update = install / ".update"
-        files = stage(install, {"openQ4-client_x64.exe": b"new client"})
+        files = stage(install, {"openPR06-client_x64.exe": b"new client"})
         before = tree_digest(install)
         target_relaunch = (scratch / ("outside" + helper.suffix)) if bad_relaunch else relaunch
         if bad_relaunch:

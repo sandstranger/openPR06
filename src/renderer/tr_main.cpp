@@ -290,8 +290,8 @@ void R_SetBackEndFrameData( frameData_t *frame ) {
 }
 
 // Ambient surfaces and interaction surfaces may share vertices across both
-// deferred lists. Drain them as one batch, so the reference-count prepass runs
-// before either arena's ambient owners can be returned to the tri allocator.
+// deferred lists. Drain them as one batch, so every interaction surface releases
+// its reference before either arena's ambient owners reach the tri allocator.
 void R_FreeDeferredFrameSurfaces( void ) {
 	frameData_t deferred = {};
 	for ( int i = 0; i < 2; ++i ) {
@@ -1429,33 +1429,115 @@ static void R_SetupViewFrustum( void ) {
 	tr.viewDef->viewFrustum.SetSize( dNear, dFar, dLeft, dUp );
 }
 
+static bool R_Vec3IsFinite( const idVec3 &v ) {
+	return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
+}
+
+static bool R_Mat3IsFinite( const idMat3 &m ) {
+	return R_Vec3IsFinite( m[0] ) && R_Vec3IsFinite( m[1] ) && R_Vec3IsFinite( m[2] );
+}
+
+static bool R_BoundsValidForFrustum( const idBounds &b ) {
+	const float maxCoord = idMath::INFINITY * 0.25f;
+	for ( int i = 0; i < 3; ++i ) {
+		if ( !std::isfinite( b[0][i] ) || !std::isfinite( b[1][i] ) ) {
+			return false;
+		}
+		if ( b[0][i] > b[1][i] ) {
+			return false;
+		}
+		if ( idMath::Fabs( b[0][i] ) > maxCoord || idMath::Fabs( b[1][i] ) > maxCoord ) {
+			return false;
+		}
+	}
+	return true;
+}
+
 /*
 ===================
 R_ConstrainViewFrustum
 ===================
 */
 static void R_ConstrainViewFrustum( void ) {
+	static int warnedBadLightBounds = 0;
+	static int warnedBadEntityBounds = 0;
 	idBounds bounds;
 
 	// constrain the view frustum to the total bounds of all visible lights and visible entities
 	bounds.Clear();
 	for ( viewLight_t *vLight = tr.viewDef->viewLights; vLight; vLight = vLight->next ) {
-		bounds.AddBounds( vLight->lightDef->frustumTris->bounds );
+		const idRenderLightLocal *lightDef = vLight->lightDef;
+		if ( lightDef == NULL || lightDef->frustumTris == NULL ) {
+			continue;
+		}
+		const idBounds &lightBounds = lightDef->frustumTris->bounds;
+		if ( lightBounds.IsCleared() ) {
+			continue;
+		}
+		if ( !R_BoundsValidForFrustum( lightBounds ) ) {
+			if ( warnedBadLightBounds < 8 ) {
+				++warnedBadLightBounds;
+				common->Warning(
+					"R_ConstrainViewFrustum: skipping invalid bounds on light %i (id %i, origin %.2f %.2f %.2f, mins %.2f %.2f %.2f, maxs %.2f %.2f %.2f)",
+					lightDef->index, lightDef->parms.lightId,
+					lightDef->parms.origin.x, lightDef->parms.origin.y, lightDef->parms.origin.z,
+					lightBounds[0].x, lightBounds[0].y, lightBounds[0].z,
+					lightBounds[1].x, lightBounds[1].y, lightBounds[1].z );
+			}
+			continue;
+		}
+		bounds.AddBounds( lightBounds );
 	}
 	for ( viewEntity_t *vEntity = tr.viewDef->viewEntitys; vEntity; vEntity = vEntity->next ) {
-		if ( !vEntity->entityDef->referenceBounds.IsCleared() ) {
-			idBounds worldBounds;
-			worldBounds.FromTransformedBounds(
-				vEntity->entityDef->referenceBounds,
-				vEntity->entityDef->parms.origin,
-				vEntity->entityDef->parms.axis );
-			bounds.AddBounds( worldBounds );
+		const idRenderEntityLocal *entityDef = vEntity->entityDef;
+		if ( entityDef == NULL || entityDef->referenceBounds.IsCleared() ) {
+			continue;
 		}
+		if ( !R_BoundsValidForFrustum( entityDef->referenceBounds )
+			|| !R_Vec3IsFinite( entityDef->parms.origin )
+			|| !R_Mat3IsFinite( entityDef->parms.axis ) ) {
+			if ( warnedBadEntityBounds < 8 ) {
+				++warnedBadEntityBounds;
+				common->Warning(
+					"R_ConstrainViewFrustum: skipping invalid bounds/transform on entityDef %i (entityNum %i, model '%s', origin %.2f %.2f %.2f, mins %.2f %.2f %.2f, maxs %.2f %.2f %.2f)",
+					entityDef->index, entityDef->parms.entityNum,
+					entityDef->parms.hModel ? entityDef->parms.hModel->Name() : "<null>",
+					entityDef->parms.origin.x, entityDef->parms.origin.y, entityDef->parms.origin.z,
+					entityDef->referenceBounds[0].x, entityDef->referenceBounds[0].y, entityDef->referenceBounds[0].z,
+					entityDef->referenceBounds[1].x, entityDef->referenceBounds[1].y, entityDef->referenceBounds[1].z );
+			}
+			continue;
+		}
+		idBounds worldBounds;
+		worldBounds.FromTransformedBounds(
+			entityDef->referenceBounds,
+			entityDef->parms.origin,
+			entityDef->parms.axis );
+		if ( !R_BoundsValidForFrustum( worldBounds ) ) {
+			if ( warnedBadEntityBounds < 8 ) {
+				++warnedBadEntityBounds;
+				common->Warning(
+					"R_ConstrainViewFrustum: skipping invalid transformed bounds on entityDef %i (entityNum %i, model '%s', origin %.2f %.2f %.2f, mins %.2f %.2f %.2f, maxs %.2f %.2f %.2f)",
+					entityDef->index, entityDef->parms.entityNum,
+					entityDef->parms.hModel ? entityDef->parms.hModel->Name() : "<null>",
+					entityDef->parms.origin.x, entityDef->parms.origin.y, entityDef->parms.origin.z,
+					worldBounds[0].x, worldBounds[0].y, worldBounds[0].z,
+					worldBounds[1].x, worldBounds[1].y, worldBounds[1].z );
+			}
+			continue;
+		}
+		bounds.AddBounds( worldBounds );
 	}
-	tr.viewDef->viewFrustum.ConstrainToBounds( bounds );
+	if ( !bounds.IsCleared()
+		&& R_BoundsValidForFrustum( bounds )
+		&& R_Vec3IsFinite( tr.viewDef->viewFrustum.GetOrigin() )
+		&& R_Mat3IsFinite( tr.viewDef->viewFrustum.GetAxis() ) ) {
+		tr.viewDef->viewFrustum.ConstrainToBounds( bounds );
+	}
 
-	if ( r_useFrustumFarDistance.GetFloat() > 0.0f ) {
-		tr.viewDef->viewFrustum.MoveFarDistance( r_useFrustumFarDistance.GetFloat() );
+	const float forcedFar = r_useFrustumFarDistance.GetFloat();
+	if ( std::isfinite( forcedFar ) && forcedFar > tr.viewDef->viewFrustum.GetNearDistance() ) {
+		tr.viewDef->viewFrustum.MoveFarDistance( forcedFar );
 	}
 }
 
@@ -1731,6 +1813,24 @@ void R_RenderView( viewDef_t *parms ) {
 
 	// sort all the ambient surfaces for translucency ordering
 	R_SortDrawSurfs();
+	if ( globalImages->PendingMipStreams() > 0 && tr.viewDef != NULL ) {
+		const idVec3 viewOrg = tr.viewDef->renderView.vieworg;
+		const uint32_t visFrame = static_cast<uint32_t>( tr.frameCount );
+		for ( int i = 0; i < tr.viewDef->numDrawSurfs; ++i ) {
+			const drawSurf_t *surf = tr.viewDef->drawSurfs[ i ];
+			if ( surf == NULL || surf->material == NULL || surf->geo == NULL ) {
+				continue;
+			}
+			idVec3 worldCenter = surf->geo->bounds.GetCenter();
+			if ( surf->space != NULL ) {
+				idVec3 transformed;
+				R_LocalPointToGlobal( surf->space->modelMatrix, worldCenter, transformed );
+				worldCenter = transformed;
+			}
+			const float distSq = ( worldCenter - viewOrg ).LengthSqr();
+			globalImages->NoteVisibleMaterialForMipStreaming( surf->material, distSq, visFrame );
+		}
+	}
 	if ( reportViewBuildTimes ) {
 		const int now = Sys_Milliseconds();
 		viewBuildSortMsec = now - viewBuildLastMark;
@@ -1829,10 +1929,16 @@ void R_PurgeTriSurfData( frameData_t *frame ) {
 /*
 ==================
 R_FreeDeferredTriSurfs
+
+Light interaction surfaces go first, whatever order the list holds them in.
+Each one compares against and releases the ambient surface it borrows from
+while that owner is still allocated. The remaining surfaces, the owners among
+them, follow once every reference from this batch is released.
 ==================
 */
 void R_FreeDeferredTriSurfs( frameData_t *frame ) {
 	srfTriangles_t	*tri, *next;
+	srfTriangles_t	*firstRemaining = NULL, *lastRemaining = NULL;
 
 	if ( !frame ) {
 		return;
@@ -1841,26 +1947,21 @@ void R_FreeDeferredTriSurfs( frameData_t *frame ) {
 	for ( tri = frame->firstDeferredFreeTriSurf; tri; tri = next ) {
 		next = tri->nextDeferredFree;
 
-		if ( tri->ambientSurface == NULL ) {
+		if ( tri->ambientSurface != NULL || tri->topAmbientSurface != NULL ) {
+			R_ReallyFreeStaticTriSurf( tri );
 			continue;
 		}
 
-		if ( tri->topAmbientSurface != NULL ) {
-			srfTriangles_t *owner = tri->topAmbientSurface;
-			tri->topAmbientSurface = NULL;
-			if ( tri->verts == owner->verts && owner->referenceCount > 0 ) {
-				--owner->referenceCount;
-				// Clear the borrowed pointer now so the free pass below never
-				// has to dereference tri->ambientSurface after owner is freed.
-				tri->verts = NULL;
-				if ( owner->referenceCount == 0 && owner->deferredOwnerFree ) {
-					R_ReallyFreeStaticTriSurf( owner );
-				}
-			}
+		tri->nextDeferredFree = NULL;
+		if ( lastRemaining != NULL ) {
+			lastRemaining->nextDeferredFree = tri;
+		} else {
+			firstRemaining = tri;
 		}
+		lastRemaining = tri;
 	}
 
-	for ( tri = frame->firstDeferredFreeTriSurf; tri; tri = next ) {
+	for ( tri = firstRemaining; tri; tri = next ) {
 		next = tri->nextDeferredFree;
 		R_ReallyFreeStaticTriSurf( tri );
 	}

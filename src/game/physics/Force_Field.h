@@ -50,6 +50,7 @@ public:
 	void				SetMonsterOnly( bool set ) { monsterOnly = set; }
 						// clip model describing the extents of the force field
 	void				SetClipModel( idClipModel *clipModel );
+	idClipModel *		GetClipModel( void ) const { return clipModel; }
 
 public: // common force interface
 	virtual void		Evaluate( int time );

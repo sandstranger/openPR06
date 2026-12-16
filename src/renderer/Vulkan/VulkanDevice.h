@@ -20,6 +20,7 @@
 
 #include "volk.h"
 #include "VulkanDeviceSelection.h"
+#include "VulkanRecreateAccounting.h"
 #include "../DisplayPresentation.h"
 
 // VMA handles as opaque forward declarations; TUs that call VMA include
@@ -80,6 +81,31 @@ static const int VK_MAX_DEFERRED_DESTROYS = 512;
 
 // staging buffers a single upload batch may own before it is force-flushed
 static const int VK_MAX_UPLOAD_BATCH_STAGING = 1024;
+// double-buffered persistently mapped staging ring (2 x 32 MiB)
+static const int VK_UPLOAD_RING_SLOTS = 2;
+static const VkDeviceSize VK_UPLOAD_RING_SLOT_BYTES = 32u << 20;
+
+typedef struct vkUploadSlot_s {
+	VkCommandBuffer		commandBuffer;
+	VkFence				fence;
+	VkCommandBuffer		transferCommandBuffer;
+	VkFence				transferFence;
+	VkSemaphore			transferDoneSemaphore;
+	bool				transferUsed;
+	VkBuffer			ringBuffer;
+	VmaAllocation		ringAllocation;
+	void *				ringMapped;
+	VkDeviceSize		ringCapacity;
+	VkDeviceSize		ringUsed;
+	int					ringAllocs;
+	uint64_t			serial;
+	bool				open;
+	bool				inFlight;
+	int					numOverflow;
+	VkDeviceSize		overflowBytes;
+	VkBuffer			overflowBuffers[ VK_MAX_UPLOAD_BATCH_STAGING ];
+	VmaAllocation		overflowAllocations[ VK_MAX_UPLOAD_BATCH_STAGING ];
+} vkUploadSlot_t;
 
 // Per-image objects are indexed by the acquired image index. A swapchain the
 // driver creates with more images than this fails closed instead.
@@ -109,6 +135,7 @@ typedef struct vkDeviceContext_s {
 	// module services), on the GPU the headset renders with
 	bool				instanceFromVR;
 	bool				deviceFromVR;
+	bool				debugUtilsEnabled;
 	VkDebugUtilsMessengerEXT debugMessenger;
 	VkSurfaceKHR		surface;
 	VkPhysicalDevice	physicalDevice;
@@ -168,15 +195,24 @@ typedef struct vkDeviceContext_s {
 	bool				rayTracingPipelineSupported;
 	bool				rayTracingMaintenance1Supported;
 	bool				rayTracingPositionFetchSupported;
+	bool				rtSubgroupBallotSupported;
+	VkFormat			rtBlueNoiseFormat;
+	VkFormat			rtDepthFormat;
 	uint32_t			rtMinScratchAlignment;
 	uint64_t			rtMaxInstanceCount;
 	uint64_t			rtMaxPrimitiveCount;
+	uint64_t			rtMaxGeometryCount;
 	uint32_t			rtMaxBindlessImages;
+	uint32_t			rtMaxStorageBufferRange;
 	char				rayTracingUnavailableReason[ 128 ];
 	VkDevice			device;
 	uint32_t			graphicsQueueFamily;	// also the present family (required)
 	uint32_t			graphicsTimestampValidBits;
 	VkQueue				graphicsQueue;
+	uint32_t			transferQueueFamily;
+	VkQueue				transferQueue;
+	VkCommandPool		transferCommandPool;
+	bool				dedicatedTransferQueueActive;
 
 	VkSwapchainKHR		swapchain;
 	// The format every frame is composed in: display-referred SDR, whatever is
@@ -249,6 +285,7 @@ typedef struct vkDeviceContext_s {
 	float				hdrDisplayWhiteNits;	// the operating system's SDR white; 0 = unknown
 	float				hdrDisplayPeakNits;		// the display's reported peak; 0 = unknown
 	float				hdrMetadataPeakNits;	// peak last sent with VK_EXT_hdr_metadata
+	float				hdrMetadataPaperWhiteNits; // paper white last sent with VK_EXT_hdr_metadata
 	const char *		hdrReason;				// why the output is SDR, or "active"
 
 	VkCommandPool		commandPool;
@@ -298,6 +335,10 @@ typedef struct vkDeviceContext_s {
 	// GPU, so a single shared depth image would race); recreated with the
 	// swapchain, transient contents (cleared per 3D view, never stored)
 	VkFormat			depthFormat;			// probed D24S8 or D32S8
+	// depthFormat supports TRANSFER_SRC, so the depth images (and the VR depth
+	// targets, which share the format) may be copy sources. False only when
+	// neither candidate offers it together with attachment use.
+	bool				depthTransferSrc;
 	// Shadow maps need attachment + sampled-image + tile-transfer support.
 	// Keep their format independent from the main depth/stencil attachment so
 	// depth-only fallbacks remain available on devices with narrower support.
@@ -308,22 +349,18 @@ typedef struct vkDeviceContext_s {
 	VkImageView			depthViews[ VK_FRAMES_IN_FLIGHT ];
 	VmaAllocation		depthAllocations[ VK_FRAMES_IN_FLIGHT ];
 
-	// batched upload path: uploads record into uploadCommandBuffer; the batch
-	// is submitted before every frame/clear-frame submission (so consuming
-	// frames execute after their uploads), when the staging budget fills, or
-	// with a CPU wait at wait-idle teardown points
-	VkCommandBuffer		uploadCommandBuffer;
-	VkFence				uploadFence;
+	// double-buffered batched upload path: uploads record into the active slot's
+	// command buffer using its persistently mapped 32 MiB staging ring (with
+	// overflow transient buffers for oversized or legacy callers). Flushing
+	// submits the active slot without blocking and rotates to the alternate slot.
+	vkUploadSlot_t		uploadSlots[ VK_UPLOAD_RING_SLOTS ];
+	int					uploadActiveSlot;
 	uint64_t            uploadBatchSerial, uploadBatchCompletedSerial;
-	bool				uploadBatchOpen;		// commands recorded, not yet submitted
-	bool				uploadBatchInFlight;	// submitted, uploadFence not yet waited
+	bool				uploadBatchOpen;		// active slot has commands recorded, not yet submitted
+	bool				uploadBatchInFlight;	// any slot is submitted and not yet retired
 	int					numUploadBatchPending;
 	VkDeviceSize		uploadBatchPendingBytes;
-	VkBuffer			uploadBatchPendingBuffers[ VK_MAX_UPLOAD_BATCH_STAGING ];
-	VmaAllocation		uploadBatchPendingAllocations[ VK_MAX_UPLOAD_BATCH_STAGING ];
 	int					numUploadBatchInFlight;
-	VkBuffer			uploadBatchInFlightBuffers[ VK_MAX_UPLOAD_BATCH_STAGING ];
-	VmaAllocation		uploadBatchInFlightAllocations[ VK_MAX_UPLOAD_BATCH_STAGING ];
 
 	vkDeferredDestroy_t	deferredDestroys[ VK_FRAMES_IN_FLIGHT ][ VK_MAX_DEFERRED_DESTROYS ];
 	int					numDeferredDestroys[ VK_FRAMES_IN_FLIGHT ];
@@ -363,7 +400,10 @@ void	VK_Device_AbandonAdapter( void );
 
 // recreates the swapchain (resize / OUT_OF_DATE / swap-interval change);
 // reads the current window pixel size through the services
+bool	VK_Device_RecreateSwapchainForReason( vkRecreateReason_t reason );
 bool	VK_Device_RecreateSwapchain( void );
+void	VK_Device_PrintSwapchainInfo( void );
+uint64_t VK_Device_TakeRecreateCounts( uint64_t outCounts[ VK_RECREATE_REASON_COUNT ] );
 // VK_ERROR_SURFACE_LOST_KHR: rebuild the surface and swapchain in place;
 // latches presentation when the window can no longer provide a surface.
 bool	VK_Device_RecoverSurface( void );
@@ -430,6 +470,21 @@ bool	VK_Device_ServiceWithheldImages( void );
 void	VK_Device_CompleteThreadedRecovery( void );
 
 typedef void ( *vkImmediateRecord_t )( VkCommandBuffer cmd, void *user );
+// true when the upload ring/command buffers are ready to accept commands
+bool	VK_Device_UploadReady( void );
+// allocates an aligned slice from the active persistently mapped upload ring
+// slot (rotating slots without blocking when full). Returns false if bytes
+// exceeds the ring slot capacity or no persistent ring is available.
+bool	VK_Device_AllocUploadStaging( VkDeviceSize bytes, VkDeviceSize alignment,
+			VkBuffer &outBuffer, VkDeviceSize &outOffset, void *&outMapped );
+// records upload commands into the open upload batch (opening one if needed)
+// for callers that staged data into the persistent upload ring.
+bool	VK_Device_RecordUpload( vkImmediateRecord_t record, void *user,
+			uint64_t *acceptedBatch = nullptr );
+// records a dedicated transfer-queue upload paired with a graphics-queue
+// ownership-acquire barrier in the same double-buffered ring slot.
+bool	VK_Device_RecordTransferUpload( vkImmediateRecord_t recordTransfer,
+			vkImmediateRecord_t recordAcquire, void *user, uint64_t *acceptedBatch = nullptr );
 // records upload commands into the shared upload command buffer, opening a
 // batch if none is open (recycling any in-flight batch first). On true the
 // batch takes ownership of the staging buffer/allocation; the commands reach
@@ -437,15 +492,22 @@ typedef void ( *vkImmediateRecord_t )( VkCommandBuffer cmd, void *user );
 // without recording when no device/upload command buffer exists.
 bool	VK_Device_BatchedUpload( vkImmediateRecord_t record, void *user,
 			VkBuffer staging, VmaAllocation stagingAllocation, VkDeviceSize stagingBytes, uint64_t* acceptedBatch = nullptr );
+bool	VK_Device_BatchedTransferUpload( vkImmediateRecord_t recordTransfer,
+			vkImmediateRecord_t recordAcquire, void *user,
+			VkBuffer staging, VmaAllocation stagingAllocation, VkDeviceSize stagingBytes, uint64_t* acceptedBatch = nullptr );
 // submits the open upload batch (if any) without a CPU wait; must run before
 // every queue submission so consuming work executes after its uploads
 void	VK_Device_FlushUploadBatch( void );
-// waits out the last submitted batch and releases its staging buffers; must
-// run before deferred destroys are flushed and before wait-idle teardown
+// waits out all submitted upload batches in FIFO order and releases their
+// transient staging buffers; must run before deferred destroys and teardown
 void	VK_Device_WaitUploadBatch( void );
-// non-blocking poll: retires a finished upload batch without stalling the CPU
-// when the previous frame's upload is still executing on the GPU
+// non-blocking poll: retires finished upload batches in FIFO order without
+// stalling the CPU when an upload slot is still executing on the GPU
 void	VK_Device_PollUploadBatch( void );
+// returns true once the specified upload batch serial has retired on the GPU
+bool	VK_Device_IsUploadBatchComplete( uint64_t batch );
+// flushes if open and waits until the specified upload batch serial retires
+bool	VK_Device_WaitUploadBatchSerial( uint64_t batch );
 
 // queues GPU objects for destruction once the current frame slot's fence
 // has cycled; any handle may be VK_NULL_HANDLE
@@ -454,5 +516,34 @@ void	VK_Device_DeferDestroy( VkImage image, VkImageView view, VkBuffer buffer, V
 
 // drains the destroy queue for a slot whose fence has just been waited on
 void	VK_Device_FlushDeferredDestroys( int slot );
+
+// VK_EXT_debug_utils object naming and command-buffer region labels (VK-07).
+// Safe no-ops whenever the extension is unavailable.
+void	VK_Debug_SetObjectName( VkObjectType type, uint64_t handle, const char *name );
+bool	VK_Debug_BeginLabel( VkCommandBuffer cmd, const char *name,
+			float r = 0.25f, float g = 0.55f, float b = 0.85f, float a = 1.0f );
+void	VK_Debug_EndLabel( VkCommandBuffer cmd );
+void	VK_Debug_InsertLabel( VkCommandBuffer cmd, const char *name,
+			float r = 0.55f, float g = 0.55f, float b = 0.55f, float a = 1.0f );
+void	VK_Debug_CloseOpenLabels( VkCommandBuffer cmd );
+
+class vkDebugLabelScope {
+public:
+	vkDebugLabelScope( VkCommandBuffer cmd, const char *name,
+			float r = 0.25f, float g = 0.55f, float b = 0.85f, float a = 1.0f )
+		: buffer( cmd ), active( vkCtx.debugUtilsEnabled && VK_Debug_BeginLabel( cmd, name, r, g, b, a ) ) {}
+	~vkDebugLabelScope() { End(); }
+	void End() {
+		if ( active ) {
+			VK_Debug_EndLabel( buffer );
+			active = false;
+		}
+	}
+	vkDebugLabelScope( const vkDebugLabelScope & ) = delete;
+	vkDebugLabelScope &operator=( const vkDebugLabelScope & ) = delete;
+private:
+	VkCommandBuffer buffer;
+	bool active;
+};
 
 #endif /* !__VULKANDEVICE_H__ */

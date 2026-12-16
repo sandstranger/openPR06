@@ -229,6 +229,9 @@ typedef enum {
 // controls and malformed UTF-8 dropped, at most maxBytes bytes on maxLines
 // lines, never read as a #str_ key.
 idStr Session_RetainedPlayerText( const char *text, int maxBytes, int maxLines );
+// Same sanitization as Session_RetainedPlayerText while keeping valid color
+// escapes intact for retained rainbow text rendering.
+idStr Session_RetainedColoredText( const char *text, int maxBytes, int maxLines );
 
 // A difficulty's localized name (Prey's g_wicked: 0 Normal, else Cherokee) and a play time in seconds as
 // the retained screens show them (Session.cpp).
@@ -248,12 +251,14 @@ enum {
 	RETAINED_NOTICE_CONTROLLER = 2,		// a controller crossed out
 	RETAINED_NOTICE_BATTERY = 3,		// a controller: its battery is low, or it started charging
 	RETAINED_NOTICE_NEW_CONTROLLER = 4,	// a controller family's first connection: where its prompts are chosen
-	RETAINED_NOTICE_VR_HEADSET = 5		// a VR headset: Automatic found one after launch, or vr_detect's answer (Session_vr.cpp)
+	RETAINED_NOTICE_VR_HEADSET = 5,		// a VR headset: Automatic found one after launch, or vr_detect's answer (Session_vr.cpp)
+	RETAINED_NOTICE_CAPTURE = 6			// a screenshot or video was saved (UserStorage.cpp)
 };
 enum {
 	RETAINED_NOTICE_UNDO_NONE,
 	RETAINED_NOTICE_UNDO_FAVORITE,		// puts a server back among the favorites
-	RETAINED_NOTICE_UNDO_VR_START		// not an undo: Play in VR takes the offered headset (vr_start)
+	RETAINED_NOTICE_UNDO_VR_START,		// not an undo: Play in VR takes the offered headset (vr_start)
+	RETAINED_NOTICE_UNDO_OPEN_CAPTURE	// reveals the saved screenshot or video in the desktop file manager
 };
 
 class idSessionLocal : public idSession {
@@ -290,6 +295,7 @@ public:
 	virtual bool		IsLoadingSaveGame() const { return loadingSaveGame; }
 	virtual bool		IsGUIActive() const;
 	bool				IsMapSpawned() const { return mapSpawned; }
+	bool				IsLoadingOrInitScreen() const;
 	// A dedicated server presents nothing: openQ4-ded, and this client while it
 	// runs as one without a renderer device (launched with net_serverDedicated
 	// 1, or after turning into one). Its session has no menus and skips the
@@ -330,7 +336,8 @@ public:
 	void PublishCampaignChapters( idUserInterface *gui, int select = -1 );
 	// Its first level's levelshot and the furthest reached one's.
 	void CampaignSummaryShots( idStr &first, idStr &furthest );
-	bool StartCampaignChapter( int chapter );
+	bool StartCampaignChapter( int chapter, int wickedOverride = -1 );
+	void HandleRetainedSinglePlayerRequest( idUserInterface *gui, const char *request );
 	bool HandleStockCampaignCommand( idUserInterface *gui, const char *menuCommand );
 	// The change between Campaign and a fourth-level child: its difficulty
 	// page, or its levels with `chapters`; `back` climbs to Campaign.
@@ -561,6 +568,8 @@ public:
 	void				ResolveRetainedNotices( int kind );
 	void				UpdateRetainedNotices();
 	void				UpdateControllerNotices();	// openQ4 (PAD-01): pause or HUD notice on loss, battery notices
+	void				DrawCaptureNotice( int presentationTime );
+	void				NotifyCaptureSaved( bool isVideo, const char *osPath, const char *displayName );
 	void				UpdateControllerTestPanel();	// openQ4 (PAD-07): the Controls page's live controller state
 	// openQ4 (PAD-05): the on-screen keyboard over the retained screen whose field is being edited
 	idUserInterface *	OnScreenKeyboardOwner();
@@ -734,6 +743,8 @@ public:
 
 	bool				insideExecuteMapChange;	// draw loading screen and update
 												// screen on prints
+	bool				executingMapChange;		// true across all of ExecuteMapChange
+	bool				fadingToStartView;		// true while fading into the start-up view
 
 	// The sound world the session wants playing, before the unfocused-silence
 	// filter is applied. Kept so focus changes can be re-derived every frame
@@ -980,6 +991,7 @@ public:
 	idListGUI *			guiDemoList;
 	idUserInterface *	guiRestartMenu;
 	idUserInterface *	guiRetainedRestartMenu;	// the retained restart screen (NULL until it loads)
+	idUserInterface *	guiRetainedSinglePlayer;	// the retained Single Player page (NULL until it loads)
 	idUserInterface *	guiRetainedCredits;		// the retained Credits page (NULL until it loads)
 	idUserInterface *	guiRetainedArena;		// the retained Arena sub-page (NULL until it loads)
 	idUserInterface *	guiRetainedMpPage;		// the retained Multiplayer page (NULL until it loads)
@@ -1060,6 +1072,10 @@ public:
 	bool				retainedNoticesDirty;		// the stack changed since it was published
 	idUserInterface *	retainedNoticesGui;			// the retained menu it was published to
 	idStr				retainedNoticeGamepad;		// in_gamepadFamily as last seen (empty: not yet read)
+	idUserInterface *	guiCaptureNotice;			// non-interactive gameplay toast (guis/hud/capture_notice.rui)
+	idStr				captureNoticeText;
+	int					captureNoticeShownAt;		// presentation time when the toast appeared (-1: inactive)
+	int					captureNoticeLeavingAt;		// presentation time when leave animation started (-1: not leaving)
 	idUserInterface *	guiLoading;
 	idUserInterface *	guiIntro;
 	idUserInterface *	guiGameOver;
@@ -1368,5 +1384,7 @@ private:
 };
 
 extern idSessionLocal	sessLocal;
+
+bool Session_IsMultiplayerMapPath( const char *mapPath, const char *entityFilter = "" );
 
 #endif /* !__SESSIONLOCAL_H__ */

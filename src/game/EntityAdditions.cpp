@@ -1000,6 +1000,9 @@ float idEntity::GetVolume( const s_channelType channel ) {
 	}
 
 	soundShaderParms_t *ssp = refSound.referenceSound->GetSoundParms(NULL, channel);
+	if ( !ssp ) {
+		return 0.0f;
+	}
 	return hhMath::dB2Scale(ssp->volume);
 }
 

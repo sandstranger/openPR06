@@ -1,0 +1,212 @@
+// Prey steel-glass fallback Demo Library & Playback Overlay (used when ui_retained 0).
+windowDef Desktop
+{
+	rect		0,0,640,480
+	menugui		1
+	noclip		1
+
+	onESC {
+		if ( "gui::demo_browserMode" == 1 && "gui::demo_interactive" == 1 ) {
+			set "cmd" "demoBack" ;
+		} else if ( "gui::demo_interactive" == 1 && "gui::demo_browserMode" == 0 ) {
+			set "cmd" "demoClose" ;
+		}
+	}
+
+	windowDef demo_browser_bg
+	{
+		rect		0,0,640,480
+		visible		( "gui::demo_browserMode" == 1 && "gui::demo_interactive" == 1 )
+		backcolor	0.016,0.023,0.039,0.96
+		noevents	1
+	}
+
+	windowDef demo_browser_frame
+	{
+		rect		24,24,592,432
+		visible		( "gui::demo_browserMode" == 1 && "gui::demo_interactive" == 1 )
+		backcolor	0.024,0.035,0.059,0.94
+		bordercolor	0.702,0.776,0.886,0.82
+		bordersize	1
+
+		windowDef demo_title
+		{
+			rect		16,10,300,26
+			text		"#str_41501"
+			font		"fonts/menu"
+			textscale	0.36
+			forecolor	0.800,0.871,0.980,1
+			noevents	1
+		}
+
+		listDef demoList
+		{
+			rect		16,44,370,336
+			listname	demoList
+			itemheight	18
+			scrollbar	1
+			font		"fonts/chain"
+			textscale	0.22
+			forecolor	0.84,0.90,0.98,0.94
+			hovercolor	0.800,0.871,0.980,1
+			backcolor	0.016,0.024,0.038,0.90
+			bordercolor	0.435,0.525,0.631,0.65
+			bordersize	1
+			onAction { set "cmd" "demoSelect" ; }
+			onSelChange { set "cmd" "demoSelect" ; }
+			onEnter { set "cmd" "demoPlay" ; }
+		}
+
+		windowDef demo_detail_name
+		{
+			rect		402,48,174,20
+			text		"gui::demo_selectedName"
+			font		"fonts/chain"
+			textscale	0.22
+			forecolor	0.92,0.96,1,0.96
+			noevents	1
+		}
+
+		windowDef demo_detail_type
+		{
+			rect		402,72,174,18
+			text		"gui::demo_selectedType"
+			font		"fonts/chain"
+			textscale	0.19
+			forecolor	0.702,0.776,0.886,0.90
+			noevents	1
+		}
+
+		windowDef demo_detail_status
+		{
+			rect		402,94,174,18
+			text		"gui::demo_selectedStatus"
+			font		"fonts/chain"
+			textscale	0.19
+			forecolor	0.702,0.776,0.886,0.90
+			noevents	1
+		}
+
+		windowDef demo_btn_play
+		{
+			rect		402,260,174,26
+			backcolor	0.08,0.12,0.18,0.92
+			bordercolor	0.702,0.776,0.886,0.80
+			bordersize	1
+			text		"#str_41512"
+			font		"fonts/chain"
+			textscale	0.24
+			textalign	1
+			forecolor	0.92,0.96,1,0.96
+			onAction { set "cmd" "play guisounds_menu_clickin ; demoPlay" ; }
+		}
+
+		windowDef demo_btn_delete
+		{
+			rect		402,294,174,26
+			backcolor	0.08,0.12,0.18,0.92
+			bordercolor	0.435,0.525,0.631,0.75
+			bordersize	1
+			text		"#str_41513"
+			font		"fonts/chain"
+			textscale	0.24
+			textalign	1
+			forecolor	0.88,0.92,0.98,0.92
+			onAction { set "cmd" "play guisounds_menu_clickin ; demoDelete" ; }
+		}
+
+		windowDef demo_btn_refresh
+		{
+			rect		402,328,174,26
+			backcolor	0.08,0.12,0.18,0.92
+			bordercolor	0.435,0.525,0.631,0.75
+			bordersize	1
+			text		"#str_41514"
+			font		"fonts/chain"
+			textscale	0.24
+			textalign	1
+			forecolor	0.88,0.92,0.98,0.92
+			onAction { set "cmd" "play guisounds_menu_clickin ; demoRefresh" ; }
+		}
+
+		windowDef demo_btn_back
+		{
+			rect		402,392,174,26
+			backcolor	0.08,0.12,0.18,0.92
+			bordercolor	0.702,0.776,0.886,0.80
+			bordersize	1
+			text		"#str_41515"
+			font		"fonts/chain"
+			textscale	0.24
+			textalign	1
+			forecolor	0.92,0.96,1,0.96
+			onAction { set "cmd" "play guisounds_menu_cancel ; demoBack" ; }
+		}
+	}
+
+	// Minimal playback controls bar when viewing a demo
+	windowDef demo_playback_bar
+	{
+		rect		80,418,480,46
+		visible		( "gui::demo_browserMode" == 0 && "gui::demo_interactive" == 1 )
+		backcolor	0.024,0.035,0.059,0.92
+		bordercolor	0.702,0.776,0.886,0.82
+		bordersize	1
+
+		windowDef pb_pause
+		{
+			rect		10,10,84,26
+			backcolor	0.08,0.12,0.18,0.92
+			bordercolor	0.435,0.525,0.631,0.75
+			bordersize	1
+			text		"#str_41516"
+			font		"fonts/chain"
+			textscale	0.20
+			textalign	1
+			forecolor	0.92,0.96,1,0.96
+			onAction { set "cmd" "demoTogglePause" ; }
+		}
+
+		windowDef pb_stop
+		{
+			rect		102,10,84,26
+			backcolor	0.08,0.12,0.18,0.92
+			bordercolor	0.435,0.525,0.631,0.75
+			bordersize	1
+			text		"#str_41518"
+			font		"fonts/chain"
+			textscale	0.20
+			textalign	1
+			forecolor	0.92,0.96,1,0.96
+			onAction { set "cmd" "demoStop" ; }
+		}
+
+		windowDef pb_follow
+		{
+			rect		194,10,100,26
+			backcolor	0.08,0.12,0.18,0.92
+			bordercolor	0.435,0.525,0.631,0.75
+			bordersize	1
+			text		"#str_41520"
+			font		"fonts/chain"
+			textscale	0.20
+			textalign	1
+			forecolor	0.92,0.96,1,0.96
+			onAction { set "cmd" "demoFollowNext" ; }
+		}
+
+		windowDef pb_close
+		{
+			rect		386,10,84,26
+			backcolor	0.08,0.12,0.18,0.92
+			bordercolor	0.702,0.776,0.886,0.80
+			bordersize	1
+			text		"#str_41537"
+			font		"fonts/chain"
+			textscale	0.20
+			textalign	1
+			forecolor	0.92,0.96,1,0.96
+			onAction { set "cmd" "demoClose" ; }
+		}
+	}
+}

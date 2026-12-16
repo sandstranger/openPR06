@@ -254,6 +254,8 @@ public:
 	// clip versus the rest of the world
 	bool					Translation( trace_t &results, const idVec3 &start, const idVec3 &end,
 								const idClipModel *mdl, const idMat3 &trmAxis, int contentMask, const idEntity *passEntity );
+	bool					TranslationTraceModel( trace_t &results, const idVec3 &start, const idVec3 &end,
+								const idTraceModel *trm, const idMat3 &trmAxis, int contentMask, const idEntity *passEntity );
 	//HUMANEHAD rww - translation with overhead of checking game logic for collision allowance
 	bool					TranslationWithExceptions( trace_t &results, const idVec3 &start, const idVec3 &end, idEntity *ent,
 								const idClipModel *mdl, const idMat3 &trmAxis, int contentMask, const idEntity *passEntity );
@@ -300,6 +302,8 @@ public:
 
 	const idBounds &		GetWorldBounds( void ) const;
 	idClipModel *			DefaultClipModel( void );
+	void					PrepareForTraceModelRestore( void );
+	void					RestoreDefaultClipModel( void );
 
 							// stats and debug drawing
 	void					PrintStatistics( void );
@@ -331,6 +335,7 @@ private:
 	idBounds				worldBounds;
 	idClipModel				temporaryClipModel;
 	idClipModel				defaultClipModel;
+	bool					worldHasLiquid;
 	mutable int				touchCount;
 							// statistics
 	int						numTranslations;
@@ -360,8 +365,8 @@ ID_INLINE bool idClip::TracePoint( trace_t &results, const idVec3 &start, const 
 }
 
 ID_INLINE bool idClip::TraceBounds( trace_t &results, const idVec3 &start, const idVec3 &end, const idBounds &bounds, int contentMask, const idEntity *passEntity ) {
-	temporaryClipModel.LoadModel( idTraceModel( bounds ) );
-	Translation( results, start, end, &temporaryClipModel, mat3_identity, contentMask, passEntity );
+	idTraceModel trm( bounds );
+	TranslationTraceModel( results, start, end, &trm, mat3_identity, contentMask, passEntity );
 	return ( results.fraction < 1.0f );
 }
 

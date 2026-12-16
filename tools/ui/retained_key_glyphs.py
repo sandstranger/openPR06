@@ -66,9 +66,11 @@ SHOULDER_LABELS = {"xbox": ("LB", "RB"), "playstation": ("L1", "R1"), "nintendo"
                    "generic": ("L1", "R1")}
 # Fixed button and key names as language keys (a retained document's text
 # must name one): the same in every language.
-LABEL_KEYS = {"Q": "#str_122216", "E": "#str_122217", "LB": "#str_122218", "RB": "#str_122219", "L1": "#str_122220", "R1": "#str_122221", "L": "#str_122222", "R": "#str_122223", "LT": "#str_122224", "RT": "#str_122225", "L2": "#str_122226", "R2": "#str_122227", "ZL": "#str_122228", "ZR": "#str_122229"}
+LABEL_KEYS = {"Q": "#str_122216", "E": "#str_122217", "LB": "#str_122218", "RB": "#str_122219", "L1": "#str_122220", "R1": "#str_122221", "L": "#str_122222", "R": "#str_122223", "LT": "#str_122224", "RT": "#str_122225", "L2": "#str_122226", "R2": "#str_122227", "ZL": "#str_122228", "ZR": "#str_122229", "L3": "#str_122455", "R3": "#str_122456", "LS": "#str_122457", "RS": "#str_122458"}
 TRIGGER_LABELS = {"xbox": ("LT", "RT"), "playstation": ("L2", "R2"), "nintendo": ("ZL", "ZR"), "steamdeck": ("L2", "R2"),
                   "generic": ("L2", "R2")}
+STICK_LABELS = {"xbox": ("LS", "RS"), "playstation": ("L3", "R3"), "nintendo": ("L3", "R3"), "steamdeck": ("L3", "R3"),
+                "generic": ("L3", "R3")}
 
 
 # ------------------------------------------------------------ typed values
@@ -524,31 +526,52 @@ def _shoulder_art(doc, ident: str, family: str, side: int, trigger: bool) -> dic
                  [art, name])
 
 
+def _menu_art(doc, ident: str) -> dict:
+    """The controller Menu / Options button glyph (three horizontal bars on a disc)."""
+    return _art(doc, ident, "prompt-menu", BOX, lambda: _pad_arts()[MENU][1])
+
+
+def _stick_art(doc, ident: str, family: str, side: int) -> dict:
+    """Left or right stick press glyph with family label (LS/RS or L3/R3)."""
+    art = _art(doc, f"{ident}-plate", "prompt-stick", BOX, lambda: _pad_arts()[STICK][1])
+    art["properties"]["display"] = keyword("block")
+    name = _text(f"{ident}-name", 10, {"position": keyword("absolute"), "left": length(0), "top": length(0),
+                                       "width": length(100, "%")}, key=LABEL_KEYS[STICK_LABELS[family][side]])
+    return group(ident, {"position": keyword("relative"), "display": keyword("none"), "height": em(1), "flex-shrink": number(0)},
+                 [art, name])
+
+
 def prompt_glyph(doc, ident: str, *, key_name: str | None = None, face: str | None = None, shoulder: int | None = None,
-                 trigger: bool = False, size_dp: float = 20.0) -> dict:
+                 trigger: bool = False, special: str | None = None, size_dp: float = 20.0) -> dict:
     """The glyph a prompt shows for the device in use: the keyboard's keycap
     named `key_name` (a language key) while prompt.glyphs is 0, else the
     family's face button at `face` (south, east, west, north; south and east
-    trade places while prompt.swapped is set), or its `shoulder` bumper (0
-    left, 1 right) or, with `trigger`, its trigger. Without `key_name` the
-    glyph shows only for a controller."""
+    trade places while prompt.swapped is set), its `shoulder` bumper (0 left,
+    1 right) or `trigger`, or a `special` button ("menu", "left-stick",
+    "right-stick"). Without `key_name` the glyph shows only for a controller."""
     prompt_states(doc)
     parts = []
     if key_name:
         cap = _cap(doc, f"{ident}-key", None, "key", key=key_name)
         parts.append(_show(doc, cap, _is(PROMPT_GLYPHS, 0)))
-    for index, family in enumerate(FAMILIES, start=1):
-        if face:
-            plain = _face_art(doc, f"{ident}-{family}", family, face)
-            if face in SWAPPED_FACE:
-                swapped = _face_art(doc, f"{ident}-{family}-swapped", family, SWAPPED_FACE[face])
-                parts.append(_show(doc, plain, {"op": "&&", "args": [_is(PROMPT_GLYPHS, index),
-                                                                     {"op": "!", "args": [{"state": PROMPT_SWAPPED}]}]}))
-                parts.append(_show(doc, swapped, {"op": "&&", "args": [_is(PROMPT_GLYPHS, index), {"state": PROMPT_SWAPPED}]}))
-            else:
-                parts.append(_show(doc, plain, _is(PROMPT_GLYPHS, index)))
-        elif shoulder is not None:
-            parts.append(_show(doc, _shoulder_art(doc, f"{ident}-{family}", family, shoulder, trigger), _is(PROMPT_GLYPHS, index)))
+    if special == "menu":
+        parts.append(_show(doc, _menu_art(doc, f"{ident}-menu"), {"op": ">", "args": [{"state": PROMPT_GLYPHS}, 0]}))
+    else:
+        for index, family in enumerate(FAMILIES, start=1):
+            if face:
+                plain = _face_art(doc, f"{ident}-{family}", family, face)
+                if face in SWAPPED_FACE:
+                    swapped = _face_art(doc, f"{ident}-{family}-swapped", family, SWAPPED_FACE[face])
+                    parts.append(_show(doc, plain, {"op": "&&", "args": [_is(PROMPT_GLYPHS, index),
+                                                                         {"op": "!", "args": [{"state": PROMPT_SWAPPED}]}]}))
+                    parts.append(_show(doc, swapped, {"op": "&&", "args": [_is(PROMPT_GLYPHS, index), {"state": PROMPT_SWAPPED}]}))
+                else:
+                    parts.append(_show(doc, plain, _is(PROMPT_GLYPHS, index)))
+            elif shoulder is not None:
+                parts.append(_show(doc, _shoulder_art(doc, f"{ident}-{family}", family, shoulder, trigger), _is(PROMPT_GLYPHS, index)))
+            elif special in ("left-stick", "right-stick"):
+                side = 0 if special == "left-stick" else 1
+                parts.append(_show(doc, _stick_art(doc, f"{ident}-{family}", family, side), _is(PROMPT_GLYPHS, index)))
     return group(ident, {"position": keyword("relative"), "display": keyword("flex"), "flex-direction": keyword("row"),
                          "align-items": keyword("center"), "height": em(1), "font-size": length(size_dp),
                          "flex-shrink": number(0), "pointer-events": keyword("none")}, parts)

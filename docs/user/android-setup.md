@@ -28,7 +28,7 @@ does not draw PREY's own interaction shader programs.
   as [docs/dev/android-build.md](../dev/android-build.md) describes. Android
   may ask you to allow installing apps from your browser or file manager.
 
-The setup screen is available in English, German, Spanish and French.
+The setup screen is available in English, German, Spanish, French and Italian.
 
 ## Prepare the game files
 

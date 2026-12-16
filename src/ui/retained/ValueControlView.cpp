@@ -1,5 +1,6 @@
 // Copyright (C) 2026 DarkMatter Productions. GPL-3.0-or-later.
 #include "ValueControlView.h"
+#include "ColorText.h"
 #include "FloatChars.h"
 #include "PopupPlacement.h"
 #include <RmlUi/Core/Box.h>
@@ -14,6 +15,7 @@
 #include <RmlUi/Core/StringUtilities.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <iomanip>
 #include <limits>
 #include <optional>
@@ -681,15 +683,41 @@ bool ValueControlView::Initialize(std::shared_ptr<const DocumentModel> model, Rm
 	const std::function<Rml::Element*(const std::string&)>& find) {
 	error.clear(); auto candidate = std::make_unique<Impl>(); candidate->document = &document; candidate->translate = std::move(translate);
 	candidate->model = std::move(model);
+	const auto registerPart = [&](const std::string& id) -> Rml::Element* {
+		if (id.empty()) return nullptr;
+		if (const auto existing = candidate->elements.find(id); existing != candidate->elements.end()) return existing->second;
+		const auto* node = candidate->model->FindNode(id);
+		auto* element = find ? find(id) : document.GetElementById(id);
+		if (!node || !element) { error = "Missing canonical value-control view node '"+id+"'"; return nullptr; }
+		candidate->elements[node->id] = element;
+		candidate->authored[node->id] = &node->properties;
+		return element;
+	};
 	std::vector<const Node*> pending{&candidate->model->root};
-	std::unordered_map<std::string_view,const Node*> nodes;
 	while (!pending.empty()) {
 		const auto* node = pending.back(); pending.pop_back();
-		auto* element = find ? find(node->id) : document.GetElementById(node->id);
-		if (!element) { error = "Missing canonical value-control view node '"+node->id+"'"; return false; }
-		candidate->elements[node->id] = element; candidate->authored[node->id] = &node->properties;
-		nodes[node->id] = node;
-		if (node->control && node->control->role != ControlRole::Button) candidate->entries[node->id] = {*node->control,element,nullptr};
+		if (node->control && node->control->role != ControlRole::Button) {
+			auto* element = registerPart(node->id);
+			if (!element) return false;
+			if (const auto* toggle = std::get_if<ToggleSpec>(&node->control->widget)) {
+				if (!registerPart(toggle->checkedPart)) return false;
+				if (!toggle->mixedPart.empty() && !registerPart(toggle->mixedPart)) return false;
+			} else if (const auto* slider = std::get_if<SliderSpec>(&node->control->widget)) {
+				for (const auto* part : {&slider->track,&slider->fill,&slider->thumb,&slider->valueText,&slider->swatch,&slider->thumbFill})
+					if (!part->empty() && !registerPart(*part)) return false;
+			} else if (const auto* choice = std::get_if<ChoiceSpec>(&node->control->widget)) {
+				for (const auto* part : {&choice->popup,&choice->viewport,&choice->content,&choice->valueText,&choice->placementBounds})
+					if (!part->empty() && !registerPart(*part)) return false;
+				if (choice->scrollbar) {
+					if (!registerPart(choice->scrollbar->track) || !registerPart(choice->scrollbar->thumb)) return false;
+				}
+				for (const auto& option : choice->options) {
+					for (const auto* part : {&option.node,&option.labelPart,&option.selectedPart,&option.highlightPart})
+						if (!part->empty() && !registerPart(*part)) return false;
+				}
+			}
+			candidate->entries[node->id] = {*node->control,element,nullptr};
+		}
 		for (const auto& child : node->children) pending.push_back(&child);
 	}
 	for (auto& [id,entry] : candidate->entries) if (const auto* choice = std::get_if<ChoiceSpec>(&entry.control.widget)) {
@@ -701,8 +729,12 @@ bool ValueControlView::Initialize(std::shared_ptr<const DocumentModel> model, Rm
 			if (!entry.placementBounds) {error="Missing choice placement bounds";return false;}
 			for (auto* ancestor=entry.anchor;ancestor;ancestor=ancestor->GetParentNode()) entry.placementAncestors.push_back(ancestor);
 		}
-		for (auto* ancestor = popup; ancestor && ancestor != &document; ancestor = ancestor->GetParentNode())
-			if (candidate->authored.contains(ancestor->GetId())) entry.opacityAncestry.push_back(ancestor->GetId());
+		for (auto* ancestor = popup; ancestor && ancestor != &document; ancestor = ancestor->GetParentNode()) {
+			if (const auto* ancNode = candidate->model->FindNode(ancestor->GetId())) {
+				candidate->authored[ancNode->id] = &ancNode->properties;
+				entry.opacityAncestry.push_back(ancNode->id);
+			}
+		}
 		candidate->opacityNodes.insert(entry.opacityAncestry.begin(),entry.opacityAncestry.end());
 		// The value text's only painted property is its text: the focus
 		// colour a page animates on it leaves every list's paint standing.
@@ -713,8 +745,8 @@ bool ValueControlView::Initialize(std::shared_ptr<const DocumentModel> model, Rm
 		for (const auto& option : choice->options)
 			for (const auto* part : {&option.node,&option.labelPart,&option.selectedPart,&option.highlightPart})
 				if (!part->empty()) painted.insert(*part);
-		if (const auto found = nodes.find(choice->popup); found != nodes.end()) {
-			std::vector<const Node*> subtree{found->second};
+		if (const auto* popupNode = candidate->model->FindNode(choice->popup)) {
+			std::vector<const Node*> subtree{popupNode};
 			while (!subtree.empty()) {
 				const auto* node = subtree.back(); subtree.pop_back();
 				painted.insert(node->id);
@@ -777,7 +809,7 @@ bool ValueControlView::Paint(Interaction& interaction, const std::map<std::strin
 			const auto parent = thumb->GetOffsetParent(); const auto parentOffset = parent ? parent->GetAbsoluteOffset(Rml::BoxArea::Padding) : Rml::Vector2f{};
 			const float margin = thumb->GetBox().GetEdge(Rml::BoxArea::Margin,slider->vertical ? Rml::BoxEdge::Top : Rml::BoxEdge::Left);
 			const float start = (slider->vertical ? offset.y-parentOffset.y : offset.x-parentOffset.x)-margin;
-			const float fill = CssExtent(impl->Element(slider->fill),static_cast<float>(extent*fraction),slider->vertical);
+			const float fill = slider->fill.empty() ? 0.0f : CssExtent(impl->Element(slider->fill),static_cast<float>(extent*fraction),slider->vertical);
 			const float position = start+static_cast<float>(travel*(slider->vertical ? 1-fraction : fraction));
 			// A page sliding or fading moves the track's absolute offset and its
 			// parent's alike: the paint stands, and formatting it again would not
@@ -785,9 +817,26 @@ bool ValueControlView::Paint(Interaction& interaction, const std::map<std::strin
 			const std::array<double,3> painted{value,fill,position};
 			if (pass != 0 && entry.paintedPass == pass && entry.sliderPainted == painted) continue;
 			entry.sliderPainted = painted; entry.paintedPass = pass;
-			changed |= impl->Property(slider->fill,slider->vertical ? "height" : "width",Pixels(fill));
+			if (!slider->fill.empty()) {
+				changed |= impl->Property(slider->fill,slider->vertical ? "height" : "width",Pixels(fill));
+			}
 			changed |= impl->Property(slider->thumb,slider->vertical ? "top" : "left",Pixels(position));
-			changed |= impl->Text(slider->valueText,Number(value,static_cast<int>(slider->decimals)));
+			if (!slider->valueText.empty()) {
+				changed |= impl->Text(slider->valueText,Number(value,static_cast<int>(slider->decimals)));
+			}
+			if (slider->rainbow) {
+				const int idx = static_cast<int>(std::llround(value));
+				char css[32];
+				if (idx >= 0 && idx < kRainbowColorCount) {
+					const ColorRgb rgb = RainbowColor(idx);
+					std::snprintf(css, sizeof(css), "rgba(%u,%u,%u,255)",
+						static_cast<unsigned>(rgb.r), static_cast<unsigned>(rgb.g), static_cast<unsigned>(rgb.b));
+				} else {
+					std::snprintf(css, sizeof(css), "rgba(74,80,52,255)");
+				}
+				if (!slider->swatch.empty()) changed |= impl->Property(slider->swatch, "background-color", css);
+				if (!slider->thumbFill.empty()) changed |= impl->Property(slider->thumbFill, "background-color", css);
+			}
 		} else if (const auto* choice = std::get_if<ChoiceSpec>(&entry.control.widget)) {
 			// A settled closed list: its value, labels, availability and rows
 			// stand as its last paint left them.

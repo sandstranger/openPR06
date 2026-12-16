@@ -44,15 +44,16 @@ along with openPR06 Source Code.  If not, see <http://www.gnu.org/licenses/>.
 
 class idUserInterface;
 
-// OPENPR06-GATED(D9): retained-screen state queries are Quake 4 game services.
+// Query Prey's in-tree idGame menu-command handler (appended after v7 methods).
 static ID_INLINE void PreyGame_HandleMainMenuCommands( const char *menuCommand, idUserInterface *gui ) {
-	(void)menuCommand;
-	(void)gui;
+	if ( game != NULL ) {
+		game->HandleMainMenuCommands( menuCommand, gui );
+	}
 }
 
-// Prey's v7 idGame does not report cinematics; its own SaveGame refuses them.
+// Query Prey's in-tree idGame cinematic state (appended after v7 methods).
 static ID_INLINE bool PreyGame_InCinematic( void ) {
-	return false;
+	return game != NULL && game->InCinematic();
 }
 
 // OPENPR06-GATED(D9): the multiplayer ban list is a Quake 4 game service.
@@ -64,9 +65,9 @@ static ID_INLINE void PreyGame_RemoveGuidFromBanList( const char *guid ) {
 	(void)guid;
 }
 
-// Prey's v7 idGameEdit has no game clock query; diagnostics report -1.
+// Query Prey's in-tree idGameEdit game clock (appended after v7 methods).
 static ID_INLINE int PreyGameEdit_GetGameTime( void ) {
-	return -1;
+	return gameEdit != NULL ? gameEdit->GetGameTime() : -1;
 }
 
 #endif /* !__PREY_GAME_COMPAT_H__ */

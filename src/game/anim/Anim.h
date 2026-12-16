@@ -255,6 +255,10 @@ public:
 	size_t					Allocated( void ) const;
 	size_t					Size( void ) const { return sizeof( *this ) + Allocated(); };
 	bool					LoadAnim( const char *filename );
+	bool					TryLoadGeneratedAnim( const char *filename );
+	bool					ParseFromBuffer( const char *buffer, int length, const char *filename, idList<idStr> &outJointNames );
+	void					FinalizeParsedJointNames( const idList<idStr> &jointNames );
+	void					WriteGeneratedAnimIfEnabled( const char *filename ) const;
 
 	void					IncreaseRefs( void ) const;
 	void					DecreaseRefs( void ) const;
@@ -387,6 +391,7 @@ public:
 private:
 	void						CopyDecl( const idDeclModelDef *decl );
 	bool						ParseAnim( idLexer &src, int numDefaultAnims );
+	void						BuildLookupHashes( void ) const;
 
 private:
 	idVec3						offset;
@@ -396,6 +401,10 @@ private:
 	idRenderModel *				modelHandle;
 	idList<idAnim *>			anims;
 	const idDeclSkin *			skin;
+	mutable idHashIndex			jointNameHash;
+	mutable idHashIndex			animNameHash;
+	mutable idHashIndex			animFullNameHash;
+	mutable bool				hashesBuilt;
 };
 
 /*
@@ -702,6 +711,7 @@ public:
 
 	void						Shutdown( void );
 	idMD5Anim *					GetAnim( const char *name );
+	void						PrefetchAnimsParallel( const idList<idStr> &filenames );
 	void						ReloadAnims( void );
 	int							ReloadGeneratedCacheAnims( void );
 	void						ListAnims( void ) const;

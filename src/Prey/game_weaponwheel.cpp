@@ -415,7 +415,11 @@ void hhPlayer::AdvanceWeaponWheelCursor( void ) {
 
 	wheelCursor.x += mouseDx * WHEEL_MOUSE_SCALE;
 	wheelCursor.y += mouseDy * WHEEL_MOUSE_SCALE;
-	if ( WheelCVarBool( "ui_radialTouchActive" ) ) {
+	idVec2 vrStick( WheelCVarFloat( "vr_wheelStickX", 0.0f ), WheelCVarFloat( "vr_wheelStickY", 0.0f ) );
+	if ( trackedAim && vrStick.Length() >= WHEEL_DEADZONE_STICK ) {
+		wheelCursor.x = vrStick.x * WHEEL_CURSOR_RADIUS;
+		wheelCursor.y = vrStick.y * WHEEL_CURSOR_RADIUS;
+	} else if ( WheelCVarBool( "ui_radialTouchActive" ) ) {
 		wheelCursor.x = WheelCVarFloat( "ui_radialTouchX", 0.0f ) * WHEEL_CURSOR_RADIUS;
 		wheelCursor.y = WheelCVarFloat( "ui_radialTouchY", 0.0f ) * WHEEL_CURSOR_RADIUS;
 	} else if ( mouseDx == 0 && mouseDy == 0 && WheelPointsByDirection( usercmd ) ) {

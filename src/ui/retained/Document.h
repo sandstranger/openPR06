@@ -160,11 +160,24 @@ struct Node;
 // values, none included: they animate as paint, never as style.
 std::string BackdropFaultCss(const Node& node);
 // A node's whole authored backdrop-filter: its soft focus or streak, then its
-// signal fault. Empty when it has none.
+// signal fault, then its death or wake optics. Empty when it has none.
 std::string NodeBackdropFilterCss(const Node& node);
 // The index of a signal fault property in dither, strength, phase order; -1
 // for any other name.
 int BackdropFaultIndex(const std::string& name);
+// A node's death optics, RmlUi's `death(<grade> <trauma> <tunnel> <pulse>
+// <focus-x> <focus-y> <strogg> <defocus>)` in the same backdrop-filter.
+// Empty unless the node declares one. Values animate as live paint inputs.
+std::string BackdropDeathCss(const Node& node);
+// The index of a death-optics property in grade, trauma, tunnel, pulse,
+// focus-x, focus-y, strogg, defocus order; -1 for any other name.
+int BackdropDeathIndex(const std::string& name);
+// A node's wake / consciousness optics, RmlUi's `wake(<focus> <lids> <drift>
+// <warmth>)` in the same backdrop-filter. Empty unless the node declares one.
+std::string BackdropWakeCss(const Node& node);
+// The index of a wake-optics property in focus, lids, drift, warmth order; -1
+// for any other name.
+int BackdropWakeIndex(const std::string& name);
 enum class ControlState { Default, Hover, Focus, Pressed, Disabled };
 enum class ControlRole { Button, Toggle, Slider, Choice, Number, Scrollbar };
 // The menu input an unfocusable prompt button replays (Control::input).
@@ -177,7 +190,8 @@ struct SliderSpec {
 	double minimum = 0, maximum = 1, step = 1;
 	unsigned decimals = 0;
 	bool vertical = false;
-	std::string track, fill, thumb, valueText;
+	bool rainbow = false;
+	std::string track, fill, thumb, valueText, swatch, thumbFill;
 };
 struct ChoiceOption {
 	std::string id, node, label;
@@ -231,7 +245,9 @@ struct NumberSpec {
 	// field (a password) presents one '*' per character, never hands its text
 	// to the clipboard or the native text services, and otherwise edits as any
 	// text field; its text is still its value, in document state and snapshots.
-	bool allowEmpty = false, masked = false;
+	// `colorEscapes` hides Quake 4 caret color escapes while rendering painted
+	// glyphs and opening the color editor instrument popover during active edits.
+	bool allowEmpty = false, masked = false, colorEscapes = false;
 	// A positioned/clipped viewport owns direct absolute text and paint parts.
 	// Their transform is shared through the viewport; validation stays outside.
 	std::string viewport, text, selection, caret, composition, validation;
@@ -322,6 +338,9 @@ struct Node {
 	std::map<std::string, Value> properties;
 	std::vector<Node> children;
 	std::vector<VectorPath> paths;
+	// Shared immutable copy of paths when sourced from a document symbol so
+	// VectorGeometry references the symbol once instead of deep-copying per node.
+	std::shared_ptr<const std::vector<VectorPath>> sharedPaths;
 	// Alpha mask of this completed subtree, in the node's border-box space.
 	// An explicitly empty mask hides the subtree; absence leaves it unmasked.
 	std::optional<std::vector<VectorPath>> mask;
@@ -394,17 +413,26 @@ struct DocumentModel {
 	// any other way, whose motion builds its own.
 	std::shared_ptr<const PropertyValues> authoredValues;
 	const Node* FindNode(const std::string& id) const;
-	// Index the tree's node IDs so FindNode answers without a search. Only a
-	// tree that no longer changes may be indexed (Document indexes the model
-	// it validated); a copy or move starts unindexed and FindNode searches.
+	// O(1) ancestry and parent queries backed by the Euler-tour index built by
+	// IndexNodes(); falls back to tree traversal when unindexed.
+	bool IsDescendant(const std::string& child, const std::string& ancestor) const;
+	const Node* ParentOf(const std::string& id) const;
+	// Index the tree's node IDs so FindNode, IsDescendant, and ParentOf answer
+	// in O(1). Only a tree that no longer changes may be indexed (Document
+	// indexes the model it validated); a copy or move starts unindexed.
 	void IndexNodes();
+	struct NodeEntry {
+		const Node* node = nullptr;
+		const Node* parent = nullptr;
+		std::uint32_t tin = 0, tout = 0;
+	};
 	struct NodeIndex {
-		std::unordered_map<std::string_view, const Node*> nodes;
+		std::unordered_map<std::string_view, NodeEntry> entries;
 		NodeIndex() = default;
 		NodeIndex(const NodeIndex&) {}
 		NodeIndex(NodeIndex&&) noexcept {}
-		NodeIndex& operator=(const NodeIndex&) { nodes.clear(); return *this; }
-		NodeIndex& operator=(NodeIndex&&) noexcept { nodes.clear(); return *this; }
+		NodeIndex& operator=(const NodeIndex&) { entries.clear(); return *this; }
+		NodeIndex& operator=(NodeIndex&&) noexcept { entries.clear(); return *this; }
 	} nodeIndex;
 	// Resolve a compiled descriptor against one supplied state snapshot.
 	// No side effects; failure preserves the caller's invocation unchanged.

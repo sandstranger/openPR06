@@ -27,6 +27,7 @@ layout(set = 7, binding = 2) uniform sampler2D shadowRawMap;
 layout(set = 7, binding = 3) uniform sampler2D shadowMomentMapR;
 layout(set = 7, binding = 4) uniform sampler2D shadowMomentMapG;
 layout(set = 7, binding = 5) uniform sampler2D shadowMomentMapB;
+layout(set = 7, binding = 6) uniform sampler2D shadowBlueNoiseMap;
 
 layout(push_constant) uniform InteractionPushConstants {
     mat4 mvp;
@@ -75,7 +76,7 @@ layout(set = 7, binding = 1, std140) uniform ShadowBlock {
                        // depth, 1 = the hardware comparison sampler, 2 = raw depths, bilinear
     vec4 pcssParams;   // x: light radius, y: max radius, z: effective radius,
                        // w: receiver-plane bias (0 or 1) + sun penumbra tangent (ShadowSunTan)
-    vec4 debugParams;  // x: debug mode, y: fallback reason, zw: PCSS ownership UV offset
+    vec4 debugParams;  // x: debug mode, y: fallback reason (debug > 0) or shadow fade [0..1] (debug == 0), zw: PCSS ownership UV offset
     // Translucent moments live in a separate atlas whose blocks mirror the
     // depth-atlas blocks at a uniform scale: momentUV = depthUV * x + yz.
     vec4 momentAtlas;  // x: scale (<= 0: no moments for this light), yz: bias, w: 1 / moment atlas size
@@ -255,6 +256,15 @@ mat2 ShadowOffsetRotation(vec2 tileTexel, float depth) {
     return mat2(c, s, -s, c);
 }
 
+// Golden angle cos/sin: pi * (3 - sqrt(5)) radians for Vogel-disk PCF (REN-17).
+const float kShadowGoldenCos = -0.73736888;
+const float kShadowGoldenSin = 0.67549029;
+
+float ShadowBlueNoiseAngle(float temporalPhase) {
+    float noise = textureLod(shadowBlueNoiseMap, gl_FragCoord.xy * (1.0 / 64.0), 0.0).r;
+    return fract(noise + temporalPhase) * 6.2831853;
+}
+
 float ShadowDepthGradient(int cascadeIndex) {
     return CascadeComponent(gShadowDepthGradients, cascadeIndex);
 }
@@ -397,7 +407,7 @@ float ProjectedPCSSRadius(vec2 uv, float baseCompareDepth, float footprintBias,
         ? 0.0 : shadow.filterParams.x;
     // the comparison sampler (w = 1) has no raw depths to search
     if (ShadowDebugModeIs(kShadowDebugPCFOff)
-            || shadow.filterParams.z < 1.5
+            || abs(shadow.filterParams.z - 2.0) > 0.5
             || (shadow.filterParams.w > 0.5 && shadow.filterParams.w < 1.5)
             || shadow.pcssParams.x <= 0.0
             || shadow.pcssParams.y <= 0.0) {
@@ -531,6 +541,34 @@ float SampleShadowCascade(vec4 shadowCoord, vec4 atlasRect,
     vec2 atlasSize = shadow.filterParams.w > 1.5
         ? vec2(textureSize(shadowRawMap, 0)) : vec2(0.0);
 
+    if (shadow.filterParams.z > 2.5) {
+        float vogelRadius = ShadowDebugModeIs(kShadowDebugPCFOff)
+            ? 0.0 : shadow.filterParams.x;
+        if (vogelRadius <= 0.0 || shadow.filterParams.y <= 1.0) {
+            return SampleShadowCompareBiased(uv, baseCompareDepth, atlasSize, hasUnion);
+        }
+        int sampleCount = clamp(int(floor(shadow.filterParams.y + 0.5)), 1, 13);
+        float invCount = 1.0 / float(sampleCount);
+        float phi = ShadowBlueNoiseAngle(shadow.pcssParams.x);
+        vec2 dir = vec2(cos(phi), sin(phi));
+        vec2 vogelTap = texelStep * vogelRadius;
+        float vogelTapBias = footprintBias * vogelRadius;
+        float vogelResult = 0.0;
+        for (int i = 0; i < 13; i++) {
+            if (i >= sampleCount) {
+                break;
+            }
+            float r = sqrt((float(i) + 0.5) * invCount);
+            vec2 offset = dir * r;
+            vogelResult += SampleShadowCompareBiased(
+                clamp(uv + offset * vogelTap, clampMin, clampMax),
+                baseCompareDepth - r * vogelTapBias, atlasSize, hasUnion);
+            dir = vec2(dir.x * kShadowGoldenCos - dir.y * kShadowGoldenSin,
+                dir.x * kShadowGoldenSin + dir.y * kShadowGoldenCos);
+        }
+        return vogelResult * invCount;
+    }
+
     float centreLit;
     float filterRadius = ProjectedPCSSRadius(uv, baseCompareDepth, footprintBias,
         shadowCoord.w, cascadeIndex, tileTexels,
@@ -606,9 +644,23 @@ int SelectShadowCascade(float viewDepth) {
     return 3;
 }
 
+float ApplyShadowFade(float shadowFactor) {
+    if (shadow.debugParams.x < 0.5 && shadow.debugParams.y > 0.0) {
+        return mix(shadowFactor, 1.0, clamp(shadow.debugParams.y, 0.0, 1.0));
+    }
+    return shadowFactor;
+}
+
+vec3 ApplyTranslucentShadowFade(vec3 transmittance) {
+    if (shadow.debugParams.x < 0.5 && shadow.debugParams.y > 0.0) {
+        return mix(transmittance, vec3(1.0), clamp(shadow.debugParams.y, 0.0, 1.0));
+    }
+    return transmittance;
+}
+
 float SampleCascadeByIndex(int cascadeIndex) {
-    return SampleShadowCascade(ShadowCoordByIndex(cascadeIndex),
-        AtlasRectByIndex(cascadeIndex), cascadeIndex);
+    return ApplyShadowFade(SampleShadowCascade(ShadowCoordByIndex(cascadeIndex),
+        AtlasRectByIndex(cascadeIndex), cascadeIndex));
 }
 
 int WholeLightCascade() {
@@ -754,8 +806,8 @@ vec3 SampleTranslucentShadowCascade(vec4 shadowCoord, vec4 atlasRect) {
 }
 
 vec3 SampleTranslucentCascadeByIndex(int cascadeIndex) {
-    return SampleTranslucentShadowCascade(ShadowCoordByIndex(cascadeIndex),
-        AtlasRectByIndex(cascadeIndex));
+    return ApplyTranslucentShadowFade(SampleTranslucentShadowCascade(ShadowCoordByIndex(cascadeIndex),
+        AtlasRectByIndex(cascadeIndex)));
 }
 
 // GL SampleTranslucentShadow: the opaque cascade selection and split-band
@@ -1129,13 +1181,13 @@ void main() {
         lit = max(light.r, max(light.g, light.b)) > 0.0;
     }
 
-    vec3 diffuseSample = RetailTexture(diffuseMap, diffuseTexCoord, gPBRAlbedoDx, gPBRAlbedoDy).rgb;
+    vec4 diffuseTex = RetailTexture(diffuseMap, diffuseTexCoord, gPBRAlbedoDx, gPBRAlbedoDy);
     vec3 specularSample = RetailTexture(specularMap, specularTexCoord, gPBRDataDx, gPBRDataDy).rgb;
-    if (!lit) {
+    if (!lit || (inter.diffuseColor.a >= 0.0 && diffuseTex.a < inter.diffuseColor.a)) {
         discard;
     }
 
-    vec3 diffuse = diffuseSample * inter.diffuseColor.rgb;
+    vec3 diffuse = diffuseTex.rgb * inter.diffuseColor.rgb;
     diffuse = ApplyFlatDiffuseSweep(diffuse, vLightFalloffTexCoord.z);
 
     vec3 halfAngle = SafeNormalize(vHalfAngleVector);

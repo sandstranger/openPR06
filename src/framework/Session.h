@@ -205,6 +205,11 @@ idUserInterface *	Session_MenuInputGUI( void );
 // that takes menu input (RetainedStickHasJob); elsewhere it moves the pointer.
 bool				Session_RightStickHasMenuJob( void );
 
+// Engine-only: true while the session is presenting a non-interactive level
+// load, start-up, or fallback initialization screen (false whenever an active
+// GUI or the pull-down console needs mouse input).
+bool				Session_IsLoadingOrInitScreen( void );
+
 // Engine-only: stops the active game and network session for process exit
 // without re-priming main-menu resources that Shutdown() is about to destroy.
 void				Session_StopForShutdown( void );

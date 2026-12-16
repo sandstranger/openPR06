@@ -344,20 +344,58 @@ hhCameraInterpolator::DetermineIdealRotation
 */
 idQuat hhCameraInterpolator::DetermineIdealRotation( const idVec3& idealUpVector, const idVec3& viewDir, const idMat3& untransformedViewAxis ) {
 	idMat3 mat;
-	idVec3 newViewVector( viewDir );
+	idVec3 upVec( idealUpVector );
+	if ( !std::isfinite( upVec.x ) || !std::isfinite( upVec.y ) || !std::isfinite( upVec.z )
+		|| upVec.Normalize() < VECTOR_EPSILON ) {
+		upVec = untransformedViewAxis[2];
+		if ( !std::isfinite( upVec.x ) || !std::isfinite( upVec.y ) || !std::isfinite( upVec.z )
+			|| upVec.Normalize() < VECTOR_EPSILON ) {
+			upVec.Set( 0.0f, 0.0f, 1.0f );
+		}
+	}
 
-	newViewVector.ProjectOntoPlane( idealUpVector );
-	if( newViewVector.LengthSqr() < VECTOR_EPSILON ) {
-		newViewVector = -Sign( newViewVector * idealUpVector );
+	idVec3 safeViewDir( viewDir );
+	if ( !std::isfinite( safeViewDir.x ) || !std::isfinite( safeViewDir.y ) || !std::isfinite( safeViewDir.z ) ) {
+		safeViewDir = untransformedViewAxis[0];
+	}
+
+	const float viewDotUp = safeViewDir * upVec;
+	idVec3 newViewVector( safeViewDir );
+	newViewVector.ProjectOntoPlane( upVec );
+	if ( !std::isfinite( newViewVector.x ) || !std::isfinite( newViewVector.y ) || !std::isfinite( newViewVector.z )
+		|| newViewVector.LengthSqr() < VECTOR_EPSILON ) {
+		// Looking straight along the new up/down axis (e.g. during a wall-walk transition):
+		// project the player's current up/down vector onto the new plane, flipping sign when looking up.
+		if ( self ) {
+			const float sign = ( viewDotUp >= 0.0f ) ? -1.0f : 1.0f;
+			newViewVector = sign * self->GetAxis()[2];
+			newViewVector.ProjectOntoPlane( upVec );
+		}
+		if ( !std::isfinite( newViewVector.x ) || !std::isfinite( newViewVector.y ) || !std::isfinite( newViewVector.z )
+			|| newViewVector.LengthSqr() < VECTOR_EPSILON ) {
+			idVec3 unusedLeft;
+			upVec.NormalVectors( newViewVector, unusedLeft );
+		}
 	}
 
 	newViewVector.Normalize();
+	idVec3 leftVec = upVec.Cross( newViewVector );
+	if ( leftVec.Normalize() < VECTOR_EPSILON ) {
+		upVec.NormalVectors( newViewVector, leftVec );
+		leftVec = upVec.Cross( newViewVector );
+		leftVec.Normalize();
+	}
 	mat[0] = newViewVector;
-	mat[1] = idealUpVector.Cross( newViewVector );
-	mat[2] = idealUpVector;
+	mat[1] = leftVec;
+	mat[2] = upVec;
 
 	mat = untransformedViewAxis.Transpose() * mat;
-	return mat.ToQuat();
+	idQuat q = mat.ToQuat();
+	const float len = q.Length();
+	if ( !std::isfinite( len ) || len < VECTOR_EPSILON ) {
+		return mat3_identity.ToQuat();
+	}
+	return q * ( 1.0f / len );
 }
 
 /*

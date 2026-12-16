@@ -32,6 +32,7 @@ If you have questions concerning this license or the applicable additional terms
 #include <functional>
 
 #include "tr_local.h"
+#include "GaussianBlurCore.h"
 #include "VolumetricLighting.h"
 #include "draw_pbr.h"
 #include "OpenGL/FramebufferSamples.h"
@@ -255,15 +256,31 @@ static bool RB_DrawSurfNeedsPostFogLegacyFeedback( const drawSurf_t *surf ) {
 }
 
 // REN-02: a corridor-owned classic surface's additive overlay stages (glows),
-// which the modern forward pass leaves for this walk over the composed frame.
+// or a delegated unlit/translucent classic ambient surface, which the modern
+// forward pass leaves for this walk over the composed frame in sort order.
 static bool RB_DrawSurfIsModernClassicOverlay( const drawSurf_t *surf ) {
 	return RB_DrawSurfIsPreFogMaterialPass( surf ) && R_ModernGLExecutor_ClassicOverlaySurface( surf );
 }
 
+static bool RB_DrawSurfIsModernClassicPreFogAmbient( const drawSurf_t *surf ) {
+	return RB_DrawSurfIsPreFogMaterialPass( surf ) && R_ModernGLExecutor_ClassicAmbientSurface( surf );
+}
+
+static bool RB_DrawSurfIsModernClassicPostFogAmbient( const drawSurf_t *surf ) {
+	return RB_DrawSurfIsPostFogMaterialPass( surf ) && R_ModernGLExecutor_ClassicAmbientSurface( surf );
+}
+
 // One walk in sort order for everything the classic walker still draws inside
-// a modern-owned pre-fog ambient pass.
+// a modern-owned pre-fog or post-fog ambient pass.
 static bool RB_DrawSurfNeedsPreFogLegacyDraw( const drawSurf_t *surf ) {
-	return RB_DrawSurfNeedsPreFogLegacyFeedback( surf ) || RB_DrawSurfIsModernClassicOverlay( surf );
+	return RB_DrawSurfNeedsPreFogLegacyFeedback( surf )
+		|| RB_DrawSurfIsModernClassicOverlay( surf )
+		|| RB_DrawSurfIsModernClassicPreFogAmbient( surf );
+}
+
+static bool RB_DrawSurfNeedsPostFogLegacyDraw( const drawSurf_t *surf ) {
+	return RB_DrawSurfNeedsPostFogLegacyFeedback( surf )
+		|| RB_DrawSurfIsModernClassicPostFogAmbient( surf );
 }
 
 static bool RB_HasLegacyFeedbackDrawSurfs( drawSurf_t **drawSurfs, int numDrawSurfs, rbShaderPassSurfFilter_t filter = NULL ) {
@@ -278,7 +295,6 @@ static bool RB_HasLegacyFeedbackDrawSurfs( drawSurf_t **drawSurfs, int numDrawSu
 	return false;
 }
 
-static const int RB_STOCK_GAUSSIAN_SAMPLE_COUNT = 15;
 static const idVec4 RB_STOCK_COLOR_MATRIX_ROWS[3] = {
 	idVec4( 1.0f, 0.0f, 0.0f, 0.0f ),
 	idVec4( 0.0f, 1.0f, 0.0f, 0.0f ),
@@ -293,20 +309,8 @@ enum md5rFogProgramParameter_t {
 	MD5R_FOG_ENTER_PLANE_S_PARAM
 };
 
-static idVec4 rbStockGaussianSampleOffsets[RB_STOCK_GAUSSIAN_SAMPLE_COUNT];
-static idVec4 rbStockGaussianSampleWeights[RB_STOCK_GAUSSIAN_SAMPLE_COUNT];
-static idVec4 rbStockGaussianSampleOffsetsHorizontal[RB_STOCK_GAUSSIAN_SAMPLE_COUNT];
-static idVec4 rbStockGaussianSampleOffsetsVertical[RB_STOCK_GAUSSIAN_SAMPLE_COUNT];
-static idVec4 rbStockGaussianSampleWeights2[RB_STOCK_GAUSSIAN_SAMPLE_COUNT];
-static int rbStockGaussianViewportWidth = -1;
-static int rbStockGaussianViewportHeight = -1;
+static rbStockGaussianTables_t rbStockGaussianTables = { -1, -1 };
 idPlane fogTexGenPlanes[4];
-
-static float RB_StockGaussian1D( float offset, float deviation ) {
-	const float variance = deviation * deviation;
-	const float normalization = 1.0f / idMath::Sqrt( 2.0f * idMath::PI * variance );
-	return normalization * idMath::Exp( -( offset * offset ) / ( 2.0f * variance ) );
-}
 
 static float RB_FogDistanceScale( float alpha ) {
 	if ( alpha <= 1.0f ) {
@@ -316,68 +320,6 @@ static float RB_FogDistanceScale( float alpha ) {
 	return -0.5f / alpha;
 }
 
-static void RB_CalculateStockGaussianCoefficients( int width, int height, float multiplier ) {
-	memset( rbStockGaussianSampleOffsets, 0, sizeof( rbStockGaussianSampleOffsets ) );
-	memset( rbStockGaussianSampleWeights, 0, sizeof( rbStockGaussianSampleWeights ) );
-
-	float totalWeight = 0.0f;
-	int count = 0;
-	for ( int y = -2; y <= 2 && count < RB_STOCK_GAUSSIAN_SAMPLE_COUNT; y++ ) {
-		for ( int x = -2; x <= 2 && count < RB_STOCK_GAUSSIAN_SAMPLE_COUNT; x++ ) {
-			if ( abs( x ) + abs( y ) > 2 ) {
-				continue;
-			}
-
-			const float weight = RB_StockGaussian1D( idMath::Sqrt( static_cast<float>( x * x + y * y ) ), 1.0f );
-			rbStockGaussianSampleOffsets[count].Set(
-				static_cast<float>( x ) / static_cast<float>( width ),
-				static_cast<float>( y ) / static_cast<float>( height ),
-				0.0f,
-				0.0f );
-			rbStockGaussianSampleWeights[count].Set( weight, weight, weight, weight );
-			totalWeight += weight;
-			count++;
-		}
-	}
-
-	if ( totalWeight <= 0.0f ) {
-		return;
-	}
-
-	const float scale = multiplier / totalWeight;
-	for ( int i = 0; i < RB_STOCK_GAUSSIAN_SAMPLE_COUNT; i++ ) {
-		rbStockGaussianSampleWeights[i] *= scale;
-	}
-}
-
-static void RB_CalculateStockGaussianCoefficients1D( int size, float multiplier, float deviation,
-	idVec4 *sampleOffsets, idVec4 *sampleWeights ) {
-	const int halfSampleCount = ( RB_STOCK_GAUSSIAN_SAMPLE_COUNT + 1 ) / 2;
-
-	memset( sampleOffsets, 0, sizeof( idVec4 ) * RB_STOCK_GAUSSIAN_SAMPLE_COUNT );
-	if ( sampleWeights != NULL ) {
-		memset( sampleWeights, 0, sizeof( idVec4 ) * RB_STOCK_GAUSSIAN_SAMPLE_COUNT );
-	}
-
-	for ( int i = 0; i < halfSampleCount; i++ ) {
-		const float offset = static_cast<float>( i ) / static_cast<float>( size );
-		sampleOffsets[i].Set( offset, 0.0f, 0.0f, 0.0f );
-
-		if ( sampleWeights != NULL ) {
-			const float weight = RB_StockGaussian1D( static_cast<float>( i ), deviation ) * multiplier;
-			sampleWeights[i].Set( weight, weight, weight, 1.0f );
-		}
-	}
-
-	for ( int i = halfSampleCount; i < RB_STOCK_GAUSSIAN_SAMPLE_COUNT; i++ ) {
-		const int mirrorIndex = RB_STOCK_GAUSSIAN_SAMPLE_COUNT - i;
-		sampleOffsets[i].Set( -sampleOffsets[mirrorIndex].x, 0.0f, 0.0f, 0.0f );
-		if ( sampleWeights != NULL ) {
-			sampleWeights[i] = sampleWeights[mirrorIndex];
-		}
-	}
-}
-
 static void RB_UpdateStockGLSLShaderConstantCache() {
 	if ( backEnd.viewDef == NULL ) {
 		return;
@@ -385,23 +327,7 @@ static void RB_UpdateStockGLSLShaderConstantCache() {
 
 	const int viewportWidth = Max( 1, backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1 );
 	const int viewportHeight = Max( 1, backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1 );
-	if ( viewportWidth == rbStockGaussianViewportWidth && viewportHeight == rbStockGaussianViewportHeight ) {
-		return;
-	}
-
-	rbStockGaussianViewportWidth = viewportWidth;
-	rbStockGaussianViewportHeight = viewportHeight;
-
-	RB_CalculateStockGaussianCoefficients( viewportWidth, viewportHeight, 1.0f );
-	RB_CalculateStockGaussianCoefficients1D( viewportWidth, 1.0f, 3.0f,
-		rbStockGaussianSampleOffsetsHorizontal, rbStockGaussianSampleWeights2 );
-	RB_CalculateStockGaussianCoefficients1D( viewportHeight, 1.0f, 3.0f,
-		rbStockGaussianSampleOffsetsVertical, NULL );
-
-	for ( int i = 0; i < RB_STOCK_GAUSSIAN_SAMPLE_COUNT; i++ ) {
-		rbStockGaussianSampleOffsetsVertical[i].y = rbStockGaussianSampleOffsetsVertical[i].x;
-		rbStockGaussianSampleOffsetsVertical[i].x = 0.0f;
-	}
+	RB_UpdateStockGaussianTables( viewportWidth, viewportHeight, rbStockGaussianTables );
 }
 
 bool RB_BindGLSLShaderParm( glslShaderParmBinding_t binding, int location, const shaderStage_t *stage, const drawInteraction_t *din ) {
@@ -573,23 +499,23 @@ bool RB_BindGLSLShaderParm( glslShaderParmBinding_t binding, int location, const
 	}
 	case GLSL_SHADERPARM_GAUSSIAN_SAMPLE_OFFSETS:
 		RB_UpdateStockGLSLShaderConstantCache();
-		glUniform4fvARB( location, RB_STOCK_GAUSSIAN_SAMPLE_COUNT, rbStockGaussianSampleOffsets[0].ToFloatPtr() );
+		glUniform4fvARB( location, RB_STOCK_GAUSSIAN_SAMPLE_COUNT, rbStockGaussianTables.sampleOffsets[0].ToFloatPtr() );
 		return true;
 	case GLSL_SHADERPARM_GAUSSIAN_SAMPLE_OFFSETS_HORIZONTAL:
 		RB_UpdateStockGLSLShaderConstantCache();
-		glUniform4fvARB( location, RB_STOCK_GAUSSIAN_SAMPLE_COUNT, rbStockGaussianSampleOffsetsHorizontal[0].ToFloatPtr() );
+		glUniform4fvARB( location, RB_STOCK_GAUSSIAN_SAMPLE_COUNT, rbStockGaussianTables.sampleOffsetsHorizontal[0].ToFloatPtr() );
 		return true;
 	case GLSL_SHADERPARM_GAUSSIAN_SAMPLE_OFFSETS_VERTICAL:
 		RB_UpdateStockGLSLShaderConstantCache();
-		glUniform4fvARB( location, RB_STOCK_GAUSSIAN_SAMPLE_COUNT, rbStockGaussianSampleOffsetsVertical[0].ToFloatPtr() );
+		glUniform4fvARB( location, RB_STOCK_GAUSSIAN_SAMPLE_COUNT, rbStockGaussianTables.sampleOffsetsVertical[0].ToFloatPtr() );
 		return true;
 	case GLSL_SHADERPARM_GAUSSIAN_SAMPLE_WEIGHTS:
 		RB_UpdateStockGLSLShaderConstantCache();
-		glUniform4fvARB( location, RB_STOCK_GAUSSIAN_SAMPLE_COUNT, rbStockGaussianSampleWeights[0].ToFloatPtr() );
+		glUniform4fvARB( location, RB_STOCK_GAUSSIAN_SAMPLE_COUNT, rbStockGaussianTables.sampleWeights[0].ToFloatPtr() );
 		return true;
 	case GLSL_SHADERPARM_GAUSSIAN_SAMPLE_WEIGHTS2:
 		RB_UpdateStockGLSLShaderConstantCache();
-		glUniform4fvARB( location, RB_STOCK_GAUSSIAN_SAMPLE_COUNT, rbStockGaussianSampleWeights2[0].ToFloatPtr() );
+		glUniform4fvARB( location, RB_STOCK_GAUSSIAN_SAMPLE_COUNT, rbStockGaussianTables.sampleWeights2[0].ToFloatPtr() );
 		return true;
 	case GLSL_SHADERPARM_POSTPROCESS_INV_TEX_SIZE: {
 		const GLfloat invTexSize[2] = {
@@ -1266,6 +1192,14 @@ static int rbWindowViewHeight = 0;
 static int rbWindowViewSamples = 0;
 static bool rbWindowViewWarned = false;
 static unsigned int rbWindowViewMirroredFramebuffer = 0;
+// the stand-in, and the context, on which the window could not be copied into it
+static const idRenderTexture *rbWindowViewSeedRefusedTarget = NULL;
+static int rbWindowViewSeedRefusedGen = -1;
+// the size and samples, and the context, for which no stand-in could be made
+static int rbWindowViewRefusedWidth = 0;
+static int rbWindowViewRefusedHeight = 0;
+static int rbWindowViewRefusedSamples = 0;
+static int rbWindowViewRefusedGen = -1;
 static int rbSceneRenderTargetPreserveFarDepthFrame = -1;
 static const viewDef_t *rbSceneRenderTargetPreserveFarDepthView = NULL;
 static int rbSceneRenderTargetPortalSkyFrame = -1;
@@ -4933,6 +4867,132 @@ static int rbDofFocusMsec = 0;
 static const idRenderWorldLocal *rbDofFocusWorld = NULL;
 static int rbDofFocusVideoRestart = -1;
 
+// Non-blocking GL_TIMESTAMP query ring bracketing RB_STD_DepthOfField (REN-12).
+// Uses glQueryCounter(GL_TIMESTAMP) rather than GL_TIME_ELAPSED so it coexists
+// cleanly with RendererMetrics's outer frame/pass queries without nesting errors.
+static const int RB_DOF_GPU_TIMER_SLOTS = 4;
+struct rbDofGpuTimerState_t {
+	GLuint	beginQueries[RB_DOF_GPU_TIMER_SLOTS];
+	GLuint	endQueries[RB_DOF_GPU_TIMER_SLOTS];
+	bool	pending[RB_DOF_GPU_TIMER_SLOTS];
+	int		samples[RB_DOF_GPU_TIMER_SLOTS];
+	int		gatherW[RB_DOF_GPU_TIMER_SLOTS];
+	int		gatherH[RB_DOF_GPU_TIMER_SLOTS];
+	bool	fixedSamples[RB_DOF_GPU_TIMER_SLOTS];
+	int		nextSlot;
+	int		glContextGeneration;
+	int		windowSamples;
+	double	windowSumMs;
+	double	windowMinMs;
+	double	windowMaxMs;
+	double	lastGpuMs;
+};
+static rbDofGpuTimerState_t rbDofGpuTimer = {};
+
+static void RB_DofGpuTimer_Shutdown( void ) {
+	if ( glConfig.isInitialized && rbDofGpuTimer.glContextGeneration == tr.glContextGeneration
+			&& glDeleteQueries != NULL ) {
+		for ( int i = 0; i < RB_DOF_GPU_TIMER_SLOTS; ++i ) {
+			if ( rbDofGpuTimer.beginQueries[i] != 0 ) {
+				glDeleteQueries( 1, &rbDofGpuTimer.beginQueries[i] );
+			}
+			if ( rbDofGpuTimer.endQueries[i] != 0 ) {
+				glDeleteQueries( 1, &rbDofGpuTimer.endQueries[i] );
+			}
+		}
+	}
+	memset( &rbDofGpuTimer, 0, sizeof( rbDofGpuTimer ) );
+	rbDofGpuTimer.glContextGeneration = -1;
+}
+
+static void RB_DofGpuTimer_Harvest( void ) {
+	if ( glGetQueryObjectiv == NULL || glGetQueryObjectui64v == NULL ) {
+		return;
+	}
+	for ( int i = 0; i < RB_DOF_GPU_TIMER_SLOTS; ++i ) {
+		const int slot = ( rbDofGpuTimer.nextSlot + i ) % RB_DOF_GPU_TIMER_SLOTS;
+		if ( !rbDofGpuTimer.pending[slot] || rbDofGpuTimer.beginQueries[slot] == 0 || rbDofGpuTimer.endQueries[slot] == 0 ) {
+			continue;
+		}
+		GLint available = 0;
+		glGetQueryObjectiv( rbDofGpuTimer.endQueries[slot], GL_QUERY_RESULT_AVAILABLE, &available );
+		if ( !available ) {
+			continue;
+		}
+		GLuint64 beginNs = 0;
+		GLuint64 endNs = 0;
+		glGetQueryObjectui64v( rbDofGpuTimer.beginQueries[slot], GL_QUERY_RESULT, &beginNs );
+		glGetQueryObjectui64v( rbDofGpuTimer.endQueries[slot], GL_QUERY_RESULT, &endNs );
+		rbDofGpuTimer.pending[slot] = false;
+		const double ms = ( endNs > beginNs ) ? static_cast<double>( endNs - beginNs ) * 1e-6 : 0.0;
+		rbDofGpuTimer.lastGpuMs = ms;
+		if ( rbDofGpuTimer.windowSamples == 0 ) {
+			rbDofGpuTimer.windowMinMs = ms;
+			rbDofGpuTimer.windowMaxMs = ms;
+		} else {
+			if ( ms < rbDofGpuTimer.windowMinMs ) rbDofGpuTimer.windowMinMs = ms;
+			if ( ms > rbDofGpuTimer.windowMaxMs ) rbDofGpuTimer.windowMaxMs = ms;
+		}
+		rbDofGpuTimer.windowSumMs += ms;
+		rbDofGpuTimer.windowSamples++;
+		const int profMode = r_dofProfile.GetInteger();
+		if ( profMode >= 2 ) {
+			common->Printf( "OpenGL DoF GPU: %.3f ms (samples=%d gather=%dx%d fixed=%d)\n",
+				ms, rbDofGpuTimer.samples[slot], rbDofGpuTimer.gatherW[slot],
+				rbDofGpuTimer.gatherH[slot], rbDofGpuTimer.fixedSamples[slot] ? 1 : 0 );
+		} else if ( profMode == 1 && rbDofGpuTimer.windowSamples >= 30 ) {
+			common->Printf( "OpenGL DoF GPU (%d frames): avg=%.3f ms min=%.3f ms max=%.3f ms (samples=%d gather=%dx%d fixed=%d)\n",
+				rbDofGpuTimer.windowSamples,
+				rbDofGpuTimer.windowSumMs / static_cast<double>( rbDofGpuTimer.windowSamples ),
+				rbDofGpuTimer.windowMinMs, rbDofGpuTimer.windowMaxMs,
+				rbDofGpuTimer.samples[slot], rbDofGpuTimer.gatherW[slot],
+				rbDofGpuTimer.gatherH[slot], rbDofGpuTimer.fixedSamples[slot] ? 1 : 0 );
+			rbDofGpuTimer.windowSamples = 0;
+			rbDofGpuTimer.windowSumMs = 0.0;
+		}
+	}
+}
+
+static int RB_DofGpuTimer_Begin( const depthOfFieldSettings_t &settings ) {
+	if ( r_dofProfile.GetInteger() <= 0 || glGenQueries == NULL || glQueryCounter == NULL
+			|| glGetQueryObjectiv == NULL || glGetQueryObjectui64v == NULL ) {
+		return -1;
+	}
+	if ( rbDofGpuTimer.glContextGeneration != tr.glContextGeneration ) {
+		RB_DofGpuTimer_Shutdown();
+		rbDofGpuTimer.glContextGeneration = tr.glContextGeneration;
+	}
+	RB_DofGpuTimer_Harvest();
+	const int slot = rbDofGpuTimer.nextSlot;
+	if ( rbDofGpuTimer.pending[slot] ) {
+		return -1;
+	}
+	if ( rbDofGpuTimer.beginQueries[slot] == 0 ) {
+		glGenQueries( 1, &rbDofGpuTimer.beginQueries[slot] );
+	}
+	if ( rbDofGpuTimer.endQueries[slot] == 0 ) {
+		glGenQueries( 1, &rbDofGpuTimer.endQueries[slot] );
+	}
+	if ( rbDofGpuTimer.beginQueries[slot] == 0 || rbDofGpuTimer.endQueries[slot] == 0 ) {
+		return -1;
+	}
+	rbDofGpuTimer.samples[slot] = settings.samples;
+	rbDofGpuTimer.gatherW[slot] = settings.gatherWidth;
+	rbDofGpuTimer.gatherH[slot] = settings.gatherHeight;
+	rbDofGpuTimer.fixedSamples[slot] = ( settings.minSamples >= settings.samples );
+	glQueryCounter( rbDofGpuTimer.beginQueries[slot], GL_TIMESTAMP );
+	return slot;
+}
+
+static void RB_DofGpuTimer_End( int slot ) {
+	if ( slot < 0 || slot >= RB_DOF_GPU_TIMER_SLOTS || rbDofGpuTimer.endQueries[slot] == 0 ) {
+		return;
+	}
+	glQueryCounter( rbDofGpuTimer.endQueries[slot], GL_TIMESTAMP );
+	rbDofGpuTimer.pending[slot] = true;
+	rbDofGpuTimer.nextSlot = ( slot + 1 ) % RB_DOF_GPU_TIMER_SLOTS;
+}
+
 static void RB_InitDepthOfFieldStage( void ) {
 	if ( rbDofStageInitialized ) {
 		return;
@@ -5068,6 +5128,7 @@ static void RB_STD_DepthOfField( void ) {
 	}
 
 	RB_LogComment( "---------- RB_STD_DepthOfField ----------\n" );
+	const int dofTimerSlot = RB_DofGpuTimer_Begin( settings );
 	RB_CaptureCurrentRenderImage( viewportWidth, viewportHeight );
 	if ( !backEnd.currentDepthCopied ) {
 		RB_CaptureCurrentDepthImage( viewportWidth, viewportHeight );
@@ -5077,6 +5138,7 @@ static void RB_STD_DepthOfField( void ) {
 	const int depthTextureWidth = depthImage->GetOpts().width;
 	const int depthTextureHeight = depthImage->GetOpts().height;
 	if ( sceneTextureWidth <= 0 || sceneTextureHeight <= 0 || depthTextureWidth <= 0 || depthTextureHeight <= 0 ) {
+		RB_DofGpuTimer_End( dofTimerSlot );
 		return;
 	}
 	const float sceneUVScale[2] = {
@@ -5146,6 +5208,7 @@ static void RB_STD_DepthOfField( void ) {
 	RB_UnbindDepthOfFieldProgram();
 	GL_SelectTexture( 0 );
 	RB_EndFullscreenPostProcessPass();
+	RB_DofGpuTimer_End( dofTimerSlot );
 
 	// The scene changed after the capture above; later passes take a fresh copy.
 	backEnd.currentRenderCopied = false;
@@ -6660,8 +6723,8 @@ static void RB_PresentSceneRenderTargetToBackBuffer( const rbSceneScaleState_t &
 	backEnd.currentScissor = targetScissor;
 
 	RB_BeginFullscreenPostProcessPass(
-		targetViewport.x1 + targetScissor.x1,
-		targetViewport.y1 + targetScissor.y1,
+		tr.viewportOffset[0] + targetViewport.x1 + targetScissor.x1,
+		tr.viewportOffset[1] + targetViewport.y1 + targetScissor.y1,
 		targetScissor.x2 - targetScissor.x1 + 1,
 		targetScissor.y2 - targetScissor.y1 + 1 );
 	GL_SelectTexture( 0 );
@@ -8288,6 +8351,42 @@ void RB_ApplyColorMappingsToBackBuffer( void ) {
 		return;
 	}
 
+	const int viewportWidth = glConfig.vidWidth;
+	const int viewportHeight = glConfig.vidHeight;
+	if ( viewportWidth <= 0 || viewportHeight <= 0 ) {
+		return;
+	}
+
+	// Zero-copy brightness-only fast path (FPS-08): when gamma is neutral and
+	// brightness is in [0, 2], scale RGB directly in-place via hardware blend
+	// (ZERO, SRC_COLOR for <=1; DST_COLOR, ONE for 1..2) while preserving alpha,
+	// avoiding the full-window RGBA16F CopyFramebuffer and GLSL sampling pass.
+	if ( idMath::Fabs( gamma - 1.0f ) <= 0.0001f && brightness <= 2.0f ) {
+		RB_LogComment( "---------- RB_ApplyColorMappingsToBackBuffer (brightness-only) ----------\n" );
+		idRenderTexture::BindNull();
+		backEnd.renderTexture = NULL;
+		R_SetDefaultDrawAndReadBuffers();
+		glViewport( 0, 0, viewportWidth, viewportHeight );
+		glScissor( 0, 0, viewportWidth, viewportHeight );
+
+		RB_BeginFullscreenPostProcessPass( 0, 0, viewportWidth, viewportHeight );
+		const int blendBits = ( brightness <= 1.0f )
+			? ( GLS_SRCBLEND_ZERO | GLS_DSTBLEND_SRC_COLOR )
+			: ( GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_ONE );
+		const GLfloat factor = ( brightness <= 1.0f ) ? brightness : ( brightness - 1.0f );
+		GL_State( blendBits | GLS_ALPHAMASK | GLS_DEPTHMASK | GLS_DEPTHFUNC_ALWAYS );
+		glColor4f( factor, factor, factor, 1.0f );
+		glBegin( GL_QUADS );
+		glVertex2f( 0.0f, 0.0f );
+		glVertex2f( 0.0f, 1.0f );
+		glVertex2f( 1.0f, 1.0f );
+		glVertex2f( 1.0f, 0.0f );
+		glEnd();
+		glColor4f( 1.0f, 1.0f, 1.0f, 1.0f );
+		RB_EndFullscreenPostProcessPass();
+		return;
+	}
+
 	if ( !glConfig.GLSLProgramAvailable ) {
 		static bool warned = false;
 		if ( !warned ) {
@@ -8298,12 +8397,6 @@ void RB_ApplyColorMappingsToBackBuffer( void ) {
 	}
 
 	if ( !RB_EnsureColorMappingProgram() ) {
-		return;
-	}
-
-	const int viewportWidth = glConfig.vidWidth;
-	const int viewportHeight = glConfig.vidHeight;
-	if ( viewportWidth <= 0 || viewportHeight <= 0 ) {
 		return;
 	}
 
@@ -9497,6 +9590,51 @@ static void RB_FreeBuiltinMaterialGLSLPrograms() {
 	for ( newShaderStage_t *stage : stages ) { RB_FreeGLSLProgram( stage ); }
 }
 
+void RB_PrecachePostProcessPrograms( void ) {
+	if ( !glConfig.isInitialized || !glConfig.GLSLProgramAvailable || r_skipPostProcess.GetBool() ) {
+		return;
+	}
+	if ( r_ssao.GetBool() ) {
+		RB_InitSSAOStage();
+		R_ValidateGLSLProgram( &rbSSAOStage );
+		common->LoadingCheckpoint();
+	}
+	const bool bloomActive = r_bloom.GetBool() && r_bloomIntensity.GetFloat() > 0.0001f;
+	if ( r_hdrToneMap.GetBool() || bloomActive ) {
+		RB_InitBloomStages();
+		R_ValidateGLSLProgram( &rbBloomCompositeStage );
+		common->LoadingCheckpoint();
+		if ( bloomActive ) {
+			R_ValidateGLSLProgram( &rbBloomExtractStage );
+			R_ValidateGLSLProgram( &rbBloomDownsampleStage );
+			R_ValidateGLSLProgram( &rbBloomBlurStage );
+			common->LoadingCheckpoint();
+		}
+		if ( r_hdrAutoExposure.GetBool() && r_hdrToneMap.GetBool() ) {
+			R_ValidateGLSLProgram( &rbHDRLuminanceStage );
+			common->LoadingCheckpoint();
+		}
+	}
+	if ( r_postAA.GetInteger() >= 1 && r_postAA.GetInteger() <= 4 ) {
+		static const char *const smaaMaterials[3] = {
+			"postprocess/smaa_edge", "postprocess/smaa_weights", "postprocess/smaa_blend"
+		};
+		for ( int i = 0; i < 3; ++i ) {
+			const idMaterial *mat = declManager->FindMaterial( smaaMaterials[i], false );
+			if ( mat == NULL ) {
+				continue;
+			}
+			for ( int s = 0; s < mat->GetNumStages(); ++s ) {
+				newShaderStage_t *newStage = mat->GetStage( s )->newStage;
+				if ( newStage != NULL && newStage->glslProgram ) {
+					R_ValidateGLSLProgram( newStage );
+				}
+			}
+		}
+		common->LoadingCheckpoint();
+	}
+}
+
 void R_ReloadGLSLPrograms_f( const idCmdArgs &args ) {
 	(void)args;
 	int count = 0;
@@ -9537,6 +9675,10 @@ void RB_ShutdownScenePostProcess( void ) {
 	rbWindowViewWidth = rbWindowViewHeight = rbWindowViewSamples = 0;
 	rbWindowViewWarned = false;
 	rbWindowViewMirroredFramebuffer = 0;
+	rbWindowViewSeedRefusedTarget = NULL;
+	rbWindowViewSeedRefusedGen = -1;
+	rbWindowViewRefusedWidth = rbWindowViewRefusedHeight = rbWindowViewRefusedSamples = 0;
+	rbWindowViewRefusedGen = -1;
 	rbSceneColorImage = NULL;
 	rbSceneDepthStencilImage = NULL;
 	rbSceneRenderTargetClearedFrame = -1;
@@ -9583,6 +9725,7 @@ void RB_ShutdownScenePostProcess( void ) {
 	rbDofFocusMsec = 0;
 	rbDofFocusWorld = NULL;
 	rbDofFocusVideoRestart = -1;
+	RB_DofGpuTimer_Shutdown();
 	rbMotionVectorImage = NULL;
 	rbMotionVectorPreviousState = NULL;
 	rbMotionVectorDrewSurface = false;
@@ -9826,6 +9969,9 @@ static void RB_T_CaptureRVSpecialDepth( const drawSurf_t *surf ) {
 				continue;
 			}
 			if ( pStage->texture.dynamic == DI_REFLECTION_RENDER || pStage->texture.dynamic == DI_REFRACTION_RENDER ) {
+				continue;
+			}
+			if ( pStage->texture.image == NULL ) {
 				continue;
 			}
 
@@ -10416,6 +10562,11 @@ void RB_T_FillDepthBuffer( const drawSurf_t *surf ) {
 				continue;
 			}
 
+			idImage *coverageImage = RB_GLPBR_DepthCoverageImage( surf, pStage );
+			if ( coverageImage == NULL && pStage->texture.image == NULL ) {
+				continue;
+			}
+
 			// if we at least tried to draw an alpha tested stage,
 			// we won't draw the opaque surface
 			didDraw = true;
@@ -10433,7 +10584,6 @@ void RB_T_FillDepthBuffer( const drawSurf_t *surf ) {
 
 			// bind the texture; a native PBR surface masks with its PBR albedo,
 			// so its coverage is exactly what its draws shade
-			idImage *coverageImage = RB_GLPBR_DepthCoverageImage( surf, pStage );
 			( coverageImage != NULL ? coverageImage : pStage->texture.image )->Bind();
 
 			// set texture matrix and texGens
@@ -12827,6 +12977,37 @@ RB_STD_T_RenderShaderPasses
 This is also called for the generated 2D rendering
 ==================
 */
+// Set by RB_STD_DrawShaderPasses for a mirror or portal view with an oblique
+// near plane; see the comment there.
+static bool rb_obliqueStageDepthClampView = false;
+static bool rb_obliqueStageDepthClampOn = false;
+
+/*
+=====================
+RB_SetObliqueStageDepthClamp
+
+Depth clamp is for the stages that do not test the depth fill exactly: a
+translucent stage, such as a particle in the slot a portal moves through,
+draws unclipped as in retail. A stage that tests EQUAL must be clipped by the
+same oblique plane as the depth fill. Unclipped, its depth can differ from the
+clipped fill by a rounding step where a triangle crosses the plane, and the
+stage then fails the test in patches that move with the view; a portal showed
+a wall-walk's glow strips missing through it.
+=====================
+*/
+static void RB_SetObliqueStageDepthClamp( bool testsDepthFill ) {
+	const bool clamp = rb_obliqueStageDepthClampView && !testsDepthFill;
+	if ( clamp == rb_obliqueStageDepthClampOn ) {
+		return;
+	}
+	if ( clamp ) {
+		glEnable( GL_DEPTH_CLAMP_NV );
+	} else {
+		glDisable( GL_DEPTH_CLAMP_NV );
+	}
+	rb_obliqueStageDepthClampOn = clamp;
+}
+
 void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 	int			stage;
 	const idMaterial	*shader;
@@ -12909,6 +13090,7 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 	glVertexPointer( 3, GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, xyz ) ) );
 	glTexCoordPointer( 2, GL_FLOAT, sizeof( idDrawVert ), RB_DrawVertAttributePointer( ac, offsetof( idDrawVert, st ) ) );
 	bool resetTexCoords = false;
+	RB_SetObliqueStageDepthClamp( shader->Coverage() != MC_TRANSLUCENT );
 	if ( nativePBR ) {
 		RB_GLPBR_DrawEnvironment( surf );
 	}
@@ -12929,6 +13111,8 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 		if ( pStage->lighting != SL_AMBIENT ) {
 			continue;
 		}
+
+		RB_SetObliqueStageDepthClamp( ( pStage->drawStateBits & GLS_DEPTHFUNC_EQUAL ) != 0 );
 
 		// a native PBR surface's glow stage is its typed emission
 		if ( nativePBR && RB_GLPBR_DrawEmissionStage( surf, stage ) ) {
@@ -13091,7 +13275,14 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 					glEnableVertexAttribArrayARB( 9 );
 					glEnableVertexAttribArrayARB( 10 );
 					glEnableVertexAttribArrayARB( 11 );
+					if ( pStage->hasAlphaTest ) {
+						glEnable( GL_ALPHA_TEST );
+						glAlphaFunc( pStage->alphaTestMode, regs[ pStage->alphaTestRegister ] );
+					}
 					RB_DrawElementsWithCounters( tri );
+					if ( pStage->hasAlphaTest ) {
+						glDisable( GL_ALPHA_TEST );
+					}
 					glDisableVertexAttribArrayARB( 9 );
 					glDisableVertexAttribArrayARB( 10 );
 					glDisableVertexAttribArrayARB( 11 );
@@ -13252,7 +13443,14 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 			}
 
 			// draw it
+			if ( pStage->hasAlphaTest ) {
+				glEnable( GL_ALPHA_TEST );
+				glAlphaFunc( pStage->alphaTestMode, regs[ pStage->alphaTestRegister ] );
+			}
 			RB_DrawElementsWithCounters( tri );
+			if ( pStage->hasAlphaTest ) {
+				glDisable( GL_ALPHA_TEST );
+			}
 
 			if ( hazeDepthReject ) {
 				GL_SelectTexture( oq4arbhaze::TEXTURE_UNIT );
@@ -13386,9 +13584,27 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 		RB_BindVariableStageImage( &pStage->texture, regs );
 
 		// set the state
-		GL_State( pStage->drawStateBits );
+		// REN-02: when the modern GLSL depth prepass wrote sceneDepth using
+		// pre-multiplied uModelViewProjection, fixed-function P*(MV*v) can
+		// differ by 1 ULP in depth on grazing surfaces. Relax GL_EQUAL to
+		// GL_LEQUAL with a -1 ULP depth bias so overlays/glows/reflections
+		// never suffer invariance dropouts against the modern depth buffer.
+		const bool relaxModernDepthEqual = ( pStage->drawStateBits & GLS_DEPTHFUNC_EQUAL ) != 0
+			&& R_ModernGLExecutor_ClassicDepthOwnedForView( backEnd.viewDef )
+			&& !shader->TestMaterialFlag( MF_POLYGONOFFSET )
+			&& pStage->privatePolygonOffset == 0.0f;
+		if ( relaxModernDepthEqual ) {
+			GL_State( ( pStage->drawStateBits & ~GLS_DEPTHFUNC_EQUAL ) | GLS_DEPTHFUNC_LESS );
+			glEnable( GL_POLYGON_OFFSET_FILL );
+			glPolygonOffset( 0.0f, -1.0f );
+		} else {
+			GL_State( pStage->drawStateBits );
+		}
 		
 		if ( !RB_PrepareStageTexturing( pStage, surf, ac ) ) {
+			if ( relaxModernDepthEqual ) {
+				glDisable( GL_POLYGON_OFFSET_FILL );
+			}
 			RB_FinishStageTexturing( pStage, surf, ac );
 			if ( pStage->vertexColor != SVC_IGNORE ) {
 				glDisableClientState( GL_COLOR_ARRAY );
@@ -13411,6 +13627,9 @@ void RB_STD_T_RenderShaderPasses( const drawSurf_t *surf ) {
 
 		// draw it
 		RB_DrawElementsWithCounters( tri );
+		if ( relaxModernDepthEqual ) {
+			glDisable( GL_POLYGON_OFFSET_FILL );
+		}
 
 		RB_FinishStageTexturing( pStage, surf, ac );
 
@@ -13556,13 +13775,11 @@ int RB_STD_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs, rbShaderP
 	// not clipped. The oblique near plane (R_SetupObliqueNearPlane) clips every
 	// pass, and a translucent surface on the plane, such as a particle in the
 	// slot a portal moves through, was cut into hard-edged pieces. Depth clamp
-	// gives what lies on the camera side the nearest depth instead; an opaque
-	// stage tests EQUAL against the clipped depth fill and still draws nothing.
-	const bool clampObliqueDepth = backEnd.viewDef != NULL && backEnd.viewDef->obliqueNearPlane
+	// gives what lies on the camera side the nearest depth instead. Only the
+	// stages that do not test EQUAL take it (RB_SetObliqueStageDepthClamp): an
+	// opaque stage stays clipped like the depth fill, so its depth matches it.
+	rb_obliqueStageDepthClampView = backEnd.viewDef != NULL && backEnd.viewDef->obliqueNearPlane
 		&& RB_DepthClampAvailable();
-	if ( clampObliqueDepth ) {
-		glEnable( GL_DEPTH_CLAMP_NV );
-	}
 
 	// we don't use RB_RenderDrawSurfListWithFunction()
 	// because we want to defer the matrix load because many
@@ -13614,9 +13831,8 @@ int RB_STD_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs, rbShaderP
 		}
 	}
 
-	if ( clampObliqueDepth ) {
-		glDisable( GL_DEPTH_CLAMP_NV );
-	}
+	rb_obliqueStageDepthClampView = false;
+	RB_SetObliqueStageDepthClamp( true );
 
 	GL_Cull( CT_FRONT_SIDED );
 	glColor3f( 1, 1, 1 );
@@ -13755,15 +13971,35 @@ static void RB_GlowDrawImage( idImage *image, int stateBits, float colorScale ) 
 // Reduces image (width x height, the glow-only view) to targetWidth x
 // targetHeight in the view's corner by repeated bilinear halving, each step a
 // 2x2 box filter, so every source pixel contributes as it would to the mip
-// level a 256x256 render samples.
-static void RB_GlowReduceImage( idImage *image, int width, int height, int targetWidth, int targetHeight ) {
+// level a 256x256 render samples. Each step targets its own steady-state
+// scratch image so glowScreenImage is not reallocated four times per frame.
+static void RB_GlowReduceImage( idImage *&image, int width, int height, int targetWidth, int targetHeight ) {
+	int step = 0;
 	while ( width > targetWidth || height > targetHeight ) {
 		width = width > targetWidth * 2 ? ( width + 1 ) / 2 : targetWidth;
 		height = height > targetHeight * 2 ? ( height + 1 ) / 2 : targetHeight;
+		idImage *stepImage = image;
+		if ( step < 8 ) {
+			const bool hdrSceneTarget = backEnd.renderTexture != NULL
+				&& backEnd.renderTexture->GetColorImage( 0 ) != NULL
+				&& backEnd.renderTexture->GetColorImage( 0 )->GetOpts().format == FMT_RGBA16F;
+			idImageOpts opts;
+			opts.textureType = TT_2D;
+			opts.format = hdrSceneTarget ? FMT_RGBA16F : FMT_RGBA8;
+			opts.width = width;
+			opts.height = height;
+			opts.numLevels = 1;
+			idImage *allocated = globalImages->ScratchImage( va( "_glowReduce%d", step ), &opts, TF_LINEAR, TR_CLAMP, TD_DEFAULT );
+			if ( allocated != NULL ) {
+				stepImage = allocated;
+			}
+		}
 		RB_GlowBeginScreenPass( width, height );
 		RB_GlowDrawImage( image, GLS_DEPTHFUNC_ALWAYS | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO, 1.0f );
-		RB_GlowCopyViewToImage( image, width, height );
+		RB_GlowCopyViewToImage( stepImage, width, height );
 		RB_GlowEndScreenPass();
+		image = stepImage;
+		step++;
 	}
 }
 
@@ -13947,8 +14183,9 @@ static void RB_STD_GlowOverlay( void ) {
 	const int glowWidth = idMath::ClampInt( 1, GLOW_IMAGE_SIZE, viewWidth );
 	const int glowHeight = idMath::ClampInt( 1, GLOW_IMAGE_SIZE, viewHeight );
 	RB_GlowCopyViewToImage( globalImages->glowScreenImage );
-	RB_GlowReduceImage( globalImages->glowScreenImage, viewWidth, viewHeight, glowWidth, glowHeight );
-	RB_GlowBlurPass( globalImages->glowScreenImage, globalImages->glowCompositeImage, true, glowWidth, glowHeight );
+	idImage *reducedGlowImage = globalImages->glowScreenImage;
+	RB_GlowReduceImage( reducedGlowImage, viewWidth, viewHeight, glowWidth, glowHeight );
+	RB_GlowBlurPass( reducedGlowImage, globalImages->glowCompositeImage, true, glowWidth, glowHeight );
 	RB_GlowBlurPass( globalImages->glowCompositeImage, globalImages->glowCompositeImage, false, glowWidth, glowHeight );
 	RB_GlowBeginScreenPass();
 	RB_GlowDrawImage( globalImages->accumImage, GLS_DEPTHFUNC_ALWAYS | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO, 1.0f );
@@ -15583,12 +15820,13 @@ static bool RB_ClassicFogBlend_GLDrawPreparedView( const viewDef_t *viewDef, boo
 		const classicFogBlendDomainLightStage_t &stage = *draw.stage->stage;
 		glLoadMatrixf( primitive.modelViewMatrix );
 		if ( vertexProgram != 0 ) {
-			// Use the same combined matrix and invariant GLSL transform as the
-			// modern depth producer. Fixed-function ftransform differs by an ULP
-			// on real drivers and leaves visible holes under GL_EQUAL.
-			float mvp[16];
-			myGlMultMatrix( primitive.modelViewMatrix, viewDef->projectionMatrix, mvp );
-			glUniformMatrix4fv( mvpLocation, 1, GL_FALSE, mvp );
+			// Use the same invariant P * (MV * v) GLSL transform as the modern
+			// depth producer (GL_PROJECTION and GL_MODELVIEW are loaded above).
+			if ( mvpLocation >= 0 ) {
+				float mvp[16];
+				myGlMultMatrix( primitive.modelViewMatrix, viewDef->projectionMatrix, mvp );
+				glUniformMatrix4fv( mvpLocation, 1, GL_FALSE, mvp );
+			}
 			glUniform1i( fogLocation, primitive.kind != CLASSIC_FOG_BLEND_PRIMITIVE_BLEND_RECEIVER ? 1 : 0 );
 		}
 		if ( prepared.view->useScissor ) {
@@ -18463,6 +18701,18 @@ static bool RB_WindowView_EnsureTarget( int width, int height, int samples ) {
 			&& rbWindowViewHeight == height && rbWindowViewSamples == samples ) {
 		return true;
 	}
+	// a target this context refused is not built again for every view
+	// (r_glWindowViewMultisample 2 still tries every view)
+	if ( rbWindowViewRefusedGen == tr.glContextGeneration && rbWindowViewRefusedWidth == width
+			&& rbWindowViewRefusedHeight == height && rbWindowViewRefusedSamples == samples
+			&& r_glWindowViewMultisample.GetInteger() < 2 ) {
+		return false;
+	}
+	// refused on this context until the targets below are complete
+	rbWindowViewRefusedWidth = width;
+	rbWindowViewRefusedHeight = height;
+	rbWindowViewRefusedSamples = samples;
+	rbWindowViewRefusedGen = tr.glContextGeneration;
 	rbWindowViewWidth = 0;
 	rbWindowViewHeight = 0;
 	rbWindowViewSamples = 0;
@@ -18499,6 +18749,8 @@ static bool RB_WindowView_EnsureTarget( int width, int height, int samples ) {
 	}
 	rbWindowViewRenderTexture = tr.CreateRenderTexture( rbWindowViewColorImage, rbWindowViewDepthImage );
 	rbWindowViewMirroredFramebuffer = 0;
+	// a new target may reuse the old one's address
+	rbWindowViewSeedRefusedTarget = NULL;
 	if ( rbWindowViewRenderTexture == NULL || !rbWindowViewRenderTexture->EnsureDeviceHandle()
 			|| rbWindowViewRenderTexture->IsKnownIncomplete() ) {
 		return RB_WindowView_Refuse( "incomplete framebuffer" );
@@ -18531,6 +18783,7 @@ static bool RB_WindowView_EnsureTarget( int width, int height, int samples ) {
 	rbWindowViewWidth = width;
 	rbWindowViewHeight = height;
 	rbWindowViewSamples = samples;
+	rbWindowViewRefusedGen = -1;
 	return true;
 }
 
@@ -18619,6 +18872,8 @@ static void RB_WindowView_Begin( const viewDef_t *viewDef, rbWindowViewState_t &
 			printedWindowSamples = R_DefaultFramebufferSamples();
 			glBindFramebuffer( GL_FRAMEBUFFER, 0 );
 			RB_WindowView_PrintSamplePositions( "the window's", printedWindowSamples, false );
+			// that bind went around the state cache
+			R_GLStateCache_InvalidateAll( "window view sample print" );
 		}
 		if ( r_glWindowViewMultisample.GetInteger() == 2 && viewDef != NULL && viewDef->viewEntitys != NULL ) {
 			common->Printf( "GL window view: skipped %dx%d (samples %d, render texture %d, stand-in %d, window carries %d, window samples %d)\n",
@@ -18640,28 +18895,51 @@ static void RB_WindowView_Begin( const viewDef_t *viewDef, rbWindowViewState_t &
 	if ( !RB_WindowView_EnsureTarget( glConfig.vidWidth, glConfig.vidHeight, samples ) ) {
 		return;
 	}
+	// a window that could not be copied into this target is not tried again
+	// on this context (r_glWindowViewMultisample 2 still tries every view)
+	if ( rbWindowViewSeedRefusedTarget == rbWindowViewRenderTexture
+			&& rbWindowViewSeedRefusedGen == tr.glContextGeneration
+			&& r_glWindowViewMultisample.GetInteger() < 2 ) {
+		return;
+	}
 
 	state.x = x0;
 	state.y = y0;
 	state.width = x1 - x0;
 	state.height = y1 - y0;
-	GL_CheckErrors();
+	static int rbWindowViewSeedVerifiedGen = -1;
+	static const idRenderTexture *rbWindowViewSeedVerifiedTarget = NULL;
+	const bool verifySeed = ( rbWindowViewSeedVerifiedGen != tr.glContextGeneration )
+		|| ( rbWindowViewSeedVerifiedTarget != rbWindowViewRenderTexture )
+		|| ( r_glWindowViewMultisample.GetInteger() >= 2 );
+	if ( verifySeed ) {
+		GL_CheckErrors();
+	}
 	glBindFramebuffer( GL_FRAMEBUFFER, 0 );
-	state.windowBuffer = GL_BACK;
-	glGetIntegerv( GL_DRAW_BUFFER, &state.windowBuffer );
+	state.windowBuffer = backEnd.glState.currentWindowDrawBuffer != 0
+		? static_cast<GLint>( backEnd.glState.currentWindowDrawBuffer )
+		: GL_BACK;
 	glReadBuffer( state.windowBuffer );
 	glBindFramebuffer( GL_DRAW_FRAMEBUFFER, rbWindowViewRenderTexture->GetDeviceHandle() );
 	glDrawBuffer( GL_COLOR_ATTACHMENT0 );
 	RB_WindowView_MirrorSamplePositions( rbWindowViewRenderTexture->GetDeviceHandle(), samples );
 	RB_WindowView_Blit( state );
-	const bool seeded = glGetError() == GL_NO_ERROR;
+	const bool seeded = !verifySeed || ( glGetError() == GL_NO_ERROR );
 	if ( seeded ) {
+		rbWindowViewSeedVerifiedGen = tr.glContextGeneration;
+		rbWindowViewSeedVerifiedTarget = rbWindowViewRenderTexture;
 		R_SetDefaultRenderTarget( rbWindowViewRenderTexture );
+	} else {
+		rbWindowViewSeedRefusedTarget = rbWindowViewRenderTexture;
+		rbWindowViewSeedRefusedGen = tr.glContextGeneration;
 	}
 	const bool standing = seeded && R_GetDefaultRenderTarget() == rbWindowViewRenderTexture;
 	if ( !standing ) {
 		R_SetDefaultRenderTarget( NULL );
 	}
+	// The seed bound framebuffers around the state cache, which would skip
+	// BindNull's bind when it last recorded that framebuffer itself.
+	R_GLStateCache_InvalidateAll( "window view seed" );
 	idRenderTexture::BindNull();
 	if ( standing ) {
 		R_SetDefaultDrawAndReadBuffers();
@@ -18717,6 +18995,8 @@ static void RB_WindowView_End( rbWindowViewState_t &state ) {
 		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, 0 );
 		glDrawBuffer( state.windowBuffer );
 		RB_WindowView_Blit( state );
+		// as in RB_WindowView_Begin, these binds went around the state cache
+		R_GLStateCache_InvalidateAll( "window view resolve" );
 	}
 	idRenderTexture::BindNull();
 	glDrawBuffer( state.windowBuffer );
@@ -18937,17 +19217,19 @@ void	RB_STD_DrawView( void ) {
 	const bool preFogFeedback = ambientLegacySkipped && RB_HasLegacyFeedbackDrawSurfs( drawSurfs, processed, RB_DrawSurfIsPreFogMaterialPass );
 	const bool postFogFeedback = ambientLegacySkipped && RB_HasLegacyFeedbackDrawSurfs( drawSurfs, processed, RB_DrawSurfIsPostFogMaterialPass );
 	const bool classicOverlays = ambientLegacySkipped && R_ModernGLExecutor_ClassicOverlaysPending( backEnd.viewDef );
+	const bool classicPreFogAmbient = ambientLegacySkipped && R_ModernGLExecutor_ClassicPreFogAmbientPending( backEnd.viewDef );
+	const bool classicPostFogAmbient = ambientLegacySkipped && R_ModernGLExecutor_ClassicPostFogAmbientPending( backEnd.viewDef );
 	if ( sharedWorldAmbientOwned ) {
 		RB_DrawSharedWorldAmbientPhase(
 			CLASSIC_WORLD_AMBIENT_PHASE_PRE_FOG );
 	} else if ( ambientLegacySkipped ) {
-		if ( preFogFeedback || postFogFeedback || classicOverlays ) {
+		if ( preFogFeedback || postFogFeedback || classicOverlays || classicPreFogAmbient || classicPostFogAmbient ) {
 			R_ModernGLExecutor_ComposeVisibleSceneForPost();
 			backEnd.currentRenderCopied = false;
 			backEnd.currentDepthCopied = false;
-			if ( preFogFeedback || classicOverlays ) {
+			if ( preFogFeedback || classicOverlays || classicPreFogAmbient ) {
 				RB_STD_DrawShaderPasses( drawSurfs, processed,
-					classicOverlays ? RB_DrawSurfNeedsPreFogLegacyDraw : RB_DrawSurfNeedsPreFogLegacyFeedback );
+					( classicOverlays || classicPreFogAmbient ) ? RB_DrawSurfNeedsPreFogLegacyDraw : RB_DrawSurfNeedsPreFogLegacyFeedback );
 			}
 		}
 		R_ModernGLExecutor_RecordLegacyPassSkipped( RENDER_PASS_AMBIENT );
@@ -19022,10 +19304,11 @@ void	RB_STD_DrawView( void ) {
 		RB_DrawSharedWorldAmbientPhase(
 			CLASSIC_WORLD_AMBIENT_PHASE_POST_FOG );
 	} else if ( ambientLegacySkipped ) {
-		if ( postFogFeedback ) {
+		if ( postFogFeedback || classicPostFogAmbient ) {
 			backEnd.currentRenderCopied = false;
 			backEnd.currentDepthCopied = false;
-			RB_STD_DrawShaderPasses( drawSurfs, processed, RB_DrawSurfNeedsPostFogLegacyFeedback );
+			RB_STD_DrawShaderPasses( drawSurfs, processed,
+				classicPostFogAmbient ? RB_DrawSurfNeedsPostFogLegacyDraw : RB_DrawSurfNeedsPostFogLegacyFeedback );
 		}
 	} else if ( processed > 0 && !ordered2DView ) {
 		RB_STD_DrawShaderPasses( drawSurfs, processed, RB_DrawSurfIsPostFogMaterialPass );

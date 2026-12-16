@@ -24321,7 +24321,8 @@
             "focus": "player-name.focus",
             "pressed": "player-name.pressed",
             "disabled": "player-name.disabled"
-           }
+           },
+           "colorEscapes": true
           }
          }
         ]

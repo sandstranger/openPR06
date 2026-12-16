@@ -200,7 +200,7 @@ struct SystemHost final : Host {
     bool ReadFile(const std::string&,std::string&) override{return false;}
     bool ReadCVar(const std::string& name,size_t type,StateValue& value) override{
         // SYSTEM reads its HDR Output rows from their CVars: off, with automatic levels.
-        if((name=="r_hdrOutput"||name=="r_hdrOutputPeak"||name=="r_hdrOutputPaperWhite")&&type==0){value=0.;return true;}if(name=="r_hdrOutputCalibration"&&type==1){value=false;return true;}
+        if((name=="r_hdrOutput"||name=="r_hdrOutputPeak"||name=="r_hdrOutputPaperWhite"||name=="r_hdrOutputSDRCurve"||name=="r_hdrOutputCalibration")&&type==0){value=0.;return true;}
   // and its EXPERIMENTAL tab from theirs: every preview off, at its default levels.
   if((name=="r_rendererFroxelVolumetrics"||name=="r_rendererSSR"||name=="r_rendererSSGI"||name=="r_rendererDynamicResolution"||name=="r_gpuSkinning")&&type==1){value=false;return true;}if(name=="r_volumetricResolution"&&type==0){value=2.;return true;}if(name=="r_dynamicResolutionMinScale"&&type==0){value=50.;return true;}if((name=="r_rayTracing"||name=="r_md5Subdivision")&&type==0){value=0.;return true;}if(name=="r_rayTracingAvailable"&&type==1){value=true;return true;}if(name=="r_rayTracingStatus"&&type==2){value=std::string("ready");return true;}
         if(name=="sys_lang"&&type==2){value=std::string("english");return true;}
@@ -324,8 +324,40 @@ static void SemanticPopupRuntime(TestHost& host) {
         Check(!view.runtime.OpenChoicePopup("choice",view.time)&&view.runtime.TakeActions().empty(),"hidden choice cannot open or propose");
     }
 }
+static void TouchPopupDragAndFling(TestHost& host) {
+    for(float ratio:{1.f,2.f}) {
+        View view(host,Text(ScrollChoice()));view.viewport.width=1280;view.viewport.height=900;view.viewport.displayScale=ratio;view.Frame();
+        Check(view.runtime.FocusControl("choice",view.time),"focus choice for touch drag");view.Key(MenuInput::Accept);view.Frame();
+        auto vp=view.BoxOf("viewport");
+        const float cx=vp.x+vp.width*.5f, cy=vp.y+vp.height*.75f;
+        // Touch-drag vertically inside open popup scrolls rows without closing or selecting.
+        view.runtime.SetTouchPointer(true);
+        view.Point(cx,cy);view.runtime.PointerButton(true,view.time);
+        for(int i=1;i<=5;++i){view.time+=.016;view.Point(cx,cy-12*ratio*i);}
+        view.Frame();
+        const double dragged=view.Widget("choice").popupOffsetDp;
+        Check(view.Widget("choice").popupOpen&&dragged>30,"touch drag scrolls open choice popup");
+        view.runtime.PointerButton(false,view.time);view.Frame();
+        Check(view.Widget("choice").popupOpen&&view.runtime.TakeActions().empty(),"touch drag release leaves popup open and selects nothing");
+        // Inertial fling carries offset further after release. A release that kept no
+        // velocity would leave the offset where it is, so the list needs room left to
+        // move and must move more than 1 dp unless it reaches the popup end.
+        const auto released=view.Widget("choice");const double afterFirstFrame=released.popupOffsetDp;
+        Check(released.scroll&&released.scroll->available&&afterFirstFrame+1<released.scroll->geometry.range/released.scroll->dpRatio,"touch fling starts with room to scroll");
+        for(int i=0;i<10;++i)view.Frame();
+        const auto flung=view.Widget("choice");
+        Check(flung.scroll&&flung.scroll->available&&(flung.popupOffsetDp>afterFirstFrame+1||Near(flung.popupOffsetDp,flung.scroll->geometry.range/flung.scroll->dpRatio)),
+            "touch fling keeps scrolling or clamps at popup end");
+        // Clean short tap on a visible option selects it and closes the popup.
+        auto opt=view.BoxOf("option-4");
+        const float ox=opt.x+opt.width*.5f, oy=opt.y+opt.height*.5f;
+        view.Point(ox,oy);view.runtime.PointerButton(true,view.time);view.Frame();
+        view.runtime.PointerButton(false,view.time);view.Frame();
+        Check(!view.Widget("choice").popupOpen&&!view.runtime.TakeActions().empty(),"clean touch tap selects an option and closes popup");
+    }
+}
 int main(int argc,char** argv) {
-    Schema();{TestHost host;ChoiceBar(host);FramesAndLifecycle(host);TransformedBar(host);LeadingRows(host);PopupFrames(host);ChangedRowTransform(host);SemanticPopupRuntime(host);Check(host.errors==0,"choice bar runtime has no errors");}
+    Schema();{TestHost host;ChoiceBar(host);FramesAndLifecycle(host);TransformedBar(host);LeadingRows(host);PopupFrames(host);ChangedRowTransform(host);SemanticPopupRuntime(host);TouchPopupDragAndFling(host);Check(host.errors==0,"choice bar runtime has no errors");}
     LegacyValueRuntimeMain();if(argc>1){std::ifstream file(argv[1],std::ios::binary);Check(bool(file),"SYSTEM candidate readable");SystemCandidate(std::string{std::istreambuf_iterator<char>(file),{}});}
     std::printf("PASS %u checks\n",checks);return 0;
 }

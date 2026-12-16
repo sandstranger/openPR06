@@ -17,6 +17,7 @@ version.
 #ifdef ID_DEDICATED
 
 void Updater_Init( void ) {}
+void Updater_Shutdown( void ) {}
 void Updater_Frame( void ) {}
 void Updater_Check( bool ) {}
 
@@ -25,7 +26,11 @@ void Updater_Check( bool ) {}
 #include "async/AsyncNetwork.h"
 
 #include "../idlib/CryptoHash.h"
+#include "../sys/PlatformIdentity.h"
 #include "../sys/sys_update.h"
+#if defined( __APPLE__ )
+#include <TargetConditionals.h>
+#endif
 #include "../updater/UpdateCore.h"
 #include "../updater/UpdatePlan.h"
 #include "../updater/UpdateSigningKey.h"
@@ -105,13 +110,25 @@ const char *ArchName( void ) {
 
 std::string PlatformKey( void ) {
 #if defined( _WIN32 )
-	return std::string( "windows-" ) + ArchName();
+	return openq4::UpdaterPlatformKey( "windows", ArchName() );
 #elif defined( __ANDROID__ )
-	return std::string( "android-" ) + ArchName();
+	return openq4::UpdaterPlatformKey( "android", ArchName() );
 #elif defined( __APPLE__ )
-	return std::string( "macos-" ) + ArchName();
+	const bool isVision =
+#if defined( TARGET_OS_VISION ) && TARGET_OS_VISION
+		true;
 #else
-	return std::string( "linux-" ) + ArchName();
+		false;
+#endif
+	const bool isIphone =
+#if defined( TARGET_OS_IPHONE ) && TARGET_OS_IPHONE
+		true;
+#else
+		false;
+#endif
+	return openq4::UpdaterPlatformKey( openq4::AppleUpdaterOsKey( isVision, isIphone ), ArchName() );
+#else
+	return openq4::UpdaterPlatformKey( "linux", ArchName() );
 #endif
 }
 
@@ -176,6 +193,7 @@ void ClearUpdateDirectory( const fs::path &updateDir ) {
 
 struct checkResult_t {
 	std::atomic<bool>	done { false };
+	std::atomic<bool>	cancel { false };
 	bool				fromMenu = false;	// main thread only
 	bool				reached = false;	// a well-formed manifest arrived
 	bool				signatureValid = false;
@@ -183,13 +201,17 @@ struct checkResult_t {
 	oqu::Manifest		manifest;
 };
 
-bool FetchText( const std::string &url, std::size_t maxBytes, std::string &body, std::string &error ) {
+bool FetchText( const std::string &url, std::size_t maxBytes, std::string &body, std::string &error,
+		const std::atomic<bool> *cancel = nullptr ) {
 	body.clear();
 	const sysHttpsResult_t result = Sys_UpdateHttpsGet( url, maxBytes,
 		[&body]( const void *data, std::size_t bytes ) {
 			body.append( static_cast<const char *>( data ), bytes );
 			return true;
-		}, sysHttpsProgressFn() );
+		},
+		cancel != nullptr
+			? sysHttpsProgressFn( [cancel]( std::uint64_t, std::uint64_t ) { return !cancel->load( std::memory_order_acquire ); } )
+			: sysHttpsProgressFn() );
 	if ( !result.ok ) {
 		error = result.error;
 	}
@@ -205,7 +227,7 @@ void RunCheck( std::shared_ptr<checkResult_t> check ) {
 		return;
 	}
 	std::string body;
-	if ( !FetchText( oqu::LatestManifestURL( PROJECT_REPO, oqu::MANIFEST_ASSET ), oqu::MAX_MANIFEST_BYTES, body, check->error ) ||
+	if ( !FetchText( oqu::LatestManifestURL( PROJECT_REPO, oqu::MANIFEST_ASSET ), oqu::MAX_MANIFEST_BYTES, body, check->error, &check->cancel ) ||
 			!oqu::ParseManifest( body, check->manifest, check->error ) ) {
 		check->done = true;
 		return;
@@ -219,7 +241,7 @@ void RunCheck( std::shared_ptr<checkResult_t> check ) {
 		std::string signature;
 		std::string signatureError;
 		if ( FetchText( oqu::ReleaseAssetURL( PROJECT_REPO, check->manifest.tag, oqu::SIGNATURE_ASSET ),
-				oqu::MAX_SIGNATURE_BYTES, signature, signatureError ) ) {
+				oqu::MAX_SIGNATURE_BYTES, signature, signatureError, &check->cancel ) ) {
 			check->signatureValid = oqu::VerifyManifestSignature( body, signature, publicKey );
 			if ( !check->signatureValid ) {
 				check->error = "the manifest signature does not verify";
@@ -285,6 +307,7 @@ void RunInstall( installJob_t *job ) {
 
 bool								presenting = false;	// a box of ours is up; nested frames must not start another
 std::shared_ptr<checkResult_t>		pendingCheck;		// running on a worker
+std::thread							checkThread;		// joinable owner of pendingCheck
 std::shared_ptr<checkResult_t>		unpresentedCheck;	// finished, waiting for the title
 bool								installedReportDone = false;
 bool								startupCheckDone = false;
@@ -336,7 +359,7 @@ std::string InstallBlocker( const checkResult_t &check, const fs::path &install 
 	bool writable = false;
 	{
 		std::ofstream stream( probe, std::ios::binary | std::ios::trunc );
-		writable = stream && ( stream << "openQ4" );
+		writable = stream && ( stream << "openPR06" );
 	}
 	fs::remove( probe, ec );
 	fs::remove( updateDir, ec );	// only if empty; an install fills it again
@@ -425,9 +448,20 @@ void Install( const checkResult_t &check, const fs::path &install ) {
 
 	common->Printf( "Update: downloading " PROJECT_NAME " %s (%s)\n", manifest.versionText.c_str(),
 		SizeText( oqu::StageBytes( job.request ) ).c_str() );
-	std::thread worker( RunInstall, &job );
-	session->DownloadProgressBox( &progress, va( Text( "#str_232506" ), manifest.versionText.c_str() ) );
-	worker.join();
+	{
+		std::thread worker( RunInstall, &job );
+		struct workerJoinGuard_t {
+			std::thread &thread;
+			backgroundDownload_t &progress;
+			~workerJoinGuard_t() {
+				if ( thread.joinable() ) {
+					progress.url.status = DL_ABORTING;
+					thread.join();
+				}
+			}
+		} workerGuard{ worker, progress };
+		session->DownloadProgressBox( &progress, va( Text( "#str_232506" ), manifest.versionText.c_str() ) );
+	}
 
 	if ( job.result.cancelled ) {
 		common->Printf( "Update: cancelled\n" );
@@ -574,26 +608,63 @@ void Updater_Init( void ) {
 	cmdSystem->AddCommand( "updateCheck", UpdateCheck_f, CMD_FL_SYSTEM, "checks the " PROJECT_NAME " releases for a newer version" );
 }
 
+void Updater_Shutdown( void ) {
+	if ( pendingCheck ) {
+		pendingCheck->cancel.store( true, std::memory_order_release );
+	}
+	if ( checkThread.joinable() ) {
+		checkThread.join();
+	}
+	pendingCheck.reset();
+	unpresentedCheck.reset();
+	presenting = false;
+}
+
 void Updater_Check( bool fromMenu ) {
+	const auto policy = openq4::EvaluateManagedUpdatePolicy( Sys_UpdateManagedBy(), Sys_UpdateChecksDisabled() );
+	if ( !policy.allowNetworkCheck ) {
+		common->Printf( "Update: in-game update checks are disabled (%s); %s\n",
+			Sys_UpdateManagedBy() != nullptr ? Sys_UpdateManagedBy() : "externally managed",
+			fromMenu ? "informed player" : "startup check skipped" );
+		if ( fromMenu && session != NULL ) {
+			// Non-waiting box: nested modal loops on an off-main engine thread
+			// can stall frame pacing on Apple mobile targets.
+			session->MessageBox( MSG_OK, Text( "#str_235001" ), UpdatesTitle(), false );
+		}
+		return;
+	}
 	if ( pendingCheck ) {
 		pendingCheck->fromMenu = pendingCheck->fromMenu || fromMenu;
 		return;
+	}
+	if ( checkThread.joinable() ) {
+		checkThread.join();
 	}
 	unpresentedCheck.reset();
 	pendingCheck = std::make_shared<checkResult_t>();
 	pendingCheck->fromMenu = fromMenu;
 	common->Printf( "Update: checking %s\n", PROJECT_RELEASES_URL );
-	std::thread( RunCheck, pendingCheck ).detach();
+	checkThread = std::thread( RunCheck, pendingCheck );
 }
 
 void Updater_Frame( void ) {
+	if ( Sys_UpdateChecksDisabled() ) {
+		return;
+	}
 	if ( presenting || !TitleIsIdle() ) {
 		return;
 	}
 	if ( pendingCheck && pendingCheck->done ) {
+		if ( checkThread.joinable() ) {
+			checkThread.join();
+		}
 		unpresentedCheck = std::move( pendingCheck );
 	}
-	presenting = true;
+	struct presentingGuard_t {
+		bool &flag;
+		explicit presentingGuard_t( bool &f ) : flag( f ) { flag = true; }
+		~presentingGuard_t() { flag = false; }
+	} presentingGuard( presenting );
 	if ( !installedReportDone ) {
 		installedReportDone = ReportInstalledUpdate();
 	} else if ( !startupCheckDone ) {
@@ -607,7 +678,6 @@ void Updater_Frame( void ) {
 			unpresentedCheck.reset();
 		}
 	}
-	presenting = false;
 }
 
 #endif /* !ID_DEDICATED */

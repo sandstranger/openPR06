@@ -288,7 +288,7 @@ static void sig_handler( int signum, siginfo_t *info, void *context ) {
 
 		void *frames[ 64 ];
 		const int count = backtrace( frames, 64 );
-		Posix_WriteSignalText( "openQ4: fatal signal backtrace:\n" );
+		Posix_WriteSignalText( "openPR06: fatal signal backtrace:\n" );
 		backtrace_symbols_fd( frames, count, STDERR_FILENO );
 		(void)alarm( 0 );
 	}

@@ -39,6 +39,12 @@ static bool ParseBeamVec3( idLexer &src, idVec3 &value ) {
 	return src.ExpectTokenString( ")" ) != 0;
 }
 
+// The SplineAddSin commands give the phase vector first and the offset second,
+// as in "SplineAddSinTimeScaled 1 ( 1.2, 1.3, 1.21 ) ( .3, .2, .1 )": retail
+// hhDeclBeam::Parse fills cmd.phase, then cmd.offset, and hhBeam takes them in
+// that order. Read the other way round, the phase rates became the offsets,
+// up to 12 times the authored ones on beams such as the Leech Gun's canister
+// arcs (beams/railgun_can), which then sprayed far out of the canisters.
 static bool ParseBeamCommand( idLexer &src, const idToken &token, beamCmd_t &cmd ) {
 	if ( !token.Icmp( "SplineLinearToTarget" ) ) {
 		cmd.type = BEAMCMD_SplineLinearToTarget;
@@ -68,17 +74,17 @@ static bool ParseBeamCommand( idLexer &src, const idToken &token, beamCmd_t &cmd
 	if ( !token.Icmp( "SplineAddSin" ) ) {
 		cmd.type = BEAMCMD_SplineAddSin;
 		cmd.index = src.ParseInt();
-		return ParseBeamVec3( src, cmd.offset ) && ParseBeamVec3( src, cmd.phase );
+		return ParseBeamVec3( src, cmd.phase ) && ParseBeamVec3( src, cmd.offset );
 	}
 	if ( !token.Icmp( "SplineAddSinTime" ) ) {
 		cmd.type = BEAMCMD_SplineAddSinTim;
 		cmd.index = src.ParseInt();
-		return ParseBeamVec3( src, cmd.offset ) && ParseBeamVec3( src, cmd.phase );
+		return ParseBeamVec3( src, cmd.phase ) && ParseBeamVec3( src, cmd.offset );
 	}
 	if ( !token.Icmp( "SplineAddSinTimeScaled" ) ) {
 		cmd.type = BEAMCMD_SplineAddSinTimeScaled;
 		cmd.index = src.ParseInt();
-		return ParseBeamVec3( src, cmd.offset ) && ParseBeamVec3( src, cmd.phase );
+		return ParseBeamVec3( src, cmd.phase ) && ParseBeamVec3( src, cmd.offset );
 	}
 
 	return false;

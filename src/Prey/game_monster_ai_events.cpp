@@ -755,6 +755,9 @@ void hhMonsterAI::Event_Subtitle( idList<idStr>* parmList ) {
 		return;
 	}
 	idPlayer *player = gameLocal.GetLocalPlayer();
+	if ( !player || !player->hud ) {
+		return;
+	}
 	player->hud->SetStateInt("subtitlex", 0 );
 	player->hud->SetStateInt("subtitley", 400 );
 	player->hud->SetStateInt("subtitlecentered", true);
@@ -763,7 +766,7 @@ void hhMonsterAI::Event_Subtitle( idList<idStr>* parmList ) {
 	player->hud->HandleNamedEvent("DisplaySubtitle");
 
 	CancelEvents(&MA_SubtitleOff);
-	if ( parmList->Num() == 1 ) {
+	if ( parmList->Num() > 1 ) {
 		PostEventSec(&MA_SubtitleOff, (float)atof((*parmList)[1].c_str()));
 	} else {
 		PostEventSec(&MA_SubtitleOff, 2.0);
@@ -772,6 +775,9 @@ void hhMonsterAI::Event_Subtitle( idList<idStr>* parmList ) {
 
 void hhMonsterAI::Event_SubtitleOff() {
 	idPlayer *player = gameLocal.GetLocalPlayer();
+	if ( !player || !player->hud ) {
+		return;
+	}
 	player->hud->HandleNamedEvent("RemoveSubtitleInstant");
 }
 

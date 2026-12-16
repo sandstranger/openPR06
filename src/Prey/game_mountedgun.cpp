@@ -24,6 +24,7 @@ hhMountedGun::hhMountedGun
 */
 hhMountedGun::hhMountedGun() {
 	yawVelocity = 0.0f;
+	muzzleFlashHandle = -1;
 }
 
 /*

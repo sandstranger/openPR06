@@ -149,29 +149,16 @@ bool OpenCapture( uint32_t now ) {
 void CloseCapture() { recording = false; microphoneLevel = 0; }
 #endif
 
-idCVar* FindCachedCVar( idCVar*& cached, const char* name ) {
-	if ( cached == NULL && cvarSystem != NULL ) {
-		cached = cvarSystem->Find( name );
-	}
-	return cached;
-}
-
 bool VoiceSendEnabled() {
-	static idCVar* cvar = NULL;
-	idCVar* found = FindCachedCVar( cvar, "s_voiceChatSend" );
-	return found != NULL ? found->GetBool() : ( cvarSystem != NULL && cvarSystem->GetCVarBool( "s_voiceChatSend" ) );
+	return cvarSystem != NULL && cvarSystem->GetCVarBool( "s_voiceChatSend" );
 }
 
 bool VoiceReceiveEnabled() {
-	static idCVar* cvar = NULL;
-	idCVar* found = FindCachedCVar( cvar, "s_voiceChatReceive" );
-	return found != NULL ? found->GetBool() : ( cvarSystem != NULL && cvarSystem->GetCVarBool( "s_voiceChatReceive" ) );
+	return cvarSystem != NULL && cvarSystem->GetCVarBool( "s_voiceChatReceive" );
 }
 
 float VoiceMicInputLevel() {
-	static idCVar* cvar = NULL;
-	idCVar* found = FindCachedCVar( cvar, "s_micInputLevel" );
-	return found != NULL ? found->GetFloat() : ( cvarSystem != NULL ? cvarSystem->GetCVarFloat( "s_micInputLevel" ) : 0.0f );
+	return cvarSystem != NULL ? cvarSystem->GetCVarFloat( "s_micInputLevel" ) : 0.0f;
 }
 
 #if defined(USE_OPENAL) && !defined(ID_DEDICATED)
@@ -205,9 +192,7 @@ void Reclaim( Playback& channel ) {
 }
 
 float ReceiveGain() {
-	static idCVar* voiceVolCvar = NULL;
-	idCVar* found = FindCachedCVar( voiceVolCvar, "s_voiceVolume" );
-	const float voiceVol = found != NULL ? found->GetFloat() : ( cvarSystem != NULL ? cvarSystem->GetCVarFloat( "s_voiceVolume" ) : 1.0f );
+	const float voiceVol = cvarSystem != NULL ? cvarSystem->GetCVarFloat( "s_voiceVolume" ) : 1.0f;
 	const float gain = voiceVol * s_volume.GetFloat();
 	return FLOAT_IS_NAN( gain ) ? 0.0f : idMath::ClampFloat( 0.0f, 1.0f, gain );
 }

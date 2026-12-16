@@ -12,6 +12,8 @@ from pathlib import Path
 
 STALE_LOOSE_ROOT_FILES = (
     "default.cfg",
+    "openpr06_bindings.cfg",
+    "openpr06_profile_steamdeck.cfg",
     "openq4_defaults.cfg",
     "openq4_profile_couch.cfg",
     "openq4_profile_steamdeck.cfg",
@@ -116,7 +118,7 @@ def validate_source_root(path: Path) -> Path:
 
 
 def main(argv: list[str]) -> int:
-    if os.environ.get("OPENQ4_INSTALL_KEEP_STALE_LOOSE_CONTENT") == "1":
+    if os.environ.get("OPENPR06_INSTALL_KEEP_STALE_LOOSE_CONTENT") == "1" or os.environ.get("OPENQ4_INSTALL_KEEP_STALE_LOOSE_CONTENT") == "1":
         return 0
 
     args = parse_args(argv)

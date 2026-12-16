@@ -13,6 +13,7 @@
 #include "SettingsService.h"
 #include "retained/Runtime.h"
 #include "retained/Input.h"
+#include "retained/TextEdit.h"
 #include "retained/TextEditCommand.h"
 #include "retained/PlayerSetupRequest.h"
 #include "../sys/KeyEventMetadata.h"
@@ -74,14 +75,21 @@ bool NumberDraftState(const char* name) {
 	return name && (!idStr::Icmp(name,NumberDraftPending) || !idStr::Icmp(name,NumberDraftMessage));
 }
 
-// A bound key's escape (^ikHH or ^iKHH, HH its key number in hex), which
-// common->KeysFromBinding writes for the stock GUIs' key plates.
+// A bound key's escape (^ikHH / ^iKHH for keynum 0..255, ^ijHH / ^iJHH for
+// extended scancode keynum 256..511), which common->KeysFromBinding writes for
+// the stock GUIs' key plates.
 int KeyEscapeDigit(char c) {
 	return c >= '0' && c <= '9' ? c - '0' : (c | 0x20) >= 'a' && (c | 0x20) <= 'f' ? (c | 0x20) - 'a' + 10 : -1;
 }
 int KeyEscape(const char* p) {
-	return p[0] == '^' && p[1] == 'i' && (p[2] == 'k' || p[2] == 'K') && p[3] && KeyEscapeDigit(p[3]) >= 0 && p[4] &&
-		KeyEscapeDigit(p[4]) >= 0 ? KeyEscapeDigit(p[3]) * 16 + KeyEscapeDigit(p[4]) : -1;
+	if (p[0] != '^' || p[1] != 'i') return -1;
+	const bool base = p[2] == 'k' || p[2] == 'K';
+	const bool ext = p[2] == 'j' || p[2] == 'J';
+	if ((!base && !ext) || !p[3] || !p[4]) return -1;
+	const int hi = KeyEscapeDigit(p[3]), lo = KeyEscapeDigit(p[4]);
+	if (hi < 0 || lo < 0) return -1;
+	const int key = (ext ? 256 : 0) + hi * 16 + lo;
+	return key < K_LAST_KEY ? key : -1;
 }
 
 // In a retained document's string state a key escape reads as the key's name.
@@ -269,11 +277,11 @@ bool SessionMenuCommand(const std::string& command) {
         "campaignSkill0","campaignSkill1","campaignSkill2","campaignSkill3","campaignSkill4",
         "campaignSkillTurbo","campaignSkillStart","campaignSkillBack","campaignChapterSelect","campaignChapterStart",
         "campaignChaptersBack",
-        "loadBack","loadSelect","loadSave","loadDelete","loadNewer","loadOlder","loadNewGame",
-        "saveBack","saveSelect","saveSave","saveOverwrite","saveNewer","saveOlder","restartBack","restartGo",
+        "loadBack","loadSelect","loadSave","loadDelete","loadNewer","loadOlder","loadNewGame","loadOpenFolder",
+        "saveBack","saveSelect","saveSave","saveOverwrite","saveNewer","saveOlder","saveOpenFolder","restartBack","restartGo",
         "saveListRefresh","saveListSort","saveListFilterManual","saveListFilterAuto","saveListClear",
         "demosBack","demosSelect","demosPlay","demosDelete","demosRefresh","demosFilter",
-        "demosNewer","demosOlder","modsSelect","modsLoad","deathRestart","deathLoad","deathMenu","creditsBack",
+        "demosNewer","demosOlder","demosOpenFolder","modsSelect","modsLoad","deathRestart","deathLoad","deathMenu","creditsBack",
         "arenaBack","arenaTier0","arenaTier1","arenaTier2","arenaTier3","arenaTier4","arenaMatch0","arenaMatch1",
         "arenaMatch2","arenaMatch3","arenaTierPrevious","arenaTierNext","arenaEasier","arenaHarder","arenaStart",
         "arenaReset","arenaResetConfirm","arenaResetCancel","arenaRetry","arenaDismiss",
@@ -287,7 +295,7 @@ bool SessionMenuCommand(const std::string& command) {
         "joinSortGameType","joinSortMap","joinSortDedicated","joinSortRepeater","joinFavorite","joinModPrevious","joinModNext",
         "joinFilterFull","joinFilterEmpty","joinFilterPassword","joinGameTypePrevious","joinGameTypeNext","joinClearFilters",
         "msgLeft","msgRight","msgMid","presetCheckApply","presetCheckKeep","presetCheckLater",
-        "noticeAction0","noticeAction1","noticeAction2","vrRecenter","vrCalibrateHeight","vrDetect","audioBack","gameBack","controlsBind","controlsClear","controlsBack","controlsTouchLayout",
+        "noticeAction0","noticeAction1","noticeAction2","vrRecenter","vrCalibrateHeight","vrDetect","vrProfileCopyDesktop","vrProfileReset","audioBack","gameBack","controlsBind","controlsClear","controlsBack","controlsTouchLayout",
         "controlsResetController","controlsResetKeyboard","controlsCalibrateGyro","controlsRumbleTest",
         "oskKey","oskShift","oskLayer","oskSpace","oskLeft","oskRight","oskBackspace","oskDone","oskCancel",
         "oskComplete","oskOlder","oskNewer","oskPageUp","oskPageDown",
@@ -300,18 +308,22 @@ bool SessionMenuCommand(const std::string& command) {
         "mpAdminPass","mpAdminSelect","mpAdminKick","mpAdminBan","mpAdminSwitch","mpAdminBans","mpAdminBanPick","mpAdminUnban",
         "mpAdminApply","mpAdminConsole","mpRefereeLogin","mpSettingsName","mpSettingsClan","mpBuy",
         "arenaRestart","arenaLeave",
-        // openPR06: New Game's skill frame and Prey's menu sounds (Session_menu.cpp).
-        "newGameNormal","newGameWicked","newGameCasino",
+        // openPR06: Single Player page (New Game + Chapters) and Prey's menu sounds (Session_menu.cpp).
+        "singlePlayerChapters","singlePlayerBack","newGameNormal","newGameWicked","newGameCasino",
+        "chapterSelect","chapterStart","chapterWickedOff","chapterWickedOn",
         "soundClick","soundCancel","soundTick","soundSlideInSmall","soundSlideOutSmall",
-        "soundSlideIn","soundSlideOut","soundTabFlip","videoDetect","videoApply",
+        "soundSlideIn","soundSlideOut","soundTabFlip","videoDetect","videoApply","videoKeep","videoRevert","vrSetupOpen",
         // openPR06: the Options page's Controls > Profiles and Reset Defaults.
         "profileScan","profileSelect","profileLoad","profileSave","profileDelete","settingsResetApply",
-        // openPR06: the MultiPrey page's player name and model, and its filters.
-        "mpPreyName","mpPreyModel","joinApplyFilters",
+        // openPR06: the MultiPrey page's player name, model, custom master, and filters.
+        "mpPreyName","mpPreyModel","mpPreyMaster","joinApplyFilters",
         // openPR06: the in-game multiplayer card's stock commands.
         "mpPreySpectate","mpPreyReady","mpPreyTeam","mpPreyChat","mpPreyMap","mpPreyMapScan",
         // openPR06: the connecting screen's Cancel.
-        "netAbort"};
+        "netAbort",
+        "storageBrowseScreenshots","storageBrowseVideos","storageClearCache",
+        "storageOpenScreenshots","storageOpenVideos","storageOpenSaves","storageOpenDemos",
+        "storageOpenConfig","storageOpenLogs","storageOpenCrashes"};
 	return commands.contains(command);
 }
 
@@ -387,7 +399,7 @@ bool SessionMenuValueCommand(const std::string& command) {
 		"mpVoteBuying","mpVoteKick","mpVoteNextMap","mpVoteRandomMap","mpVoteRoundLimit","mpVoteOvertime","mpVoteRuleset",
 		"mpVoteInstagib","mpVoteReadyAll","mpVoteCoinToss",
 		"mpVoteMute","mpVoteQuadHog","mpVoteVampiric","mpVoteFrenzy","mpVoteArena","mpVotePreset","mpVoteSpectatorChat",
-		"mpModelSelf","mpModelEnemy","mpModelTeam","mpCrosshair","mpMatchRole","mpMatchScope","mpMatchRuleValue",
+		"mpModelSelf","mpModelEnemy","mpModelTeam","mpCrosshair","mpRail","mpMatchRole","mpMatchScope","mpMatchRuleValue",
 		"mpMatchSeriesProfile",
 		"mpAdminMap","mpAdminGameType","mpAdminTimeLimit","mpAdminFragLimit","mpAdminCaptureLimit","mpAdminTourneyLimit",
 		"mpAdminControlTime","mpAdminBalance","mpAdminShuffle","mpAdminRestart","mpAdminBuying",
@@ -402,9 +414,12 @@ bool SessionMenuValueCommand(const std::string& command) {
 		"createTimeouts","createSpectatorLock","createInactivity","createMaxBrightskin","createForcedModels","weaponOrderEnable",
 		"createMatchType","createReadyShare","createCountdown","createRoundTime","createReviewTime","createMapPick","createAnnounce","createTimeoutLength","createTeamLock","createForfeit","createPauseDisconnect","createRejoin","createSpectatorChat","createCasterAccess","createHitFeedback","createAimAssist","createVotePercent","createVoteLimit","createSpectatorVote","createTickRate","createPerAddress","createIdentity","createRanking","createMatchLog","createHordeWaves","createHordeStartWave","createHordeDifficulty","createHordeLives","createHordeAwakening",
 		"audioVolume","audioMusic","audioDialogue","audioBackend","audioDevice","audioEax","audioSpeakers","audioHrtf","audioRetailUpsampling",
-		"gameGunPosition","gameForceModel","gameCrosshair","gameCorpseTime","gameLanguage",
+		"gameGunPosition","gameCrosshair","gameCorpseTime","gameLanguage",
+		"mpPrefsAnnouncerVolume","mpPrefsAmbientVolume","mpPrefsVoiceVolume","mpPrefsAutoDemo","mpPrefsAutoScreenshot","mpPrefsAutoStats",
+		"mpPrefsForceModel","mpPrefsForceMarine","mpPrefsForceStrogg",
+		"storageScreenshotMode","storageVideoMode",
 		// openPR06: the Options page's Video tab (Session_menu.cpp).
-		"videoMode","videoMonitor","videoRefresh","videoMaxFps","videoPreset","videoFullscreen"};
+		"videoMode","videoMonitor","videoRefresh","videoMaxFps","videoPreset","videoFullscreen","videoDevice"};
 	return commands.contains(command);
 }
 
@@ -462,8 +477,9 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		// now on CONTROLS).
 		// openPR06: Prey's ui_autoSwitch is a Boolean, where Quake 4's took 0 to 2.
 		{"in_freeLook",{1}},{"ui_autoReload",{1}},{"ui_autoSwitch",{1}},{"in_toggleZoom",{1}},{"pm_zoomedSlow",{0,1,100,true}},
-		{"g_decals",{1}},{"ui_showGun",{1}},{"g_simpleItems",{0,0,3,true,{},{0,1,2,3}}},
-		{"g_mpFlatOpponentWeapons",{0,0,1,true,{},{0,1}}},{"m_pitch",{2,0,0,false,{"0.022","-0.022"}}},{"m_smooth",{0,1,8,true}},
+		{"g_decals",{1}},{"ui_showGun",{1}},{"g_simpleItems",{0,0,5,true,{},{0,1,2,3,4,5}}},
+		{"m_pitch",{2,0,0,false,{"0.022","-0.022"}}},{"m_invertLook",{0,0,3,true,{},{0,1,2,3}}},{"m_smooth",{0,1,8,true}},
+		{"in_grabKeyboard",{1}},{"in_ignoreConsoleKey",{1}},
 		{"sensitivity",{0,0.01,30,false}},{"m_cpi",{0,0,32000,false}},{"m_filter",{0,0,31,true}},{"cl_mouseAccel",{0,-5,5,false}},
 		{"cl_mouseAccelOffset",{0,0,50,false}},{"cl_mouseAccelPower",{0,1,8,false}},{"cl_mouseSensCap",{0,0,100,false}},
 		{"in_joystick",{1}},{"in_joystickSouthpaw",{0,0,1,true,{},{0,1}}},{"in_joystickDeadZone",{0,0,0.95,false}},
@@ -493,9 +509,10 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"in_joystickAdaptiveTriggers",{1}},{"in_joystickDirectionalRumble",{1}},{"in_joystickLight",{1}},
 		{"in_joystickPlayerLight",{1}},{"in_joystickLowBatteryNotice",{0,0,100,true}},
 		// SYSTEM's HDR Output rows (VK-08, tools/ui/retained_system.py): Vulkan
-		// follows them at once, as the calibration pattern they are set by needs.
-		{"r_hdrOutput",{0,0,1,true,{},{0,1}}},{"r_hdrOutputPeak",{0,0,4000,true,{},{0,400,600,800,1000,1500,2000,4000}}},
-		{"r_hdrOutputPaperWhite",{0,0,400,true,{},{0,80,120,160,200,250,300,400}}},{"r_hdrOutputCalibration",{1}},
+		// follows them at once, as the calibration screen they are set by needs.
+		{"r_hdrOutput",{0,0,2,true,{},{0,1,2}}},{"r_hdrOutputPeak",{0,0,4000,true,{},{0,400,600,800,1000,1500,2000,4000}}},
+		{"r_hdrOutputPaperWhite",{0,0,400,true,{},{0,80,120,160,200,250,300,400}}},
+		{"r_hdrOutputSDRCurve",{0,0,1,true,{},{0,1}}},{"r_hdrOutputCalibration",{0,0,2,true,{},{0,1,2}}},
 		// SYSTEM's EXPERIMENTAL tab: the renderer's opt-in previews, which it
 		// follows from the next frame (volumetric lighting, screen-space
 		// reflections and bounce light, Vulkan ray tracing, dynamic resolution,
@@ -515,15 +532,19 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"ui_subtitles",{1}},{"ui_subtitleScale",{0,1,2,false}},{"ui_subtitleBackground",{0,0,1,false}},
 		{"ui_subtitleSpeakers",{1}},{"ui_subtitleUntranscribed",{1}},
 		{"g_corpseSink",{0,0,2,true,{},{0,1,2}}},{"con_allowConsole",{0,0,1,true,{},{0,1}}},
-		{"r_screenshotFormat",{0,0,1,true,{},{0,1}}},{"g_autoSkipCinematics",{1}},{"ui_cinematicShake",{0,0,1,false}},{"g_screenShake",{0,0,1,false}},{"g_enhancedPhysics",{1}},
+		{"r_screenshotFormat",{0,0,2,true,{},{0,1,2}}},{"r_screenshotJpgQuality",{0,1,100,true}},
+		{"r_screenshotNaming",{0,0,1,true,{},{0,1}}},{"r_screenshotCopyClipboard",{1}},
+		{"r_screenshotNotice",{1}},{"r_screenshotSound",{1}},
+		{"g_autoSkipCinematics",{1}},{"ui_cinematicShake",{0,0,1,false}},{"g_screenShake",{0,0,1,false}},{"g_enhancedPhysics",{1}},
 		{"cl_gunfov",{0,0,179,false}},{"cl_gunfov_adjust",{0,0,1,true,{},{0,1}}},
 		{"cl_gun_x",{0,-5,5,false}},{"cl_gun_y",{0,-5,5,false}},{"cl_gun_z",{0,-5,5,false}},{"g_weaponMuzzleKick",{1}},{"g_viewKick",{0,0,1,false}},
-		{"vr_enable",{0,0,2,true,{},{0,1,2}}},{"vr_aimMode",{0,0,1,true,{},{1,0}}},{"vr_leftHanded",{0,0,1,true,{},{0,1}}},
+		{"vr_enable",{0,0,2,true,{},{0,1,2}}},{"vr_separateConfig",{1}},{"vr_aimMode",{0,0,1,true,{},{1,0}}},{"vr_leftHanded",{0,0,1,true,{},{0,1}}},
 		{"vr_turnMode",{0,0,1,true,{},{0,1}}},{"vr_snapTurnAngle",{0,30,90,true,{},{30,45,60,90}}},
 		{"vr_moveDirection",{0,0,1,true,{},{0,1}}},{"vr_roomScale",{1}},{"vr_aimLaser",{0,0,2,true,{},{0,1,2}}},
 		{"vr_hapticStrength",{2,0,0,false,{"0","0.5","1"}}},{"vr_twoHanded",{1}},
 		{"vr_comfortVignette",{2,0,0,false,{"0","0.5","1"}}},{"vr_physicalCrouch",{1}},
 		{"vr_playSpace",{0,0,2,true,{},{0,1,2}}},{"vr_body",{0,0,2,true,{},{0,1,2}}},{"vr_hudMode",{0,0,1,true,{},{1,0}}},{"vr_hrtf",{1}},
+		{"vr_weaponPitch",{0,-45,45,false}},{"vr_weaponYaw",{0,-30,30,false}},{"vr_hudWidth",{0,0.8,3.0,false}},
 		// openPR06: Prey's Options page, Game Options tab (guis/menu/settings.rui),
 		// beside the settings above that it shares with Quake 4's.
 		{"g_showHud",{1}},{"g_subtitles",{1}},{"com_profanity",{1}},{"g_useDDA",{1}},
@@ -554,7 +575,13 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"ui_chatScale",{0,0.75,2,false}},{"ui_chatLines",{0,2,16,true}},{"ui_chatAlpha",{0,0,1,false}},{"ui_chatTime",{0,0,60,false}},
 		{"ui_subtitleUntranscribed",{1}},{"g_doubleVision",{1}},{"r_underwater",{1}},{"ui_retainedReducedMotion",{1}},
 		{"gui_textBackground",{0,0,1,false}},{"ui_menuScene",{1}},{"com_skipLogoVideos",{1}},{"com_updateCheck",{1}},
-		{"r_shadowMapSize",{0,256,4096,true,{},{256,512,1024,2048,4096}}},{"r_shadowMapFilterMode",{0,0,2,true,{},{0,1,2}}},
+		{"r_shadowMapSize",{0,256,4096,true,{},{256,512,1024,2048,4096}}},{"r_shadowMapFilterMode",{0,0,3,true,{},{0,1,2,3}}},
+		{"r_shadowMapPointFilterMode",{0,0,2,true,{},{0,1,2}}},{"r_shadowMapAdaptiveResolution",{1}},
+		{"r_shadowMapCharacterSelfShadow",{1}},{"r_shadowMapCSM",{1}},
+		{"r_shadowMapHashedAlpha",{1}},{"r_shadowMapPointLights",{1}},
+		{"ui_retainedCueSounds",{1}},{"ui_retainedScale",{0,0.75,2,false}},{"ui_retainedTextScale",{0,1,2,false}},
+		{"r_ssaoMethod",{0,0,1,true,{},{0,1}}},{"r_useLightGrid",{1}},{"r_lightGridPreload",{1}},{"r_skipSky",{1}},
+		{"image_mipStreaming",{1}},{"ui_antialias",{1}},
 		// Soft Particles: -1 automatic (on from the Performance preset up), 0 off, 1 on.
 		{"r_softParticles",{0,-1,1,true,{},{-1,0,1}}},{"r_temporalAA",{0,0,2,true,{},{0,1,2}}},{"r_resolutionScaleMode",{0,0,3,true,{},{0,1,2,3}}},
 		{"r_resolutionScaleSharpness",{0,0,1.5,false}},{"r_bloomThreshold",{0,0,16,false}},{"r_motionBlurStrength",{0,0,2,false}},
@@ -858,12 +885,15 @@ bool NonInteractive(const idDict& dictionary) {
 }
 
 // The existing game/SDL interface transports a 640x480 aspect-corrected
-// cursor. Invert that transform once at the retained window-unit boundary.
+// cursor for menus, whereas the pull-down console maps the full UI viewport
+// onto 640x480 without ui_aspectCorrection (SDL3_MapWindowMouseToConsoleCursor,
+// idConsoleLocal::DrawMouseCursor). Invert the matching transform once at the
+// retained window-unit boundary.
 struct CursorTransform {
 	float sx = 1, sy = 1, ox = 0, oy = 0;
-	explicit CursorTransform(const Viewport& viewport) {
+	explicit CursorTransform(const Viewport& viewport, bool aspectCorrect = true) {
 		sx = viewport.width / 640.f; sy = viewport.height / 480.f;
-		if (cvarSystem->GetCVarBool("ui_aspectCorrection")) {
+		if (aspectCorrect && cvarSystem->GetCVarBool("ui_aspectCorrection")) {
 			sx = sy = Min(sx,sy);
 			ox = (viewport.width-640.f*sx)*.5f; oy = (viewport.height-480.f*sy)*.5f;
 		}
@@ -961,6 +991,7 @@ struct idUserInterfaceRetained::Impl {
 	// menu has one (UI_RetainedVariantPath), otherwise `path` itself.
 	idStr loadedPath;
 	bool touchDocument = false;
+	bool usesMenuTextScale = true;
 	ID_TIME_T stamp = 0;
 	Document document;
 	retainedUIView_t* view = nullptr;
@@ -1209,10 +1240,17 @@ struct idUserInterfaceRetained::Impl {
 		const auto& declarations = document.Model().state;
 		if (!declarations.contains(NumberDraftPending) && !declarations.contains(NumberDraftMessage)) return true;
 		NumberDraftSummary summary; if (!QueryNumberDrafts(summary)) return false;
+		bool hasVisibleBlocking = false;
+		for (const auto& draft : summary.blocking) {
+			if (RuntimeView()->IsControlEligible(draft.control)) {
+				hasVisibleBlocking = true;
+				break;
+			}
+		}
 		StateValues values;
-		if (declarations.contains(NumberDraftPending)) values.emplace(NumberDraftPending,!summary.blocking.empty());
+		if (declarations.contains(NumberDraftPending)) values.emplace(NumberDraftPending,hasVisibleBlocking);
 		if (declarations.contains(NumberDraftMessage)) values.emplace(NumberDraftMessage,
-			std::string(summary.blocking.empty() ? "" : "#str_230006"));
+			std::string(hasVisibleBlocking ? "#str_230006" : ""));
 		StateValues changes;
 		for (const auto& [key,value] : values) {
 			StateValue live;
@@ -1234,10 +1272,12 @@ struct idUserInterfaceRetained::Impl {
 		NumberDraftSummary summary; if (!QueryNumberDrafts(summary)) return false;
 		if (summary.blocking.empty()) return true;
 		std::string error;
-		if (!RuntimeView()->FocusNumberDraft(summary.barrier,summary.blocking.front().control,error,RetainedUI_PresentationTime())) {
-			Error(error); return false;
+		for (const auto& draft : summary.blocking) {
+			if (RuntimeView()->FocusNumberDraft(summary.barrier,draft.control,error,RetainedUI_PresentationTime())) {
+				return SyncNumberDrafts();
+			}
 		}
-		return SyncNumberDrafts();
+		Error(error); return false;
 	}
 	// The typed draft entered, as Enter in its field would: a SAVE GAME or
 	// Connect button submits the text the field shows (the stock edit
@@ -1246,14 +1286,25 @@ struct idUserInterfaceRetained::Impl {
 	// A draft that cannot be entered (empty, invalid, composing) keeps the
 	// focus instead, where the field says why.
 	bool CommitNumberDraft() {
-		if (!FocusNumberDraft()) return false;
 		NumberDraftSummary summary; if (!QueryNumberDrafts(summary)) return false;
 		if (summary.blocking.empty()) return true;
-		const auto& control = summary.blocking.front().control;
-		const auto widget = RuntimeView()->GetWidgetState(control);
-		if (!widget || !widget->number) return true;
 		std::string error;
-		if (RuntimeView()->CommitNumberEdit(control,widget->number->identity,error,RetainedUI_PresentationTime())) CollectActions(true);
+		std::string focusedControl;
+		for (const auto& draft : summary.blocking) {
+			if (RuntimeView()->FocusNumberDraft(summary.barrier,draft.control,error,RetainedUI_PresentationTime())) {
+				focusedControl = draft.control;
+				break;
+			}
+		}
+		if (focusedControl.empty()) {
+			// Hidden off-tab drafts are not eligible for focus; do not block
+			// visible buttons on another tab.
+			return SyncNumberDrafts();
+		}
+		if (!SyncNumberDrafts()) return false;
+		const auto widget = RuntimeView()->GetWidgetState(focusedControl);
+		if (!widget || !widget->number) return true;
+		if (RuntimeView()->CommitNumberEdit(focusedControl,widget->number->identity,error,RetainedUI_PresentationTime())) CollectActions(true);
 		return true;
 	}
 	bool ConflictsWithNumberDraft(const PendingAction& pending, const NumberDraftSummary& summary) const {
@@ -1275,6 +1326,114 @@ struct idUserInterfaceRetained::Impl {
 			for (const auto& [key,value] : action->second.arguments) if (pending.invocation.arguments.contains(key)) return true;
 		}
 		return false;
+	}
+	// Create Server's number and text fields do not use System Settings'
+	// explicit Apply/Discard draft barrier; players expect typing a wave count
+	// or limit and moving focus or clicking CREATE SERVER to apply it without
+	// having to press Enter on every box first.
+	bool FlushCreateServerDrafts(bool includeActive, bool enqueueDirectSession = false) {
+		const auto& docId = document.Model().id;
+		if (docId != "openq4.createserver" && docId != "openpr06.multiplayer" && docId != "openpr06.settings" && docId != "openpr06.mpmenu") return false;
+		auto* runtime = RuntimeView();
+		if (!runtime) return false;
+		NumberDraftSummary summary;
+		if (!QueryNumberDrafts(summary) || summary.blocking.empty()) return false;
+		const double now = RetainedUI_PresentationTime();
+		bool flushed = false;
+		for (const auto& draft : summary.blocking) {
+			if (!draft.dirty || draft.composing || draft.conflict || draft.pending || draft.nativeUnsettled) continue;
+			if (!includeActive && draft.active) continue;
+			if (draft.status != TextNumberStatus::Valid) continue;
+			const auto widget = runtime->GetWidgetState(draft.control);
+			if (!widget || widget->role != ControlRole::Number || !widget->number) continue;
+			const auto* node = document.Model().FindNode(draft.control);
+			if (!node || !node->control || !std::holds_alternative<NumberSpec>(node->control->widget) || node->control->action.empty()) continue;
+			const auto& spec = std::get<NumberSpec>(node->control->widget);
+			const auto& text = widget->number->state.text;
+			StateValue proposal;
+			if (spec.textField) {
+				if (text.empty() && !spec.allowEmpty) continue;
+				proposal = text;
+			} else {
+				double parsed = 0;
+				const TextNumberPolicy policy{spec.minimum,spec.maximum,spec.exponent,spec.integer,spec.decimals};
+				if (ParseTextNumber(text,policy,parsed) != TextNumberStatus::Valid) continue;
+				proposal = parsed;
+			}
+			ActionInvocation invocation; std::string error;
+			if (!runtime->ResolveAction(node->control->action,invocation,error,&proposal) || !ValidInvocation(invocation,error)) continue;
+			if (enqueueDirectSession) {
+				if (invocation.operation == "session.menuValue") {
+					const auto value = SessionMenuValue(std::get<std::string>(invocation.arguments.at("command")),invocation.arguments.at("value"));
+					if (!value || sessionRequests.size() >= 64) continue;
+					auto request = std::get<std::string>(invocation.arguments.at("command"))+" "+std::to_string(*value);
+					if (const auto catalog = invocation.arguments.find("catalog"); catalog != invocation.arguments.end())
+						request += " "+std::get<std::string>(catalog->second);
+					sessionRequests.push_back(std::move(request));
+				} else if (invocation.operation == "settings.player.set") {
+					const auto& cvar = std::get<std::string>(invocation.arguments.at("cvar"));
+					const auto& value = invocation.arguments.at("value");
+					const auto* setting = FindPlayerSetting(cvar);
+					if (!setting || !PlayerSettingValue(cvar,value)) continue;
+					if (std::holds_alternative<bool>(value)) cvarSystem->SetCVarBool(cvar.c_str(),std::get<bool>(value));
+					else if (std::holds_alternative<std::string>(value)) cvarSystem->SetCVarString(cvar.c_str(),std::get<std::string>(value).c_str());
+					else if (setting->integer) cvarSystem->SetCVarInteger(cvar.c_str(),static_cast<int>(std::get<double>(value)));
+					else cvarSystem->SetCVarFloat(cvar.c_str(),static_cast<float>(std::get<double>(value)));
+				} else if (invocation.operation == "ui.state.set") {
+					const auto& key = std::get<std::string>(invocation.arguments.at("key"));
+					const auto& value = invocation.arguments.at("value");
+					const auto declaration = document.Model().state.find(key);
+					std::string stateError;
+					if (declaration == document.Model().state.end() || declaration->second.initial.index() != value.index() ||
+						!runtime->SetState({{key,value}},stateError,now)) continue;
+					PublishWrites({{key,value}});
+					if (const auto event = invocation.arguments.find("event"); event != invocation.arguments.end()) {
+						StateValues app; std::string evError; Runtime::EventEffects effects;
+						if (ReadApplication(app,evError) &&
+							runtime->RunEvent(std::get<std::string>(event->second),now,effects,evError,app,ValidInvocation,64)) {
+							ApplicationCommitted();
+							PublishWrites(effects.stateChanges);
+							for (const auto& act : effects.actions) {
+								if (act.operation == "session.menu" && sessionRequests.size() < 64)
+									sessionRequests.push_back(std::get<std::string>(act.arguments.at("command")));
+							}
+						}
+					}
+				} else continue;
+			} else {
+				// On focus-loss auto-flush, keep the typed value in state without
+				// triggering submit-on-Enter events (save profile, connect, search, send chat).
+				if (invocation.operation == "ui.state.set") {
+					if (const auto event = invocation.arguments.find("event"); event != invocation.arguments.end()) {
+						const auto& evName = std::get<std::string>(event->second);
+						if (evName == "profileNameEntered" || evName == "joinAddressEntered" ||
+							evName == "joinFindEntered" || evName == "chatEntered") {
+							invocation.arguments.erase(event);
+						}
+					}
+				}
+				if (actions.size() >= 256) break;
+				actions.push_back({std::move(invocation),false});
+			}
+			runtime->CancelNumberEdit(draft.control,{},now);
+			flushed = true;
+		}
+		return flushed;
+	}
+	void CancelCreateServerDrafts(const std::string& revertState = {}) {
+		const auto& docId = document.Model().id;
+		if (docId != "openq4.createserver" && docId != "openpr06.multiplayer") return;
+		auto* runtime = RuntimeView();
+		if (!runtime) return;
+		const double now = RetainedUI_PresentationTime();
+		if (revertState.empty()) {
+			NumberDraftSummary summary; std::string error;
+			if (QueryNumberDrafts(summary) && !summary.blocking.empty()) runtime->DiscardNumberDrafts(summary.barrier,error,now);
+			return;
+		}
+		const std::string base = "create-"+revertState;
+		runtime->CancelNumberEdit(base,{},now);
+		runtime->CancelNumberEdit(base+"_number",{},now);
 	}
 	void ApplyInput() {
 		for (const auto& event : input.Take()) {
@@ -1360,7 +1519,13 @@ struct idUserInterfaceRetained::Impl {
 	// the safety fit is irrelevant to it.
 	bool DocumentViewport(Viewport& viewport) const {
 		if (!RetainedUI_DefaultViewport(viewport)) return false;
-		if (touchDocument) {
+		if (!usesMenuTextScale) {
+			// Fixed-geometry HUD instruments and weapon scopes scale uniformly
+			// through ui_hudScale rather than menu ui_retainedTextScale so
+			// device defaults (e.g. Android's 150 % menu text) do not overflow
+			// their plates; subtitles remain on ui_retainedTextScale.
+			viewport.textScale = 1.f;
+		} else if (touchDocument) {
 			// A touch document lays out in the device's own dp: it fits only a
 			// window smaller than 320 dp, and its text takes the player's size
 			// over the device class's default, which the canvas menus need
@@ -1532,38 +1697,106 @@ struct idUserInterfaceRetained::Impl {
 		const bool alt = metadata ? metadata->alt : held.contains(K_ALT) || held.contains(K_RIGHT_ALT) || idKeyInput::IsDown(K_ALT) || idKeyInput::IsDown(K_RIGHT_ALT);
 		std::optional<TextEditCommand> command;
 		std::optional<uiClipboardOperation_t> clipboard;
-		bool commit = false, undo = false, redo = false, mapped = true;
-		switch (key) {
-			case K_LEFTARROW: command = control ? TextEditCommand::WordLeft : TextEditCommand::Left; break;
-			case K_RIGHTARROW: command = control ? TextEditCommand::WordRight : TextEditCommand::Right; break;
-			case K_HOME: command = TextEditCommand::Home; break;
-			case K_END: command = TextEditCommand::End; break;
-			case K_BACKSPACE: if (!control) command = TextEditCommand::Backspace; break;
-			case K_DEL:
-				if (!control && shift) clipboard = uiClipboardOperation_t::Cut;
-				else if (!control && !shift) command = TextEditCommand::Delete;
-				break;
-			case K_INS:
-				if (control && !shift) clipboard = uiClipboardOperation_t::Copy;
-				else if (shift && !control) clipboard = uiClipboardOperation_t::Paste;
-				break;
-			case 'c': if (control && !shift) clipboard = uiClipboardOperation_t::Copy; mapped = control; break;
-			case 'x': if (control && !shift) clipboard = uiClipboardOperation_t::Cut; mapped = control; break;
-			case 'v': if (control && !shift) clipboard = uiClipboardOperation_t::Paste; mapped = control; break;
-			case K_ENTER: case K_KP_ENTER: commit = true; break;
-			// The confirm button commits, south or east (section 13.5).
-			case K_JOY3: case K_JOY4: commit = idKeyInput::MenuControllerKey(key) == K_JOY3; mapped = commit; break;
-			// Space belongs to native text delivery while a field is editing.
-			// It must not also activate the field as an ordinary menu button.
-			case K_SPACE: break;
-			case 'a': if (control) command = TextEditCommand::SelectAll; else mapped = false; break;
-			case 'z': undo = control && !shift; redo = control && shift; mapped = control; break;
-			case 'y': redo = control; mapped = control; break;
-			default: mapped = false; break;
+		bool commit = false, undo = false, redo = false, adminTab = false, mapped = true;
+		std::optional<NumberColorAction> colorAction;
+		int colorDelta = 0;
+		const bool colorField = editing && widget->number->colorEscapes;
+		if (alt && !control && colorField) {
+			switch (key) {
+				case K_LEFTARROW: colorAction = NumberColorAction::Swatch; colorDelta = -1; break;
+				case K_RIGHTARROW: colorAction = NumberColorAction::Swatch; colorDelta = 1; break;
+				case K_UPARROW: colorAction = NumberColorAction::Swatch; colorDelta = -13; break;
+				case K_DOWNARROW: colorAction = NumberColorAction::Swatch; colorDelta = 13; break;
+				case '0': colorAction = NumberColorAction::Default; break;
+				case 'g': colorAction = NumberColorAction::Gradient; break;
+				case K_BACKSPACE: colorAction = NumberColorAction::Clear; break;
+				default: mapped = false; break;
+			}
+		} else if (!alt && !control && colorField &&
+			(key == K_JOY1 || key == K_JOY2 || key == K_JOY16 || key == K_JOY15 || key == K_JOY5 || key == K_JOY6)) {
+			// Controller shortcuts while editing a colorEscapes field:
+			// LB/RB cycle swatches, LT = Default, RT = Gradient, Y = Select All, X = Clear.
+			switch (key) {
+				case K_JOY1: colorAction = NumberColorAction::Swatch; colorDelta = -1; break;
+				case K_JOY2: colorAction = NumberColorAction::Swatch; colorDelta = 1; break;
+				case K_JOY16: colorAction = NumberColorAction::Default; break;
+				case K_JOY15: colorAction = NumberColorAction::Gradient; break;
+				case K_JOY5: command = TextEditCommand::SelectAll; break;
+				case K_JOY6: colorAction = NumberColorAction::Clear; break;
+				default: mapped = false; break;
+			}
+		} else {
+			switch (key) {
+				case K_LEFTARROW: command = control ? TextEditCommand::WordLeft : TextEditCommand::Left; break;
+				case K_RIGHTARROW: command = control ? TextEditCommand::WordRight : TextEditCommand::Right; break;
+				case K_HOME: command = TextEditCommand::Home; break;
+				case K_END: command = TextEditCommand::End; break;
+				case K_BACKSPACE: if (!control) command = TextEditCommand::Backspace; break;
+				case K_DEL:
+					if (!control && shift) clipboard = uiClipboardOperation_t::Cut;
+					else if (!control && !shift) command = TextEditCommand::Delete;
+					break;
+				case K_INS:
+					if (control && !shift) clipboard = uiClipboardOperation_t::Copy;
+					else if (shift && !control) clipboard = uiClipboardOperation_t::Paste;
+					break;
+				case 'c': if (control && !shift) clipboard = uiClipboardOperation_t::Copy; mapped = control; break;
+				case 'x': if (control && !shift) clipboard = uiClipboardOperation_t::Cut; mapped = control; break;
+				case 'v': if (control && !shift) clipboard = uiClipboardOperation_t::Paste; mapped = control; break;
+				case K_ENTER: case K_KP_ENTER: commit = true; break;
+				// The confirm button commits, south or east (section 13.5).
+				case K_JOY3: case K_JOY4: commit = idKeyInput::MenuControllerKey(key) == K_JOY3; mapped = commit; break;
+				// Tab inside the MP Admin Console field triggers console tab completion.
+				case K_TAB:
+					if (!control && !shift && !alt && editing && id == "admin-command") { adminTab = true; }
+					else mapped = false;
+					break;
+				// Space belongs to native text delivery while a field is editing.
+				// It must not also activate the field as an ordinary menu button.
+				case K_SPACE: break;
+				case 'a': if (control) command = TextEditCommand::SelectAll; else mapped = false; break;
+				case 'z': undo = control && !shift; redo = control && shift; mapped = control; break;
+				case 'y': redo = control; mapped = control; break;
+				default: mapped = false; break;
+			}
 		}
 		const auto identity = editing ? widget->number->identity : NumberEditIdentity{};
 		const auto claim = input.ClaimTextKey(key,mapped ? identity.session : 0,down,repeated);
 		if (claim == Input::TextKey::Unclaimed) return false;
+		if (adminTab) {
+			if (claim == Input::TextKey::Press && editing) {
+				state.Set("card.admin.command", widget->number->state.text.c_str());
+				state.SetBool("card.admin.command_tab", true);
+				runtime->CancelNumberEdit(id, identity, RetainedUI_PresentationTime());
+				if (sessionRequests.size() < 256) {
+					sessionRequests.push_back("mpAdminConsole");
+				}
+			}
+			return true;
+		}
+		if (colorAction) {
+			if (claim == Input::TextKey::Consumed || !editing) return true;
+			std::string error; const double now = RetainedUI_PresentationTime();
+			if (*colorAction == NumberColorAction::Swatch) {
+				const auto& st = widget->number->state;
+				const auto parsed = ParseColoredString(st.text);
+				const auto visA = MapRawToVisibleOffset(parsed,st.anchor);
+				const auto visC = MapRawToVisibleOffset(parsed,st.caret);
+				ColorPaint cur = widget->number->brushExplicit ? widget->number->activeBrush : InheritedPaintAt(parsed,visC);
+				if (visA != visC) {
+					const auto lo = (std::min)(visA,visC);
+					for (const auto& ch : parsed.chars) {
+						if (ch.visEnd > lo && ch.utf8 != " " && ch.utf8 != "\t") { cur = ch.paint; break; }
+					}
+				}
+				int idx = cur.NearestRainbowIndex();
+				idx = idx < 0 ? (colorDelta > 0 ? 0 : kRainbowColorCount - 1) : (idx + colorDelta + kRainbowColorCount) % kRainbowColorCount;
+				runtime->ApplyNumberColor(id,identity,NumberColorAction::Swatch,idx,error,now);
+			} else if (claim != Input::TextKey::Repeat) {
+				runtime->ApplyNumberColor(id,identity,*colorAction,0,error,now);
+			}
+			return true;
+		}
 		if (claim == Input::TextKey::Consumed || !editing || alt) return true;
 		std::string error; const double now = RetainedUI_PresentationTime();
 		// The runtime refreshes readback and validates this exact identity again.
@@ -1591,7 +1824,7 @@ struct idUserInterfaceRetained::Impl {
 	void Pointer(bool force = true) {
 		Viewport viewport;
 		if (!RetainedUI_DefaultViewport(viewport)) return;
-		const CursorTransform transform(viewport);
+		const CursorTransform transform(viewport, !servesConsole);
 		const float x = (cursorX*transform.sx+transform.ox+viewport.originX)/viewport.pixelDensityX;
 		const float y = (cursorY*transform.sy+transform.oy+viewport.originY)/viewport.pixelDensityY;
 		// Wheel input needs current coordinates, but an unchanged position must
@@ -1621,30 +1854,65 @@ size_t idUserInterfaceRetained::Size() { return sizeof(*this)+sizeof(Impl)+impl-
 int idUserInterfaceRetained::NumTransitions() { return static_cast<int>(impl->document.Model().timelines.size()); }
 
 // The parse UI_RetainedPrefetchDocuments made of this source, if it made one.
+// `source` is left empty when the parsed document cache supplied the parse;
+// the document holds its bytes on every path.
 bool UI_RetainedTakePrefetched(const std::string& path, int size, std::string& source, ID_TIME_T& stamp, Document& document);
+bool UI_RetainedLookupParsedDocumentCache(const std::string& path, int size, ID_TIME_T& stamp, Document& document);
+void UI_RetainedStoreParsedDocumentCache(const std::string& path, int size, ID_TIME_T contentStamp, const Document& document);
 
 // The touch variant's own document for a menu (docs/dev/ui/interface-variants.md):
-// guis/menu/touch/<name>.rui stands for guis/menu/[<folder>/]<name>[_awakening|_strogg].rui
-// while the interface variant is touch, where that file exists.
-static std::string UI_RetainedTouchPath(const std::string& logical) {
+// guis/menu/touch/<name>.rui stands for guis/menu/[<folder>/]<name>.rui while
+// the interface variant is touch. A family-styled document (e.g.
+// loadgame_strogg.rui or game_awakening.rui) checks its exact family touch
+// document first and falls back to the base touch document if only that exists.
+static std::string UI_RetainedTouchPath(const std::string& logical, bool stripFamily) {
 	static const std::string menus = "guis/menu/", touch = "guis/menu/touch/";
 	if (logical.compare(0,menus.size(),menus) != 0 || logical.compare(0,touch.size(),touch) == 0 || logical.size() < 5) return {};
 	const auto slash = logical.find_last_of('/');
 	std::string name = logical.substr(slash+1,logical.size()-slash-1-4);
-	for (const std::string suffix : {"_awakening","_strogg"}) {
-		if (name.size() > suffix.size() && name.compare(name.size()-suffix.size(),suffix.size(),suffix) == 0) { name.resize(name.size()-suffix.size()); break; }
+	if (stripFamily) {
+		for (const std::string suffix : {"_awakening","_strogg"}) {
+			if (name.size() > suffix.size() && name.compare(name.size()-suffix.size(),suffix.size(),suffix) == 0) { name.resize(name.size()-suffix.size()); break; }
+		}
 	}
 	return touch+name+".rui";
 }
 static std::string UI_RetainedVariantPath(const std::string& logical) {
 	if (RetainedUI_InterfaceVariant() != openq4::ui::InterfaceVariant::Touch) return logical;
-	const auto touch = UI_RetainedTouchPath(logical);
-	if (touch.empty()) return logical;
+	const auto exact = UI_RetainedTouchPath(logical,false);
+	if (exact.empty()) return logical;
 	// The packs do not change while the game runs; ask the file system once a path.
-	static std::map<std::string,bool> exists;
-	auto found = exists.find(touch);
-	if (found == exists.end()) found = exists.emplace(touch,fileSystem->ReadFile(touch.c_str(),nullptr) > 0).first;
-	return found->second ? touch : logical;
+	static std::map<std::string,std::string> resolved;
+	auto found = resolved.find(logical);
+	if (found == resolved.end()) {
+		std::string target = logical;
+		if (fileSystem->ReadFile(exact.c_str(),nullptr) > 0) {
+			target = exact;
+		} else {
+			const auto base = UI_RetainedTouchPath(logical,true);
+			if (!base.empty() && base != exact && fileSystem->ReadFile(base.c_str(),nullptr) > 0) target = base;
+		}
+		found = resolved.emplace(logical,std::move(target)).first;
+	}
+	return found->second;
+}
+
+// Menu text size (ui_retainedTextScale) scales menus, loading screens, the
+// console and subtitles; fixed-geometry HUD instruments and weapon scopes
+// carry their own layout scale (ui_hudScale) and stay at 100 % typography so
+// device defaults such as Android's 150 % menu text never overflow their
+// gauges.
+static bool UI_RetainedUsesMenuTextScale(const std::string& logical) {
+	std::string folded;
+	folded.reserve(logical.size());
+	for (unsigned char ch : logical) {
+		if (ch == '\\') folded.push_back('/');
+		else if (ch >= 'A' && ch <= 'Z') folded.push_back(static_cast<char>(ch + ('a' - 'A')));
+		else folded.push_back(static_cast<char>(ch));
+	}
+	if (folded == "guis/hud/subtitles.rui") return true;
+	if (folded.starts_with("guis/hud/") || folded.starts_with("guis/weapons/")) return false;
+	return true;
 }
 
 bool idUserInterfaceRetained::InitFromFile(const char* qpath, bool rebuild, bool cache) {
@@ -1659,10 +1927,14 @@ bool idUserInterfaceRetained::InitFromFile(const char* qpath, bool rebuild, bool
 	const int loadStarted = Sys_Milliseconds();
 	// A worker that parsed the document read it too, from the file as it is now
 	// (UI_RetainedTakePrefetched): the load takes its bytes rather than
-	// inflating the whole document again on this thread.
+	// inflating the whole document again on this thread. Failing that, check
+	// the bounded content-stamped parsed document cache so repeat loads skip
+	// disk inflation and JSON parsing altogether.
 	std::string source;
 	const bool prefetched = UI_RetainedTakePrefetched(path,expectedSize,source,stamp,candidate);
-	if (!prefetched) {
+	const bool cachedParse = !prefetched && UI_RetainedLookupParsedDocumentCache(path,expectedSize,stamp,candidate);
+	const bool preParsed = prefetched || cachedParse;
+	if (!preParsed) {
 		void* data = nullptr;
 		const int size = fileSystem->ReadFile(path.c_str(),&data,&stamp);
 		if (size < 0 || !data) return false;
@@ -1670,15 +1942,26 @@ bool idUserInterfaceRetained::InitFromFile(const char* qpath, bool rebuild, bool
 		source.assign(static_cast<const char*>(data),static_cast<size_t>(size));
 		fileSystem->FreeFile(data);
 	}
-	if (!prefetched && !candidate.Load(source,diagnostics)) {
+	if (!preParsed && !candidate.Load(source,diagnostics)) {
 		for (const auto& diagnostic : diagnostics) common->Warning("retained GUI %s:%u:%u %s: %s",path.c_str(),
 			static_cast<unsigned>(diagnostic.line),static_cast<unsigned>(diagnostic.column),diagnostic.pointer.c_str(),diagnostic.message.c_str());
 		return false;
 	}
 	if (!ValidateApplication(candidate.Model(),error)) { impl->Error(error); return false; }
+	// From here the loaded bytes are read from the document: a parse the cache
+	// supplied leaves `source` empty.
+	if (!cachedParse) {
+		ID_TIME_T contentStamp = FILE_NOT_FOUND_TIMESTAMP;
+		if (fileSystem->ReadFileContentStamp(path.c_str(),nullptr,&contentStamp) == static_cast<int>(candidate.Source().size()) &&
+			contentStamp != FILE_NOT_FOUND_TIMESTAMP) {
+			candidate.SnapshotIdentity(path);
+			UI_RetainedStoreParsedDocumentCache(path,static_cast<int>(candidate.Source().size()),contentStamp,candidate);
+		}
+	}
 	StateValues application;
 	std::string snapshot;
-	const bool same = impl->Prepare() && path == impl->loadedPath.c_str() && source == impl->document.Source();
+	const bool same = impl->Prepare() && path == impl->loadedPath.c_str() &&
+		(&candidate.Source() == &impl->document.Source() || candidate.Source() == impl->document.Source());
 	if (!same && !ApplicationState(candidate.Model(),impl->state,application,error)) { impl->Error(error); return false; }
 	if (same && !impl->RuntimeView()->SaveSnapshot(snapshot,error,RetainedUI_PresentationTime())) { impl->Error(error); return false; }
 	// The same page in the other variant's document (Redraw's swap): it keeps
@@ -1708,6 +1991,7 @@ bool idUserInterfaceRetained::InitFromFile(const char* qpath, bool rebuild, bool
 	impl->RuntimeView()->ReleaseInputSources();
 	impl->document = std::move(candidate); impl->path = logical.c_str(); impl->loadedPath = path.c_str(); impl->stamp = stamp;
 	impl->touchDocument = path != logical;
+	impl->usesMenuTextScale = UI_RetainedUsesMenuTextScale(logical);
 	impl->IndexApplication();
 	if (!same) {
 		impl->initialized = false;
@@ -1721,9 +2005,9 @@ bool idUserInterfaceRetained::InitFromFile(const char* qpath, bool rebuild, bool
 	RegisterLoaded(); RefreshThinking();
 	PrecacheImages(impl->document.Model().root);
 	common->Printf("RETAINED_GUI_LOADED %s\n",path.c_str());
-	// How long the page kept the frame, and whether a worker had parsed it.
+	// How long the page kept the frame, and whether a worker or document cache parsed it.
 	common->DPrintf("retained GUI %s loaded in %d ms (%s)\n",path.c_str(),Sys_Milliseconds()-loadStarted,
-		prefetched ? "parse prefetched" : "parsed here");
+		prefetched ? "parse prefetched" : (cachedParse ? "parse cached" : "parsed here"));
 	return true;
 }
 
@@ -1905,7 +2189,7 @@ void idUserInterfaceRetained::SetKeyBindingNames() {
 				const std::string slotName = name + families[family] + std::to_string(slot);
 				if (!states.contains(slotName)) break;
 				const int key = slot < keys[family].size() ? keys[family][slot] : -1;
-				SetStateString(slotName.c_str(),key >= 0 ? va("^ik%02x",key & 0xff) : "");
+				SetStateString(slotName.c_str(),key >= 0 ? va(key >= 256 ? "^ij%02x" : "^ik%02x",key & 0xff) : "");
 				if (states.contains(slotName + ".arrow")) SetStateInt((slotName + ".arrow").c_str(),
 					key == K_UPARROW ? 1 : key == K_DOWNARROW ? 2 : key == K_LEFTARROW ? 3 : key == K_RIGHTARROW ? 4 : 0);
 			}
@@ -1918,7 +2202,7 @@ void idUserInterfaceRetained::SetKeyBindingNames() {
 
 void idUserInterfaceRetained::SetCursor(float x, float y) {
 	Viewport viewport; RetainedUI_DefaultViewport(viewport);
-	const CursorTransform transform(viewport);
+	const CursorTransform transform(viewport, !impl->servesConsole);
 	if (transform.sx <= 0 || transform.sy <= 0) return;
 	impl->cursorX = std::isfinite(x) ? idMath::ClampFloat(-transform.ox/transform.sx,(viewport.width-transform.ox)/transform.sx,x) : 0;
 	impl->cursorY = std::isfinite(y) ? idMath::ClampFloat(-transform.oy/transform.sy,(viewport.height-transform.oy)/transform.sy,y) : 0;
@@ -2022,6 +2306,7 @@ const char* idUserInterfaceRetained::HandleEvent(const sysEvent_t* event, int ti
 		impl->TypeCharacter(event->evValue);
 	}
 	impl->input.Advance(RetainedUI_PresentationTime()); impl->ApplyInput();
+	impl->FlushCreateServerDrafts(false,false);
 	if (lifted) {
 		impl->RuntimeView()->PointerMove(std::numeric_limits<float>::quiet_NaN(),0,RetainedUI_PresentationTime());
 		impl->routedPointerValid = false;
@@ -2044,9 +2329,9 @@ const char* idUserInterfaceRetained::Activate(bool value, int time) {
 	if (impl->active != value) impl->Quarantine();
 	impl->active = value;
 	impl->settingsClosePending = !value;
-	// The HDR calibration pattern (SYSTEM's HDR Output rows, VK-08) belongs to
-	// the open page: no closing menu leaves it across the game.
-	if (!value && cvarSystem->GetCVarBool("r_hdrOutputCalibration")) cvarSystem->SetCVarBool("r_hdrOutputCalibration",false);
+	// The HDR calibration pattern / screen (SYSTEM's HDR Output rows, VK-08)
+	// belongs to the open page: no closing menu leaves it across the game.
+	if (!value && cvarSystem->GetCVarInteger("r_hdrOutputCalibration") != 0) cvarSystem->SetCVarInteger("r_hdrOutputCalibration",0);
 	HandleNamedEvent(value ? "onActivate" : "onDeactivate");
 	if (!value && impl->actions.empty()) {
 		UI_SettingsCloseOwner(impl->settingsOwner); impl->settingsClosePending = false;
@@ -2101,7 +2386,7 @@ void idUserInterfaceRetained::DrawCursor() {
 	if (impl->suspended && !impl->pointerPlaced) return;
 	Viewport viewport;
 	if (!RetainedUI_DefaultViewport(viewport)) return;
-	const CursorTransform transform(viewport);
+	const CursorTransform transform(viewport, !impl->servesConsole);
 	const float px = impl->cursorX*transform.sx+transform.ox, py = impl->cursorY*transform.sy+transform.oy;
 	if (impl->document.Model().canvasHeight > 0) viewport.canvasHeight = static_cast<float>(impl->document.Model().canvasHeight);
 	viewport.canvasMinWidth = static_cast<float>(impl->document.Model().canvasMinWidth);
@@ -2172,6 +2457,39 @@ bool idUserInterfaceRetained::DispatchApplicationActions(const char* command, bo
 		if (invocation.operation == "session.menu") {
 			// Validated again at resolution; the session maps the verb itself.
 			const auto& command = std::get<std::string>(invocation.arguments.at("command"));
+			// On touch, tapping Send/Tab beside a text_row flushes any uncommitted
+			// draft into its state key before dispatching the command to Session.
+			if (command == "mpSummaryChat" || command == "mpAdminConsole" || command == "mpPreyChat" || command == "mpPreyName") {
+				const char* fieldIds[2] = {nullptr, nullptr};
+				if (command == "mpSummaryChat") fieldIds[0] = "summary-chat-field";
+				else if (command == "mpAdminConsole") fieldIds[0] = "admin-command";
+				else if (command == "mpPreyChat") fieldIds[0] = "chat-field";
+				else { fieldIds[0] = "player-name"; fieldIds[1] = "mp_name-field"; }
+				const char* stateKey = (command == "mpSummaryChat") ? "card.summary.chat_entry"
+					: (command == "mpAdminConsole") ? "card.admin.command"
+					: (command == "mpPreyChat") ? "mp.chat.text"
+					: "mp.name";
+				for (const char* fieldId : fieldIds) {
+					if (!fieldId) continue;
+					if (const auto widget = impl->RuntimeView()->GetWidgetState(fieldId);
+						widget && widget->role == ControlRole::Number && widget->number && widget->number->dirty && !widget->number->state.text.empty()) {
+						impl->state.Set(stateKey, widget->number->state.text.c_str());
+						impl->RuntimeView()->CancelNumberEdit(fieldId, widget->number->identity, RetainedUI_PresentationTime());
+					}
+				}
+			} else if (command == "joinSearchClear") {
+				impl->RuntimeView()->CancelNumberEdit("find-search", {}, RetainedUI_PresentationTime());
+			} else if (command == "mpCallVote") {
+				impl->FlushCreateServerDrafts(true, true);
+			} else if (command == "videoApply") {
+				impl->FlushCreateServerDrafts(true, true);
+			} else if (command == "createStart") {
+				impl->FlushCreateServerDrafts(true,true);
+			} else if (command == "createResetDefaults") {
+				impl->CancelCreateServerDrafts();
+			} else if (command == "createRevert") {
+				impl->CancelCreateServerDrafts(impl->state.GetString("create.revert"));
+			}
 			const auto request = SessionMenuPlayerCommand(command) ? SessionMenuPlayerRequest(invocation) :
 				SessionMenuSaveCommand(command) ? SessionMenuSaveRequest(invocation) :
 				SessionMenuBuyCommand(command) ? SessionMenuBuyRequest(invocation) : std::optional<std::string>(command);
@@ -2690,6 +3008,15 @@ bool UI_RetainedDiagnostic(idUserInterface* gui, const idCmdArgs& args) {
 		} else if (operation == "input" && args.Argc() == 5) {
 			TextInputEvent event;
 			if (MakeTextInputCommit(args.Argv(4),event,error)) okay = runtime->ApplyNumberInput(id,identity,event,error,now);
+		} else if (operation == "color" && args.Argc() == 5) {
+			const std::string mode(args.Argv(4));
+			std::int64_t swatch = -1;
+			if (mode == "default") okay = runtime->ApplyNumberColor(id,identity,NumberColorAction::Default,0,error,now);
+			else if (mode == "gradient") okay = runtime->ApplyNumberColor(id,identity,NumberColorAction::Gradient,0,error,now);
+			else if (mode == "clear") okay = runtime->ApplyNumberColor(id,identity,NumberColorAction::Clear,0,error,now);
+			else if (mode == "all") okay = runtime->NumberCommand(id,identity,TextEditCommand::SelectAll,false,error,now);
+			else if (integer(args.Argv(4),swatch) && swatch >= 0 && swatch < kRainbowColorCount)
+				okay = runtime->ApplyNumberColor(id,identity,NumberColorAction::Swatch,static_cast<int>(swatch),error,now);
 		} else if (operation == "undo" && args.Argc() == 4) okay = runtime->UndoNumberEdit(id,identity,false,error,now);
 		else if (operation == "redo" && args.Argc() == 4) okay = runtime->UndoNumberEdit(id,identity,true,error,now);
 		else if (operation == "commit" && args.Argc() == 4) {
@@ -2700,6 +3027,7 @@ bool UI_RetainedDiagnostic(idUserInterface* gui, const idCmdArgs& args) {
 		if (!okay && !error.empty()) impl.Error(error);
 	} else if (verb == "focus" && args.Argc() == 3) {
 		okay = impl.RuntimeView()->FocusControl(args.Argv(2),RetainedUI_PresentationTime());
+		if (okay) impl.FlushCreateServerDrafts(false,false);
 	} else if (verb == "pointer" && args.Argc() == 4) {
 		// The cursor at a point of the 640x480 screen, as the mouse would put
 		// it, without a device: hover follows, and it shows in a capture.
@@ -2713,6 +3041,7 @@ bool UI_RetainedDiagnostic(idUserInterface* gui, const idCmdArgs& args) {
 		for (const bool down : {true,false}) {
 			impl.Pointer(); impl.input.Pointer(K_MOUSE1,down,now);
 			impl.input.Advance(now); impl.ApplyInput();
+			impl.FlushCreateServerDrafts(false,false);
 		}
 		impl.CollectActions(true); impl.PlayCues(); okay = true;
 	} else if (verb == "menu" && args.Argc() == 4 && (!idStr::Cmp(args.Argv(3),"0") || !idStr::Cmp(args.Argv(3),"1"))) {
@@ -2722,6 +3051,7 @@ bool UI_RetainedDiagnostic(idUserInterface* gui, const idCmdArgs& args) {
 		const auto input = inputs.find(args.Argv(2));
 		if (input != inputs.end()) {
 			impl.RuntimeView()->MenuAction(input->second,args.Argv(3)[0] == '1',RetainedUI_PresentationTime());
+			impl.FlushCreateServerDrafts(false,false);
 			impl.CollectActions(true); okay = true;
 		}
 	} else if (verb == "state" && args.Argc() == 4) {
@@ -2787,6 +3117,16 @@ void UI_RetainedReloadImage( const char *source ) {
 bool UI_RetainedViewFailed(idUserInterface* gui) {
 	const auto found = std::find(diagnosticViews.begin(),diagnosticViews.end(),gui);
 	return found == diagnosticViews.end() || RetainedUI_ViewFailed((*found)->impl->view);
+}
+
+bool UI_RetainedNamedEventExists(idUserInterface* gui, const char* eventName) {
+	if (eventName == nullptr || eventName[0] == '\0') return false;
+	const auto* model = UI_RetainedDocumentModel(gui);
+	if (model == nullptr) return false;
+	const std::string key(eventName);
+	if (model->events.contains(key)) return true;
+	return std::any_of(model->timelines.begin(), model->timelines.end(),
+		[&](const Timeline& timeline) { return timeline.id == key; });
 }
 
 const openq4::ui::DocumentModel* UI_RetainedDocumentModel(idUserInterface* gui) {
@@ -2868,7 +3208,7 @@ bool UI_RetainedNodeRect(idUserInterface* gui, const char* node, float& x, float
 	auto* runtime = (*found)->impl->RuntimeView();
 	Viewport viewport; Bounds bounds;
 	if (!runtime || !RetainedUI_DefaultViewport(viewport) || !runtime->GetBounds(node,bounds)) return false;
-	const CursorTransform transform(viewport);
+	const CursorTransform transform(viewport, false);
 	if (transform.sx <= 0 || transform.sy <= 0 || !std::isfinite(bounds.x) || !std::isfinite(bounds.y) ||
 		!std::isfinite(bounds.width) || !std::isfinite(bounds.height)) return false;
 	x = (bounds.x-transform.ox)/transform.sx; y = (bounds.y-transform.oy)/transform.sy;
@@ -2883,7 +3223,7 @@ bool UI_RetainedTextCarets(idUserInterface* gui, const char* node, const char* t
 	auto* runtime = (*found)->impl->RuntimeView();
 	Viewport viewport;
 	if (!runtime || !RetainedUI_DefaultViewport(viewport) || !runtime->QueryTextCarets(node,text,carets)) return false;
-	const CursorTransform transform(viewport);
+	const CursorTransform transform(viewport, false);
 	if (transform.sx <= 0) { carets.clear(); return false; }
 	for (float& caret : carets) caret /= transform.sx;
 	return true;
@@ -2896,7 +3236,7 @@ bool UI_RetainedPointerOver(idUserInterface* gui, const char* node) {
 	auto* runtime = impl.RuntimeView();
 	Viewport viewport; Bounds bounds;
 	if (!runtime || !RetainedUI_DefaultViewport(viewport) || !runtime->GetBounds(node,bounds)) return false;
-	const CursorTransform transform(viewport);
+	const CursorTransform transform(viewport, !impl.servesConsole);
 	const float px = impl.cursorX*transform.sx+transform.ox, py = impl.cursorY*transform.sy+transform.oy;
 	return px >= bounds.x && px < bounds.x+bounds.width && py >= bounds.y && py < bounds.y+bounds.height;
 }
@@ -3071,6 +3411,16 @@ struct PrefetchedDocument {
 	bool read = false, loaded = false;
 	std::unique_ptr<idJobList> job;
 };
+// The document keeps the verbatim source it was parsed from (Document::Source).
+struct CachedParsedDocument {
+	std::string path;
+	int size = 0;
+	ID_TIME_T contentStamp = FILE_NOT_FOUND_TIMESTAMP;
+	Document document;
+};
+constexpr size_t MAX_CACHED_PARSED_DOCUMENTS = 24;
+std::vector<CachedParsedDocument> parsedDocumentCache;
+
 std::vector<std::unique_ptr<PrefetchedDocument>> prefetchedDocuments;
 void ParsePrefetchedDocument(const idJobContext& context) {
 	auto& entry = *static_cast<PrefetchedDocument*>(context.data);
@@ -3087,9 +3437,12 @@ void UI_RetainedPrefetchDocuments( const char *const *paths, int count ) {
 	// Parsed inline, they would only move the wait.
 	if ( paths == NULL || !jobSystem.IsInitialized() || jobSystem.IsSynchronous() ) return;
 	for ( int i = 0; i < count; ++i ) {
-		const char *path = paths[i];
-		if ( path == NULL || !UI_IsRetainedPath( path ) ||
-				std::any_of( prefetchedDocuments.begin(), prefetchedDocuments.end(), [&]( const auto &entry ) { return entry->path == path; } ) ) {
+		if ( paths[i] == NULL || !UI_IsRetainedPath( paths[i] ) ) {
+			continue;
+		}
+		const std::string resolved = UI_RetainedVariantPath( paths[i] );
+		const char *path = resolved.c_str();
+		if ( std::any_of( prefetchedDocuments.begin(), prefetchedDocuments.end(), [&]( const auto &entry ) { return entry->path == path; } ) ) {
 			continue;
 		}
 		// The open stays on this thread; the worker reads the opened file. A
@@ -3104,6 +3457,16 @@ void UI_RetainedPrefetchDocuments( const char *const *paths, int count ) {
 		entry->path = path;
 		entry->size = size;
 		entry->contentStamp = contentStamp;
+		const auto cached = std::find_if(parsedDocumentCache.begin(),parsedDocumentCache.end(),[&](const CachedParsedDocument& c) {
+			return c.path == entry->path && c.size == size && c.contentStamp == contentStamp;
+		});
+		if (cached != parsedDocumentCache.end()) {
+			entry->document = cached->document;
+			entry->read = true;
+			entry->loaded = true;
+			prefetchedDocuments.push_back( std::move( entry ) );
+			continue;
+		}
 		entry->file = fileSystem->OpenFileRead( path );
 		if ( entry->file == nullptr || entry->file->Length() != size ) continue;
 		entry->job = jobSystem.CreateJobList( "retained-document-parse", 1 );
@@ -3112,6 +3475,57 @@ void UI_RetainedPrefetchDocuments( const char *const *paths, int count ) {
 		if ( submitted != idJobSubmitResult::ACCEPTED && submitted != idJobSubmitResult::EXECUTED_SYNCHRONOUSLY ) continue;
 		prefetchedDocuments.push_back( std::move( entry ) );
 	}
+}
+
+bool UI_RetainedLookupParsedDocumentCache(const std::string& path, int size, ID_TIME_T& stamp, Document& document) {
+	if (parsedDocumentCache.empty() || size <= 0) return false;
+	const auto found = std::find_if(parsedDocumentCache.begin(),parsedDocumentCache.end(),[&](const CachedParsedDocument& c) {
+		return c.path == path && c.size == size;
+	});
+	if (found == parsedDocumentCache.end()) return false;
+	ID_TIME_T contentStamp = FILE_NOT_FOUND_TIMESTAMP;
+	if (fileSystem->ReadFileContentStamp(path.c_str(),nullptr,&contentStamp) != size ||
+		contentStamp == FILE_NOT_FOUND_TIMESTAMP || contentStamp != found->contentStamp) {
+		parsedDocumentCache.erase(found);
+		return false;
+	}
+	fileSystem->ReadFile(path.c_str(),nullptr,&stamp);
+	document = found->document;
+	if (std::next(found) != parsedDocumentCache.end()) {
+		CachedParsedDocument promoted = std::move(*found);
+		parsedDocumentCache.erase(found);
+		parsedDocumentCache.push_back(std::move(promoted));
+	}
+	return true;
+}
+
+void UI_RetainedStoreParsedDocumentCache(const std::string& path, int size, ID_TIME_T contentStamp, const Document& document) {
+	if (size <= 0 || contentStamp == FILE_NOT_FOUND_TIMESTAMP) return;
+	const auto found = std::find_if(parsedDocumentCache.begin(),parsedDocumentCache.end(),[&](const CachedParsedDocument& c) {
+		return c.path == path;
+	});
+	if (found != parsedDocumentCache.end()) {
+		// A load of the cached parse itself (a prefetch the cache served) only
+		// makes the entry the most recent.
+		if (found->size == size && found->contentStamp == contentStamp && &found->document.Source() == &document.Source()) {
+			std::rotate(found,std::next(found),parsedDocumentCache.end());
+			return;
+		}
+		parsedDocumentCache.erase(found);
+	}
+	while (parsedDocumentCache.size() >= MAX_CACHED_PARSED_DOCUMENTS) {
+		parsedDocumentCache.erase(parsedDocumentCache.begin());
+	}
+	CachedParsedDocument entry;
+	entry.path = path;
+	entry.size = size;
+	entry.contentStamp = contentStamp;
+	entry.document = document;
+	parsedDocumentCache.push_back(std::move(entry));
+}
+
+void UI_RetainedClearDocumentCache() {
+	parsedDocumentCache.clear();
 }
 
 bool UI_RetainedTakePrefetched(const std::string& path, int size, std::string& source, ID_TIME_T& stamp, Document& document) {
@@ -3126,11 +3540,14 @@ bool UI_RetainedTakePrefetched(const std::string& path, int size, std::string& s
 	ID_TIME_T contentStamp = FILE_NOT_FOUND_TIMESTAMP;
 	// The parse may still be running on its worker: the startup or loading
 	// screen keeps presenting while this waits for it.
-	while (!entry->job->TryWait()) {
-		common->LoadingCheckpoint();
-		std::this_thread::yield();
+	if (entry->job) {
+		while (!entry->job->TryWait()) {
+			common->LoadingCheckpoint();
+			std::this_thread::yield();
+		}
+		if (!entry->job->Wait()) return false;
 	}
-	if (!entry->job->Wait() || !entry->read || !entry->loaded || size != entry->size ||
+	if (!entry->read || !entry->loaded || size != entry->size ||
 		fileSystem->ReadFileContentStamp(path.c_str(),nullptr,&contentStamp) != size ||
 		contentStamp == FILE_NOT_FOUND_TIMESTAMP || contentStamp != entry->contentStamp) return false;
 	fileSystem->ReadFile(path.c_str(),nullptr,&stamp);
@@ -3148,7 +3565,9 @@ void UI_RetainedPrefetchClear() {
 namespace {
 // A parse no load took, dropped.
 void DropPrefetched(const char* path) {
-	const auto found = std::find_if(prefetchedDocuments.begin(),prefetchedDocuments.end(),[&](const auto& entry) { return path != nullptr && entry->path == path; });
+	if (path == nullptr) return;
+	const std::string resolved = UI_RetainedVariantPath(path);
+	const auto found = std::find_if(prefetchedDocuments.begin(),prefetchedDocuments.end(),[&](const auto& entry) { return entry->path == resolved; });
 	if (found != prefetchedDocuments.end()) prefetchedDocuments.erase(found);
 }
 bool AwakeningGame() {
@@ -3170,6 +3589,12 @@ constexpr const char* QuickChatDocument = "guis/hud/quick_chat.rui";
 constexpr const char* ViewEffectsDocument = "guis/hud/view_effects.rui";
 std::vector<const char*> GameplayDocuments(bool multiplayer) {
 	std::vector<const char*> documents;
+#if defined(HUMANHEAD)
+	(void)multiplayer;
+	documents.push_back("guis/hud/weapon_wheel.rui");
+	documents.push_back("guis/hud/capture_notice.rui");
+	return documents;
+#else
 	const bool awakening = !multiplayer && AwakeningGame();
 	if (idRemasteredHud::Enabled()) {
 		for (const char* source : multiplayer ? std::span<const char* const>(MultiplayerHudSources) :
@@ -3178,27 +3603,26 @@ std::vector<const char*> GameplayDocuments(bool multiplayer) {
 	}
 	if (multiplayer) {
 		documents.push_back(WheelDocuments[0]);
-#if defined(HUMANHEAD)
-		// Prey ships this wheel, not the marine one. A multiplayer client spawns
-		// after the level load, so the parse has to start while the level loads.
-		documents.push_back("guis/hud/weapon_wheel.rui");
-#endif
 		documents.push_back(QuickChatDocument);
 	}
 	else for (const char* wheel : awakening ? std::span<const char* const>(AwakeningWheelDocuments) : std::span<const char* const>(WheelDocuments)) documents.push_back(wheel);
 	documents.push_back(ViewEffectsDocument);
 	return documents;
+#endif
 }
 }
 
 bool UI_RetainedPrefetchReady( const char *path ) {
 	if (path == nullptr) return false;
-	const auto found = std::find_if(prefetchedDocuments.begin(),prefetchedDocuments.end(),[&](const auto& entry) { return entry->path == path; });
-	return found != prefetchedDocuments.end() && (*found)->job->TryWait();
+	const std::string resolved = UI_RetainedVariantPath(path);
+	const auto found = std::find_if(prefetchedDocuments.begin(),prefetchedDocuments.end(),[&](const auto& entry) { return entry->path == resolved; });
+	return found != prefetchedDocuments.end() && ((*found)->job == nullptr || (*found)->job->TryWait());
 }
 
 bool UI_RetainedPrefetched( const char *path ) {
-	return path != nullptr && std::any_of(prefetchedDocuments.begin(),prefetchedDocuments.end(),[&](const auto& entry) { return entry->path == path; });
+	if (path == nullptr) return false;
+	const std::string resolved = UI_RetainedVariantPath(path);
+	return std::any_of(prefetchedDocuments.begin(),prefetchedDocuments.end(),[&](const auto& entry) { return entry->path == resolved; });
 }
 
 void UI_RetainedPrefetchGameplayDocuments( bool multiplayer ) {
@@ -3226,6 +3650,7 @@ int RetainedUI_KeyGlyph( int, idStr &label ) { label.Clear(); return 0; }
 void UI_RetainedPrefetchDocuments( const char *const *, int ) {}
 bool UI_RetainedPrefetchReady( const char * ) { return false; }
 void UI_RetainedPrefetchClear() {}
+void UI_RetainedClearDocumentCache() {}
 void UI_RetainedPrefetchGameplayDocuments( bool ) {}
 void UI_RetainedSettleGameplayDocuments( bool ) {}
 bool UI_RetainedPrefetched( const char * ) { return false; }

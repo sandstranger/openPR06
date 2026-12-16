@@ -1,6 +1,7 @@
 // Copyright (C) 2026 DarkMatter Productions. GPL-3.0-or-later.
 #pragma once
 #include "Document.h"
+#include "ColorText.h"
 #include "ScrollGeometry.h"
 #include "TextEdit.h"
 #include "TextEditCommand.h"
@@ -60,9 +61,16 @@ struct NumberNativeCandidate {
 };
 // ClipboardMasked: a masked field refused a copy or cut (it stays last).
 enum class NumberEditNotice { None, ClipboardReadFailed, ClipboardWriteFailed, ClipboardRejected, ClipboardMasked };
+enum class NumberColorAction { Swatch, Default, Gradient, Clear };
 struct NumberEditView {
 	NumberEditNotice notice = NumberEditNotice::None;
 	bool masked = false; // The field presents a mask (NumberSpec::masked).
+	bool colorEscapes = false; // The field hides caret color escapes and enables the color editor.
+	ColorPaint activeBrush = ColorPaint::Default();
+	bool brushExplicit = false;
+	int gradientPreset = 0;
+	bool lastWasGradient = false;
+	std::size_t maxBytes = 1024;
 	TextEditState state;
 	std::optional<TextInputEvent> composition;
 	NumberEditIdentity identity;
@@ -191,6 +199,10 @@ public:
         std::uint64_t revision, const ScrollReadback&, bool revealConsumed);
     bool ChoiceScrollPulse(const std::string&, ScrollStep);
     bool ChoiceScrollReady(const std::string&) const;
+    // Direct touch drag scrolling inside an open choice popup (section 13.6).
+    bool SetChoiceScrollOffset(const std::string& id, double offsetPixels);
+    // Cancel an armed option/thumb press inside an open popup without closing it.
+    void CancelPopupArm();
     // Programmatic local popup state, without device events or value proposals.
     // Open requires focused eligibility and no held/armed input. Close and
     // scroll name the exact opening; scroll additionally binds current layout.
@@ -260,6 +272,7 @@ public:
 	void CueFocus(const std::string& node) { if (cues.size() < 64) cues.push_back({ControlCue::Kind::Focus,node}); }
 	bool PointerHeld() const { return pointerHeld; }
 	bool CanActivate(const std::string& id) const { return !focusPending && Eligible(id); }
+	bool ControlEligible(const std::string& id) const { return Eligible(id); }
 	bool Overflowed() const { return overflowed; }
 	// Capture persistent semantics only. Restore cancels queued actions/arms and
 	// hover, preserves receiving-instance held latches, and awaits fresh bounds.
@@ -294,6 +307,8 @@ public:
 	// A validated no-op keeps the current revision and rejected presentation.
 	bool ApplyNumberOperation(const std::string& id, NumberEditIdentity expected,
 		const TextEditOperation& operation, std::string& error);
+	bool ApplyNumberColor(const std::string& id, NumberEditIdentity expected,
+		NumberColorAction action, int swatchIndex, std::string& error);
 	bool UndoNumberEdit(const std::string& id, NumberEditIdentity expected, bool redo, std::string& error);
 	// Requires Valid parsing and no preedit, conflict or outstanding proposal.
 	// Queues one exact double, independent of a sibling slider's step/decimals.
@@ -367,6 +382,10 @@ private:
 	struct NumberEditor {
 		NumberEditNotice notice = NumberEditNotice::None;
 		TextEditBuffer buffer;
+		ColorPaint activeBrush = ColorPaint::Default();
+		bool brushExplicit = false;
+		bool lastWasGradient = false;
+		int gradientPreset = 0;
 		std::string baselineText;
 		double baselineValue = 0;
 		NumberEditIdentity identity;

@@ -760,7 +760,8 @@ void hhWraith::CheckCollisions( void ) {
 	gameLocal.clip.TracePoint( tr1, jointPos, lastCheckOrigin, MASK_SHOT_BOUNDINGBOX, this );	// Check if we entered something solid
 	gameLocal.clip.TracePoint( tr2, lastCheckOrigin, jointPos, MASK_SHOT_BOUNDINGBOX, this );	// Check if we exited something solid
 
-	idVec3 playerOrigin = gameLocal.GetLocalPlayer()->GetOrigin();
+	idPlayer *localPlayer = gameLocal.GetLocalPlayer();
+	idVec3 playerOrigin = localPlayer ? localPlayer->GetOrigin() : GetOrigin();
 	if ( tr1.fraction < 1.0f ) {
 		point = tr1.c.point;
 		dir = tr1.c.normal;

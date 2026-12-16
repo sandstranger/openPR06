@@ -182,8 +182,7 @@ def validate_package_dir(package_dir: Path, arch: str) -> None:
             raise FileNotFoundError(f"packaged game layer must not be a symlink: {layer_dir}")
         if layer_dir.exists():
             required_paths.append(layer_dir / "mod.json")
-            for module in (f"game-sp_{arch}", f"game-mp_{arch}"):
-                required_paths.append(layer_dir / f"{module}.dll")
+            required_paths.append(layer_dir / f"game_{arch}.dll")
 
     missing = [path for path in required_paths if not path.is_file() and not path.is_symlink()]
     if missing:

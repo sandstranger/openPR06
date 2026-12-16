@@ -1,0 +1,61 @@
+#version 460
+
+// openQ4 Vulkan GPU-Skinned Vertex Packer for Model-Space BLAS Refits (RT-11).
+// Reads GPU-skinned 64-byte idDrawVert outputs directly from vkExec.vertexRings[slot]
+// and packs them into 64-byte RTVertex records inside vkRT.dynVertBufs[slot],
+// eliminating per-frame CPU VK_RT_PackVertices repacking when r_gpuSkinning is active.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct RTVertex {
+    vec4 posU;       // xyz = position, w = u
+    vec4 normV;      // xyz = normal,   w = v
+    vec4 tangentS;   // xyz = tangent0, w = bitangent sign (+1 / -1)
+    vec4 prevPosCol; // xyz = prev pos, w = packed RGBA8 vertex color
+};
+
+// idDrawVert (64 bytes = 4 x uvec4, 16-byte aligned):
+//   q0: xyz (float3), color[4] (RGBA8)
+//   q1: normal (float3), color2[4] (RGBA8)
+//   q2: tangents[0] (float3), tangents[1].x
+//   q3: tangents[1].yz, st (float2)
+layout(set = 0, binding = 0, std430) readonly buffer SrcDrawVertBuf {
+    uvec4 quads[];
+} srcBuf;
+
+layout(set = 0, binding = 1, std430) writeonly buffer DstRTVertBuf {
+    RTVertex verts[];
+} dstBuf;
+
+layout(push_constant) uniform RTSkinPackPush {
+    uvec4 pc; // x = srcWordOffset (16-byte aligned => multiple of 4 words), y = dstVertOffset, z = numVerts, w = unused
+} packPc;
+
+void main() {
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= packPc.pc.z) {
+        return;
+    }
+
+    uint baseQ = (packPc.pc.x >> 2u) + idx * 4u;
+    uvec4 q0 = srcBuf.quads[baseQ + 0u];
+    uvec4 q1 = srcBuf.quads[baseQ + 1u];
+    uvec4 q2 = srcBuf.quads[baseQ + 2u];
+    uvec4 q3 = srcBuf.quads[baseQ + 3u];
+
+    vec3 xyz = uintBitsToFloat(q0.xyz);
+    uint packedColor = q0.w;
+    vec3 normal = uintBitsToFloat(q1.xyz);
+    vec3 tang0 = uintBitsToFloat(q2.xyz);
+    vec3 tang1 = uintBitsToFloat(uvec3(q2.w, q3.x, q3.y));
+    vec2 st = uintBitsToFloat(q3.zw);
+
+    float signVal = (dot(cross(normal, tang0), tang1) < 0.0) ? -1.0 : 1.0;
+
+    RTVertex outV;
+    outV.posU = vec4(xyz, st.x);
+    outV.normV = vec4(normal, st.y);
+    outV.tangentS = vec4(tang0, signVal);
+    outV.prevPosCol = vec4(xyz, uintBitsToFloat(packedColor));
+    dstBuf.verts[packPc.pc.y + idx] = outV;
+}

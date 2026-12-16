@@ -30,84 +30,150 @@ dynamicModel_t hhRenderModelBeam::IsDynamicModel( void ) const {
 }
 
 idRenderModel *hhRenderModelBeam::InstantiateDynamicModel( const renderEntity_s *renderEntity, const viewDef_s *view, idRenderModel *cachedModel ) {
-	delete cachedModel;
+	if ( cachedModel != NULL && !r_useCachedDynamicModels.GetBool() ) {
+		delete cachedModel;
+		cachedModel = NULL;
+	}
 	if ( renderEntity == NULL || view == NULL || declBeam == NULL || renderEntity->beamNodes == NULL || declBeam->numNodes < 2 ) {
+		delete cachedModel;
 		return NULL;
 	}
 
-	idRenderModelStatic *staticModel = new idRenderModelStatic;
-	staticModel->InitEmpty( "_PreyBeam_Snapshot_" );
-	modelSurface_t surface = {};
-	int surfaceId = 0;
-
-	// Retail's beam template (PREY.exe 1.4): three rows of numNodes vertices,
-	// row 1 on the nodes and rows 0 and 2 beside them, joined by two strips of
-	// quads; t is 0, 0.5 and 1 across the rows. UpdateSurface places the rows.
-	for ( int beamIndex = 0; beamIndex < declBeam->numBeams; ++beamIndex ) {
-		const int nodeCount = declBeam->numNodes;
-		const int segmentCount = nodeCount - 1;
-		srfTriangles_t *tri = R_AllocStaticTriSurf();
-		R_AllocStaticTriSurfVerts( tri, 3 * nodeCount );
-		R_AllocStaticTriSurfIndexes( tri, 12 * segmentCount );
-		for ( int row = 0; row < 3; ++row ) {
-			for ( int node = 0; node < nodeCount; ++node ) {
-				R_InitPreyBeamVert( tri->verts[row * nodeCount + node], 0.0f, 0.5f * row );
-			}
-		}
-		for ( int segment = 0; segment < segmentCount; ++segment ) {
-			glIndex_t *indexes = &tri->indexes[12 * segment];
-			for ( int strip = 0; strip < 2; ++strip ) {
-				const glIndex_t inner = strip * nodeCount + segment;
-				const glIndex_t outer = inner + nodeCount;
-				indexes[6 * strip + 0] = inner;
-				indexes[6 * strip + 1] = inner + 1;
-				indexes[6 * strip + 2] = outer;
-				indexes[6 * strip + 3] = outer;
-				indexes[6 * strip + 4] = inner + 1;
-				indexes[6 * strip + 5] = outer + 1;
-			}
-		}
-		tri->numVerts = 3 * nodeCount;
-		tri->numIndexes = 12 * segmentCount;
-		surface.id = surfaceId++;
-		surface.shader = declBeam->shader[beamIndex];
-		surface.geometry = tri;
-		staticModel->AddSurface( surface );
-	}
-
+	const int nodeCount = declBeam->numNodes;
+	const int segmentCount = nodeCount - 1;
+	int expectedSurfaces = declBeam->numBeams;
 	for ( int beamIndex = 0; beamIndex < declBeam->numBeams; ++beamIndex ) {
 		for ( int endpoint = 0; endpoint < 2; ++endpoint ) {
-			if ( declBeam->quadShader[beamIndex][endpoint] == NULL ) {
-				continue;
+			if ( declBeam->quadShader[beamIndex][endpoint] != NULL ) {
+				++expectedSurfaces;
 			}
+		}
+	}
+
+	idRenderModelStatic *staticModel = dynamic_cast<idRenderModelStatic *>( cachedModel );
+	if ( staticModel != NULL ) {
+		bool topologyMatches = ( staticModel->NumSurfaces() == expectedSurfaces );
+		if ( topologyMatches ) {
+			int checkIndex = 0;
+			for ( int beamIndex = 0; beamIndex < declBeam->numBeams && topologyMatches; ++beamIndex ) {
+				const modelSurface_t *surf = staticModel->Surface( checkIndex++ );
+				const srfTriangles_t *tri = surf != NULL ? surf->geometry : NULL;
+				if ( tri == NULL || tri->numVerts != 3 * nodeCount || tri->numIndexes != 12 * segmentCount
+						|| surf->shader != declBeam->shader[beamIndex] ) {
+					topologyMatches = false;
+				}
+			}
+			for ( int beamIndex = 0; beamIndex < declBeam->numBeams && topologyMatches; ++beamIndex ) {
+				for ( int endpoint = 0; endpoint < 2 && topologyMatches; ++endpoint ) {
+					if ( declBeam->quadShader[beamIndex][endpoint] != NULL ) {
+						const modelSurface_t *surf = staticModel->Surface( checkIndex++ );
+						const srfTriangles_t *tri = surf != NULL ? surf->geometry : NULL;
+						if ( tri == NULL || tri->numVerts != 4 || tri->numIndexes != 6
+								|| surf->shader != declBeam->quadShader[beamIndex][endpoint] ) {
+							topologyMatches = false;
+						}
+					}
+				}
+			}
+		}
+		if ( !topologyMatches ) {
+			delete staticModel;
+			staticModel = NULL;
+			cachedModel = NULL;
+		}
+	}
+
+	const bool reusedSnapshot = ( staticModel != NULL );
+	if ( staticModel == NULL ) {
+		delete cachedModel;
+		staticModel = new idRenderModelStatic;
+		staticModel->InitEmpty( "_PreyBeam_Snapshot_" );
+		modelSurface_t surface = {};
+		int surfaceId = 0;
+
+		// Retail's beam template (PREY.exe 1.4): three rows of numNodes vertices,
+		// row 1 on the nodes and rows 0 and 2 beside them, joined by two strips of
+		// quads; t is 0, 0.5 and 1 across the rows. UpdateSurface places the rows.
+		for ( int beamIndex = 0; beamIndex < declBeam->numBeams; ++beamIndex ) {
 			srfTriangles_t *tri = R_AllocStaticTriSurf();
-			R_AllocStaticTriSurfVerts( tri, 4 );
-			R_AllocStaticTriSurfIndexes( tri, 6 );
-			R_InitPreyBeamVert( tri->verts[0], 0.0f, 0.0f );
-			R_InitPreyBeamVert( tri->verts[1], 0.0f, 1.0f );
-			R_InitPreyBeamVert( tri->verts[2], 1.0f, 0.0f );
-			R_InitPreyBeamVert( tri->verts[3], 1.0f, 1.0f );
-			const glIndex_t indexes[6] = { 0, 2, 1, 2, 3, 1 };
-			memcpy( tri->indexes, indexes, sizeof( indexes ) );
-			tri->numVerts = 4;
-			tri->numIndexes = 6;
+			R_AllocStaticTriSurfVerts( tri, 3 * nodeCount );
+			R_AllocStaticTriSurfIndexes( tri, 12 * segmentCount );
+			for ( int row = 0; row < 3; ++row ) {
+				for ( int node = 0; node < nodeCount; ++node ) {
+					R_InitPreyBeamVert( tri->verts[row * nodeCount + node], 0.0f, 0.5f * row );
+				}
+			}
+			for ( int segment = 0; segment < segmentCount; ++segment ) {
+				glIndex_t *indexes = &tri->indexes[12 * segment];
+				for ( int strip = 0; strip < 2; ++strip ) {
+					const glIndex_t inner = strip * nodeCount + segment;
+					const glIndex_t outer = inner + nodeCount;
+					indexes[6 * strip + 0] = inner;
+					indexes[6 * strip + 1] = inner + 1;
+					indexes[6 * strip + 2] = outer;
+					indexes[6 * strip + 3] = outer;
+					indexes[6 * strip + 4] = inner + 1;
+					indexes[6 * strip + 5] = outer + 1;
+				}
+			}
+			tri->numVerts = 3 * nodeCount;
+			tri->numIndexes = 12 * segmentCount;
 			surface.id = surfaceId++;
-			surface.shader = declBeam->quadShader[beamIndex][endpoint];
+			surface.shader = declBeam->shader[beamIndex];
 			surface.geometry = tri;
 			staticModel->AddSurface( surface );
+		}
+
+		for ( int beamIndex = 0; beamIndex < declBeam->numBeams; ++beamIndex ) {
+			for ( int endpoint = 0; endpoint < 2; ++endpoint ) {
+				if ( declBeam->quadShader[beamIndex][endpoint] == NULL ) {
+					continue;
+				}
+				srfTriangles_t *tri = R_AllocStaticTriSurf();
+				R_AllocStaticTriSurfVerts( tri, 4 );
+				R_AllocStaticTriSurfIndexes( tri, 6 );
+				R_InitPreyBeamVert( tri->verts[0], 0.0f, 0.0f );
+				R_InitPreyBeamVert( tri->verts[1], 0.0f, 1.0f );
+				R_InitPreyBeamVert( tri->verts[2], 1.0f, 0.0f );
+				R_InitPreyBeamVert( tri->verts[3], 1.0f, 1.0f );
+				const glIndex_t indexes[6] = { 0, 2, 1, 2, 3, 1 };
+				memcpy( tri->indexes, indexes, sizeof( indexes ) );
+				tri->numVerts = 4;
+				tri->numIndexes = 6;
+				surface.id = surfaceId++;
+				surface.shader = declBeam->quadShader[beamIndex][endpoint];
+				surface.geometry = tri;
+				staticModel->AddSurface( surface );
+			}
 		}
 	}
 
 	int surfaceIndex = 0;
 	for ( int beamIndex = 0; beamIndex < declBeam->numBeams; ++beamIndex ) {
-		UpdateSurface( renderEntity, view, beamIndex, &renderEntity->beamNodes[beamIndex],
-			const_cast<modelSurface_t *>( staticModel->Surface( surfaceIndex++ ) ) );
+		modelSurface_t *surf = const_cast<modelSurface_t *>( staticModel->Surface( surfaceIndex++ ) );
+		if ( reusedSnapshot ) {
+			R_TemporalPresentation_CapturePreviousPositions( surf->geometry );
+		}
+		UpdateSurface( renderEntity, view, beamIndex, &renderEntity->beamNodes[beamIndex], surf );
+		R_FreeStaticTriSurfVertexCaches( surf->geometry );
+		surf->geometry->deformedFrame = tr.frameCount;
+		surf->geometry->tangentsCalculated = false;
+		surf->geometry->facePlanesCalculated = false;
+		R_TemporalPresentation_MarkPositionsDrawn( surf->geometry );
 	}
 	for ( int beamIndex = 0; beamIndex < declBeam->numBeams; ++beamIndex ) {
 		for ( int endpoint = 0; endpoint < 2; ++endpoint ) {
 			if ( declBeam->quadShader[beamIndex][endpoint] != NULL ) {
-				UpdateQuadSurface( renderEntity, view, beamIndex, endpoint, &renderEntity->beamNodes[beamIndex],
-					const_cast<modelSurface_t *>( staticModel->Surface( surfaceIndex++ ) ) );
+				modelSurface_t *surf = const_cast<modelSurface_t *>( staticModel->Surface( surfaceIndex++ ) );
+				if ( reusedSnapshot ) {
+					R_TemporalPresentation_CapturePreviousPositions( surf->geometry );
+				}
+				UpdateQuadSurface( renderEntity, view, beamIndex, endpoint, &renderEntity->beamNodes[beamIndex], surf );
+				R_FreeStaticTriSurfVertexCaches( surf->geometry );
+				surf->geometry->deformedFrame = tr.frameCount;
+				surf->geometry->tangentsCalculated = false;
+				surf->geometry->facePlanesCalculated = false;
+				R_TemporalPresentation_MarkPositionsDrawn( surf->geometry );
 			}
 		}
 	}
@@ -116,23 +182,44 @@ idRenderModel *hhRenderModelBeam::InstantiateDynamicModel( const renderEntity_s 
 	return staticModel;
 }
 
+static bool R_BeamVec3Finite( const idVec3 &v ) {
+	return std::isfinite( v.x ) && std::isfinite( v.y ) && std::isfinite( v.z );
+}
+
 idBounds hhRenderModelBeam::Bounds( const renderEntity_s *renderEntity ) const {
 	idBounds result;
 	result.Clear();
-	if ( renderEntity == NULL || renderEntity->beamNodes == NULL || declBeam == NULL ) {
+	if ( renderEntity == NULL || renderEntity->beamNodes == NULL || declBeam == NULL || declBeam->numNodes <= 0 ) {
 		return idBounds( vec3_origin ).Expand( 8.0f );
 	}
 	for ( int beamIndex = 0; beamIndex < declBeam->numBeams; ++beamIndex ) {
 		const hhBeamNodes_t &beam = renderEntity->beamNodes[beamIndex];
+		idBounds beamBounds;
+		beamBounds.Clear();
 		for ( int node = 0; node < declBeam->numNodes; ++node ) {
-			result.AddPoint( beam.nodes[node] );
-		}
-		result.ExpandSelf( declBeam->thickness[beamIndex] * 0.5f );
-		for ( int endpoint = 0; endpoint < 2; ++endpoint ) {
-			if ( declBeam->quadShader[beamIndex][endpoint] != NULL ) {
-				result.AddBounds( idBounds( endpoint == 0 ? beam.nodes[0] : beam.nodes[declBeam->numNodes - 1] ).Expand( declBeam->quadSize[beamIndex][endpoint] * 0.5f ) );
+			if ( R_BeamVec3Finite( beam.nodes[node] ) ) {
+				beamBounds.AddPoint( beam.nodes[node] );
 			}
 		}
+		if ( !beamBounds.IsCleared() ) {
+			const float halfThickness = declBeam->thickness[beamIndex] * 0.5f;
+			if ( std::isfinite( halfThickness ) && halfThickness > 0.0f ) {
+				beamBounds.ExpandSelf( halfThickness );
+			}
+			result.AddBounds( beamBounds );
+		}
+		for ( int endpoint = 0; endpoint < 2; ++endpoint ) {
+			if ( declBeam->quadShader[beamIndex][endpoint] != NULL ) {
+				const idVec3 &endpointNode = ( endpoint == 0 ) ? beam.nodes[0] : beam.nodes[declBeam->numNodes - 1];
+				const float halfQuad = declBeam->quadSize[beamIndex][endpoint] * 0.5f;
+				if ( R_BeamVec3Finite( endpointNode ) && std::isfinite( halfQuad ) && halfQuad >= 0.0f ) {
+					result.AddBounds( idBounds( endpointNode ).Expand( halfQuad ) );
+				}
+			}
+		}
+	}
+	if ( result.IsCleared() ) {
+		return idBounds( vec3_origin ).Expand( 8.0f );
 	}
 	return result;
 }

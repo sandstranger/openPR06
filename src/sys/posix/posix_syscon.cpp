@@ -112,21 +112,23 @@ struct posixSplashWindow_t {
 	SDL_Window *window;
 	SDL_Renderer *renderer;
 	SDL_Texture *texture;
+	SDL_Texture *stripTexture;
 	SDL_WindowID windowID;
 	SDL_WindowID lastWindowID;
 	bool videoInitializedBySplash;
 	bool createFailed;
 	float textureWidth;
 	float textureHeight;
-	// Sys_UpdateSplash's activity bar: when long work before the first frame
-	// started, and when the splash last drew it (SDL ticks, 0 = never)
+	// Splash scroller animation clock and last present time (SDL ticks, 0 = unset)
 	Uint64 activityStart;
 	Uint64 activityLast;
+	uint8_t stripPixels[SYS_SPLASH_FRAME_REF_WIDTH * SYS_SPLASH_STRIP_HEIGHT * 4];
 
 	posixSplashWindow_t()
 		: window( NULL )
 		, renderer( NULL )
 		, texture( NULL )
+		, stripTexture( NULL )
 		, windowID( 0 )
 		, lastWindowID( 0 )
 		, videoInitializedBySplash( false )
@@ -353,6 +355,13 @@ public:
 		if ( !Posix_SplashVideoReady() ) {
 			return;
 		}
+		if ( window == NULL && context == NULL ) {
+			// nothing was current: leave nothing current, not a support renderer's context
+			if ( SDL_GL_GetCurrentContext() != NULL ) {
+				(void)SDL_GL_MakeCurrent( NULL, NULL );
+			}
+			return;
+		}
 		if ( window == NULL || context == NULL ) {
 			return;
 		}
@@ -577,53 +586,59 @@ static void Posix_SplashRenderFallback( void ) {
 	(void)SDL_RenderDebugText( s_splashWindow.renderer, 176.0f, 194.0f, "initializing..." );
 }
 
-// While long work runs before the first frame (a cold driver shader cache can
-// take minutes), a segment of the loading text's orange sweeps through the
-// bitmap's bottom frame, rising into its three tabs, once the work has run for
-// half a second. The frame's shape is in sys_splash_frame.h.
-static const Uint64 POSIX_SPLASH_ACTIVITY_DELAY_MSEC = 500;
-static const Uint64 POSIX_SPLASH_ACTIVITY_PERIOD_MSEC = 1600;
-static const Uint64 POSIX_SPLASH_ACTIVITY_INTERVAL_MSEC = 66;
+// Composites the dynamic teal sweeping scroller along the bottom of the
+// splash using the shared renderer in sys_splash_frame.h.
+static const Uint64 POSIX_SPLASH_ACTIVITY_INTERVAL_MSEC = 16;
 
 static void Posix_SplashRenderActivity( void ) {
+	if ( s_splashWindow.renderer == NULL ) {
+		return;
+	}
+	const Uint64 now = SDL_GetTicks();
 	if ( s_splashWindow.activityStart == 0 ) {
-		return;
+		s_splashWindow.activityStart = now != 0 ? now : 1;
 	}
-	const Uint64 elapsed = SDL_GetTicks() - s_splashWindow.activityStart;
-	if ( elapsed < POSIX_SPLASH_ACTIVITY_DELAY_MSEC ) {
-		return;
+	if ( s_splashWindow.stripTexture == NULL ) {
+		s_splashWindow.stripTexture = SDL_CreateTexture(
+			s_splashWindow.renderer,
+			SDL_PIXELFORMAT_RGBA32,
+			SDL_TEXTUREACCESS_STREAMING,
+			SYS_SPLASH_FRAME_REF_WIDTH,
+			SYS_SPLASH_STRIP_HEIGHT
+		);
+		if ( s_splashWindow.stripTexture == NULL ) {
+			return;
+		}
+		(void)SDL_SetTextureBlendMode( s_splashWindow.stripTexture, SDL_BLENDMODE_BLEND );
 	}
+
+	const Uint64 elapsed = now - s_splashWindow.activityStart;
+	const float elapsedSec = static_cast<float>( elapsed ) * 0.001f;
+	Sys_SplashCompositeStrip(
+		NULL,
+		s_splashWindow.stripPixels,
+		SYS_SPLASH_FRAME_REF_WIDTH,
+		SYS_SPLASH_STRIP_HEIGHT,
+		elapsedSec,
+		false
+	);
+	(void)SDL_UpdateTexture(
+		s_splashWindow.stripTexture,
+		NULL,
+		s_splashWindow.stripPixels,
+		SYS_SPLASH_FRAME_REF_WIDTH * 4
+	);
+
 	const float width = s_splashWindow.textureWidth > 0.0f ? s_splashWindow.textureWidth : POSIX_SPLASH_WIDTH;
 	const float height = s_splashWindow.textureHeight > 0.0f ? s_splashWindow.textureHeight : POSIX_SPLASH_HEIGHT;
-	const float scaleX = width / SYS_SPLASH_FRAME_REF_WIDTH;
-	const float scaleY = height / SYS_SPLASH_FRAME_REF_HEIGHT;
-	const float phase = static_cast<float>( elapsed % POSIX_SPLASH_ACTIVITY_PERIOD_MSEC ) / static_cast<float>( POSIX_SPLASH_ACTIVITY_PERIOD_MSEC );
-	float sweepLeft;
-	float sweepRight;
-	Sys_SplashFrameSweep( phase, sweepLeft, sweepRight );
-
-	// The bitmap is drawn again under every frame, so its own frame is the
-	// track; the fallback splash has no frame, so it gets one drawn here.
-	const bool drawTrack = s_splashWindow.texture == NULL;
-	for ( int row = SYS_SPLASH_FRAME_TAB_TOP; row < SYS_SPLASH_FRAME_REF_HEIGHT; ++row ) {
-		int spans[ SYS_SPLASH_FRAME_MAX_SPANS ][ 2 ];
-		const int spanCount = Sys_SplashFrameRowSpans( row, spans );
-		for ( int i = 0; i < spanCount; ++i ) {
-			if ( drawTrack ) {
-				const SDL_FRect track = { spans[i][0] * scaleX, row * scaleY, ( spans[i][1] - spans[i][0] ) * scaleX, scaleY };
-				(void)SDL_SetRenderDrawColor( s_splashWindow.renderer, 34, 37, 18, 0xff );
-				(void)SDL_RenderFillRect( s_splashWindow.renderer, &track );
-			}
-			const float left = spans[i][0] > sweepLeft ? static_cast<float>( spans[i][0] ) : sweepLeft;
-			const float right = spans[i][1] < sweepRight ? static_cast<float>( spans[i][1] ) : sweepRight;
-			if ( right <= left ) {
-				continue;
-			}
-			const SDL_FRect bar = { left * scaleX, row * scaleY, ( right - left ) * scaleX, scaleY };
-			(void)SDL_SetRenderDrawColor( s_splashWindow.renderer, 240, 158, 13, 0xff );
-			(void)SDL_RenderFillRect( s_splashWindow.renderer, &bar );
-		}
-	}
+	const float scaleY = height / static_cast<float>( SYS_SPLASH_FRAME_REF_HEIGHT );
+	const SDL_FRect dst = {
+		0.0f,
+		static_cast<float>( SYS_SPLASH_STRIP_TOP ) * scaleY,
+		width,
+		static_cast<float>( SYS_SPLASH_STRIP_HEIGHT ) * scaleY
+	};
+	(void)SDL_RenderTexture( s_splashWindow.renderer, s_splashWindow.stripTexture, NULL, &dst );
 }
 
 // The name and version in the bottom-right corner, above the activity bar, in
@@ -645,6 +660,10 @@ static void Posix_SplashRender( void ) {
 	}
 	const Posix_SupportGLBindingScope glBinding;
 
+	if ( s_splashWindow.stripTexture != NULL ) {
+		SDL_DestroyTexture( s_splashWindow.stripTexture );
+		s_splashWindow.stripTexture = NULL;
+	}
 	if ( s_splashWindow.texture != NULL ) {
 		(void)SDL_SetRenderDrawColor( s_splashWindow.renderer, 0x00, 0x00, 0x00, 0xff );
 		(void)SDL_RenderClear( s_splashWindow.renderer );
@@ -670,6 +689,10 @@ static void Posix_SplashDestroy( void ) {
 	// context current: destroying the renderer must not take it away.
 	const Posix_SupportGLBindingScope glBinding;
 	const SDL_WindowID destroyedWindowID = s_splashWindow.windowID;
+	if ( s_splashWindow.stripTexture != NULL ) {
+		SDL_DestroyTexture( s_splashWindow.stripTexture );
+		s_splashWindow.stripTexture = NULL;
+	}
 	if ( s_splashWindow.texture != NULL ) {
 		SDL_DestroyTexture( s_splashWindow.texture );
 		s_splashWindow.texture = NULL;
@@ -2000,6 +2023,13 @@ void Posix_ConsoleFatalErrorWait( void ) {
 		Sys_Printf( "fatal error raised off the main thread; skipping the fatal error window\n" );
 		return;
 	}
+#if defined( __APPLE__ ) && defined( TARGET_OS_IPHONE ) && TARGET_OS_IPHONE
+	// The iOS and visionOS engine thread holds the main-thread identity, but
+	// SDL creates and pumps windows only on the UIKit thread. The message has
+	// already gone to stdout, the engine log and the fatal breadcrumb.
+	Sys_Printf( "UIKit host; skipping the fatal error window\n" );
+	return;
+#endif
 
 	// The window below waits for a human to close it, and the loop has no other
 	// exit. Under an automation harness there is no human, so a fatal error
@@ -2157,9 +2187,7 @@ void Sys_UpdateSplash( void ) {
 		return;
 	}
 	s_splashWindow.activityLast = now != 0 ? now : 1;
-	if ( now - s_splashWindow.activityStart >= POSIX_SPLASH_ACTIVITY_DELAY_MSEC ) {
-		Posix_SplashRender();
-	}
+	Posix_SplashRender();
 #endif
 }
 

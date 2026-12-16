@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include "AssetResidency.h"
 #include "GLStateCache.h"
 #include "RendererResourceSettings.h"
 #include "DisplayPresentation.h"
@@ -42,11 +43,14 @@ If you have questions concerning this license or the applicable additional terms
 #include "opr06_texture_cache.h"
 #endif
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 bool R_IsMutableRenderImageName( const char *name ) {
@@ -56,6 +60,7 @@ bool R_IsMutableRenderImageName( const char *name ) {
 	static const char *prefixes[] = {
 		"_cinematic", "_scratch", "_accum",
 		"_reflectionRender", "_refractionRender", "_mirrorRender",
+		"_portalRender", "_skyboxRender",
 		"_currentRender", "_originalCurrentRender", "_currentDepth",
 		"_forwardRenderResolved", "_postProcessAlbedo",
 		"_scenePreserveDepth", "_hdrScene", "_ssao", "_cel",
@@ -80,6 +85,12 @@ bool R_IsMutableRenderImage( const idImage *image ) {
 idImageManager	imageManager;
 idImageManager * globalImages = &imageManager;
 
+idCVar image_mipStreaming( "image_mipStreaming", "0", CVAR_RENDERER | CVAR_BOOL | CVAR_ARCHIVE, "opt-in progressive mip streaming: upload tail mips up to image_mipStreamingEntryMaxSize during blocking level load and promote top mips asynchronously prioritized by visibility" );
+idCVar image_mipStreamingEntryMaxSize( "image_mipStreamingEntryMaxSize", "256", CVAR_RENDERER | CVAR_INTEGER | CVAR_ARCHIVE, "maximum texture dimension uploaded during blocking level load when image_mipStreaming is enabled", 64, 2048 );
+idCVar image_mipStreamingFrameMsec( "image_mipStreamingFrameMsec", "4", CVAR_RENDERER | CVAR_INTEGER, "main-thread per-frame millisecond budget for progressive mip streaming promotions", 1, 50 );
+idCVar image_mipStreamingBudgetKBPerFrame( "image_mipStreamingBudgetKBPerFrame", "4096", CVAR_RENDERER | CVAR_INTEGER, "per-frame GPU upload kilobyte budget for progressive mip streaming promotions", 256, 65536 );
+idCVar com_levelLoadAssetRetentionMB( "com_levelLoadAssetRetentionMB", "128", CVAR_SYSTEM | CVAR_INTEGER | CVAR_ARCHIVE, "memory-budgeted cross-level LRU retention pool in MiB for recently unreferenced level textures and static models (0 disables retention and purges immediately)", 0, 4096 );
+static void R_ListAssetResidency_f( const idCmdArgs &args );
 static const char *image_filterArgs[] = {
 	"GL_LINEAR_MIPMAP_LINEAR",
 	"GL_LINEAR_MIPMAP_NEAREST",
@@ -440,13 +451,19 @@ idImageManager::PrimeCvars
 Every cvar is born CVAR_MODIFIED, so without this the first rendered frame of
 every launch would see ten "changed" reduction cvars and reload every image for
 nothing. Sampling cvars need the same startup priming so they do not pointlessly
-reapply every default sampler. Called once the intrinsic images exist and the
-real values are in.
+reapply every default sampler. So does a positive retention budget, or the first
+frame runs an LRU pass for nothing: the next level load reads the budget, and
+neither startup nor a device start leaves a texture retained. A disabled budget
+keeps its flag, so CheckCvars still evicts the static models the pool holds.
+Called once the intrinsic images exist and the real values are in.
 ===============
 */
 void idImageManager::PrimeCvars() {
 	R_ImageReductionCvarsChanged( true );
 	R_ImageSamplerCvarsChanged( true );
+	if ( com_levelLoadAssetRetentionMB.GetInteger() > 0 ) {
+		com_levelLoadAssetRetentionMB.ClearModified();
+	}
 }
 
 /*
@@ -474,13 +491,28 @@ next vid_restart.
 void idImageManager::CheckCvars() {
 	const bool changed = R_ImageReductionCvarsChanged( false ) || R_ImageSamplerCvarsChanged( false )
 		|| WantedLodBiasStep() != appliedLodBiasStep;
-	if ( !changed && PendingReductionReloads() <= 0 ) {
+	const bool retentionModified = com_levelLoadAssetRetentionMB.IsModified();
+	if ( !changed && !retentionModified && PendingReductionReloads() <= 0 && PendingMipStreams() <= 0 ) {
 		return;
 	}
 	if ( insideLevelLoad || R_ImagePolicyActive() ) {
 		return;
 	}
-	ApplyPendingImageCvars( false );
+	if ( retentionModified ) {
+		com_levelLoadAssetRetentionMB.ClearModified();
+		if ( com_levelLoadAssetRetentionMB.GetInteger() <= 0 ) {
+			EvictRetainedLruImages( "retention budget disabled" );
+			R_EvictRetainedLruModels( "retention budget disabled" );
+		} else {
+			EnforceTextureLruBudget( false );
+		}
+	}
+	if ( changed || PendingReductionReloads() > 0 ) {
+		ApplyPendingImageCvars( false );
+	}
+	if ( PendingMipStreams() > 0 && PendingReductionReloads() <= 0 ) {
+		ContinueMipStreaming();
+	}
 }
 
 /*
@@ -691,7 +723,9 @@ void R_ReloadImages_f( const idCmdArgs &args ) {
 		}
 	}
 
-	globalImages->ReloadImages( all );
+	// Only reload file-backed images: scratch pages and RmlUi retained atlases have
+	// no file on disk and reallocating them empty leaves VkImages in UNDEFINED layout.
+	globalImages->ReloadImages( all, true );
 }
 
 static void R_ImageDDSSelfTest_f( const idCmdArgs &args ) {
@@ -751,14 +785,22 @@ idCVar image_levelLoadWorkers( "image_levelLoadWorkers", "-1", CVAR_RENDERER | C
 	"file reads and the upload. -1 = one per core but one, 0 decodes on the main thread", -1, 16 );
 idCVar image_prefetchLevelImages( "image_prefetchLevelImages", "1", CVAR_RENDERER | CVAR_BOOL,
 	"read and fingerprint a level's precompressed textures on worker threads while earlier ones upload" );
+idCVar com_earlyImagePrefetch( "com_earlyImagePrefetch", "1", CVAR_RENDERER | CVAR_BOOL,
+	"begin bounded direct-DDS image prefetching during gameInit as materials and models register image references" );
+
+static void R_LowerImageWorkerPriority();
 
 namespace {
 
 static const int LEVEL_IMAGE_PREFETCH_MAX_OPEN = 32;
 static const int64 LEVEL_IMAGE_PREFETCH_MAX_BYTES = 64ll << 20;
 static const int LEVEL_IMAGE_PREFETCH_MAX_FILE_BYTES = 64 << 20;
-static const int LEVEL_IMAGE_PREFETCH_MAX_WORKERS = 4;
+static const int LEVEL_IMAGE_PREFETCH_MAX_WORKERS = 8;
 static const int LEVEL_IMAGE_PREFETCH_MIN_FILE_BYTES = 128;	// a DDS header
+
+static const int EARLY_IMAGE_PREFETCH_MAX_OPEN = 16;
+static const int64 EARLY_IMAGE_PREFETCH_MAX_BYTES = 32ll << 20;
+static const int EARLY_IMAGE_PREFETCH_MAX_WORKERS = 2;
 
 struct levelImagePrefetchEntry_t {
 	idStr				qpath;		// empty when the image reads no direct DDS
@@ -766,26 +808,345 @@ struct levelImagePrefetchEntry_t {
 	byte *				buffer = NULL;
 	int					bytes = 0;
 	ID_TIME_T			timestamp = FILE_NOT_FOUND_TIMESTAMP;
+	textureUsage_t		usage = TD_DEFAULT;
+	imageDownsizePolicy_t downsizePolicy{};
+	bool				useMipmaps = true;
 	imageFileContent_t	content{};
 	bool				contentObserved = false;
+	imageBinaryContent_t binaryContent{};
+	bool				binaryContentObserved = false;
 	bool				readOk = false;
 	bool				opened = false;
 	bool				queued = false;		// waiting in the queue, not yet started
 	bool				done = false;
 	bool				settled = false;	// taken or released by the main thread
+	bool				fromEarlyPrefetch = false;
 };
+
+static bool R_ImageDownsizePolicyEqual( const imageDownsizePolicy_t &a, const imageDownsizePolicy_t &b ) {
+	return a.maxDimension == b.maxDimension &&
+		a.mipShift == b.mipShift &&
+		a.minDimension == b.minDimension;
+}
+
+/*
+====================================================================
+idEarlyLevelImagePrefetch (CORE-08)
+
+Runs during insideLevelLoad (rw->InitFromMap + gameInit + playerSpawn):
+as ImageFromFile registers textures, main thread probes PredictDirectDDSPayload
+and opens bounded direct-DDS files (<=16 open handles at a time, <=32 MiB
+staged in total: only a failed read returns its bytes, so once 32 MiB is held
+the early phase opens no more files, and the buffers wait for LoadLevelImages()
+to adopt them or Abort() to free them) while background workers read and
+SHA-256 fingerprint them before LoadLevelImages() even starts.
+LoadLevelImages() adopts all completed entries and cached predictions,
+discarding any whose final policy changed.
+====================================================================
+*/
+class idEarlyLevelImagePrefetch {
+public:
+	~idEarlyLevelImagePrefetch() {
+		// Shutdown/PurgeAllImages calls Abort(); avoid joining inside static dtors
+		// on DLL unload.
+		for ( std::thread &worker : workers ) {
+			if ( worker.joinable() ) {
+				worker.detach();
+			}
+		}
+	}
+
+	bool IsActive() const { return active; }
+
+	void StartEarly() {
+		Abort();
+		if ( !com_earlyImagePrefetch.GetBool() || !image_prefetchLevelImages.GetBool() ||
+				!tr.IsOpenGLRunning() || R_ImagePolicyActive() || common->GetParallelWorkerCount() <= 0 ) {
+			return;
+		}
+		downsizeInputs = R_ReadImageDownsizeInputs();
+		stopping = false;
+		active = true;
+		openHandles = 0;
+		stagedBytes = 0;
+		earlyAdopted = 0;
+		const int workerCount = idMath::ClampInt( 1, EARLY_IMAGE_PREFETCH_MAX_WORKERS,
+			common->GetParallelWorkerCount() / 2 );
+		for ( int i = 0; i < workerCount; ++i ) {
+			workers.emplace_back( &idEarlyLevelImagePrefetch::EarlyWork, this );
+		}
+	}
+
+	void EnqueueImage( idImage *img ) {
+		if ( !active || img == NULL || img->IsLoaded() || !img->IsFileBacked() ) {
+			return;
+		}
+		ReclaimFinishedHandles();
+
+		if ( seenMap.find( img ) != seenMap.end() ) {
+			return;
+		}
+
+		entries.emplace_back();
+		earlyEntry_t &entry = entries.back();
+		entry.image = img;
+		seenMap.emplace( img, &entry );
+
+		img->PredictDirectDDSPayload( entry.data.qpath );
+		entry.predicted = true;
+		if ( entry.data.qpath.Length() == 0 ) {
+			return;
+		}
+
+		if ( openHandles >= EARLY_IMAGE_PREFETCH_MAX_OPEN || stagedBytes >= EARLY_IMAGE_PREFETCH_MAX_BYTES ) {
+			return;
+		}
+
+		idFile *file = fileSystem->OpenFileRead( entry.data.qpath.c_str() );
+		if ( file == NULL ) {
+			return;
+		}
+		const int bytes = file->Length();
+		if ( bytes < LEVEL_IMAGE_PREFETCH_MIN_FILE_BYTES || bytes > LEVEL_IMAGE_PREFETCH_MAX_FILE_BYTES ||
+				stagedBytes + bytes > EARLY_IMAGE_PREFETCH_MAX_BYTES ) {
+			fileSystem->CloseFile( file );
+			return;
+		}
+
+		const imageDeclaredPolicy_t declared = img->GetDeclaredPolicy();
+		entry.data.usage = img->GetUsage();
+		entry.data.useMipmaps = ( declared.flags & IMAGEFLAG_NOMIPS ) == 0 &&
+			img->GetFilter() != TF_LINEAR && img->GetFilter() != TF_NEAREST;
+		R_ResolveImageDownsizePolicy( downsizeInputs, img->GetName(), entry.data.usage,
+			declared.allowDownSize, entry.data.downsizePolicy );
+
+		entry.data.file = file;
+		entry.data.bytes = bytes;
+		entry.data.timestamp = file->ContentStamp();
+		entry.data.buffer = static_cast<byte *>( Mem_Alloc( bytes ) );
+		entry.data.opened = true;
+		openHandles++;
+		stagedBytes += bytes;
+
+		{
+			std::lock_guard<std::mutex> lock( mutex );
+			entry.data.queued = true;
+			queue.push_back( &entry );
+		}
+		workReady.notify_one();
+	}
+
+	void DrainForHandoff() {
+		if ( !active && workers.empty() ) {
+			return;
+		}
+		active = false;
+		{
+			std::lock_guard<std::mutex> lock( mutex );
+			stopping = true;
+			for ( earlyEntry_t *entry : queue ) {
+				entry->data.queued = false;
+				entry->data.done = true;
+				entry->data.readOk = false;
+			}
+			queue.clear();
+		}
+		workReady.notify_all();
+		for ( std::thread &worker : workers ) {
+			if ( worker.joinable() ) {
+				worker.join();
+			}
+		}
+		workers.clear();
+		for ( earlyEntry_t &entry : entries ) {
+			if ( entry.data.file != NULL ) {
+				fileSystem->CloseFile( entry.data.file );
+				entry.data.file = NULL;
+			}
+			if ( entry.data.buffer != NULL && !entry.data.readOk ) {
+				Mem_Free( entry.data.buffer );
+				entry.data.buffer = NULL;
+				entry.data.opened = false;
+			}
+		}
+		completedList.clear();
+		hasCompleted.store( false, std::memory_order_relaxed );
+		openHandles = 0;
+	}
+
+	// Transfers any already-predicted qpath and/or completed DDS buffer into dest.
+	// Returns true when dest received a ready-to-consume pre-hashed DDS buffer.
+	bool AdoptEntry( const idImage *img, levelImagePrefetchEntry_t &dest, bool &outHadPrediction ) {
+		outHadPrediction = false;
+		auto it = seenMap.find( img );
+		if ( it == seenMap.end() ) {
+			return false;
+		}
+		earlyEntry_t *src = it->second;
+		if ( src->predicted ) {
+			dest.qpath = src->data.qpath;
+			outHadPrediction = true;
+		}
+		if ( !src->data.opened || !src->data.readOk || src->data.buffer == NULL ) {
+			return false;
+		}
+		if ( src->data.usage != dest.usage ||
+				src->data.useMipmaps != dest.useMipmaps ||
+				!R_ImageDownsizePolicyEqual( src->data.downsizePolicy, dest.downsizePolicy ) ) {
+			return false;
+		}
+		dest.buffer = src->data.buffer;
+		dest.bytes = src->data.bytes;
+		dest.timestamp = src->data.timestamp;
+		dest.content = src->data.content;
+		dest.contentObserved = src->data.contentObserved;
+		dest.binaryContent = src->data.binaryContent;
+		dest.binaryContentObserved = src->data.binaryContentObserved;
+		dest.readOk = true;
+		dest.opened = true;
+		dest.queued = false;
+		dest.done = true;
+		dest.settled = false;
+		dest.fromEarlyPrefetch = true;
+		dest.file = NULL;
+		src->data.buffer = NULL;
+		src->data.opened = false;
+		earlyAdopted++;
+		return true;
+	}
+
+	void Abort() {
+		DrainForHandoff();
+		for ( earlyEntry_t &entry : entries ) {
+			if ( entry.data.buffer != NULL ) {
+				Mem_Free( entry.data.buffer );
+				entry.data.buffer = NULL;
+			}
+		}
+		entries.clear();
+		seenMap.clear();
+		completedList.clear();
+		hasCompleted.store( false, std::memory_order_relaxed );
+		stagedBytes = 0;
+		openHandles = 0;
+	}
+
+	int AdoptedCount() const { return earlyAdopted; }
+
+private:
+	struct earlyEntry_t {
+		const idImage *				image = NULL;
+		bool						predicted = false;
+		levelImagePrefetchEntry_t	data;
+	};
+
+	void ReclaimFinishedHandles() {
+		if ( openHandles <= 0 || !hasCompleted.load( std::memory_order_acquire ) ) {
+			return;
+		}
+		std::vector<earlyEntry_t *> finished;
+		{
+			std::lock_guard<std::mutex> lock( mutex );
+			hasCompleted.store( false, std::memory_order_relaxed );
+			if ( completedList.empty() ) {
+				return;
+			}
+			finished.swap( completedList );
+		}
+		for ( earlyEntry_t *entry : finished ) {
+			if ( entry->data.file != NULL ) {
+				fileSystem->CloseFile( entry->data.file );
+				entry->data.file = NULL;
+				if ( openHandles > 0 ) {
+					openHandles--;
+				}
+			}
+			if ( !entry->data.readOk && entry->data.buffer != NULL ) {
+				Mem_Free( entry->data.buffer );
+				entry->data.buffer = NULL;
+				entry->data.opened = false;
+				stagedBytes -= entry->data.bytes;
+			}
+		}
+	}
+
+	void EarlyWork() {
+		R_LowerImageWorkerPriority();
+		for ( ;; ) {
+			earlyEntry_t *entry = NULL;
+			{
+				std::unique_lock<std::mutex> lock( mutex );
+				workReady.wait( lock, [this] { return stopping || !queue.empty(); } );
+				if ( queue.empty() ) {
+					return;
+				}
+				entry = queue.front();
+				queue.pop_front();
+				entry->data.queued = false;
+			}
+			levelImagePrefetchEntry_t &d = entry->data;
+			d.readOk = d.file->Read( d.buffer, d.bytes ) == d.bytes;
+			if ( d.readOk ) {
+				d.contentObserved = R_HashPrecompressedDDSIdentity( d.qpath.c_str(),
+					d.buffer, d.bytes, d.usage, d.downsizePolicy, d.useMipmaps,
+					d.content, d.binaryContent, d.binaryContentObserved );
+			}
+			{
+				std::lock_guard<std::mutex> lock( mutex );
+				d.done = true;
+				completedList.push_back( entry );
+				hasCompleted.store( true, std::memory_order_release );
+			}
+		}
+	}
+
+	std::deque<earlyEntry_t>						entries;
+	std::unordered_map<const idImage *, earlyEntry_t *> seenMap;
+	std::vector<std::thread>						workers;
+	std::deque<earlyEntry_t *>						queue;
+	std::vector<earlyEntry_t *>						completedList;
+	std::mutex										mutex;
+	std::condition_variable							workReady;
+	imageDownsizeInputs_t							downsizeInputs{};
+	bool											active = false;
+	bool											stopping = false;
+	int												openHandles = 0;
+	int64											stagedBytes = 0;
+	int												earlyAdopted = 0;
+	std::atomic<bool>								hasCompleted{ false };
+};
+
+static idEarlyLevelImagePrefetch earlyLevelImagePrefetch;
 
 class idLevelImagePrefetch {
 public:
 	~idLevelImagePrefetch() { End(); }
 
-	void Begin( const idList<sortedImage_t> &images ) {
+	void Begin( const idList<sortedImage_t> &images, idEarlyLevelImagePrefetch *early = NULL ) {
 		entries.resize( static_cast<size_t>( images.Num() ) );
+		const imageDownsizeInputs_t downsizeInputs = R_ReadImageDownsizeInputs();
+		if ( early != NULL ) {
+			early->DrainForHandoff();
+		}
 		for ( int i = 0; i < images.Num(); ++i ) {
-			images[ i ].image->PredictDirectDDSPayload( entries[ static_cast<size_t>( i ) ].qpath );
+			idImage *img = images[ i ].image;
+			levelImagePrefetchEntry_t &entry = entries[ static_cast<size_t>( i ) ];
+			const imageDeclaredPolicy_t declared = img->GetDeclaredPolicy();
+			entry.usage = img->GetUsage();
+			entry.useMipmaps = ( declared.flags & IMAGEFLAG_NOMIPS ) == 0 && img->GetFilter() != TF_LINEAR && img->GetFilter() != TF_NEAREST;
+			R_ResolveImageDownsizePolicy( downsizeInputs, img->GetName(), entry.usage, declared.allowDownSize, entry.downsizePolicy );
+			bool hadPrediction = false;
+			if ( early != NULL && early->AdoptEntry( img, entry, hadPrediction ) ) {
+				earlyAdoptedCount++;
+			} else if ( !hadPrediction ) {
+				img->PredictDirectDDSPayload( entry.qpath );
+			}
 			// Each prediction opens the image's file and reads its header: a
 			// level's worth takes seconds on a cold disk.
 			common->LoadingCheckpoint();
+		}
+		if ( early != NULL ) {
+			early->Abort();
 		}
 		const unsigned int hardware = std::thread::hardware_concurrency();
 		const int workerCount = idMath::ClampInt( 1, LEVEL_IMAGE_PREFETCH_MAX_WORKERS,
@@ -796,6 +1157,7 @@ public:
 		}
 		active = this;
 		R_SetDDSPrefetchSource( &idLevelImagePrefetch::TakeHook );
+		R_SetDDSPrefetchBinarySource( &idLevelImagePrefetch::TakeBinaryHook );
 	}
 
 	// Main thread: open and queue the files of the next images, within the
@@ -809,7 +1171,7 @@ public:
 				&& nextToOpen - consumeIndex < LEVEL_IMAGE_PREFETCH_MAX_OPEN
 				&& outstandingBytes < LEVEL_IMAGE_PREFETCH_MAX_BYTES ) {
 			levelImagePrefetchEntry_t &entry = entries[ static_cast<size_t>( nextToOpen++ ) ];
-			if ( entry.qpath.Length() == 0 ) {
+			if ( entry.opened || entry.qpath.Length() == 0 ) {
 				continue;
 			}
 			idFile *file = fileSystem->OpenFileRead( entry.qpath.c_str() );
@@ -847,6 +1209,7 @@ public:
 
 	void End() {
 		if ( active == this ) {
+			R_SetDDSPrefetchBinarySource( NULL );
 			R_SetDDSPrefetchSource( NULL );
 			active = NULL;
 		}
@@ -876,15 +1239,24 @@ public:
 
 	int Taken() const { return taken; }
 	int Opened() const { return settledCount; }
+	int EarlyAdopted() const { return earlyAdoptedCount; }
 
 private:
 	static bool TakeHook( const char *qpath, byte **buffer, int *bytes, ID_TIME_T *timestamp,
 			imageFileContent_t *content, bool *contentObserved ) {
-		return active != NULL && active->Take( qpath, buffer, bytes, timestamp, content, contentObserved );
+		return active != NULL && active->Take( qpath, buffer, bytes, timestamp, content, contentObserved, NULL, NULL );
+	}
+
+	static bool TakeBinaryHook( const char *qpath, byte **buffer, int *bytes, ID_TIME_T *timestamp,
+			imageFileContent_t *content, bool *contentObserved,
+			imageBinaryContent_t *binaryContent, bool *binaryContentObserved ) {
+		return active != NULL && active->Take( qpath, buffer, bytes, timestamp, content, contentObserved,
+			binaryContent, binaryContentObserved );
 	}
 
 	bool Take( const char *qpath, byte **buffer, int *bytes, ID_TIME_T *timestamp,
-			imageFileContent_t *content, bool *contentObserved ) {
+			imageFileContent_t *content, bool *contentObserved,
+			imageBinaryContent_t *binaryContent, bool *binaryContentObserved ) {
 		if ( current < 0 || current >= static_cast<int>( entries.size() ) ) {
 			return false;
 		}
@@ -905,6 +1277,10 @@ private:
 		}
 		*content = entry.content;
 		*contentObserved = entry.contentObserved;
+		if ( binaryContent != NULL && binaryContentObserved != NULL ) {
+			*binaryContent = entry.binaryContent;
+			*binaryContentObserved = entry.binaryContentObserved;
+		}
 		entry.buffer = NULL;
 		taken++;
 		return true;
@@ -939,10 +1315,14 @@ private:
 		if ( readHere ) {
 			Read( entry );
 		}
-		fileSystem->CloseFile( entry.file );
-		entry.file = NULL;
+		if ( entry.file != NULL ) {
+			fileSystem->CloseFile( entry.file );
+			entry.file = NULL;
+		}
 		entry.settled = true;
-		outstandingBytes -= entry.bytes;
+		if ( !entry.fromEarlyPrefetch ) {
+			outstandingBytes -= entry.bytes;
+		}
 		settledCount++;
 	}
 
@@ -951,8 +1331,9 @@ private:
 	static void Read( levelImagePrefetchEntry_t &entry ) {
 		entry.readOk = entry.file->Read( entry.buffer, entry.bytes ) == entry.bytes;
 		if ( entry.readOk ) {
-			entry.contentObserved = R_MakeImageFileContent( IFC_DIRECT_DDS, entry.qpath.c_str(),
-				entry.buffer, static_cast<std::size_t>( entry.bytes ), entry.content );
+			entry.contentObserved = R_HashPrecompressedDDSIdentity( entry.qpath.c_str(),
+				entry.buffer, entry.bytes, entry.usage, entry.downsizePolicy, entry.useMipmaps,
+				entry.content, entry.binaryContent, entry.binaryContentObserved );
 		}
 	}
 
@@ -993,6 +1374,7 @@ private:
 	int64 outstandingBytes = 0;
 	int taken = 0;
 	int settledCount = 0;
+	int earlyAdoptedCount = 0;
 };
 
 idLevelImagePrefetch *idLevelImagePrefetch::active = NULL;
@@ -1147,16 +1529,19 @@ copies the name, and adds it to the hash chain.
 */
 // Name-only lookups may overlap backend scratch-image creation. Mutating
 // callers join before taking this lock, so no waiter can hold it against the
-// worker it is collecting.
+// worker it is collecting. Nothing under it raises an error or prints: a
+// main-thread error stops the session before it unwinds, and that stop, like
+// a print that refreshes the screen, looks images up again on this thread.
 static std::mutex imageRegistryMutex;
 
 idImage *idImageManager::AllocImage( const char *name ) {
-	// the image list and hash are read by a frame on the render thread
-	R_RenderThread_Sync( "image" );
-	std::lock_guard<std::mutex> registryLock( imageRegistryMutex );
 	if (strlen(name) >= MAX_IMAGE_NAME ) {
 		common->Error ("idImageManager::AllocImage: \"%s\" is too long\n", name);
 	}
+
+	// the image list and hash are read by a frame on the render thread
+	R_RenderThread_Sync( "image" );
+	std::lock_guard<std::mutex> registryLock( imageRegistryMutex );
 
 	int hash = idStr( name ).FileNameHash();
 
@@ -1205,17 +1590,21 @@ idImage *idImageManager::ImageFromFunction( const char *_name, void (*generatorF
 
 	// see if the image already exists without joining the render thread
 	int hash = name.FileNameHash();
+	idImage *existing = NULL;
 	{
 		std::lock_guard<std::mutex> registryLock( imageRegistryMutex );
 		for ( int i = imageHash.First( hash ); i != -1; i = imageHash.Next( i ) ) {
-			idImage * image = images[i];
-			if ( name.Icmp( image->GetName() ) == 0 ) {
-				if ( image->generatorFunction != generatorFunction ) {
-					common->DPrintf( "WARNING: reused image %s with mixed generators\n", name.c_str() );
-				}
-				return image;
+			if ( name.Icmp( images[i]->GetName() ) == 0 ) {
+				existing = images[i];
+				break;
 			}
 		}
+	}
+	if ( existing != NULL ) {
+		if ( existing->generatorFunction != generatorFunction ) {
+			common->DPrintf( "WARNING: reused image %s with mixed generators\n", name.c_str() );
+		}
+		return existing;
 	}
 
 	R_RenderThread_Sync( "image registry" );
@@ -1259,6 +1648,7 @@ idImage	*idImageManager::GetImageWithParameters( const char *_name, textureFilte
 	openPR06_NormalizeAndRemapImageName( name );
 	allowDownSize = R_AllowImageDownSizeForName( name.c_str(), allowDownSize );
 	int hash = name.FileNameHash();
+	bool cubeMapConflict = false;
 	for ( int attempt = 0; attempt < 2; ++attempt ) {
 		{
 			std::lock_guard<std::mutex> registryLock( imageRegistryMutex );
@@ -1270,7 +1660,9 @@ idImage	*idImageManager::GetImageWithParameters( const char *_name, textureFilte
 						return image;
 					}
 					if ( image->cubeFiles != cubeMap ) {
-						common->Error( "Image '%s' has been referenced with conflicting cube map states", _name );
+						// raised below, once the registry lock is released
+						cubeMapConflict = true;
+						break;
 					}
 					if ( image->filter != filter || image->repeat != repeat ) {
 						// we might want to have the system reset these parameters on every bind and
@@ -1285,11 +1677,17 @@ idImage	*idImageManager::GetImageWithParameters( const char *_name, textureFilte
 				}
 			}
 		}
+		if ( cubeMapConflict ) {
+			break;
+		}
 		if ( attempt == 0 && R_RenderThread_InFlight() ) {
 			R_RenderThread_Sync( "image registry" );
 			continue;
 		}
 		break;
+	}
+	if ( cubeMapConflict ) {
+		common->Error( "Image '%s' has been referenced with conflicting cube map states", _name );
 	}
 	return NULL;
 }
@@ -1324,6 +1722,8 @@ idImage	*idImageManager::ImageFromFile( const char *_name, textureFilter_t filte
 	// stalling the opt-in render thread before checking the hash table.
 	//
 	int hash = name.FileNameHash();
+	idImage *fastHitImage = NULL;
+	bool newlyReferencedInLevel = false;
 	{
 		std::lock_guard<std::mutex> registryLock( imageRegistryMutex );
 		for ( int i = imageHash.First( hash ); i != -1; i = imageHash.Next( i ) ) {
@@ -1333,7 +1733,8 @@ idImage	*idImageManager::ImageFromFile( const char *_name, textureFilter_t filte
 					return image;
 				}
 				if ( image->cubeFiles != cubeMap ) {
-					common->Error( "Image '%s' has been referenced with conflicting cube map states", _name );
+					// the unlocked lookup below raises the error
+					break;
 				}
 				if ( image->filter != filter || image->repeat != repeat ) {
 					continue;
@@ -1345,12 +1746,24 @@ idImage	*idImageManager::ImageFromFile( const char *_name, textureFilter_t filte
 				const bool allowDownSizeChanged = image->allowDownSize != mergedAllowDownSize;
 				const bool needsLoad = ( !insideLevelLoad || preloadingMapImages ) && ( !image->IsLoaded() || allowDownSizeChanged );
 				if ( !allowDownSizeChanged && !needsLoad ) {
+					newlyReferencedInLevel = !image->levelLoadReferenced;
 					image->levelLoadReferenced = true;
-					return image;
+					if ( image->retainedInLru ) {
+						image->retainedInLru = false;
+						textureLruHits++;
+						currentLevelTextureLruHits++;
+					}
+					fastHitImage = image;
 				}
 				break;
 			}
 		}
+	}
+	if ( fastHitImage != NULL ) {
+		if ( newlyReferencedInLevel && insideLevelLoad && !preloadingMapImages && earlyLevelImagePrefetch.IsActive() && !fastHitImage->IsLoaded() ) {
+			earlyLevelImagePrefetch.EnqueueImage( fastHitImage );
+		}
+		return fastHitImage;
 	}
 
 	R_RenderThread_Sync( "image registry" );
@@ -1386,6 +1799,11 @@ idImage	*idImageManager::ImageFromFile( const char *_name, textureFilter_t filte
 			image->allowDownSize = mergedAllowDownSize;
 			image->usage = usage;
 			image->levelLoadReferenced = true;
+			if ( image->retainedInLru ) {
+				image->retainedInLru = false;
+				textureLruHits++;
+				currentLevelTextureLruHits++;
+			}
 
 			if ( ( !insideLevelLoad  || preloadingMapImages ) && ( !image->IsLoaded() || allowDownSizeChanged ) ) {
 				if ( !insideLevelLoad && !preloadingMapImages ) {
@@ -1393,6 +1811,14 @@ idImage	*idImageManager::ImageFromFile( const char *_name, textureFilter_t filte
 				}
 				image->ActuallyLoadImage( false );	// load is from front end
 				declManager->MediaPrint( "%ix%i %s (reload for mixed referneces)\n", image->GetUploadWidth(), image->GetUploadHeight(), image->GetName() );
+			} else if ( insideLevelLoad && !preloadingMapImages && allowDownSizeChanged && image->IsLoaded() && !image->referencedOutsideLevelLoad ) {
+				image->ClearResidencyTracking();
+				image->PurgeImage();
+				if ( earlyLevelImagePrefetch.IsActive() ) {
+					earlyLevelImagePrefetch.EnqueueImage( image );
+				}
+			} else if ( insideLevelLoad && !preloadingMapImages && earlyLevelImagePrefetch.IsActive() && !image->IsLoaded() ) {
+				earlyLevelImagePrefetch.EnqueueImage( image );
 			}
 			return image;
 		}
@@ -1418,6 +1844,9 @@ idImage	*idImageManager::ImageFromFile( const char *_name, textureFilter_t filte
 		declManager->MediaPrint( "%ix%i %s\n", image->GetUploadWidth(), image->GetUploadHeight(), image->GetName() );
 	} else {
 		declManager->MediaPrint( "%s\n", image->GetName() );
+		if ( earlyLevelImagePrefetch.IsActive() ) {
+			earlyLevelImagePrefetch.EnqueueImage( image );
+		}
 	}
 
 	return image;
@@ -1453,7 +1882,8 @@ idImage *idImageManager::ImageHandleDeferred( const char *_name, textureFilter_t
 					return image;
 				}
 				if ( image->cubeFiles != cubeMap ) {
-					common->Error( "Image '%s' has been referenced with conflicting cube map states", _name );
+					// the unlocked lookup below raises the error
+					break;
 				}
 				if ( image->filter != filter || image->repeat != repeat ) {
 					continue;
@@ -1589,8 +2019,6 @@ idImageManager::GetImage
 ===============
 */
 idImage *idImageManager::GetImage( const char *_name ) const {
-	std::lock_guard<std::mutex> registryLock( imageRegistryMutex );
-
 	if ( !_name || !_name[0] || idStr::Icmp( _name, "default" ) == 0 || idStr::Icmp( _name, "_default" ) == 0 ) {
 		declManager->MediaPrint( "DEFAULTED\n" );
 		return globalImages->defaultImage;
@@ -1604,6 +2032,7 @@ idImage *idImageManager::GetImage( const char *_name ) const {
 	// look in loaded images
 	//
 	int hash = name.FileNameHash();
+	std::lock_guard<std::mutex> registryLock( imageRegistryMutex );
 	for ( int i = imageHash.First( hash ); i != -1; i = imageHash.Next( i ) ) {
 		idImage * image = images[i];
 		if ( name.Icmp( image->GetName() ) == 0 ) {
@@ -1623,6 +2052,8 @@ PurgeAllImages
 */
 void idImageManager::PurgeAllImages() {
 	R_RenderThread_Sync( "image registry" );
+	earlyLevelImagePrefetch.Abort();
+	ClearMipStreaming();
 	// the reload after a purge rebuilds every image under the settings in effect
 	ClearReductionReloads();
 	R_StopImageDecodeWorkers();
@@ -1631,7 +2062,7 @@ void idImageManager::PurgeAllImages() {
 
 	for ( i = 0; i < images.Num() ; i++ ) {
 		image = images[i];
-
+		image->ClearResidencyTracking();
 		image->PurgeImage();
 	}
 }
@@ -1662,6 +2093,10 @@ void idImageManager::ReloadImages( bool all, bool fileBackedOnly ) {
 		}
 		if ( R_ImagePolicyShouldReload( image ) ) image->Reload( all );
 	}
+#ifdef OPENQ4_RENDERER_VK_MODULE
+	extern void VK_RayTracing_OnImagesReloaded( void );
+	VK_RayTracing_OnImagesReloaded();
+#endif
 }
 
 /*
@@ -1694,6 +2129,10 @@ bool idImageManager::ReloadGeneratedCacheImages() {
 		return false;
 	}
 	R_RenderThread_Sync( "image registry" );
+	earlyLevelImagePrefetch.Abort();
+	ClearMipStreaming();
+	EvictRetainedLruImages( "pure lock" );
+	R_EvictRetainedLruModels( "pure lock" );
 	// the memoized source probes predate the lock
 	R_SetDDSProbeCacheActive( false );
 
@@ -1991,6 +2430,7 @@ void idImageManager::Init() {
 
 	cmdSystem->AddCommand( "reloadImages", R_ReloadImages_f, CMD_FL_RENDERER, "reloads images" );
 	cmdSystem->AddCommand( "listImages", R_ListImages_f, CMD_FL_RENDERER, "lists images" );
+	cmdSystem->AddCommand( "listAssetResidency", R_ListAssetResidency_f, CMD_FL_RENDERER, "reports unified texture, model, and audio residency, LRU retention, and mip-streaming stats" );
 	cmdSystem->AddCommand( "imageDDSSelfTest", R_ImageDDSSelfTest_f, CMD_FL_RENDERER, "validates DDS naming, BC7 and BC6H metadata handling and DXT3 decoding" );
 	cmdSystem->AddCommand( "combineCubeImages", R_CombineCubeImages_f, CMD_FL_RENDERER, "combines six images for roq compression" );
 	cmdSystem->AddCommand( "testLayeredImages", R_TestLayeredImages_f, CMD_FL_RENDERER, "uploads volumes and texture arrays and reads every level back from the GPU" );
@@ -2009,6 +2449,8 @@ Shutdown
 */
 void idImageManager::Shutdown() {
 	R_ImagePolicyLifecycleChanged();
+	earlyLevelImagePrefetch.Abort();
+	ClearMipStreaming();
 	ClearReductionReloads();
 	R_StopImageDecodeWorkers();
 	images.DeleteContents( true );
@@ -2026,6 +2468,9 @@ void idImageManager::BeginLevelLoad() {
 	R_ImagePolicyLifecycleChanged();
 	R_RenderThread_Sync( "image registry" );
 	insideLevelLoad = true;
+	ClearMipStreaming();
+	levelTransitionSeq++;
+	currentLevelTextureLruHits = 0;
 
 #if defined( OPR06_ANDROID_RENDERER )
 	// the texture RAM cache holds the files of the level before: emptied between levels, as the app's Doom 3 BFG port
@@ -2048,6 +2493,12 @@ void idImageManager::BeginLevelLoad() {
 	R_SetDDSProbeCacheActive( true );
 	imageLoadPhaseTimings.Clear();
 
+	const bool pureLocked = fileSystem->GetOSMask() != -1 || cvarSystem->GetCVarBool( "fs_restrict" );
+	const bool retainCrossLevel = com_levelLoadAssetRetentionMB.GetInteger() > 0
+		&& !cvarSystem->GetCVarBool( "com_purgeAll" )
+		&& !R_ImagePolicyActive()
+		&& !pureLocked;
+
 	for ( int i = 0 ; i < images.Num() ; i++ ) {
 		idImage	*image = images[ i ];
 		image->ClearUseCount();
@@ -2058,7 +2509,15 @@ void idImageManager::BeginLevelLoad() {
 		}
 
 		if ( !image->referencedOutsideLevelLoad && image->IsLoaded() ) {
-			image->PurgeImage();
+			if ( retainCrossLevel ) {
+				if ( image->levelLoadReferenced ) {
+					image->lruTransitionSeq = levelTransitionSeq;
+				}
+				image->retainedInLru = true;
+			} else {
+				image->ClearResidencyTracking();
+				image->PurgeImage();
+			}
 			//idLib::Printf( "purging %s\n", image->GetName() );
 		} else {
 			//idLib::Printf( "not purging %s\n", image->GetName() );
@@ -2066,6 +2525,7 @@ void idImageManager::BeginLevelLoad() {
 
 		image->levelLoadReferenced = false;
 	}
+	earlyLevelImagePrefetch.StartEarly();
 }
 
 
@@ -2385,12 +2845,28 @@ int idImageManager::ReloadReductionChangedImages() {
 	if ( PendingReductionReloads() > 0 ) {
 		common->Printf( "Texture reduction changed again: %d queued textures are checked again\n", PendingReductionReloads() );
 	}
+	// The mip-stream queue is kept: a capped texture whose key did not move
+	// still waits for its promotion, and one this change reloads in full is
+	// skipped at its turn.
 	ClearReductionReloads();
 	idList<sortedImage_t> stale;
 	int unaffected = 0;
+	int evicted = 0;
+	int64 evictedBytes = 0;
 	for ( int i = 0; i < images.Num(); i++ ) {
 		idImage *image = images[i];
 		if ( R_ImageNeedsReductionReload( image ) ) {
+			// Only the cross-level LRU pool holds it: nothing of this level binds
+			// it, so it is purged rather than given this level's reload budget,
+			// and loads under the new settings if it is bound again.
+			if ( image->retainedInLru && !image->levelLoadReferenced && !image->referencedOutsideLevelLoad ) {
+				evictedBytes += Max( static_cast<int64>( 0 ), static_cast<int64>( image->StorageSize() ) );
+				image->ClearResidencyTracking();
+				image->PurgeImage();
+				textureLruEvictions++;
+				evicted++;
+				continue;
+			}
 			sortedImage_t &entry = stale.Alloc();
 			entry.image = image;
 			entry.size = 0;
@@ -2398,6 +2874,10 @@ int idImageManager::ReloadReductionChangedImages() {
 		} else if ( image != NULL && image->IsFileBacked() && image->IsLoaded() && !R_IsMutableRenderImage( image ) ) {
 			unaffected++;
 		}
+	}
+	if ( evicted > 0 ) {
+		common->DPrintf( "Texture LRU retention: evicted %d images (%.1f MiB) (texture reduction changed)\n",
+			evicted, static_cast<double>( evictedBytes ) / ( 1024.0 * 1024.0 ) );
 	}
 	if ( stale.Num() > 1 ) {
 		qsort( stale.Ptr(), stale.Num(), sizeof( sortedImage_t ), R_QsortImageName );
@@ -2453,6 +2933,22 @@ bool idImageManager::ContinueReductionReloads( double budgetMsec ) {
 		}
 		workThisFrame++;
 	};
+	// A level change while the queue drained can leave an image held only by
+	// the cross-level LRU pool. As when the queue was built, it is purged
+	// rather than reloaded.
+	int lruEvicted = 0;
+	int64 lruEvictedBytes = 0;
+	const auto purgedFromLru = [&]( idImage *image ) {
+		if ( !image->retainedInLru || image->levelLoadReferenced || image->referencedOutsideLevelLoad ) {
+			return false;
+		}
+		lruEvictedBytes += Max( static_cast<int64>( 0 ), static_cast<int64>( image->StorageSize() ) );
+		image->ClearResidencyTracking();
+		image->PurgeImage();
+		textureLruEvictions++;
+		lruEvicted++;
+		return true;
+	};
 
 	for ( ;; ) {
 		// Publish what the workers finished, in the order it was deferred.
@@ -2468,6 +2964,9 @@ bool idImageManager::ContinueReductionReloads( double budgetMsec ) {
 			reductionInFlight.pop_front();
 			if ( !R_ImageNeedsReductionReload( entry.image ) ) {
 				reductionReloadStats.skipped++;
+				continue;
+			}
+			if ( purgedFromLru( entry.image ) ) {
 				continue;
 			}
 			if ( entry.job->decoded ) {
@@ -2492,6 +2991,9 @@ bool idImageManager::ContinueReductionReloads( double budgetMsec ) {
 			idImage *image = reductionReloads[ reductionReloadNext++ ];
 			if ( !R_ImageNeedsReductionReload( image ) ) {
 				reductionReloadStats.skipped++;
+				continue;
+			}
+			if ( purgedFromLru( image ) ) {
 				continue;
 			}
 			if ( workerCount == 0 ) {
@@ -2524,6 +3026,10 @@ bool idImageManager::ContinueReductionReloads( double budgetMsec ) {
 				entry.job->state.store( imageDecodeJob_t::DONE );
 			}
 		}
+	}
+	if ( lruEvicted > 0 ) {
+		common->DPrintf( "Texture LRU retention: evicted %d images (%.1f MiB) (texture reduction queue)\n",
+			lruEvicted, static_cast<double>( lruEvictedBytes ) / ( 1024.0 * 1024.0 ) );
 	}
 	const double frameMsec = R_ReductionReloadClockMsec() - frameStart;
 	reductionReloadStats.workMsec += frameMsec;
@@ -2611,7 +3117,9 @@ int idImageManager::LoadLevelImages( bool pacifier ) {
 	// MP map).
 	const bool prefetching = image_prefetchLevelImages.GetBool() && pendingImages.Num() > 1 && tr.IsOpenGLRunning();
 	if ( prefetching ) {
-		prefetch.Begin( pendingImages );
+		prefetch.Begin( pendingImages, &earlyLevelImagePrefetch );
+	} else {
+		earlyLevelImagePrefetch.Abort();
 	}
 
 	// The decodes (an image program, a resample, a block compression) on worker threads, as the texture reduction
@@ -2753,7 +3261,8 @@ int idImageManager::LoadLevelImages( bool pacifier ) {
 	if ( prefetching ) {
 		prefetch.End();
 		if ( profileLevelLoad ) {
-			common->Printf( "Image prefetch: %d of %d prefetched files taken\n", prefetch.Taken(), prefetch.Opened() );
+			common->Printf( "Image prefetch: %d of %d prefetched files taken (%d early during load)\n",
+				prefetch.Taken(), prefetch.Opened(), prefetch.EarlyAdopted() );
 		}
 	}
 
@@ -2821,7 +3330,16 @@ void idImageManager::EndLevelLoad() {
 
 	common->Printf( "----- idImageManager::EndLevelLoad -----\n" );
 	int start = Sys_Milliseconds();
+	// Evict oldest unreferenced LRU textures before uploading the new level so
+	// VRAM usage and Vulkan image slots stay strictly bounded throughout load.
+	EnforceTextureLruBudget( true );
+
+	mipStreamingEntryPass = image_mipStreaming.GetBool() && !R_ImagePolicyActive() && tr.IsOpenGLRunning();
 	int	loadCount = LoadLevelImages( true );
+	mipStreamingEntryPass = false;
+	earlyLevelImagePrefetch.Abort();
+
+	EnforceTextureLruBudget( false );
 
 	int	end = Sys_Milliseconds();
 	common->Printf( "%5i images loaded in %5.1f seconds\n", loadCount, (end-start) * 0.001 );
@@ -2837,6 +3355,9 @@ void idImageManager::EndLevelLoad() {
 			&& !R_ImagePolicyActive() ) {
 		ApplyPendingImageCvars( true );
 	}
+
+	// after those reloads, so the queue holds only textures still capped
+	StartMipStreaming();
 }
 
 /*
@@ -2901,4 +3422,475 @@ void idImageManager::ClearCheckedImagePolicyChanges() {
     image_downSizeSpecular.ClearModified(); image_downSizeSpecularLimit.ClearModified();
     image_downSizeBump.ClearModified(); image_downSizeBumpLimit.ClearModified();
     image_ignoreHighQuality.ClearModified();
+}
+
+// ===========================================================================
+// CORE-13: Progressive Texture Mip Streaming & Cross-Level LRU Retention
+// ===========================================================================
+
+static const int MAX_RESIDENT_IMAGES_WITH_LRU = 3328; // 768-slot safety margin below VK_MAX_IMAGES (4096)
+
+static int64 R_TextureVramLimitBytes() {
+	const int limitMiB = cvarSystem->GetCVarInteger( "r_vkTextureMemoryLimit" );
+	return limitMiB > 0 ? ( static_cast<int64>( limitMiB ) << 20 ) : 0;
+}
+
+static int64 R_TextureLruBudgetBytes() {
+	const int retentionMB = com_levelLoadAssetRetentionMB.GetInteger();
+	const bool pureLocked = fileSystem->GetOSMask() != -1 || cvarSystem->GetCVarBool( "fs_restrict" );
+	if ( retentionMB <= 0 || cvarSystem->GetCVarBool( "com_purgeAll" ) || R_ImagePolicyActive() || pureLocked ) {
+		return 0;
+	}
+	// Allocate 75% of the unified retention budget to textures (25% to static models).
+	return ( static_cast<int64>( retentionMB ) << 20 ) * 3 / 4;
+}
+
+int idImageManager::GetMipStreamingEntryMaxDimension() const {
+	return idMath::ClampInt( 64, 2048, image_mipStreamingEntryMaxSize.GetInteger() );
+}
+
+void idImageManager::ClearMipStreaming() {
+	mipStreamingEntryPass = false;
+	mipStreamPendingList.Clear();
+	mipStreamSessionPromoted = 0;
+	mipStreamSessionFrames = 0;
+	mipStreamSessionBudgetSkipped = 0;
+	mipStreamSessionPromotedBytes = 0;
+	mipStreamSessionStartMsec = 0.0;
+	mipStreamSessionWorkMsec = 0.0;
+	mipStreamSessionLongestFrameMsec = 0.0;
+}
+
+void idImageManager::NoteVisibleMaterialForMipStreaming( const idMaterial *material, float distSq, uint32_t frame ) {
+	if ( material == NULL || mipStreamPendingList.Num() <= 0 ) {
+		return;
+	}
+	const int numStages = material->GetNumStages();
+	for ( int i = 0; i < numStages; ++i ) {
+		const shaderStage_t *stage = material->GetStage( i );
+		if ( stage == NULL ) {
+			continue;
+		}
+		if ( stage->texture.image != NULL ) {
+			stage->texture.image->NoteVisibleForMipStreaming( frame, distSq );
+		}
+		const newShaderStage_t *newStage = stage->newStage;
+		if ( newStage != NULL ) {
+			for ( int j = 0; j < newStage->numFragmentProgramImages; ++j ) {
+				if ( newStage->fragmentProgramImages[ j ] != NULL ) {
+					newStage->fragmentProgramImages[ j ]->NoteVisibleForMipStreaming( frame, distSq );
+				}
+			}
+			for ( int j = 0; j < newStage->numShaderTextures; ++j ) {
+				if ( newStage->shaderTextureImages[ j ] != NULL ) {
+					newStage->shaderTextureImages[ j ]->NoteVisibleForMipStreaming( frame, distSq );
+				}
+			}
+		}
+	}
+	if ( material->HasPBR() ) {
+		const pbrMaterialInfo_t &pbr = material->GetPBRInfo();
+		const pbrMaterialTexture_t *pbrTextures[] = {
+			&pbr.albedo, &pbr.normal, &pbr.orm, &pbr.metallic,
+			&pbr.roughness, &pbr.ao, &pbr.emissive,
+			&pbr.legacyBump, &pbr.legacyDiffuse,
+			&pbr.legacySpecular, &pbr.legacyEmissive,
+			&pbr.blendLayer.albedo, &pbr.blendLayer.normal, &pbr.blendLayer.orm,
+			&pbr.blendLayer.metallic, &pbr.blendLayer.roughness, &pbr.blendLayer.ao
+		};
+		for ( unsigned int i = 0; i < sizeof( pbrTextures ) / sizeof( pbrTextures[ 0 ] ); ++i ) {
+			if ( pbrTextures[ i ]->present && pbrTextures[ i ]->image != NULL ) {
+				pbrTextures[ i ]->image->NoteVisibleForMipStreaming( frame, distSq );
+			}
+		}
+	}
+}
+
+void idImageManager::StartMipStreaming() {
+	ClearMipStreaming();
+	if ( !tr.IsOpenGLRunning() || R_ImagePolicyActive() ) {
+		return;
+	}
+	for ( int i = 0; i < images.Num(); ++i ) {
+		idImage *image = images[ i ];
+		if ( image != NULL && image->levelLoadReferenced && image->IsLoaded() && image->IsMipStreamPending() ) {
+			mipStreamPendingList.Append( image );
+		}
+	}
+	if ( mipStreamPendingList.Num() > 0 ) {
+		mipStreamSessionStartMsec = R_ReductionReloadClockMsec();
+		common->Printf( "Mip streaming queued: %d textures capped at <= %dpx for progressive top-mip promotion\n",
+			mipStreamPendingList.Num(), GetMipStreamingEntryMaxDimension() );
+	}
+}
+
+void idImageManager::ContinueMipStreaming() {
+	if ( mipStreamPendingList.Num() <= 0 ) {
+		return;
+	}
+	if ( !R_ImagePolicyOperationAllowed() ) {
+		return;
+	}
+	if ( R_RendererDeviceAwaitsRestart() || !tr.IsOpenGLRunning() ) {
+		ClearMipStreaming();
+		return;
+	}
+
+	// Prioritize recently visible textures closest to the camera, then by level use count.
+	// Visibility moves every frame, so the order is taken again each frame, but
+	// only as far as the frame reaches: the loop selects the entries a full sort
+	// would put next and orders just those, inside the frame's timed work.
+	const auto higherPriority = []( const idImage *a, const idImage *b ) {
+		const uint32_t fa = a->GetMipStreamLastVisibleFrame();
+		const uint32_t fb = b->GetMipStreamLastVisibleFrame();
+		if ( fa != fb ) {
+			return fa > fb;
+		}
+		if ( fa != 0 ) {
+			const float da = a->GetMipStreamLastVisibleDistSq();
+			const float db = b->GetMipStreamLastVisibleDistSq();
+			if ( da != db ) {
+				return da < db;
+			}
+		}
+		if ( a->GetUseCount() != b->GetUseCount() ) {
+			return a->GetUseCount() > b->GetUseCount();
+		}
+		return idStr::Icmp( a->GetName(), b->GetName() ) < 0;
+	};
+
+	const double frameStart = R_ReductionReloadClockMsec();
+	const double budgetMsec = static_cast<double>( idMath::ClampInt( 1, 50, image_mipStreamingFrameMsec.GetInteger() ) );
+	const int64 budgetBytes = static_cast<int64>( idMath::ClampInt( 256, 65536, image_mipStreamingBudgetKBPerFrame.GetInteger() ) ) * 1024;
+	const int64 vramLimitBytes = R_TextureVramLimitBytes();
+
+	int64 totalTextureBytes = 0;
+	if ( vramLimitBytes > 0 ) {
+		for ( int i = 0; i < images.Num(); ++i ) {
+			if ( images[ i ] != NULL && images[ i ]->IsLoaded() ) {
+				totalTextureBytes += Max( static_cast<int64>( 0 ), static_cast<int64>( images[ i ]->StorageSize() ) );
+			}
+		}
+	}
+
+	bool syncedRenderThread = false;
+	bool evictedLruForHeadroom = false;
+	int promotedThisFrame = 0;
+	int64 uploadedThisFrame = 0;
+
+	int orderWindow = 32;
+	int ordered = 0;
+	int cursor = 0;
+	while ( cursor < mipStreamPendingList.Num() ) {
+		if ( promotedThisFrame > 0 ) {
+			if ( uploadedThisFrame >= budgetBytes || ( R_ReductionReloadClockMsec() - frameStart ) >= budgetMsec ) {
+				break;
+			}
+		}
+		if ( cursor == ordered ) {
+			// Everything before the cursor already leads the rest, so the
+			// entries come out in the order a full sort would give. A frame
+			// that skips many entries doubles the window each time.
+			idImage **pending = mipStreamPendingList.Ptr();
+			const int count = mipStreamPendingList.Num();
+			ordered = Min( count, cursor + orderWindow );
+			orderWindow = Min( count, orderWindow * 2 );
+			std::nth_element( pending + cursor, pending + ordered, pending + count, higherPriority );
+			std::sort( pending + cursor, pending + ordered, higherPriority );
+		}
+		idImage *image = mipStreamPendingList[ cursor++ ];
+		if ( image == NULL || !image->IsLoaded() || !image->IsMipStreamPending() || !image->levelLoadReferenced ) {
+			continue;
+		}
+
+		const int64 beforeBytes = Max( static_cast<int64>( 0 ), static_cast<int64>( image->StorageSize() ) );
+		if ( vramLimitBytes > 0 ) {
+			const int curW = Max( 1, image->GetUploadWidth() );
+			const int curH = Max( 1, image->GetUploadHeight() );
+			const int targetW = Max( curW, image->GetMipStreamTargetWidth() );
+			const int targetH = Max( curH, image->GetMipStreamTargetHeight() );
+			const double ratio = Min( 64.0, Max( 1.0, ( static_cast<double>( targetW ) * static_cast<double>( targetH ) ) /
+				( static_cast<double>( curW ) * static_cast<double>( curH ) ) ) );
+			const int64 estimatedDelta = Max( static_cast<int64>( 0 ), static_cast<int64>( beforeBytes * ( ratio - 1.0 ) ) );
+			if ( totalTextureBytes + estimatedDelta > vramLimitBytes ) {
+				if ( !evictedLruForHeadroom ) {
+					evictedLruForHeadroom = true;
+					// the residency this frame reached before the eviction lowers it
+					texturePeakResidentBytes = Max( texturePeakResidentBytes, totalTextureBytes );
+					EvictRetainedLruImages( "mip streaming VRAM headroom" );
+					totalTextureBytes = 0;
+					for ( int i = 0; i < images.Num(); ++i ) {
+						if ( images[ i ] != NULL && images[ i ]->IsLoaded() ) {
+							totalTextureBytes += Max( static_cast<int64>( 0 ), static_cast<int64>( images[ i ]->StorageSize() ) );
+						}
+					}
+				}
+				if ( totalTextureBytes + estimatedDelta > vramLimitBytes ) {
+					image->ClearResidencyTracking();
+					mipStreamSessionBudgetSkipped++;
+					continue;
+				}
+			}
+		}
+
+		if ( !syncedRenderThread ) {
+			R_RenderThread_Sync( "mip streaming" );
+			syncedRenderThread = true;
+		}
+		mipStreamingEntryPass = false;
+		image->ActuallyLoadImage( false );
+		const int64 afterBytes = Max( static_cast<int64>( 0 ), static_cast<int64>( image->StorageSize() ) );
+		const int64 deltaBytes = Max( static_cast<int64>( 0 ), afterBytes - beforeBytes );
+		totalTextureBytes += deltaBytes;
+		uploadedThisFrame += afterBytes;
+		promotedThisFrame++;
+		mipStreamSessionPromoted++;
+		mipStreamSessionPromotedBytes += deltaBytes;
+	}
+
+	if ( cursor > 0 ) {
+		const int remaining = mipStreamPendingList.Num() - cursor;
+		if ( remaining > 0 ) {
+			memmove( mipStreamPendingList.Ptr(), mipStreamPendingList.Ptr() + cursor, remaining * sizeof( idImage * ) );
+			mipStreamPendingList.SetNum( remaining );
+		} else {
+			mipStreamPendingList.Clear();
+		}
+	}
+
+	const double frameMsec = R_ReductionReloadClockMsec() - frameStart;
+	mipStreamSessionWorkMsec += frameMsec;
+	mipStreamSessionLongestFrameMsec = Max( mipStreamSessionLongestFrameMsec, frameMsec );
+	mipStreamSessionFrames++;
+
+	if ( mipStreamPendingList.Num() == 0 ) {
+		const double totalMsec = R_ReductionReloadClockMsec() - mipStreamSessionStartMsec;
+		common->Printf( "Mip streaming finished: promoted %d textures (+%.1f MiB) over %d frames in %.0f ms (work %.0f ms, longest frame %.1f ms, budgetSkipped=%d)\n",
+			mipStreamSessionPromoted,
+			static_cast<double>( mipStreamSessionPromotedBytes ) / ( 1024.0 * 1024.0 ),
+			mipStreamSessionFrames,
+			totalMsec,
+			mipStreamSessionWorkMsec,
+			mipStreamSessionLongestFrameMsec,
+			mipStreamSessionBudgetSkipped );
+		// refresh peak resident bytes
+		assetSubsystemResidency_t stats{};
+		GetTextureResidencyStats( stats );
+		texturePeakResidentBytes = Max( texturePeakResidentBytes, stats.residentBytes );
+	}
+}
+
+int idImageManager::EvictRetainedLruImages( const char *reason ) {
+	R_RenderThread_Sync( "image lru eviction" );
+	int evicted = 0;
+	int64 evictedBytes = 0;
+	for ( int i = 0; i < images.Num(); ++i ) {
+		idImage *image = images[ i ];
+		if ( image == NULL || !image->retainedInLru || image->levelLoadReferenced || image->referencedOutsideLevelLoad ) {
+			continue;
+		}
+		if ( image->IsLoaded() ) {
+			evictedBytes += Max( static_cast<int64>( 0 ), static_cast<int64>( image->StorageSize() ) );
+			image->ClearResidencyTracking();
+			image->PurgeImage();
+			evicted++;
+			textureLruEvictions++;
+		} else {
+			image->retainedInLru = false;
+		}
+	}
+	if ( evicted > 0 && reason != NULL && reason[ 0 ] != '\0' ) {
+		common->DPrintf( "Texture LRU retention: evicted %d images (%.1f MiB) (%s)\n",
+			evicted, static_cast<double>( evictedBytes ) / ( 1024.0 * 1024.0 ), reason );
+	}
+	return evicted;
+}
+
+void idImageManager::EnforceTextureLruBudget( bool beforeLevelLoad ) {
+	R_RenderThread_Sync( "image lru budget" );
+	const int64 lruBudgetBytes = R_TextureLruBudgetBytes();
+	const int64 vramLimitBytes = R_TextureVramLimitBytes();
+	const int pendingLevelLoads = beforeLevelLoad ? CountPendingLevelLoads() : 0;
+
+	struct lruImageEntry_t {
+		idImage *	image;
+		uint64_t	seq;
+		int64		bytes;
+	};
+	idList<lruImageEntry_t> lruEntries;
+	int64 activeBytes = 0;
+	int64 lruBytes = 0;
+	int loadedCount = 0;
+
+	for ( int i = 0; i < images.Num(); ++i ) {
+		idImage *image = images[ i ];
+		if ( image == NULL ) {
+			continue;
+		}
+		if ( !image->IsLoaded() ) {
+			image->retainedInLru = false;
+			continue;
+		}
+		loadedCount++;
+		const int64 bytes = Max( static_cast<int64>( 0 ), static_cast<int64>( image->StorageSize() ) );
+		if ( image->retainedInLru && !image->levelLoadReferenced && !image->referencedOutsideLevelLoad
+				&& image->generatorFunction == NULL && !image->GetOpts().isPersistant ) {
+			lruImageEntry_t entry;
+			entry.image = image;
+			entry.seq = image->lruTransitionSeq;
+			entry.bytes = bytes;
+			lruEntries.Append( entry );
+			lruBytes += bytes;
+		} else {
+			if ( image->retainedInLru && ( image->levelLoadReferenced || image->referencedOutsideLevelLoad ) ) {
+				image->retainedInLru = false;
+			}
+			activeBytes += bytes;
+		}
+	}
+
+	int evictedCount = 0;
+	int64 evictedBytes = 0;
+	if ( lruEntries.Num() > 0 ) {
+		// Sort oldest-first (lowest lruTransitionSeq first, largest size first on tie) for LRU eviction.
+		std::sort( lruEntries.Ptr(), lruEntries.Ptr() + lruEntries.Num(),
+			[]( const lruImageEntry_t &a, const lruImageEntry_t &b ) {
+				if ( a.seq != b.seq ) {
+					return a.seq < b.seq;
+				}
+				return a.bytes > b.bytes;
+			} );
+
+		// Estimate headroom needed for pending level images (~256 KiB average) when checking VRAM ceiling before load.
+		const int64 estimatedPendingBytes = static_cast<int64>( pendingLevelLoads ) * ( 256LL << 10 );
+		for ( int i = 0; i < lruEntries.Num(); ++i ) {
+			const bool overLruBudget = ( lruBudgetBytes <= 0 ) || ( lruBytes > lruBudgetBytes );
+			const bool overSlotCap = ( loadedCount + pendingLevelLoads ) > MAX_RESIDENT_IMAGES_WITH_LRU;
+			const bool overVramLimit = ( vramLimitBytes > 0 ) && ( activeBytes + estimatedPendingBytes + lruBytes > vramLimitBytes );
+			if ( !overLruBudget && !overSlotCap && !overVramLimit ) {
+				break;
+			}
+			lruImageEntry_t &victim = lruEntries[ i ];
+			victim.image->ClearResidencyTracking();
+			victim.image->PurgeImage();
+			lruBytes -= victim.bytes;
+			loadedCount--;
+			evictedCount++;
+			evictedBytes += victim.bytes;
+			textureLruEvictions++;
+		}
+	}
+
+	const int64 totalResident = activeBytes + lruBytes;
+	if ( totalResident > texturePeakResidentBytes ) {
+		texturePeakResidentBytes = totalResident;
+	}
+
+	if ( !beforeLevelLoad && ( lruBudgetBytes > 0 || currentLevelTextureLruHits > 0 || evictedCount > 0 ) ) {
+		const int keptLruCount = lruEntries.Num() - evictedCount;
+		common->Printf( "Texture LRU retention: %d hits, %d kept (%.1f MiB), %d evicted (%.1f MiB), %d total loaded\n",
+			currentLevelTextureLruHits, keptLruCount, static_cast<double>( lruBytes ) / ( 1024.0 * 1024.0 ),
+			evictedCount, static_cast<double>( evictedBytes ) / ( 1024.0 * 1024.0 ), loadedCount );
+	}
+}
+
+void idImageManager::GetTextureResidencyStats( assetSubsystemResidency_t &out, assetMipStreamingStats_t *mipOut ) const {
+	out = assetSubsystemResidency_t();
+	for ( int i = 0; i < images.Num(); ++i ) {
+		const idImage *image = images[ i ];
+		if ( image == NULL || !image->IsLoaded() ) {
+			continue;
+		}
+		const int64 bytes = Max( static_cast<int64>( 0 ), static_cast<int64>( image->StorageSize() ) );
+		out.residentBytes += bytes;
+		out.residentCount++;
+		if ( image->retainedInLru && !image->levelLoadReferenced && !image->referencedOutsideLevelLoad ) {
+			out.retainedLruBytes += bytes;
+			out.retainedLruCount++;
+		} else if ( image->referencedOutsideLevelLoad || image->generatorFunction != NULL || image->GetOpts().isPersistant || image->IsScratchImage() ) {
+			out.staticBytes += bytes;
+			out.staticCount++;
+		} else {
+			out.dynamicBytes += bytes;
+			out.dynamicCount++;
+		}
+	}
+	const int64 peak = Max( texturePeakResidentBytes, out.residentBytes );
+	out.peakResidentBytes = peak;
+	out.lruHits = textureLruHits;
+	out.lruEvictions = textureLruEvictions;
+
+	if ( mipOut != NULL ) {
+		mipOut->enabled = image_mipStreaming.GetBool();
+		mipOut->entryMaxDimension = GetMipStreamingEntryMaxDimension();
+		mipOut->pendingCount = mipStreamPendingList.Num();
+		mipOut->promotedCount = mipStreamSessionPromoted;
+		mipOut->budgetSkippedCount = mipStreamSessionBudgetSkipped;
+		mipOut->promotedBytes = mipStreamSessionPromotedBytes;
+	}
+}
+
+void R_GetAssetResidencySnapshot( assetResidencySnapshot_t &out ) {
+	out = assetResidencySnapshot_t();
+	if ( globalImages != NULL ) {
+		globalImages->GetTextureResidencyStats( out.textures, &out.mipStreaming );
+	}
+	R_GetModelResidencyStats( out.models );
+	if ( soundSystem != NULL ) {
+		soundSystem->GetResidencyStats(
+			&out.audio.residentBytes,
+			&out.audio.staticBytes,
+			&out.audio.dynamicBytes,
+			&out.audio.residentCount,
+			&out.audio.staticCount,
+			&out.audio.dynamicCount,
+			&out.audio.lruEvictions );
+		out.audio.peakResidentBytes = out.audio.residentBytes;
+	}
+	const int retentionMB = com_levelLoadAssetRetentionMB.GetInteger();
+	out.retentionBudgetBytes = retentionMB > 0 ? ( static_cast<int64>( retentionMB ) << 20 ) : 0;
+	out.vramLimitBytes = R_TextureVramLimitBytes();
+}
+
+static void R_ListAssetResidency_f( const idCmdArgs &args ) {
+	assetResidencySnapshot_t snap{};
+	R_GetAssetResidencySnapshot( snap );
+	const auto toMiB = []( int64 bytes ) { return static_cast<double>( bytes ) / ( 1024.0 * 1024.0 ); };
+
+	common->Printf( "Asset Residency Table (retentionBudget=%.1f MiB, vramLimit=%.1f MiB):\n",
+		toMiB( snap.retentionBudgetBytes ), toMiB( snap.vramLimitBytes ) );
+	common->Printf( "  %-10s %8s %8s %8s %8s %8s  %6s %6s %6s %6s  %6s %6s\n",
+		"subsystem", "totalMiB", "static", "dynamic", "lruMiB", "peakMiB",
+		"total", "static", "dyn", "lru", "hits", "evict" );
+	const auto printRow = [&]( const char *label, const assetSubsystemResidency_t &s ) {
+		common->Printf( "  %-10s %8.1f %8.1f %8.1f %8.1f %8.1f  %6d %6d %6d %6d  %6lld %6lld\n",
+			label, toMiB( s.residentBytes ), toMiB( s.staticBytes ), toMiB( s.dynamicBytes ),
+			toMiB( s.retainedLruBytes ), toMiB( s.peakResidentBytes ),
+			s.residentCount, s.staticCount, s.dynamicCount, s.retainedLruCount,
+			static_cast<long long>( s.lruHits ), static_cast<long long>( s.lruEvictions ) );
+	};
+	printRow( "textures", snap.textures );
+	printRow( "models", snap.models );
+	printRow( "audio", snap.audio );
+
+	assetSubsystemResidency_t total{};
+	total.residentBytes = snap.textures.residentBytes + snap.models.residentBytes + snap.audio.residentBytes;
+	total.staticBytes = snap.textures.staticBytes + snap.models.staticBytes + snap.audio.staticBytes;
+	total.dynamicBytes = snap.textures.dynamicBytes + snap.models.dynamicBytes + snap.audio.dynamicBytes;
+	total.retainedLruBytes = snap.textures.retainedLruBytes + snap.models.retainedLruBytes + snap.audio.retainedLruBytes;
+	total.peakResidentBytes = snap.textures.peakResidentBytes + snap.models.peakResidentBytes + snap.audio.peakResidentBytes;
+	total.residentCount = snap.textures.residentCount + snap.models.residentCount + snap.audio.residentCount;
+	total.staticCount = snap.textures.staticCount + snap.models.staticCount + snap.audio.staticCount;
+	total.dynamicCount = snap.textures.dynamicCount + snap.models.dynamicCount + snap.audio.dynamicCount;
+	total.retainedLruCount = snap.textures.retainedLruCount + snap.models.retainedLruCount + snap.audio.retainedLruCount;
+	total.lruHits = snap.textures.lruHits + snap.models.lruHits + snap.audio.lruHits;
+	total.lruEvictions = snap.textures.lruEvictions + snap.models.lruEvictions + snap.audio.lruEvictions;
+	printRow( "TOTAL", total );
+	common->Printf( "  mipStreaming: enabled=%d entryMax=%d pending=%d promoted=%d (+%.1f MiB) budgetSkipped=%d\n",
+		snap.mipStreaming.enabled ? 1 : 0,
+		snap.mipStreaming.entryMaxDimension,
+		snap.mipStreaming.pendingCount,
+		snap.mipStreaming.promotedCount,
+		toMiB( snap.mipStreaming.promotedBytes ),
+		snap.mipStreaming.budgetSkippedCount );
 }

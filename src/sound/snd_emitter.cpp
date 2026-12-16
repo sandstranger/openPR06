@@ -491,8 +491,10 @@ void idSoundFade::FadeFrom( float to, int delay, int length, int soundTime )
 	to = SoundSanitizeFadeScale( to, 0.0f );
 	delay = SoundSanitizeFadeMsec( delay );
 	length = SoundSanitizeFadeMsec( length );
-	const int startTime = soundTime + delay;
-	const int endTime = startTime + length;
+	const int64 startTime64 = Min<int64>( static_cast<int64>( soundTime ) + static_cast<int64>( delay ), static_cast<int64>( idMath::INT_MAX ) );
+	const int64 endTime64 = Min<int64>( startTime64 + static_cast<int64>( length ), static_cast<int64>( idMath::INT_MAX ) );
+	const int startTime = static_cast<int>( startTime64 );
+	const int endTime = static_cast<int>( endTime64 );
 	if( fadeHold && fadeStartTime == startTime && fadeEndTime == endTime && fadeEndVolume == to )
 	{
 		return;
@@ -776,6 +778,12 @@ static const char* SoundTranscriptText( const idSoundShader* shader, const idSou
 // dialogue muted or a lost audio device. A line that has reached its end shows
 // its last words until the mixer frees the channel. Speech without a transcript
 // gives a cue with no text; the caller decides whether to show it.
+static bool SoundParmsIndicateDialogue( const soundShaderParms_t& parms ) {
+	return ( parms.soundShaderFlags & ( SSF_IS_VO | SSF_VO_FOR_PLAYER | SSF_VOICEAMPLITUDE ) ) != 0
+		|| parms.soundClass == SOUNDCLASS_VOICE
+		|| parms.soundClass == SOUNDCLASS_VOICEDUCKER;
+}
+
 static bool SoundChannelSubtitle( idSoundWorldLocal* world, idSoundEmitterLocal* emitter, idSoundChannel* channel, const int now, soundSubtitle_t& cue ) {
 	if( channel == NULL || channel->soundShader == NULL || channel->leadinSample == NULL || now < channel->startTime ) return false;
 	const int flags = channel->parms.soundShaderFlags;
@@ -796,7 +804,7 @@ static bool SoundChannelSubtitle( idSoundWorldLocal* world, idSoundEmitterLocal*
 	}
 	if( sample->IsDefault() || sample->LengthInMsec() <= 0 ||
 		!SoundIsDialogue( SoundUsesMusicVolume( channel->parms ),
-			( flags & ( SSF_IS_VO | SSF_VO_FOR_PLAYER ) ) != 0, sample->GetName() ) ) return false;
+			SoundParmsIndicateDialogue( channel->parms ), sample->GetName() ) ) return false;
 	float audible = channel->parms.volume * channel->volumeFade.GetVolume( now );
 	if( channel->parms.soundClass >= 0 && channel->parms.soundClass < SOUND_MAX_CLASSES )
 		audible *= world->soundClassFade[channel->parms.soundClass].GetVolume( now );
@@ -931,7 +939,7 @@ void SoundDialogueVoices_f( const idCmdArgs& args )
 				if( channel->loopingSample != NULL && SoundChannelPlaybackTimeMsec( channel, now ) >= sample->LengthInMsec() ) {
 					sample = channel->loopingSample;
 				}
-				const bool authored = ( channel->parms.soundShaderFlags & ( SSF_IS_VO | SSF_VO_FOR_PLAYER ) ) != 0;
+				const bool authored = SoundParmsIndicateDialogue( channel->parms );
 				const bool dialogue = SoundIsDialogue( SoundUsesMusicVolume( channel->parms ), authored, sample->GetName() );
 				SoundTranscript transcript = SoundTranscript::Undeclared;
 				if( dialogue ) SoundTranscriptText( channel->soundShader, sample, sample == channel->leadinSample, &transcript );
@@ -1047,7 +1055,7 @@ void idSoundChannel::UpdateVolume( int currentTime )
 		{
 			sample = loopingSample;
 		}
-		const bool authoredSpeech = ( parms.soundShaderFlags & ( SSF_IS_VO | SSF_VO_FOR_PLAYER ) ) != 0;
+		const bool authoredSpeech = SoundParmsIndicateDialogue( parms );
 		if( SoundIsDialogue( false, authoredSpeech, sample->GetName() ) )
 		{
 			volumeScale *= SoundSanitizeUnitValue( s_dialogueVolume.GetFloat(), 1.0f );
@@ -1060,6 +1068,10 @@ void idSoundChannel::UpdateVolume( int currentTime )
 	}
 
 	volumeScale = SoundSanitizeGainScale( volumeScale, 0.0f );
+	// Non-archived host audio ducking (iOS/visionOS Other App Audio policy,
+	// Android audio focus): attenuates the live mix without modifying archived s_volume.
+	// Prey applies s_volume (or s_musicVolume for SC_MUSIC) above, so it is not reapplied here.
+	volumeScale = SoundSanitizeGainScale( volumeScale * Sys_GetHostAudioDuckGain(), 0.0f );
 
 	// store the new volume on the channel
 	volumeDB = volumeScale < SOUND_WORLD_VOLUME_EPSILON ? DB_SILENCE : VolumeScaleToDB( volumeScale );
@@ -1168,7 +1180,8 @@ void idSoundChannel::UpdateHardware( float volumeAdd, int currentTime )
 	{
 		hardwareVoice->SetCenterChannel( 1.0f );
 	}
-	else if( ( parms.soundShaderFlags & ( SSF_VO | SSF_IS_VO | SSF_VO_FOR_PLAYER ) ) || IsRadioChatterChannel( this ) ||
+	else if( ( parms.soundShaderFlags & ( SSF_VO | SSF_IS_VO | SSF_VO_FOR_PLAYER | SSF_VOICEAMPLITUDE ) ) ||
+		SoundParmsIndicateDialogue( parms ) || IsRadioChatterChannel( this ) ||
 		SoundIsDialogue( SoundUsesMusicVolume( parms ), false, leadinSample->GetName() ) )
 	{
 		hardwareVoice->SetCenterChannel( s_centerFractionVO.GetFloat() );
@@ -1588,7 +1601,8 @@ void idSoundEmitterLocal::Update( int currentTime )
 			}
 		}
 	}
-	if( maxDistanceValid && directDistance >= maxDistance )
+	const bool mayShortCircuitViaGamePortal = soundWorld->hasOpenSoundGamePortals && useOcclusion && s_useOcclusion.GetBool() && FlowsThroughGamePortals();
+	if( maxDistanceValid && directDistance >= maxDistance && !mayShortCircuitViaGamePortal )
 	{
 		// Too far away to hear any positional channel. maxDistance only counts those, and
 		// a global channel on the same emitter plays at any distance, so it still updates.
@@ -1817,7 +1831,7 @@ static void SoundLogSpeechStart( const idSoundChannel* chan )
 	const idSoundSample* sample = chan->leadinSample;
 	const int flags = chan->parms.soundShaderFlags;
 	const bool music = SoundUsesMusicVolume( chan->parms );
-	const bool authored = ( flags & ( SSF_IS_VO | SSF_VO_FOR_PLAYER ) ) != 0;
+	const bool authored = SoundParmsIndicateDialogue( chan->parms );
 	const bool dialogue = SoundIsDialogue( music, authored, sample->GetName() );
 	const bool radio = IsRadioChatterChannel( chan );
 	idStr key = sample->GetName();
@@ -1877,16 +1891,8 @@ int idSoundEmitterLocal::StartSound( const idSoundShader* shader, const s_channe
 	soundShaderParms_t	chanParms;
 	chanParms = shader->parms;
 	OverrideParms( &chanParms, &parms, &chanParms );
-	if( parms.frequencyShift == 0.0f && ( shader->minFrequencyShift != 1.0f || shader->maxFrequencyShift != 1.0f ) )
-	{
-		const float minShift = SoundSanitizePositiveValue( shader->minFrequencyShift, 1.0f );
-		const float maxShift = SoundSanitizePositiveValue( shader->maxFrequencyShift, minShift );
-		const float lowShift = Min( minShift, maxShift );
-		const float highShift = Max( minShift, maxShift );
-		chanParms.frequencyShift = ( highShift > lowShift )
-			? ( lowShift + ( highShift - lowShift ) * idMath::ClampFloat( 0.0f, 1.0f, soundSystemLocal.random.RandomFloat() ) )
-			: lowShift;
-	}
+	// Retail never reads a shader's frequencyshift min/max at playback; they are
+	// decl metadata only, so the authored pitch plays unless parms override it.
 	chanParms.soundShaderFlags |= shaderFlags;
 	if( chanParms.soundShaderFlags & SSF_LOCAL_ONLY )
 	{
@@ -1985,6 +1991,12 @@ int idSoundEmitterLocal::StartSound( const idSoundShader* shader, const s_channe
 				}
 				channels.RemoveIndex( i );
 				soundWorld->FreeSoundChannel( chan );
+				// The returns below can leave a freed emitter empty, and Update skips
+				// empty emitters; AllocSoundEmitter re-checks the slot before reuse.
+				if( canFree && channels.Num() == 0 )
+				{
+					soundWorld->NoteFreeEmitterHint( index );
+				}
 			}
 		}
 	}

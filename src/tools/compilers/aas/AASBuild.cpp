@@ -192,21 +192,30 @@ bool idAASBuild::LoadProcBSP( const char *name, unsigned int minFileTime ) {
 		return false;
 	}
 
-	if ( !src->ReadToken( &token ) || token.Icmp( PROC_FILE_ID ) ) {
-		common->Warning( "idAASBuild::LoadProcBSP: bad id '%s' instead of '%s'", token.c_str(), PROC_FILE_ID );
-		return false;
-	}
-
-	// the Quake 4 .proc header carries a quoted version and the map geometry CRC
-	// between the file id and the first section; consume both before scanning
 	if ( !src->ReadToken( &token ) ) {
-		common->Warning( "idAASBuild::LoadProcBSP: %s is missing version", fileName.c_str() );
+		common->Warning( "idAASBuild::LoadProcBSP: missing proc id in %s", fileName.c_str() );
 		return false;
 	}
 
-	if ( !src->ExpectTokenType( TT_NUMBER, TT_INTEGER, &token ) ) {
-		common->Warning( "idAASBuild::LoadProcBSP: %s has no map file CRC", fileName.c_str() );
+	const bool isQ4Proc = token.Icmp( PROC_FILE_ID ) == 0;
+	const bool isD3Proc = token.Icmp( "mapProcFile003" ) == 0;
+	if ( !isQ4Proc && !isD3Proc ) {
+		common->Warning( "idAASBuild::LoadProcBSP: bad id '%s' instead of '%s' or 'mapProcFile003'", token.c_str(), PROC_FILE_ID );
 		return false;
+	}
+
+	if ( isQ4Proc ) {
+		// the Quake 4 .proc header carries a quoted version and the map geometry CRC
+		// between the file id and the first section; consume both before scanning
+		if ( !src->ReadToken( &token ) ) {
+			common->Warning( "idAASBuild::LoadProcBSP: %s is missing version", fileName.c_str() );
+			return false;
+		}
+
+		if ( !src->ExpectTokenType( TT_NUMBER, TT_INTEGER, &token ) ) {
+			common->Warning( "idAASBuild::LoadProcBSP: %s has no map file CRC", fileName.c_str() );
+			return false;
+		}
 	}
 
 	// parse the file

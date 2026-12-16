@@ -165,6 +165,17 @@ VkResult CheckCandidate( const vkDeviceSelectionApi_t &api, VkSurfaceKHR surface
 	}
 	reason = "no graphics+present queue (or surface-support query failed)";
 	if ( !found ) { return result; }
+	candidate.transferQueueFamily = candidate.queueFamily;
+	candidate.hasDedicatedTransferQueue = false;
+	for ( uint32_t i = 0; i < count; ++i ) {
+		const VkQueueFlags flags = queues[i].queueFlags;
+		if ( queues[i].queueCount > 0 && ( flags & VK_QUEUE_TRANSFER_BIT ) != 0
+				&& ( flags & VK_QUEUE_GRAPHICS_BIT ) == 0 && ( flags & VK_QUEUE_COMPUTE_BIT ) == 0 ) {
+			candidate.transferQueueFamily = i;
+			candidate.hasDedicatedTransferQueue = true;
+			break;
+		}
+	}
 
 	VkSurfaceCapabilitiesKHR caps = {};
 	reason = "surface-capability query failed";
@@ -231,7 +242,8 @@ VkResult QueryProbeDevice( const vkDeviceSelectionApi_t &api, vkDeviceProbeInfo_
 	info.hasDescriptorIndexing = features12.descriptorIndexing == VK_TRUE
 			&& features12.runtimeDescriptorArray == VK_TRUE
 			&& features12.descriptorBindingPartiallyBound == VK_TRUE
-			&& features12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE;
+			&& features12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE
+			&& features12.shaderSampledImageArrayNonUniformIndexing == VK_TRUE;
 	info.hasBufferDeviceAddress = features12.bufferDeviceAddress == VK_TRUE;
 	info.hasSamplerAnisotropy = features2.features.samplerAnisotropy == VK_TRUE;
 	info.hasTextureCompressionBC = features2.features.textureCompressionBC == VK_TRUE;

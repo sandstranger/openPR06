@@ -195,6 +195,8 @@ struct imageDecodeJob_t;
 uint64_t R_ImagePolicyNewResourceIdentity() noexcept;
 void R_ImagePolicyResourceDestroyed() noexcept;
 
+class idBinaryImage;
+
 class idImage {
 public:
 	idImage(const char* name);
@@ -328,6 +330,9 @@ public:
 	void		SubImageUpload(int mipLevel, int destX, int destY, int destZ,
 		int width, int height, const void* data,
 		int pixelPitch = 0) const;
+	// Uploads every mip/face carried by a loaded idBinaryImage in one batched
+	// operation (single barrier pair & multi-region copy on Vulkan).
+	void		UploadWholeImage(const idBinaryImage& im) const;
 
 	// SetPixel is assumed to be a fast memory write on consoles, degenerating to a 
 	// SubImageUpload on PCs.  Used to update the page mapping images.
@@ -387,6 +392,31 @@ public:
 	static void			GetGeneratedName(idStr& _name, const char* _policyName, const textureUsage_t& _usage, const cubeFiles_t& _cube, bool allowDownSize = true, unsigned int flags = 0, const imageDownsizePolicy_t* consumed = NULL);
 
 	unsigned int		GetDeviceHandle(void) { return texnum; }
+
+	// Progressive mip streaming & cross-level LRU residency tracking (CORE-13).
+	bool				IsMipStreamPending() const { return mipStreamPending; }
+	int					GetMipStreamTargetWidth() const { return mipStreamTargetWidth; }
+	int					GetMipStreamTargetHeight() const { return mipStreamTargetHeight; }
+	uint32_t			GetMipStreamLastVisibleFrame() const { return mipStreamLastVisibleFrame; }
+	float				GetMipStreamLastVisibleDistSq() const { return mipStreamLastVisibleDistSq; }
+	void				NoteVisibleForMipStreaming( uint32_t frame, float distSq ) {
+		if ( !mipStreamPending ) {
+			return;
+		}
+		if ( mipStreamLastVisibleFrame != frame || distSq < mipStreamLastVisibleDistSq ) {
+			mipStreamLastVisibleFrame = frame;
+			mipStreamLastVisibleDistSq = distSq;
+		}
+	}
+	bool				IsRetainedInLru() const { return retainedInLru; }
+	void				ClearResidencyTracking() {
+		mipStreamPending = false;
+		mipStreamTargetWidth = 0;
+		mipStreamTargetHeight = 0;
+		mipStreamLastVisibleFrame = 0;
+		mipStreamLastVisibleDistSq = 1e30f;
+		retainedInLru = false;
+	}
 private:
 	friend class idImageManager;
 
@@ -448,6 +478,16 @@ private:
 	};
 	reductionKey_t		CurrentReductionKey() const;
 	reductionKey_t		loadedReductionKey;
+
+	// CORE-13 progressive mip streaming and cross-level LRU retention state.
+	// Kept default-initialized so standalone constructor fixtures compile cleanly.
+	bool				mipStreamPending = false;
+	int					mipStreamTargetWidth = 0;
+	int					mipStreamTargetHeight = 0;
+	uint32_t			mipStreamLastVisibleFrame = 0;
+	float				mipStreamLastVisibleDistSq = 1e30f;
+	uint64_t			lruTransitionSeq = 0;
+	bool				retainedInLru = false;
 
 
 };
@@ -514,7 +554,11 @@ bool	R_WriteTGA(const char* filename, const byte* data, int width, int height, b
 
 // data is RGB (channels 3) or RGBA (channels 4); see ImageTools.h
 bool	R_WritePNG(const char* filename, const byte* data, int width, int height, int channels = 4, bool flipVertical = false, const char* basePath = "fs_savepath");
-// data is RGBA; PNG for a .png filename, otherwise TGA
+bool	R_EncodePNGBytes(const byte* data, int width, int height, int channels, bool flipVertical, byte** outData, size_t* outSize);
+void	R_FreePNGBytes(byte* data);
+// data is RGB (channels 3) or RGBA (channels 4); quality is clamped to 1..100
+bool	R_WriteJPG(const char* filename, const byte* data, int width, int height, int channels = 4, int quality = 90, bool flipVertical = false, const char* basePath = "fs_savepath");
+// data is RGBA; PNG for .png, JPEG for .jpg/.jpeg, otherwise TGA
 bool	R_WriteImageFile(const char* filename, const byte* data, int width, int height, bool flipVertical = false, const char* basePath = "fs_savepath");
 
 
@@ -664,6 +708,18 @@ public:
 	int					LoadLevelImages(bool pacifier);
 	int					CountPendingLevelLoads() const;
 
+	// CORE-13 progressive mip streaming & cross-level LRU retention
+	bool				IsMipStreamingEntryPass() const { return mipStreamingEntryPass; }
+	int					GetMipStreamingEntryMaxDimension() const;
+	int					PendingMipStreams() const { return mipStreamPendingList.Num(); }
+	void				NoteVisibleMaterialForMipStreaming( const class idMaterial *material, float distSq, uint32_t frame );
+	void				StartMipStreaming();
+	void				ContinueMipStreaming();
+	void				ClearMipStreaming();
+	int					EvictRetainedLruImages( const char *reason );
+	void				EnforceTextureLruBudget( bool beforeLevelLoad );
+	void				GetTextureResidencyStats( struct assetSubsystemResidency_t &out, struct assetMipStreamingStats_t *mipOut = NULL ) const;
+
 	// used to clear and then write the dds conversion batch file
 	void				StartBuild();
 	void				FinishBuild(bool removeDups = false);
@@ -697,6 +753,7 @@ public:
 	idImage* borderClampImage;
 	idImage* rampImage;
 	idImage* alphaRampImage;
+	idImage* blueNoiseImage;				// 64x64 periodic Void-and-Cluster RGBA8 blue noise (REN-17 / REN-15)
 
 	//--------------------------------------------------------
 
@@ -737,6 +794,22 @@ public:
 	int					lodBiasChanges = 0;
 	int					WantedLodBiasStep() const;
 	bool				preloadingMapImages;		// unless this is set
+
+	// CORE-13 progressive mip streaming & cross-level LRU retention state
+	bool				mipStreamingEntryPass = false;
+	idList<idImage*>	mipStreamPendingList;
+	uint64_t			levelTransitionSeq = 0;
+	int64				textureLruHits = 0;
+	int64				textureLruEvictions = 0;
+	int64				texturePeakResidentBytes = 0;
+	int					currentLevelTextureLruHits = 0;
+	int					mipStreamSessionPromoted = 0;
+	int					mipStreamSessionFrames = 0;
+	int					mipStreamSessionBudgetSkipped = 0;
+	int64				mipStreamSessionPromotedBytes = 0;
+	double				mipStreamSessionStartMsec = 0.0;
+	double				mipStreamSessionWorkMsec = 0.0;
+	double				mipStreamSessionLongestFrameMsec = 0.0;
 };
 
 extern idImageManager* globalImages;		// pointer to global list for the rest of the system
@@ -814,7 +887,14 @@ bool R_LoadPrecompressedDDS(const char* name, idBinaryImage& image, ID_TIME_T* t
 // the caller; false means R_LoadPrecompressedDDS opens and reads the file itself.
 typedef bool (*imageDDSPrefetchTake_t)(const char* qpath, byte** buffer, int* bytes, ID_TIME_T* timestamp,
     imageFileContent_t* content, bool* contentObserved);
+typedef bool (*imageDDSPrefetchTakeBinary_t)(const char* qpath, byte** buffer, int* bytes, ID_TIME_T* timestamp,
+    imageFileContent_t* content, bool* contentObserved, imageBinaryContent_t* binaryContent, bool* binaryContentObserved);
 void R_SetDDSPrefetchSource(imageDDSPrefetchTake_t take);
+void R_SetDDSPrefetchBinarySource(imageDDSPrefetchTakeBinary_t take);
+// Single-pass DDS file + binary content identity helper safe on prefetch workers.
+bool R_HashPrecompressedDDSIdentity(const char* qpath, const byte* buffer, int fileSize,
+    textureUsage_t usage, const imageDownsizePolicy_t& downsizePolicy, bool useMipmaps,
+    imageFileContent_t& fileOut, imageBinaryContent_t& binaryOut, bool& binaryObservedOut);
 bool R_ImageDDS_RunSelfTest();
 // pic is in top to bottom raster format
 bool R_LoadCubeImages(const char* cname, cubeFiles_t extensions, byte* pic[6], int* size, ID_TIME_T* timestamp);

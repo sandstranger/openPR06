@@ -89,15 +89,15 @@ MODULE_ENTRY_POINT_EXPORTS = {
     "game": "GetGameAPI",
     "renderer-vk": "GetRenderAPI",
 }
-# A game-library layer (game_layer.PACKAGED_LAYER_GAME_DIRS, q4xbase) stages its own game
-# modules beside basepr's. They are optional code keys, "q4xbase/game-sp" and
-# "q4xbase/game-mp": a layer is staged whole (both modules and its mod.json, which is shared
-# payload like basepr's) in both thin slices, or in neither.
-LAYER_MODULE_STEMS = ("game-sp", "game-mp")
+# A game-library layer (game_layer.PACKAGED_LAYER_GAME_DIRS) stages its own unified
+# game module beside basepr's. It is an optional code key ("<layer>/game"): a layer is
+# staged whole (its unified module and its mod.json, which is shared payload like
+# basepr's) in both thin slices, or in neither.
+LAYER_MODULE_STEMS = ("game",)
 
 
 def module_stem(code_key: str) -> str:
-    """The module kind a code key names: "q4xbase/game-sp" is a game-sp module."""
+    """The module kind a code key names: "<layer>/game" is a game module."""
     return code_key.rsplit("/", 1)[-1]
 
 
@@ -454,7 +454,7 @@ def classify_staged_tree(root: Path, arch: str) -> tuple[dict[str, dict[str, obj
             or (
                 path.parent.parent == root
                 and path.parent.name in (*PACKAGED_LAYER_GAME_DIRS, *RETIRED_LAYER_GAME_DIRS)
-                and re.fullmatch(r"game-(?:sp|mp)_[A-Za-z0-9]+\.dylib", path.name)
+                and re.fullmatch(r"game(?:-(?:sp|mp))?_[A-Za-z0-9]+\.dylib", path.name)
             )
             or (path.parent == root and re.fullmatch(r"renderer-(?:gl|vk)_[A-Za-z0-9]+\.dylib", path.name))
         ) and relative not in expected_code_names:

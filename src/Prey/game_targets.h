@@ -40,6 +40,7 @@ class hhTarget_Earthquake : public idTarget {
 public:
 	CLASS_PROTOTYPE(hhTarget_Earthquake);
 
+					hhTarget_Earthquake( void ) : shakeTime( 0.0f ), shakeAmplitude( 0.0f ), cm( NULL ) {}
 	void			Spawn(void);
 	void			Save( idSaveGame *savefile ) const;
 	void			Restore( idRestoreGame *savefile );

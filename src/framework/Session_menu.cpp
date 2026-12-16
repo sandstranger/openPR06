@@ -36,10 +36,14 @@ If you have questions concerning this license or the applicable additional terms
 #include "Session_local.h"
 #include "CVarDefaults.h"
 #include "PreyGameCompat.h"
+#include "UserStorage.h"
+#include "VRConfigProfile.h"
 #include "SessionPresetCheck.h"
 #include "SessionVR.h"
 #include "NativeInputPublications.h"
 #include "../ui/Rectangle.h"
+#include "../renderer/RendererModule.h"
+#include "../renderer/RendererDeviceCatalog.h"
 #include "../sys/ControllerRoster.h"
 #include "OnScreenKeyboard.h"
 #include "Console.h"
@@ -97,7 +101,7 @@ idCVar gui_set_sys_scroll( "gui_set_sys_scroll", "0", CVAR_GUI | CVAR_INTEGER, "
 // r_ssao and r_ssaoMethod, which the presets and the console also change.
 idCVar gui_set_sys_ao( "gui_set_sys_ao", "0", CVAR_GUI | CVAR_INTEGER, "display menu ambient occlusion choice: 0 off, 1 SSAO, 2 HBAO, 3 GTAO", 0, 3 );
 idCVar gui_set_audio_scroll( "gui_set_audio_scroll", "0", CVAR_GUI | CVAR_INTEGER, "audio menu scroll step", 0, 8 );
-idCVar gui_set_game_scroll( "gui_set_game_scroll", "0", CVAR_GUI | CVAR_INTEGER, "game menu scroll step", 0, 97 );
+idCVar gui_set_game_scroll( "gui_set_game_scroll", "0", CVAR_GUI | CVAR_INTEGER, "game menu scroll step", 0, 104 );
 // The opt-ins are unarchived, so each lasts until the player quits, and
 // CVAR_NOCHEAT, because the engine counts any other unarchived CVar as a
 // cheat: joining or hosting a server without cheats resets it to its default,
@@ -250,7 +254,7 @@ static const char *const RETAINED_MP_APPEARANCE_VALUES[] = {
 	"mpModelSelf", "mpModelEnemy", "mpModelTeam", "mpCrosshair"
 };
 // The stock rail color swatches (card.rail); the game holds their settings.
-static const int RETAINED_MP_RAIL_COLORS = 7;
+static const int RETAINED_MP_RAIL_COLORS = 26;
 // The Players page names players by client number (card.client), which the
 // game checks against its lists again.
 static const int RETAINED_MP_CLIENTS = MAX_ASYNC_CLIENTS;
@@ -449,9 +453,13 @@ static const char *const PREY_CONTROLS_BINDINGS[] = {
 	"_left", "_right", "_lookUp", "_lookDown", "_mlook", "_impulse18",
 	"_attack", "_attackAlt", "_impulse15", "_impulse14", "_zoom", "_impulse25", "_weaponWheel", "_impulse16", "_impulse54",
 	"_impulse1", "_impulse2", "_impulse3", "_impulse4", "_impulse5", "_impulse6", "_impulse7",
-	"savegame quick", "loadgame quick", "screenshot",
+	"savegame quick", "loadgame quick", "screenshot", "toggleVideo",
 	"clientMessageMode", "clientMessageMode 1", "_impulse20", "_impulse22", "_impulse17", "_impulse28", "_impulse29", "_impulse19"
 };
+static const char *const PREY_GAME_LANGUAGES[] = {
+	"english", "french", "italian", "spanish"
+};
+static const int PREY_GAME_LANGUAGE_COUNT = sizeof( PREY_GAME_LANGUAGES ) / sizeof( PREY_GAME_LANGUAGES[0] );
 static const int PREY_CONTROLS_ROWS = sizeof( PREY_CONTROLS_BINDINGS ) / sizeof( PREY_CONTROLS_BINDINGS[0] );
 // The Profiles page's list holds this many profiles (PROFILE_ROWS in the generator).
 static const int RETAINED_PROFILE_ROWS = 32;
@@ -2329,12 +2337,7 @@ bool idSessionLocal::PublishRetainedPlayerSetup( idUserInterface *gui, bool rebu
 	gui->SetStateString( "setup.observed_strogg", stroggCurrent.c_str() );
 	const char *tint = cvarSystem->GetCVarString("ui_hitscanTint");
 	gui->SetStateString( "setup.observed_rail", tint );
-	float hue=0,saturation=0,brightness=0;
-	int rail = -1;
-	if ( sscanf(tint,"%f %f %f",&hue,&saturation,&brightness)==3 && saturation==1 && brightness==1 ) {
-		static const int hues[7] = {0,30,60,120,180,240,330};
-		for ( int i = 0; i < 7; ++i ) if ( fabs(hue-hues[i]) < .001f ) rail=i;
-	}
+	const int rail = idStr::RailTintToRainbowIndex( tint );
 	gui->SetStateInt( "setup.rail", rail );
 	gui->SetStateFloat( "setup.rotation", retainedSetupRotation );
 	gui->StateChanged( common->GetPresentationTime() );
@@ -2396,8 +2399,10 @@ void idSessionLocal::HandleRetainedPlayerSetupRequest( idUserInterface *gui, con
 			cvar = "ui_model_strogg"; retainedSetupPreviewTeam = 1; break;
 		}
 		case PlayerSetupField::Rail: {
-			static const int hues[7] = {0,30,60,120,180,240,330};
-			cvar="ui_hitscanTint"; wanted=va("%d 1 1",hues[int(std::get<double>(request.value))]); break;
+			cvar="ui_hitscanTint";
+			const char *railTint = idStr::RainbowRailTint( int(std::get<double>(request.value)) );
+			wanted = railTint ? railTint : "120 1 1";
+			break;
 		}
 		case PlayerSetupField::Page: {
 			const bool next=std::get<double>(request.value)>0;
@@ -2833,6 +2838,7 @@ bool idSessionLocal::OpenSystemSettings() {
 	guiSystemParent = guiActive;
 	guiSystemParentHandle = guiHandle;
 	guiSystem = child;
+	child->SetStateBool( "vrProfile.active", VRConfigProfile_IsActive() );
 	systemGuiTransition = true;
 	SetGUI( child, NULL );
 	systemGuiTransition = false;
@@ -3037,6 +3043,7 @@ void idSessionLocal::PublishRetainedAudio( idUserInterface *gui ) {
 	gui->SetStateInt( "audio.speakers", speakers );
 	gui->SetStateInt( "audio.hrtf", idMath::ClampInt( 0, 2, cvarSystem->GetCVarInteger( "s_openALHRTF" ) ) );
 	gui->SetStateBool( "audio.retailUpsampling", cvarSystem->GetCVarBool( "s_retailUpsampling" ) );
+	gui->SetStateBool( "vrProfile.active", VRConfigProfile_IsActive() );
 	gui->StateChanged( common->GetPresentationTime() );
 #endif
 }
@@ -3221,6 +3228,145 @@ void idSessionLocal::ReturnRetainedGame() {
 	SetGUI( parent, handler );
 }
 
+#ifndef ID_DEDICATED
+static const char *Session_LocalizedOrFallback( const char *key, const char *fallback ) {
+	const char *text = common->GetLanguageDict()->GetString( key );
+	if ( text == NULL || text[0] == '\0' || !idStr::Icmp( text, key ) ) {
+		return fallback;
+	}
+	return text;
+}
+
+// The cache size is measured again only when asked (the page opening); other
+// refreshes reuse the last walk, which stats every cached file.
+static void Session_PublishRetainedStorage( idUserInterface *gui, bool remeasureCache = false ) {
+	if ( gui == NULL ) {
+		return;
+	}
+	userStorageInfo_t info;
+	UserStorage_GetInfo( info, remeasureCache );
+	const char *modeKey = info.storageMode == 1 ? "#str_234208" : ( info.storageMode == 2 ? "#str_234209" : "#str_234207" );
+	const char *modeFallback = info.storageMode == 1 ? "Portable Mode" : ( info.storageMode == 2 ? "Custom Save Path" : "Standard Install" );
+	const char *modeText = Session_LocalizedOrFallback( modeKey, modeFallback );
+	const idStr shortSave = UserStorage_FormatShortPath( info.saveRoot.c_str(), 42 );
+	const idStr summary = shortSave.IsEmpty()
+		? idStr( modeText )
+		: idStr( va( "%s  -  %s", modeText, shortSave.c_str() ) );
+
+	gui->SetStateString( "storage.modeLabel", modeKey );
+	gui->SetStateString( "storage.summary", summary.c_str() );
+	gui->SetStateInt( "storage.screenshotMode", info.screenshotMode );
+	gui->SetStateString( "storage.screenshotPathShort", UserStorage_FormatShortPath( info.screenshotsDir.c_str(), 26 ).c_str() );
+	gui->SetStateInt( "storage.videoMode", info.videoMode );
+	gui->SetStateString( "storage.videoPathShort", UserStorage_FormatShortPath( info.videosDir.c_str(), 26 ).c_str() );
+	gui->SetStateString( "storage.cacheSize", UserStorage_FormatBytes( info.cacheBytes ).c_str() );
+	gui->SetStateBool( "storage.canOpenFolder", info.canOpenFileManager );
+	gui->SetStateBool( "storage.canBrowse", info.canBrowseDirectory );
+
+	const bool vrProfileActive = VRConfigProfile_IsActive();
+	const bool vrProfileEnabled = vr_separateConfig.GetBool();
+	const char *vrStatusKey = vrProfileActive ? "#str_234248" : ( vrProfileEnabled ? "#str_234249" : "#str_234250" );
+	const char *vrStatusFallback = vrProfileActive ? "VR Active" : ( vrProfileEnabled ? "Ready" : "Shared" );
+	const char *vrStatusText = Session_LocalizedOrFallback( vrStatusKey, vrStatusFallback );
+	idStr vrSummary = vrStatusText;
+	if ( vrProfileEnabled ) {
+		const bool hasFile = VRConfigProfile_HasSavedOverlayFile();
+		vrSummary += va( " - %s%s", VR_CONFIG_FILE, hasFile ? "" : " (default)" );
+	} else {
+		vrSummary += va( " - %s", CONFIG_FILE );
+	}
+	gui->SetStateBool( "vrProfile.active", vrProfileActive );
+	gui->SetStateString( "vrProfile.statusLabel", vrStatusKey );
+	gui->SetStateString( "vrProfile.summary", vrSummary.c_str() );
+}
+
+// The picker starts in the current folder, which SDL takes as UTF-8; a path
+// without a UTF-8 form starts the picker at its default instead.
+static void Session_BrowseStorageFolder( const idStr &currentOSDir, int requestTag ) {
+	idStr startDir;
+	if ( !UserStorage_OSPathToUtf8( currentOSDir.c_str(), startDir ) ) {
+		startDir.Clear();
+	}
+	Sys_BrowseDirectory( startDir.c_str(), requestTag );
+}
+
+static bool Session_HandleRetainedStorageRequest( idSessionLocal &sess, idUserInterface *gui, const char *request ) {
+	if ( request == NULL ) {
+		return false;
+	}
+	if ( !idStr::Icmp( request, "storageBrowseScreenshots" ) ) {
+		idStr currentDir;
+		bool vfsRel = false;
+		UserStorage_ResolveScreenshotDir( currentDir, vfsRel );
+		Session_BrowseStorageFolder( currentDir, USER_STORAGE_BROWSE_SCREENSHOTS );
+		return true;
+	}
+	if ( !idStr::Icmp( request, "storageBrowseVideos" ) ) {
+		idStr currentDir;
+		UserStorage_ResolveVideoDir( currentDir );
+		Session_BrowseStorageFolder( currentDir, USER_STORAGE_BROWSE_VIDEOS );
+		return true;
+	}
+	if ( !idStr::Icmp( request, "storageClearCache" ) ) {
+		userStorageCacheClearResult_t result;
+		UserStorage_ClearCache( result );
+		Session_PublishRetainedStorage( gui );
+		if ( gui != NULL ) {
+			gui->StateChanged( common->GetPresentationTime() );
+		}
+		// files it could not remove (in use) are still cache: report the count
+		// cleared, even none, rather than an empty cache
+		if ( result.filesRemoved > 0 || result.filesSkipped > 0 ) {
+			const char *fmt = Session_LocalizedOrFallback( "#str_234224", "Cache cleared: %d files (%s freed)." );
+			const idStr freedStr = UserStorage_FormatBytes( result.bytesFreed );
+			idStr msg;
+			if ( strstr( fmt, "%d" ) != NULL && strstr( fmt, "%s" ) != NULL ) {
+				msg = va( fmt, result.filesRemoved, freedStr.c_str() );
+			} else {
+				msg = va( "Cache cleared: %d files (%s freed).", result.filesRemoved, freedStr.c_str() );
+			}
+			sess.PushRetainedNotice( msg.c_str(), RETAINED_NOTICE_CAPTURE, "", "", RETAINED_NOTICE_UNDO_NONE, false );
+		} else {
+			const char *emptyMsg = Session_LocalizedOrFallback( "#str_234225", "Cache is already empty." );
+			sess.PushRetainedNotice( emptyMsg, RETAINED_NOTICE_CAPTURE, "", "", RETAINED_NOTICE_UNDO_NONE, false );
+		}
+		return true;
+	}
+	if ( !idStr::Icmp( request, "storageOpenScreenshots" ) ) { UserStorage_OpenFolderByKind( "screenshots" ); return true; }
+	if ( !idStr::Icmp( request, "storageOpenVideos" ) ) { UserStorage_OpenFolderByKind( "videos" ); return true; }
+	if ( !idStr::Icmp( request, "storageOpenSaves" ) ) { UserStorage_OpenFolderByKind( "saves" ); return true; }
+	if ( !idStr::Icmp( request, "storageOpenDemos" ) ) { UserStorage_OpenFolderByKind( "demos" ); return true; }
+	if ( !idStr::Icmp( request, "storageOpenConfig" ) ) { UserStorage_OpenFolderByKind( "config" ); return true; }
+	if ( !idStr::Icmp( request, "storageOpenLogs" ) ) { UserStorage_OpenFolderByKind( "logs" ); return true; }
+	if ( !idStr::Icmp( request, "storageOpenCrashes" ) ) { UserStorage_OpenFolderByKind( "crashes" ); return true; }
+
+	static const char *const storageValueVerbs[] = { "storageScreenshotMode", "storageVideoMode" };
+	int field = -1, value = 0;
+	if ( Session_RetainedValueRequest( request, storageValueVerbs, 2, field, value ) ) {
+		if ( field == 0 ) {
+			if ( !UserStorage_SetScreenshotPathMode( value ) && value == 2 && UserStorage_CanBrowseDirectory() ) {
+				idStr currentDir;
+				bool vfsRel = false;
+				UserStorage_ResolveScreenshotDir( currentDir, vfsRel );
+				Session_BrowseStorageFolder( currentDir, USER_STORAGE_BROWSE_SCREENSHOTS );
+			}
+		} else if ( field == 1 ) {
+			if ( !UserStorage_SetVideoPathMode( value ) && value == 2 && UserStorage_CanBrowseDirectory() ) {
+				idStr currentDir;
+				UserStorage_ResolveVideoDir( currentDir );
+				Session_BrowseStorageFolder( currentDir, USER_STORAGE_BROWSE_VIDEOS );
+			}
+		}
+		Session_PublishRetainedStorage( gui );
+		if ( gui != NULL ) {
+			gui->StateChanged( common->GetPresentationTime() );
+		}
+		return true;
+	}
+	return false;
+}
+#endif
+
 /*
 ===============
 idSessionLocal::PublishRetainedGame
@@ -3276,6 +3422,8 @@ void idSessionLocal::PublishRetainedGame( idUserInterface *gui ) {
 		}
 	}
 	gui->SetStateInt( "game.language", language );
+	// the page is published before it becomes active: measure the cache as it opens
+	Session_PublishRetainedStorage( gui, gui != guiActive );
 	gui->StateChanged( common->GetPresentationTime() );
 #endif
 }
@@ -3297,6 +3445,15 @@ void idSessionLocal::HandleRetainedGameRequest( idUserInterface *gui, const char
 #ifndef ID_DEDICATED
 	if ( !idStr::Icmp( request, "gameBack" ) ) {
 		ReturnRetainedGame();
+		return;
+	}
+	const int noticeSlot = request == NULL ? -1 : !idStr::Icmp( request, "noticeAction0" ) ? 0 :
+		!idStr::Icmp( request, "noticeAction1" ) ? 1 : !idStr::Icmp( request, "noticeAction2" ) ? 2 : -1;
+	if ( noticeSlot >= 0 ) {
+		HandleRetainedNoticeAction( gui, noticeSlot );
+		return;
+	}
+	if ( Session_HandleRetainedStorageRequest( *this, gui, request ) ) {
 		return;
 	}
 	int field = -1, value = 0;
@@ -3497,6 +3654,7 @@ void idSessionLocal::PublishRetainedControls( idUserInterface *gui ) {
 		// TOUCH LAYOUT: the built-in touch controls' editor lives in the Android setup.
 		gui->SetStateBool( "controls.touchLayout", Session_AndroidSetupAvailable() );
 	}
+	gui->SetStateBool( "vrProfile.active", VRConfigProfile_IsActive() );
 	gui->StateChanged( common->GetPresentationTime() );
 #endif
 }
@@ -4450,14 +4608,20 @@ void idSessionLocal::SetMainMenuGuiVars( bool refreshCatalogs ) {
 	// loadable save exists; resumegame loads the newest.
 	bool hasRecentSave = false;
 	if ( !mapSpawned ) {
-		idStrList saves;
-		idList<fileTIME_T> times;
-		GetSaveGameList( saves, times );
-		hasRecentSave = saves.Num() > 0;
+		if ( refreshCatalogs ) {
+			// SetSaveGameGuiVars already refreshed loadGameList right before SetMainMenuGuiVars.
+			hasRecentSave = loadGameList.Num() > 0;
+		} else {
+			idStrList saves;
+			idList<fileTIME_T> times;
+			GetSaveGameList( saves, times );
+			hasRecentSave = saves.Num() > 0;
+		}
 	}
 	guiMainMenu->SetStateBool( "hasrecentsave", hasRecentSave );
 	// the in-game Difficulty page opens on the difficulty being played
 	guiMainMenu->SetStateInt( "currentSkill", idMath::ClampInt( 0, 4, cvarSystem->GetCVarInteger( "g_skill" ) ) );
+	guiMainMenu->SetStateInt( "ui_hitscanTint_idx", idStr::RailTintToRainbowIndex( cvarSystem->GetCVarString( "ui_hitscanTint" ) ) );
 
 #ifdef ID_DEMO_BUILD
 	guiMainMenu->SetStateString( "nightmare", "0" );
@@ -4491,8 +4655,8 @@ void idSessionLocal::SetMainMenuGuiVars( bool refreshCatalogs ) {
 	guiMainMenu->SetStateString( "driver_prompt", "0" );
 #endif
 
-	RescanMaps();
 	if ( refreshCatalogs ) {
+		RescanMaps();
 		SetMainMenuMPModelVars( guiMainMenu );
 	}
 	// the Game Options preview shows the current custom crosshair
@@ -4580,7 +4744,12 @@ bool idSessionLocal::HandleSaveGameMenuCommand( idCmdArgs &args, int &icmd ) {
 				screenshot = "";
 			}
 			if ( screenshot.Length() == 0 ) {
-				screenshot = va("savegames/%s.tga", loadGameList[choice].c_str());
+				const idStr jpgPreview = va( "savegames/%s.jpg", loadGameList[choice].c_str() );
+				if ( fileSystem->ReadFile( jpgPreview.c_str(), NULL, NULL ) > 0 ) {
+					screenshot = jpgPreview;
+				} else {
+					screenshot = va( "savegames/%s.tga", loadGameList[choice].c_str() );
+				}
 			}
 			material = declManager->FindMaterial( screenshot );
 			if ( material ) {
@@ -4958,20 +5127,34 @@ static const char *const MAINMENU_RESET_GAME_CVARS[] = {
 	"g_decals", "g_showHud", "ui_showGun", "g_subtitles", "com_profanity", "g_crosshair", "g_useDDA",
 	// Feel
 	"m_pitch", "m_smooth", "sensitivity", "in_freelook", "in_toggleZoom",
-	// The retained page's General, HUD, Accessibility and System tabs
-	"ui_autoSwitch", "g_fov", "cl_gunfov", "cl_gunfov_adjust", "g_showPlayerShadow", "g_bloodEffects", "g_ragdollDecals",
-	"g_showBrass", "g_muzzleFlash", "g_projectileLights", "g_tips", "com_showFPS", "ui_chatScale", "ui_chatLines",
-	"ui_chatAlpha", "ui_chatTime", "ui_subtitleUntranscribed", "g_doubleVision", "r_underwater", "ui_retainedReducedMotion",
-	"ui_retainedOpaqueBacking", "gui_textBackground", "ui_menuScene", "con_allowConsole", "r_screenshotFormat",
-	"com_skipLogoVideos", "com_updateCheck", "ui_weaponWheelOffset", "in_weaponWheelSensitivity"
+	// The retained page's General, HUD, Accessibility, System, Files & Storage, and Virtual Reality tabs
+	"ui_autoSwitch", "ui_autoReload", "g_autoSkipCinematics", "g_fov", "cl_gunfov", "cl_gunfov_adjust", "g_showPlayerShadow",
+	"g_bloodEffects", "g_ragdollDecals", "g_showBrass", "g_muzzleFlash", "g_projectileLights", "g_tips", "com_showFPS",
+	"ui_chatScale", "ui_chatLines", "ui_chatAlpha", "ui_chatTime", "ui_subtitleUntranscribed", "g_doubleVision", "r_underwater",
+	"ui_reducedFlashing", "ui_cinematicShake", "g_screenShake", "g_viewKick", "g_weaponMuzzleKick",
+	"ui_retainedReducedMotion", "ui_retainedOpaqueBacking", "ui_retainedCueSounds", "ui_retainedScale", "ui_retainedTextScale",
+	"gui_textBackground", "ui_menuScene", "con_allowConsole", "ui_antialias", "ui_tooltips",
+	"r_screenshotFormat", "r_screenshotJpgQuality", "r_screenshotNaming", "r_screenshotCopyClipboard",
+	"r_screenshotNotice", "r_screenshotSound", "com_skipLogoVideos", "com_updateCheck",
+	"com_videoFormat", "com_videoQuality", "com_videoFPS", "com_videoHeight", "com_videoAudio", "com_videoTiming",
+	"ui_weaponWheelOffset", "in_weaponWheelSensitivity",
+	"vr_enable", "vr_aimMode", "vr_leftHanded", "vr_turnMode", "vr_snapTurnAngle", "vr_moveDirection",
+	"vr_roomScale", "vr_aimLaser", "vr_hapticStrength", "vr_comfortVignette", "vr_physicalCrouch",
+	"vr_playSpace", "vr_body", "vr_hudMode", "vr_twoHanded", "vr_weaponPitch", "vr_weaponYaw", "vr_hudWidth", "vr_hrtf",
+	"vr_separateConfig", "sys_lang"
 };
 
 // The retained page's Mouse and Controller tabs, beyond Feel's rows above.
 static const char *const MAINMENU_RESET_CONTROLS_CVARS[] = {
+	"m_invertLook", "m_cpi", "m_filter", "in_grabKeyboard", "in_ignoreConsoleKey", "pm_zoomedSlow",
 	"in_alwaysRun", "in_toggleCrouch", "cl_mouseAccel", "cl_mouseAccelOffset", "cl_mouseAccelPower", "cl_mouseSensCap",
-	"in_joystick", "in_joystickSouthpaw", "in_joystickDeadZone", "in_joystickLookSensitivity", "in_joystickLookCurve",
+	"in_joystick", "in_joystickLayout", "in_joystickSouthpaw", "in_joystickResponse", "in_aimAssist",
+	"in_joystickDeadZone", "in_joystickLookDeadZone", "in_joystickLookOuterDeadZone", "in_joystickMoveDeadZone", "in_joystickMoveOuterDeadZone",
+	"in_joystickLookSensitivity", "in_joystickLookCurve",
 	"in_joystickMoveCurve", "in_joystickInvertLook", "in_promptStyle", "in_swapConfirmBack", "in_joystickTriggerThreshold",
-	"in_joystickRumble", "in_joystickRumbleScale", "in_gyro", "in_gyroSensitivity", "in_touchpadMode", "in_touchpadSensitivity"
+	"in_joystickRumble", "in_joystickRumbleScale", "in_joystickAdaptiveTriggers", "in_joystickTriggerRumble", "in_joystickDirectionalRumble", "in_joystickLight",
+	"in_gyro", "in_gyroSensitivity", "in_gyroActivation", "in_gyroSpace", "in_gyroDeadZone", "in_gyroInvertYaw", "in_gyroInvertPitch",
+	"in_gyroMenuPointer", "in_touchpadMode", "in_touchpadSensitivity"
 };
 
 static const char *const MAINMENU_RESET_VIDEO_CVARS[] = {
@@ -4979,18 +5162,26 @@ static const char *const MAINMENU_RESET_VIDEO_CVARS[] = {
 	"com_performancePreset", "r_mode", "r_fullscreen", "r_screenFraction", "r_swapInterval",
 	"r_brightness", "r_gamma",
 	// Display
-	"r_renderApi", "r_screen", "r_fullscreenDesktop", "r_borderless", "r_displayRefresh", "com_maxfps",
+	"r_renderApi", "r_renderDevice", "r_screen", "r_fullscreenDesktop", "r_borderless", "r_displayRefresh", "com_maxfps",
 	"r_multiScreen", "r_windowWidth", "r_windowHeight", "r_customWidth", "r_customHeight",
+	"r_stereo3D", "r_stereoSeparation", "r_stereoConvergence", "r_stereoSwapEyes",
 	// Advanced 1 and 2
 	"r_skipNewAmbient", "r_shaderLevel", "r_shadows", "r_useShadowMap", "r_skipSpecular", "r_skipBump",
 	"r_correctspecular", "r_normalizebumpmap", "r_skipGlowOverlay", "r_useFastSkinning", "image_anisotropy",
+	"r_shadowMapCharacterSelfShadow", "r_shadowMapCSM", "r_shadowMapHashedAlpha", "r_shadowMapPointLights",
+	"r_useLightGrid", "r_lightGridPreload", "r_skipSky",
 	// Post FX and Advanced FX
-	"r_multiSamples", "r_postAA", "r_ssao", "r_bloom", "r_bloomIntensity", "r_crt", "r_hdrToneMap",
+	"r_multiSamples", "r_postAA", "r_ssao", "r_ssaoMethod", "r_bloom", "r_bloomIntensity", "r_crt", "r_hdrToneMap",
 	"r_hdrExposure", "r_motionBlur", "r_msaaAlphaToCoverage", "r_ssaoRadius", "r_ssaoIntensity",
 	"r_bloomRadius", "r_hdrWhitePoint", "r_hdrSaturation", "r_hdrContrast", "r_crtAmount", "r_crtChromatic",
 	// The retained page's rows beyond the stock ones
-	"r_resolutionScaleMode", "r_resolutionScaleSharpness", "r_shadowMapSize", "r_shadowMapFilterMode", "r_softParticles",
-	"r_temporalAA", "r_bloomThreshold", "r_motionBlurStrength", "r_glowStrength", "r_depthOfField", "r_depthOfFieldRadius"
+	"r_resolutionScaleMode", "r_resolutionScaleSharpness", "r_shadowMapSize", "r_shadowMapFilterMode",
+	"r_shadowMapPointFilterMode", "r_shadowMapAdaptiveResolution", "image_mipStreaming", "r_softParticles",
+	"r_hdrOutput", "r_hdrOutputPeak", "r_hdrOutputPaperWhite", "r_hdrOutputSDRCurve",
+	"r_temporalAA", "r_bloomThreshold", "r_motionBlurStrength", "r_glowStrength", "r_depthOfField", "r_depthOfFieldRadius",
+	// Experimental
+	"r_rayTracing", "r_rendererFroxelVolumetrics", "r_volumetricResolution", "r_rendererSSR", "r_rendererSSGI",
+	"r_rendererDynamicResolution", "r_dynamicResolutionMinScale", "r_gpuSkinning", "r_md5Subdivision"
 };
 
 /*
@@ -5046,14 +5237,15 @@ static const char *const MAINMENU_RESET_VIDEO_RESTART_CVARS[] = {
 
 static const char *const MAINMENU_RESET_AUDIO_CVARS[] = {
 	"s_volume_dB", "s_musicvolume_dB", "g_levelloadmusic", "s_useOpenAL", "s_numberOfSpeakers",
-	"s_reverse", "s_deviceName", "s_useEAXReverb",
+	"s_reverse", "s_deviceName", "s_useEAXReverb", "s_openALHRTF",
 	// The retained page's rows beyond the stock ones
-	"s_dialogueVolume", "s_useEAXOcclusion", "s_airAbsorption", "s_outputLimiter", "s_muteUnfocused", "s_retailUpsampling"
+	"s_dialogueVolume", "s_useEAXOcclusion", "s_airAbsorption", "s_outputLimiter", "s_muteUnfocused", "s_retailUpsampling",
+	"s_voiceChatSend", "s_voiceChatReceive", "s_micInputLevel"
 };
 
 // The audio cvars the sound system reads only when it starts.
 static const char *const MAINMENU_RESET_AUDIO_RESTART_CVARS[] = {
-	"s_useOpenAL", "s_numberOfSpeakers", "s_deviceName", "s_useEAXReverb", "s_retailUpsampling"
+	"s_useOpenAL", "s_numberOfSpeakers", "s_deviceName", "s_useEAXReverb", "s_openALHRTF", "s_retailUpsampling"
 };
 
 #define MAINMENU_RESET_COUNT( list ) static_cast<int>( sizeof( list ) / sizeof( list[0] ) )
@@ -5563,7 +5755,9 @@ void idSessionLocal::HandleMainMenuCommands( const char *menuCommand ) {
                 if ( !idStr::Icmp( map, "game/airdefense1" ) && FS_AwakeningActive() ) map = "game/m01_stranarus_trench1";
                 StartNewGame( map );
 			} else {
-#ifndef ID_DEMO_BUILD
+#if defined( HUMANHEAD )
+				StartNewGame( "game/roadhouse" );
+#elif !defined( ID_DEMO_BUILD )
 				StartNewGame( FS_AwakeningActive() ? "game/m01_stranarus_trench1" : "game/airdefense1" );
 #else
 				StartNewGame( "game/demo_mars_city1" );
@@ -5582,7 +5776,9 @@ void idSessionLocal::HandleMainMenuCommands( const char *menuCommand ) {
                 if ( !idStr::Icmp( map, "game/airdefense1" ) && FS_AwakeningActive() ) map = "game/m01_stranarus_trench1";
                 StartNewGame( map );
 			} else {
-#ifndef ID_DEMO_BUILD
+#if defined( HUMANHEAD )
+				StartNewGame( "game/roadhouse" );
+#elif !defined( ID_DEMO_BUILD )
 				StartNewGame( FS_AwakeningActive() ? "game/m01_stranarus_trench1" : "game/airdefense1" );
 #else
 				StartNewGame( "game/demo_mars_city1" );
@@ -6710,10 +6906,10 @@ static const mainMenuSettingsScrollPage_t MAINMENU_SETTINGS_SCROLL_PAGES[] = {
 		"game_section_choice",
 		21,
 		0,
-		97,
+		104,
 		-24,
 		-41,
-		2642,
+		2810,
 		24.0f
 	}
 };
@@ -6737,32 +6933,34 @@ static bool MainMenuSetWindowVar( idUserInterface *gui, const char *stateName, c
 }
 
 static int MainMenuSettingsSectionChoiceForScroll( const mainMenuSettingsScrollPage_t &page, int scrollValue ) {
+	// Each section starts at its jump in game.gui's section selector (0, 12, 22,
+	// 42, 49, 61, 69, 76, 94, 99); the later sections switch a step or two early.
 	if ( idStr::Icmp( page.name, "game" ) == 0 ) {
-		if ( scrollValue < 13 ) {
+		if ( scrollValue < 12 ) {
 			return 0;
 		}
-		if ( scrollValue < 23 ) {
+		if ( scrollValue < 22 ) {
 			return 1;
 		}
-		if ( scrollValue < 43 ) {
+		if ( scrollValue < 42 ) {
 			return 2;
 		}
-		if ( scrollValue < 50 ) {
+		if ( scrollValue < 49 ) {
 			return 3;
 		}
-		if ( scrollValue < 62 ) {
+		if ( scrollValue < 61 ) {
 			return 4;
 		}
-		if ( scrollValue < 69 ) {
+		if ( scrollValue < 68 ) {
 			return 5;
 		}
-		if ( scrollValue < 76 ) {
+		if ( scrollValue < 75 ) {
 			return 6;
 		}
-		if ( scrollValue < 90 ) {
+		if ( scrollValue < 92 ) {
 			return 7;
 		}
-		if ( scrollValue < 95 ) {
+		if ( scrollValue < 97 ) {
 			return 8;
 		}
 		return 9;
@@ -7176,6 +7374,7 @@ void idSessionLocal::MenuEvent( const sysEvent_t *event ) {
 
 #ifndef ID_DEDICATED
 static void Session_SyncPreyOptionsVideoPreset( idUserInterface *page );
+static void Session_TickPreyVideoConfirm( idUserInterface *page );
 #endif
 
 /*
@@ -7225,6 +7424,7 @@ void idSessionLocal::GuiFrameEvents() {
 	if ( guiRetainedSettingsPage != NULL && guiActive == guiRetainedSettingsPage ) {
 		Session_SyncPreyOptionsVideoPreset( guiActive );
 	}
+	Session_TickPreyVideoConfirm( guiRetainedSettingsPage );
 #endif
 	PrefetchRetainedNextPages();
 	UpdateControllerNotices();
@@ -8220,6 +8420,7 @@ typedef struct retainedHandoff_s {
 // instead (BeginRetainedPage); its entry here answers only where the document
 // cannot present.
 static const retainedHandoff_t RETAINED_HANDOFFS[] = {
+	{ "singlePlayer",	"retainedPage_singlePlayer",	RETAINED_HANDOFF_IN_PLACE },
 	{ "loadGame",		"retainedPage_loadGame",	RETAINED_HANDOFF_IN_PLACE },
 	{ "saveGame",		"retainedPage_saveGame",	RETAINED_HANDOFF_IN_PLACE },
 	{ "multiplayer",	"retainedPage_multiplayer",	RETAINED_HANDOFF_IN_PLACE },
@@ -8314,6 +8515,11 @@ static idStr Session_RetainedSaveShot( const idStr &slot, const sessionMenuSaveD
 		return UI_RetainedImageSource( description.screenshot.c_str() ) ? description.screenshot : idStr( fallback );
 	}
 	if ( !sessLocal.FinishPendingSave( true ) ) return fallback;
+	const idStr jpgPreview = va( "savegames/%s.jpg", slot.c_str() );
+	if ( UI_RetainedImageSource( jpgPreview.c_str() ) && fileSystem->ReadFile( jpgPreview.c_str(), NULL, NULL ) > 0 ) {
+		UI_RetainedReloadImage( jpgPreview.c_str() );
+		return jpgPreview;
+	}
 	const idStr preview = va( "savegames/%s.tga", slot.c_str() );
 	if ( UI_RetainedImageSource( preview.c_str() ) && fileSystem->ReadFile( preview.c_str(), NULL, NULL ) > 0 ) {
 		UI_RetainedReloadImage( preview.c_str() );
@@ -8399,33 +8605,6 @@ static void Session_PublishSummaryShot( idSessionLocal *session, idUserInterface
 		declManager->SetInsideLoad( insideLoad );
 	}
 	page->SetStateString( state, shot.c_str() );
-}
-
-// Single Player's summaries: CAMPAIGN over the newest save's levelshot (the
-// one CONTINUE shows), ARENA over the match its browser would start.
-static void Session_PublishSinglePlayerSummaries( idUserInterface *page, idSessionLocal *session ) {
-	idStrList fileList;
-	idList<fileTIME_T> fileTimes;
-	session->GetSaveGameList( fileList, fileTimes );
-	idStr campaign;
-	if ( fileTimes.Num() > 0 ) {
-		const idStr &slot = fileList[ fileTimes[0].index ];
-		sessionMenuSaveDescription_t description;
-		const bool described = Session_MenuReadSaveDescription( slot, description );
-		campaign = Session_RetainedSaveShot( slot, description, described, "" );
-	}
-	Session_PublishSummaryShot( session, page, "summary.campaign.shot", campaign );
-	Session_PublishSummaryShot( session, page, "summary.arena.shot", arenaCampaign.SelectedLevelshot() );
-}
-
-// Campaign's summaries: NEW GAME over the active campaign's first level,
-// CHAPTERS over the furthest it has reached. The page shows them while the
-// campaign chosen there is the active one; the other's are not mounted.
-static void Session_PublishCampaignSummaries( idUserInterface *page, idSessionLocal *session ) {
-	idStr first, furthest;
-	session->CampaignSummaryShots( first, furthest );
-	Session_PublishSummaryShot( session, page, "summary.newgame.shot", first );
-	Session_PublishSummaryShot( session, page, "summary.chapters.shot", furthest );
 }
 
 // Multiplayer's summaries: CREATE SERVER over the map it would host.
@@ -8524,40 +8703,39 @@ void idSessionLocal::SyncRetainedSettingsFamily() {
 
 void idSessionLocal::OpenCampaignSelector( bool campaigns, bool fromArena, bool fromChapters ) {
 #ifndef ID_DEDICATED
-    // The stock selectors stand in when the retained one is off, missing or
-    // cannot load.
-    idUserInterface *gui = Session_RetainedScreensEnabled() ?
-        FindRetainedGui( campaigns ? RETAINED_CAMPAIGNS_GUI : RETAINED_SINGLEPLAYER_GUI, true, false ) : NULL;
-    if ( gui == NULL && !campaigns ) {
-        arenaCampaign.OpenSelector();
-        return;
-    }
-    const bool stock = gui == NULL;
-    if ( gui == NULL ) gui = uiManager->FindGui( STOCK_CAMPAIGN_GUI, true, false, true );
-    if ( gui == NULL ) return;
-    if ( campaigns ) {
-        if ( stock ) gui->SetStateInt( "campaign_view", 0 );
-        const idCampaignContentInfo info = fileSystem->GetAwakeningContentInfo();
-        gui->SetStateBool( "awakening_ready", info.ready );
-        gui->SetStateBool( "awakening_present", info.present );
-        // The campaign being played is the chosen one; the retained page's
-        // activation focuses NEW GAME, or CHAPTERS coming back from it.
-        const bool awakening = FS_AwakeningActive();
-        gui->SetStateBool( "awakening_chosen", awakening );
-        if ( !stock ) {
-            gui->SetStateBool( "campaign.awakening", awakening && info.ready );
-            gui->SetStateBool( "from_chapters", fromChapters );
-            Session_PublishCampaignSummaries( gui, this );
-        }
-        gui->StateChanged( common->GetPresentationTime() );
-    } else if ( gui != NULL ) {
-        // Back from Arena returns onto ARENA; the activation reads it.
-        gui->SetStateBool( "from_arena", fromArena );
-        if ( !stock ) Session_PublishSinglePlayerSummaries( gui, this );
-        gui->StateChanged( common->GetPresentationTime() );
-    }
-    SetGUI( gui, NULL );
-    gui->StateChanged( common->GetPresentationTime() );
+	(void)campaigns;
+	(void)fromArena;
+	const int tab = fromChapters ? 1 : 0;
+	if ( !mapSpawned && Session_RetainedScreensEnabled() ) {
+		if ( guiActive == guiRetainedSinglePlayer && guiRetainedSinglePlayer != NULL ) {
+			guiRetainedSinglePlayer->SetStateInt( "sp.tab", tab );
+			PublishCampaignChapters( guiRetainedSinglePlayer, -1 );
+			guiRetainedSinglePlayer->HandleNamedEvent( tab == 1 ? "spFocusChapters" : "spFocusNewGame" );
+			return;
+		}
+		if ( guiRetainedHome != NULL && guiActive == guiMainMenu &&
+				BeginRetainedPage( tab == 1 ? "singlePlayerChapters" : "singlePlayer" ) ) {
+			return;
+		}
+		idUserInterface *page = guiRetainedSinglePlayer != NULL ? guiRetainedSinglePlayer :
+			FindRetainedGui( RETAINED_SINGLEPLAYER_GUI, true, false );
+		if ( page != NULL ) {
+			guiRetainedSinglePlayer = page;
+			page->SetStateInt( "sp.tab", tab );
+			PublishCampaignChapters( page, -1 );
+			if ( guiMainMenu != NULL ) {
+				guiMainMenu->HandleNamedEvent( "retainedCover_page" );
+			}
+			retainedPageHome = guiRetainedHome;
+			SetGUI( page, NULL );
+			UpdateRetainedHome();
+			return;
+		}
+	}
+	if ( guiMainMenu != NULL ) {
+		SetGUI( guiMainMenu, NULL );
+		guiMainMenu->HandleNamedEvent( "retainedPage_singlePlayer" );
+	}
 #endif
 }
 
@@ -8596,7 +8774,7 @@ static bool Session_CampaignNeedsReload( const char *game, const char *base ) {
            idStr::Icmp( cvarSystem->GetCVarString( "fs_game" ), game ) ||
            idStr::Icmp( cvarSystem->GetCVarString( "fs_game_base" ), base ) ||
            FS_AwakeningActive() != wantsAwakening ||
-           idStr::Icmp( cvarSystem->GetCVarString( "com_activeGameModule" ), "game_sp" );
+           idStr::Icmp( cvarSystem->GetCVarString( "com_activeGameModule" ), "game" );
 }
 #endif
 
@@ -8610,9 +8788,23 @@ static const int CAMPAIGN_REMOUNT_SETTLE_MSEC = 400;
 
 void idSessionLocal::SelectCampaign( const char *campaign, bool start, bool chapters ) {
 #ifndef ID_DEDICATED
+    // openPR06: Prey has one single-player campaign (accept legacy "quake4"
+    // token as an alias for "prey").
+    if ( !idStr::Icmp( campaign, "prey" ) || !idStr::Icmp( campaign, "quake4" ) ) {
+        campaignRemounting = false;
+        common->Printf( "CAMPAIGN_SELECTED id=prey gameDir=%s module=%s\n", OPENQ4_GAMEDIR,
+            cvarSystem->GetCVarString( "com_activeGameModule" ) );
+        if ( start ) {
+            cvarSystem->SetCVarBool( "g_casino", false );
+            StartNewGame( "game/roadhouse" );
+            return;
+        }
+        OpenCampaignSelector( false, false, chapters );
+        return;
+    }
     const bool awakening = !idStr::Icmp( campaign, "awakening" );
     const bool arena = !idStr::Icmp( campaign, "arena" );
-    if ( !awakening && !arena && idStr::Icmp( campaign, "quake4" ) ) return;
+    if ( !awakening && !arena ) return;
     if ( awakening ) {
         const idCampaignContentInfo info = fileSystem->GetAwakeningContentInfo();
         if ( !info.ready ) {
@@ -8683,7 +8875,7 @@ void idSessionLocal::SelectCampaign( const char *campaign, bool start, bool chap
         Session_SetCampaignPageSkill( page, cvarSystem->GetCVarInteger( "g_skill" ), true );
         page->SetStateBool( "turbo", false );
         page->SetStateString( "campaign_title", common->GetLanguageDict()->GetString( awakening ? "#str_230040" : "#str_230039" ) );
-        page->SetStateString( "campaign_crumb", va( "%s  /  %s", common->GetLanguageDict()->GetString( "#str_42000" ),
+        page->SetStateString( "campaign_crumb", va( "%s  /  %s", common->GetLanguageDict()->GetString( "#str_122480" ),
             common->GetLanguageDict()->GetString( "#str_230038" ) ) );
         PublishCampaignChapters( page );
         SetGUI( page, NULL );
@@ -8718,7 +8910,7 @@ bool idSessionLocal::CanRemountCampaign() const {
     return com_campaignRemount.GetBool() && game != NULL && !mapSpawned && !insideExecuteMapChange &&
         !loadingSaveGame && !readDemo && !writeDemo && !IsDemoPlaybackActive() && !com_editorActive &&
         !idAsyncNetwork::IsActive() && !com_SingleDeclFile.GetBool() &&
-        !idStr::Icmp( cvarSystem->GetCVarString( "com_activeGameModule" ), "game_sp" ) &&
+        !idStr::Icmp( cvarSystem->GetCVarString( "com_activeGameModule" ), "game" ) &&
         !cvarSystem->GetCVarString( "com_nextGameModule" )[0];
 #endif
 }
@@ -8727,7 +8919,7 @@ void idSessionLocal::ReloadEngineForCampaign( const char *campaign, const char *
     cvarSystem->SetCVarString( "fs_game", gameDir );
     cvarSystem->SetCVarString( "fs_game_base", gameBase );
     cvarSystem->SetCVarString( "si_gameType", "singleplayer" );
-    cvarSystem->SetCVarString( "com_nextGameModule", "game_sp" );
+    cvarSystem->SetCVarString( "com_nextGameModule", "game" );
     idCmdArgs continuation;
     continuation.AppendArg( "campaignSelect" );
     continuation.AppendArg( campaign );
@@ -8838,18 +9030,14 @@ void idSessionLocal::CampaignRemounted() {
 #endif
 }
 
-// The CHAPTERS page: the active campaign's levels, the chosen one focused.
+// The CHAPTERS tab of Single Player: Prey's campaign chapters, the chosen one focused.
 bool idSessionLocal::OpenRetainedCampaignChapters() {
 #ifdef ID_DEDICATED
     return false;
 #else
-    if ( !Session_RetainedScreensEnabled() ) return false;
-    idUserInterface *gui = FindRetainedGui( RETAINED_CHAPTERS_GUI, true, false );
-    if ( !gui ) return false;
-    PublishCampaignChapters( gui );
-    SetGUI( gui, NULL );
-    gui->StateChanged( common->GetPresentationTime() );
-    return true;
+    if ( !Session_RetainedScreensEnabled() || mapSpawned ) return false;
+    OpenCampaignSelector( false, false, true );
+    return guiActive == guiRetainedSinglePlayer || retainedPagePending == guiRetainedSinglePlayer;
 #endif
 }
 
@@ -8981,6 +9169,75 @@ bool idSessionLocal::RetainedHomeInputBlocked() const {
 
 void idSessionLocal::UpdateRetainedHome() {
 #ifndef ID_DEDICATED
+	{
+		if ( guiActive != NULL && ( guiActive == guiSystem || guiActive == guiRetainedAudio || guiActive == guiRetainedControls || guiActive == guiRetainedGame || guiActive == guiRetainedSettingsPage ) ) {
+			static unsigned int lastVRProfileRevision = 0;
+			const bool vrProfileActive = VRConfigProfile_IsActive();
+			const unsigned int vrProfileRevision = VRConfigProfile_GetRevision();
+			const bool hasStoragePanel = ( guiActive == guiRetainedGame || guiActive == guiRetainedSettingsPage );
+			if ( guiActive->State().GetBool( "vrProfile.active" ) != vrProfileActive ) {
+				guiActive->SetStateBool( "vrProfile.active", vrProfileActive );
+				if ( hasStoragePanel ) {
+					lastVRProfileRevision = vrProfileRevision;
+					Session_PublishRetainedStorage( guiActive );
+				}
+				guiActive->StateChanged( common->GetPresentationTime() );
+			} else if ( hasStoragePanel ) {
+				const char *expectedKey = vrProfileActive ? "#str_234248" : ( vr_separateConfig.GetBool() ? "#str_234249" : "#str_234250" );
+				if ( vrProfileRevision != lastVRProfileRevision ||
+					 idStr::Icmp( guiActive->State().GetString( "vrProfile.statusLabel" ), expectedKey ) != 0 ) {
+					lastVRProfileRevision = vrProfileRevision;
+					Session_PublishRetainedStorage( guiActive );
+					guiActive->StateChanged( common->GetPresentationTime() );
+				}
+			}
+		}
+		int browseTag = 0;
+		idStr browsePath;
+		bool browseCancelled = false;
+		if ( Sys_PollBrowseDirectoryResult( browseTag, browsePath, browseCancelled ) ) {
+			bool attempted = false;
+			bool updated = false;
+			if ( !browseCancelled && !browsePath.IsEmpty() ) {
+				if ( browseTag == USER_STORAGE_BROWSE_SCREENSHOTS ) {
+					attempted = true;
+					updated = UserStorage_SetCustomScreenshotPath( browsePath.c_str() );
+				} else if ( browseTag == USER_STORAGE_BROWSE_VIDEOS ) {
+					attempted = true;
+					updated = UserStorage_SetCustomVideoPath( browsePath.c_str() );
+				}
+			}
+			if ( guiRetainedGame != NULL ) {
+				Session_PublishRetainedStorage( guiRetainedGame );
+				guiRetainedGame->StateChanged( common->GetPresentationTime() );
+			}
+			if ( guiRetainedSettingsPage != NULL ) {
+				Session_PublishRetainedStorage( guiRetainedSettingsPage );
+				guiRetainedSettingsPage->StateChanged( common->GetPresentationTime() );
+			}
+			if ( updated ) {
+				// the CVar holds the folder as an engine OS path; the picker's text is UTF-8
+				const idStr storedPath = cvarSystem->GetCVarString(
+					browseTag == USER_STORAGE_BROWSE_SCREENSHOTS ? "fs_screenshotPath" : "fs_videoPath" );
+				const char *fmt = Session_LocalizedOrFallback( "#str_234226", "Folder updated: %s" );
+				const idStr shortPath = UserStorage_FormatShortPath( storedPath.c_str(), 36 );
+				const idStr msg = ( strstr( fmt, "%s" ) != NULL )
+					? idStr( va( fmt, shortPath.c_str() ) )
+					: idStr( va( "Folder updated: %s", shortPath.c_str() ) );
+				const bool canOpen = UserStorage_CanOpenFileManager();
+				PushRetainedNotice(
+					msg.c_str(),
+					RETAINED_NOTICE_CAPTURE,
+					canOpen ? "#str_234156" : "",
+					canOpen ? storedPath.c_str() : "",
+					canOpen ? RETAINED_NOTICE_UNDO_OPEN_CAPTURE : RETAINED_NOTICE_UNDO_NONE,
+					false );
+			} else if ( attempted ) {
+				// a refused folder (unsafe, or one the system code page cannot name)
+				PushRetainedNotice( "#str_230010", RETAINED_NOTICE_CAPTURE, "", "", RETAINED_NOTICE_UNDO_NONE, false );
+			}
+		}
+	}
 	idUserInterface *want = NULL;
 	bool returning = false;
 	bool fromPopup = false;
@@ -9206,8 +9463,13 @@ void idSessionLocal::BeginRetainedSubpage( idUserInterface *gui, bool deeper, re
 		PresentRetainedSubpage( deeper, subpage );
 		return;
 	}
-	gui->HandleNamedEvent( !deeper ? "subpageLeave" : settings != NULL ? settings->enter : create ? "subpageEnterCreate" :
-		join ? "subpageEnterJoin" : demos ? "subpageEnterDemos" : prefs ? "subpageEnterPreferences" : arena ? "subpageEnterArena" : "subpageEnter" );
+	const char *eventName = !deeper ? "subpageLeave" : settings != NULL ? settings->enter : create ? "subpageEnterCreate" :
+		join ? "subpageEnterJoin" : demos ? "subpageEnterDemos" : prefs ? "subpageEnterPreferences" : arena ? "subpageEnterArena" : "subpageEnter";
+	if ( !UI_RetainedNamedEventExists( gui, eventName ) ) {
+		PresentRetainedSubpage( deeper, subpage );
+		return;
+	}
+	gui->HandleNamedEvent( eventName );
 	PumpApplicationActions( gui );
 	retainedSubpageFrom = gui;
 	retainedSubpageDeeper = deeper;
@@ -9480,8 +9742,16 @@ void idSessionLocal::HandleRetainedSessionRequest( idUserInterface *gui, const c
 		return;
 	}
 	// VR SETUP's and the Virtual Reality tab's verbs (Session_vr.cpp), from
-	// whichever page carries them.
-	if ( request != NULL && gui != NULL && gui == guiActive && Session_VRRequest( gui, request ) ) {
+	// whichever page carries them (including retained home over guiMainMenu).
+	if ( request != NULL && gui != NULL &&
+			( gui == guiActive || ( gui == guiRetainedHome && guiActive == guiMainMenu ) ) &&
+			Session_VRRequest( gui, request ) ) {
+		if ( gui == guiRetainedGame ) {
+			PublishRetainedGame( gui );
+		} else if ( gui == guiRetainedSettingsPage ) {
+			Session_PublishRetainedStorage( gui );
+			gui->StateChanged( common->GetPresentationTime() );
+		}
 		return;
 	}
 	// The retained AUDIO and GAME OPTIONS pages' verbs, while they present.
@@ -9557,6 +9827,12 @@ void idSessionLocal::HandleRetainedSessionRequest( idUserInterface *gui, const c
 		// The Restart Level page's verbs, while it presents.
 		if ( gui == guiActive ) {
 			HandleRetainedRestartRequest( gui, request );
+		}
+		return;
+	}
+	if ( gui != NULL && request != NULL && gui == guiRetainedSinglePlayer ) {
+		if ( gui == guiActive ) {
+			HandleRetainedSinglePlayerRequest( gui, request );
 		}
 		return;
 	}
@@ -9726,10 +10002,11 @@ void idSessionLocal::HandleRetainedSessionRequest( idUserInterface *gui, const c
 		}
 		return;
 	}
-	// LOAD GAME, SAVE GAME, RESTART LEVEL, CREDITS, MULTIPLAYER and SETTINGS
-	// open their retained pages where those can present; else the stock pages
-	// below.
-	if ( ( !idStr::Icmp( request, "loadGame" ) || !idStr::Icmp( request, "saveGame" ) || !idStr::Icmp( request, "restartLevel" ) ||
+	// SINGLE PLAYER, LOAD GAME, SAVE GAME, RESTART LEVEL, CREDITS, MULTIPLAYER
+	// and SETTINGS open their retained pages where those can present; else the
+	// stock pages below.
+	if ( ( !idStr::Icmp( request, "singlePlayer" ) || !idStr::Icmp( request, "singlePlayerChapters" ) ||
+			!idStr::Icmp( request, "loadGame" ) || !idStr::Icmp( request, "saveGame" ) || !idStr::Icmp( request, "restartLevel" ) ||
 			!idStr::Icmp( request, "credits" ) || !idStr::Icmp( request, "multiplayer" ) ||
 			!idStr::Icmp( request, "settings" ) ) && BeginRetainedPage( request ) ) {
 		return;
@@ -9814,6 +10091,14 @@ static void Session_PublishPreyOptionsAudio( idUserInterface *page ) {
 	}
 	page->SetStateInt( "audio.device.count", count );
 	page->SetStateInt( "audio.device", device );
+	page->SetStateInt( "audio.hrtf", idMath::ClampInt( 0, 2, cvarSystem->GetCVarInteger( "s_openALHRTF" ) ) );
+	int language = 0;
+	for ( int i = 0; i < PREY_GAME_LANGUAGE_COUNT; ++i ) {
+		if ( !idStr::Icmp( cvarSystem->GetCVarString( "sys_lang" ), PREY_GAME_LANGUAGES[ i ] ) ) {
+			language = i;
+		}
+	}
+	page->SetStateInt( "game.language", language );
 	page->StateChanged( common->GetPresentationTime() );
 }
 
@@ -9835,6 +10120,69 @@ static const int PREY_VIDEO_MODES = 48;
 static const int PREY_VIDEO_MONITORS = 8;
 static const int PREY_VIDEO_REFRESH = 24;
 static const int PREY_VIDEO_MAXFPS = 16;
+static const int PREY_VIDEO_DEVICES = 8;
+
+static void Session_BuildPreyRenderDeviceChoices( idStr &names, idStr &values ) {
+	names = common->GetLanguageDict()->GetString( "#str_122360" );
+	if ( names.IsEmpty() || names[0] == '#' ) {
+		names = "Automatic";
+	}
+	values = "auto";
+#ifndef ID_DEDICATED
+	renderDeviceCatalog_t catalog;
+	if ( R_RendererModule_RecentRenderingDevices( catalog ) ) {
+		const unsigned limit = Min( catalog.count, static_cast<unsigned>( PREY_VIDEO_DEVICES - 1 ) );
+		for ( unsigned i = 0; i < limit; ++i ) {
+			if ( !catalog.devices[ i ].id[ 0 ] || !catalog.devices[ i ].name[ 0 ] ) {
+				continue;
+			}
+			names += ";";
+			names += catalog.devices[ i ].name;
+			values += ";";
+			values += catalog.devices[ i ].id;
+		}
+	}
+#endif
+}
+
+struct preyVideoConfirmSnapshot_t {
+	bool active = false;
+	int expiresAt = 0;
+	int lastSeconds = -1;
+	idStr values[ 12 ];
+	bool fullscreen = false;
+};
+static preyVideoConfirmSnapshot_t preyVideoConfirm;
+
+static void Session_ClearPreyVideoConfirm( idUserInterface *page ) {
+	preyVideoConfirm.active = false;
+	preyVideoConfirm.lastSeconds = -1;
+	if ( page != NULL ) {
+		page->SetStateBool( "video.confirmOpen", false );
+		page->SetStateInt( "video.confirmSeconds", 0 );
+		page->StateChanged( common->GetPresentationTime() );
+	}
+}
+
+static void Session_SnapshotPreyVideoForConfirm( const idUserInterface *page );
+static void Session_RevertPreyVideoConfirm( idUserInterface *page );
+
+static void Session_TickPreyVideoConfirm( idUserInterface *page ) {
+	if ( !preyVideoConfirm.active ) {
+		return;
+	}
+	const int remainingMs = preyVideoConfirm.expiresAt - common->GetPresentationTime();
+	if ( remainingMs <= 0 ) {
+		Session_RevertPreyVideoConfirm( page );
+		return;
+	}
+	const int seconds = ( remainingMs + 999 ) / 1000;
+	if ( seconds != preyVideoConfirm.lastSeconds && page != NULL ) {
+		preyVideoConfirm.lastSeconds = seconds;
+		page->SetStateInt( "video.confirmSeconds", seconds );
+		page->StateChanged( common->GetPresentationTime() );
+	}
+}
 // The Quality Preset row's values, in the stock choice's order.
 static const char *const PREY_VIDEO_PRESETS[] = {
 	"minimum", "lowpower", "low", "performance", "balanced", "enhanced", "quality", "ultra", "maximum"
@@ -9912,14 +10260,22 @@ static void Session_PublishPreyOptionsVideo( idUserInterface *page, bool applied
 	Session_PublishPreyChoiceList( page, "video.refresh", PREY_VIDEO_REFRESH, names, values, cvarSystem->GetCVarString( "r_displayRefresh" ) );
 	BuildMainMenuFrameLimitChoices( names, values );
 	Session_PublishPreyChoiceList( page, "video.maxfps", PREY_VIDEO_MAXFPS, names, values, cvarSystem->GetCVarString( "com_maxfps" ) );
+	Session_BuildPreyRenderDeviceChoices( names, values );
+	const char *renderDevice = cvarSystem->GetCVarString( "r_renderDevice" );
+	Session_PublishPreyChoiceList( page, "video.device", PREY_VIDEO_DEVICES, names, values,
+		( renderDevice && renderDevice[0] ) ? renderDevice : "auto" );
 	page->SetStateInt( "video.preset", Session_PreyVideoPresetIndex() );
 	static idStr startedWithApi;
+	static idStr startedWithDevice;
 	static bool haveStartedWithApi = false;
 	if ( !haveStartedWithApi ) {
 		startedWithApi = cvarSystem->GetCVarString( "r_renderApi" );
+		const char *dev = cvarSystem->GetCVarString( "r_renderDevice" );
+		startedWithDevice = ( dev && dev[0] ) ? dev : "auto";
 		haveStartedWithApi = true;
 	}
 	page->SetStateString( "applied.r_renderApi", startedWithApi.c_str() );
+	page->SetStateString( "applied.r_renderDevice", startedWithDevice.c_str() );
 	if ( applied ) {
 		page->SetStateBool( "video.fullscreen", cvarSystem->GetCVarBool( "r_fullscreen" ) );
 		for ( int i = 0; i < static_cast<int>( sizeof( PREY_VIDEO_RESTART_CVARS ) / sizeof( PREY_VIDEO_RESTART_CVARS[0] ) ); ++i ) {
@@ -9928,6 +10284,38 @@ static void Session_PublishPreyOptionsVideo( idUserInterface *page, bool applied
 		page->SetStateString( "applied.com_performancePreset", cvarSystem->GetCVarString( "com_performancePreset" ) );
 	}
 	page->StateChanged( common->GetPresentationTime() );
+}
+
+static void Session_SnapshotPreyVideoForConfirm( const idUserInterface *page ) {
+	const int count = static_cast<int>( sizeof( PREY_VIDEO_RESTART_CVARS ) / sizeof( PREY_VIDEO_RESTART_CVARS[0] ) );
+	for ( int i = 0; i < count && i < 12; ++i ) {
+		const char *cvarName = PREY_VIDEO_RESTART_CVARS[ i ];
+		const char *appliedKey = va( "applied.%s", cvarName );
+		const idKeyValue *kv = ( page != NULL ) ? page->State().FindKey( appliedKey ) : NULL;
+		preyVideoConfirm.values[ i ] = ( kv != NULL ) ? kv->GetValue().c_str() : cvarSystem->GetCVarString( cvarName );
+	}
+	preyVideoConfirm.fullscreen = cvarSystem->GetCVarBool( "r_fullscreen" );
+}
+
+static void Session_RevertPreyVideoConfirm( idUserInterface *page ) {
+	if ( !preyVideoConfirm.active ) {
+		return;
+	}
+	preyVideoConfirm.active = false;
+	preyVideoConfirm.lastSeconds = -1;
+	const int count = static_cast<int>( sizeof( PREY_VIDEO_RESTART_CVARS ) / sizeof( PREY_VIDEO_RESTART_CVARS[0] ) );
+	for ( int i = 0; i < count && i < 12; ++i ) {
+		cvarSystem->SetCVarString( PREY_VIDEO_RESTART_CVARS[ i ], preyVideoConfirm.values[ i ].c_str() );
+	}
+	cvarSystem->SetCVarBool( "r_fullscreen", preyVideoConfirm.fullscreen );
+	cmdSystem->BufferCommandText( CMD_EXEC_NOW, "vid_restart\n" );
+	if ( page != NULL ) {
+		page->SetStateBool( "video.confirmOpen", false );
+		page->SetStateInt( "video.confirmSeconds", 0 );
+		Session_PublishPreyOptionsVideo( page, true );
+		page->HandleNamedEvent( "videoConfirmHide" );
+		page->HandleNamedEvent( "videoApplied" );
+	}
 }
 #endif
 
@@ -9946,18 +10334,20 @@ page then opens as before.
 */
 bool idSessionLocal::BeginRetainedPage( const char *request ) {
 #ifndef ID_DEDICATED
+	const bool singlePlayerChapters = !idStr::Icmp( request, "singlePlayerChapters" );
+	const bool singlePlayer = singlePlayerChapters || !idStr::Icmp( request, "singlePlayer" );
 	const bool saving = !idStr::Icmp( request, "saveGame" ), restarting = !idStr::Icmp( request, "restartLevel" );
 	const bool credits = !idStr::Icmp( request, "credits" );
 	const bool multiplayer = !idStr::Icmp( request, "multiplayer" ), settings = !idStr::Icmp( request, "settings" );
-	const bool strogg = !settings && guiRetainedHome != NULL && guiRetainedHome == guiRetainedPauseStrogg;
-	const bool awakening = !settings && guiRetainedHome != NULL && guiRetainedHome == guiRetainedPauseAwakening;
+	const bool strogg = !settings && !singlePlayer && guiRetainedHome != NULL && guiRetainedHome == guiRetainedPauseStrogg;
+	const bool awakening = !settings && !singlePlayer && guiRetainedHome != NULL && guiRetainedHome == guiRetainedPauseAwakening;
 	if ( settings && retainedPagePending == NULL ) {
 		SyncRetainedSettingsFamily();
 	}
-	if ( ( !saving && !restarting && !credits && !multiplayer && !settings && idStr::Icmp( request, "loadGame" ) ) ||
+	if ( ( !singlePlayer && !saving && !restarting && !credits && !multiplayer && !settings && idStr::Icmp( request, "loadGame" ) ) ||
 			guiRetainedHome == NULL ||
 			// openPR06: Prey's in-game menu offers Credits too.
-			guiActive != guiMainMenu || ( multiplayer && mapSpawned ) ||
+			guiActive != guiMainMenu || ( ( multiplayer || singlePlayer ) && mapSpawned ) ||
 			( ( saving || restarting ) && ( !mapSpawned || IsMultiplayer() ) ) ) {
 		return false;
 	}
@@ -9969,10 +10359,12 @@ bool idSessionLocal::BeginRetainedPage( const char *request ) {
 	// or language change hands the page back to the stock one for good.
 	idUserInterface *&loaded = strogg ? ( saving ? guiRetainedSaveStrogg : restarting ? guiRetainedRestartStrogg : guiRetainedLoadStrogg ) :
 		awakening ? ( saving ? guiRetainedSaveAwakening : restarting ? guiRetainedRestartAwakening : guiRetainedLoadAwakening ) :
+		singlePlayer ? guiRetainedSinglePlayer :
 		saving ? guiRetainedSave : restarting ? guiRetainedRestart :
 		credits ? guiRetainedCredits : multiplayer ? guiRetainedMpPage : settings ? guiRetainedSettingsPage : guiRetainedLoad;
 	const char *path = strogg ? ( saving ? RETAINED_SAVEGAME_STROGG_GUI : restarting ? RETAINED_RESTART_STROGG_GUI : RETAINED_LOADGAME_STROGG_GUI ) :
 		awakening ? ( saving ? RETAINED_SAVEGAME_AWAKENING_GUI : restarting ? RETAINED_RESTART_AWAKENING_GUI : RETAINED_LOADGAME_AWAKENING_GUI ) :
+		singlePlayer ? RETAINED_SINGLEPLAYER_GUI :
 		saving ? RETAINED_SAVEGAME_GUI : restarting ? RETAINED_RESTART_GUI :
 		credits ? RETAINED_CREDITS_GUI : multiplayer ? RETAINED_MPPAGE_GUI : settings ? RETAINED_SETTINGSPAGE_GUI : RETAINED_LOADGAME_GUI;
 	if ( loaded != NULL && UI_RetainedViewFailed( loaded ) ) {
@@ -9989,14 +10381,17 @@ bool idSessionLocal::BeginRetainedPage( const char *request ) {
 		return false;
 	}
 	loaded = page;
-	if ( saving || ( !restarting && !credits && !multiplayer && !settings ) ) {
+	if ( saving || ( !singlePlayer && !restarting && !credits && !multiplayer && !settings ) ) {
 		page->SetStateInt( "browser.sort", 0 );
 		page->SetStateInt( "browser.filter", 0 );
 	}
 	// The saves, read while the home hands off: the newest selected to load,
 	// none to save over. Each arrival to save starts with no name, as the
 	// stock page's field did; a restart starts at the level's difficulty.
-	if ( restarting ) {
+	if ( singlePlayer ) {
+		page->SetStateInt( "sp.tab", singlePlayerChapters ? 1 : 0 );
+		PublishCampaignChapters( page, -1 );
+	} else if ( restarting ) {
 		page->SetStateInt( "restart.skill", idMath::ClampInt( 0, 4, cvarSystem->GetCVarInteger( "g_skill" ) ) );
 		page->StateChanged( common->GetPresentationTime() );
 	} else if ( saving ) {
@@ -10035,6 +10430,8 @@ bool idSessionLocal::BeginRetainedPage( const char *request ) {
 		retainedControlsCaptured = -1;
 		PublishRetainedControls( page );
 		Session_PublishRetainedProfiles( page );
+		// Files & Storage and sparse VR profile state (remeasured once on open).
+		Session_PublishRetainedStorage( page, true );
 		page->StateChanged( common->GetPresentationTime() );
 	} else {
 		PublishRetainedLoadPage( page, 0, NULL );
@@ -10042,7 +10439,7 @@ bool idSessionLocal::BeginRetainedPage( const char *request ) {
 	retainedHandoffUntil = common->GetPresentationTime() + RETAINED_PAGE_HANDOFF_MSEC;
 	retainedPagePending = page;
 	retainedPageAt = retainedHandoffUntil;
-	guiRetainedHome->HandleNamedEvent( va( "carry_%s", request ) );
+	guiRetainedHome->HandleNamedEvent( va( "carry_%s", singlePlayer ? "singlePlayer" : request ) );
 	guiRetainedHome->HandleNamedEvent( "depart" );
 	// openPR06: the stock menu dresses its backdrop for a full-screen page, as
 	// its own pages do: the wordmark hides and the portal's view swings in.
@@ -10056,7 +10453,8 @@ bool idSessionLocal::BeginRetainedPage( const char *request ) {
 }
 
 bool idSessionLocal::RetainedPageActive() const {
-	return guiActive != NULL && ( IsRetainedLoadPage( guiActive ) || IsRetainedSavePage( guiActive ) || IsRetainedRestartPage( guiActive ) ||
+	return guiActive != NULL && ( guiActive == guiRetainedSinglePlayer || IsRetainedLoadPage( guiActive ) ||
+		IsRetainedSavePage( guiActive ) || IsRetainedRestartPage( guiActive ) ||
 		guiActive == guiRetainedCredits || guiActive == guiRetainedMpPage ||
 		( guiRetainedSettingsPage != NULL && guiActive == guiRetainedSettingsPage ) );
 }
@@ -10358,6 +10756,7 @@ static bool Session_RetainedSaveOperand( const char *request, const char *verb, 
 
 void idSessionLocal::PublishRetainedLoadPage( idUserInterface *gui, int select, const char *error ) {
 #ifndef ID_DEDICATED
+	gui->SetStateBool( "load.canOpenFolder", UserStorage_CanOpenFileManager() );
 	BuildRetainedSaveList( gui, select );
 	PublishRetainedLoadRows( gui );
 	PublishRetainedLoadSave( gui, error );
@@ -10426,6 +10825,63 @@ void idSessionLocal::PublishRetainedLoadSave( idUserInterface *gui, const char *
 
 /*
 ===============
+idSessionLocal::HandleRetainedSinglePlayerRequest
+
+openPR06: Prey's Single Player page (guis/menu/singleplayer.rui): New Game
+(Normal, unlocked Cherokee, unlocked Casino) and Chapters (22 campaign levels
+in campaign order, starting from start autosave or fresh at Normal/Cherokee).
+===============
+*/
+void idSessionLocal::HandleRetainedSinglePlayerRequest( idUserInterface *gui, const char *request ) {
+#ifndef ID_DEDICATED
+	if ( gui == NULL || request == NULL ) {
+		return;
+	}
+	if ( !idStr::Icmp( request, "singlePlayerBack" ) ) {
+		LeaveRetainedPage( gui );
+		return;
+	}
+	if ( !idStr::Icmpn( request, "newGame", 7 ) ) {
+		const bool wicked = !idStr::Icmp( request, "newGameWicked" );
+		const bool casino = !idStr::Icmp( request, "newGameCasino" );
+		if ( ( wicked && !cvarSystem->GetCVarBool( "g_nightmare" ) ) ||
+				( casino && !cvarSystem->GetCVarBool( "g_roadhouseCompleted" ) ) ) {
+			return;
+		}
+		if ( guiMainMenu != NULL ) {
+			guiMainMenu->SetStateBool( "wicked", wicked );
+			guiMainMenu->SetStateBool( "casino", casino );
+		} else {
+			cvarSystem->SetCVarBool( "g_wicked", wicked );
+			cvarSystem->SetCVarBool( "g_casino", casino );
+		}
+		HandleMainMenuCommands( "play guisounds_menu_clickin; startgame game/roadhouse" );
+		return;
+	}
+	if ( !idStr::Icmp( request, "chapterSelect" ) ) {
+		PublishCampaignChapters( gui, gui->State().GetInt( "chapter.pick", "-1" ) );
+		return;
+	}
+	if ( !idStr::Icmp( request, "chapterWickedOff" ) || !idStr::Icmp( request, "chapterWickedOn" ) ) {
+		const bool wicked = !idStr::Icmp( request, "chapterWickedOn" ) && cvarSystem->GetCVarBool( "g_nightmare" );
+		gui->SetStateBool( "chapter.wicked", wicked );
+		gui->StateChanged( common->GetPresentationTime() );
+		return;
+	}
+	if ( !idStr::Icmp( request, "chapterStart" ) ) {
+		const int selected = gui->State().GetInt( "chapter.selected", "-1" );
+		const int wicked = gui->State().GetBool( "chapter.wicked" ) ? 1 : 0;
+		if ( !StartCampaignChapter( selected, wicked ) ) {
+			PublishCampaignChapters( gui, selected );
+		}
+		return;
+	}
+	common->Warning( "retained UI: unhandled Single Player request '%s'", request );
+#endif
+}
+
+/*
+===============
 idSessionLocal::HandleRetainedLoadRequest
 
 The Load Game page's verbs. A row reports itself in load.pick and the session
@@ -10439,6 +10895,10 @@ void idSessionLocal::HandleRetainedLoadRequest( idUserInterface *gui, const char
 	const int count = retainedLoadSlots.Num();
 	if ( !idStr::Icmp( request, "loadBack" ) ) {
 		LeaveRetainedPage( gui );
+		return;
+	}
+	if ( !idStr::Icmp( request, "loadOpenFolder" ) ) {
+		UserStorage_OpenFolderByKind( "saves" );
 		return;
 	}
 	if ( !idStr::Icmpn( request, "loadSelect", 10 ) ) {
@@ -10513,6 +10973,7 @@ with `select` selected (-1: none).
 */
 void idSessionLocal::PublishRetainedSavePage( idUserInterface *gui, int select ) {
 #ifndef ID_DEDICATED
+	gui->SetStateBool( "save.canOpenFolder", UserStorage_CanOpenFileManager() );
 	BuildRetainedSaveList( gui, select );
 	PublishRetainedLoadRows( gui );
 	PublishRetainedSaveSelection( gui, false );
@@ -10599,6 +11060,10 @@ void idSessionLocal::HandleRetainedSaveRequest( idUserInterface *gui, const char
 	const int count = retainedLoadSlots.Num();
 	if ( !idStr::Icmp( request, "saveBack" ) ) {
 		LeaveRetainedPage( gui );
+		return;
+	}
+	if ( !idStr::Icmp( request, "saveOpenFolder" ) ) {
+		UserStorage_OpenFolderByKind( "saves" );
 		return;
 	}
 	if ( !idStr::Icmpn( request, "saveSelect", 10 ) ) {
@@ -10873,16 +11338,13 @@ typedef struct retainedWeaponOrder_s {
 	const char *	label;
 } retainedWeaponOrder_t;
 static const retainedWeaponOrder_t RETAINED_WEAPON_ORDER[] = {
-	{ "dmg",				"bfg",	"#str_200113" },
-	{ "railgun",			"rg",	"#str_200111" },
-	{ "rocketlauncher",		"rl",	"#str_200110" },
-	{ "lightninggun",		"lg",	"#str_200112" },
-	{ "napalmgun",			"nap",	"#str_222001" },
-	{ "hyperblaster",		"hb",	"#str_200107" },
-	{ "nailgun",			"ng",	"#str_200109" },
-	{ "grenadelauncher",	"gl",	"#str_200108" },
-	{ "shotgun",			"sg",	"#str_200105" },
-	{ "machinegun",			"mg",	"#str_200106" },
+	{ "soulstripper",		"leech",	"#str_122233" },
+	{ "autocannon",			"ac",		"#str_122234" },
+	{ "acid",				"as",		"#str_122235" },
+	{ "rifle",				"hr",		"#str_122236" },
+	{ "crawler",			"cg",		"#str_122232" },
+	{ "hider",				"hg",		"#str_122237" },
+	{ "wrench",				"wr",		"#str_122238" },
 };
 static const int RETAINED_WEAPON_ORDER_COUNT = static_cast<int>( sizeof( RETAINED_WEAPON_ORDER ) / sizeof( RETAINED_WEAPON_ORDER[0] ) );
 static int retainedWeaponOrderPicked = -1;
@@ -10897,6 +11359,7 @@ static bool Session_WeaponOrder( int order[ RETAINED_WEAPON_ORDER_COUNT ] ) {
 	for ( int token = 0; token < args.Argc(); token++ ) {
 		idStr name = args.Argv( token );
 		name.ToLower();
+		name.StripLeadingOnce( "weaponobj_" );
 		name.StripLeadingOnce( "weapon_" );
 		name.StripTrailingOnce( "_mp" );
 		for ( int i = 0; i < RETAINED_WEAPON_ORDER_COUNT; i++ ) {
@@ -11406,6 +11869,7 @@ bool idSessionLocal::OpenRetainedSettingsPage( const char *section ) {
 		page->SetStateBool( va( "from_%s", RETAINED_SETTINGS_SECTIONS[ i ].section ),
 			section != NULL && !idStr::Icmp( section, RETAINED_SETTINGS_SECTIONS[ i ].section ) );
 	}
+	Session_PublishRetainedStorage( page, true );
 	page->StateChanged( common->GetPresentationTime() );
 	SetGUI( page, NULL );
 	return true;
@@ -11441,9 +11905,19 @@ void idSessionLocal::HandleRetainedSettingsPageRequest( idUserInterface *gui, co
 			LeaveRetainedPage( gui );
 			return;
 		}
-		// The Controls tab's binding rows: Accept waits for a key, which
-		// RetainedControlsKey takes, and the west face button clears.
-		if ( !idStr::Icmp( request, "controlsBind" ) || !idStr::Icmp( request, "controlsClear" ) ) {
+		const int noticeSlot = request == NULL ? -1 : !idStr::Icmp( request, "noticeAction0" ) ? 0 :
+			!idStr::Icmp( request, "noticeAction1" ) ? 1 : !idStr::Icmp( request, "noticeAction2" ) ? 2 : -1;
+		if ( noticeSlot >= 0 ) {
+			HandleRetainedNoticeAction( gui, noticeSlot );
+			return;
+		}
+		if ( Session_HandleRetainedStorageRequest( *this, gui, request ) ) {
+			return;
+		}
+		// The Controls tab's binding rows and controller/gyro actions.
+		if ( !idStr::Icmp( request, "controlsBind" ) || !idStr::Icmp( request, "controlsClear" )
+			|| !idStr::Icmp( request, "controlsResetController" ) || !idStr::Icmp( request, "controlsResetKeyboard" )
+			|| !idStr::Icmp( request, "controlsCalibrateGyro" ) || !idStr::Icmp( request, "controlsRumbleTest" ) ) {
 			HandleRetainedControlsRequest( gui, request );
 			return;
 		}
@@ -11498,6 +11972,7 @@ void idSessionLocal::HandleRetainedSettingsPageRequest( idUserInterface *gui, co
 			Session_RefreshMainMenuAudioState( gui );
 			Session_PublishPreyOptionsAudio( gui );
 			Session_PublishPreyOptionsVideo( gui, false );
+			Session_PublishRetainedStorage( gui, true );
 			return;
 		}
 		// The Audio tab's rows that the sound system has to act on: each
@@ -11534,6 +12009,9 @@ void idSessionLocal::HandleRetainedSettingsPageRequest( idUserInterface *gui, co
 			} else if ( !idStr::Icmp( verb, "audioEax" ) ) {
 				cvarSystem->SetCVarBool( "s_useEAXReverb", value != 0 );
 				HandleMainMenuCommands( "sound eax" );
+			} else if ( !idStr::Icmp( verb, "audioHrtf" ) ) {
+				cvarSystem->SetCVarInteger( "s_openALHRTF", idMath::ClampInt( 0, 2, value ) );
+				HandleMainMenuCommands( "sound drivar" );
 			} else if ( !idStr::Icmp( verb, "audioRetailUpsampling" ) ) {
 				// Original Game Sound: the sound system restarts, so every sample is uploaded the chosen way.
 				cvarSystem->SetCVarBool( "s_retailUpsampling", value != 0 );
@@ -11545,6 +12023,21 @@ void idSessionLocal::HandleRetainedSettingsPageRequest( idUserInterface *gui, co
 				// A message box may have taken the screen; the page still reads.
 				Session_RefreshMainMenuAudioState( gui );
 				Session_PublishPreyOptionsAudio( gui );
+				return;
+			}
+			if ( !idStr::Icmp( verb, "gameLanguage" ) ) {
+				if ( value >= 0 && value < PREY_GAME_LANGUAGE_COUNT ) {
+					if ( idStr::Icmp( cvarSystem->GetCVarString( "sys_lang" ), PREY_GAME_LANGUAGES[ value ] ) ) {
+						cvarSystem->SetCVarString( "sys_lang", PREY_GAME_LANGUAGES[ value ] );
+						HandleMainMenuCommands( "reloadLanguage ; reloadGuis" );
+					}
+					Session_RefreshMainMenuAudioState( gui );
+					Session_PublishPreyOptionsAudio( gui );
+					Session_PublishPreyOptionsVideo( gui, false );
+					PublishRetainedControls( gui );
+					Session_PublishRetainedProfiles( gui );
+					Session_PublishRetainedStorage( gui, false );
+				}
 				return;
 			}
 			// The Video tab's rows that are lists the session builds, or that
@@ -11576,6 +12069,12 @@ void idSessionLocal::HandleRetainedSettingsPageRequest( idUserInterface *gui, co
 				if ( value >= 0 && value < valueList.Num() ) {
 					cvarSystem->SetCVarString( "com_maxfps", valueList[ value ].c_str() );
 				}
+			} else if ( !idStr::Icmp( verb, "videoDevice" ) ) {
+				Session_BuildPreyRenderDeviceChoices( names, values );
+				Session_ChoiceListItems( values.c_str(), valueList );
+				if ( value >= 0 && value < valueList.Num() ) {
+					cvarSystem->SetCVarString( "r_renderDevice", valueList[ value ].c_str() );
+				}
 			} else if ( !idStr::Icmp( verb, "videoPreset" ) ) {
 				if ( value >= 0 && value < PREY_VIDEO_PRESET_COUNT ) {
 					HandleMainMenuCommands( va( "applyPerformancePreset %s", PREY_VIDEO_PRESETS[ value ] ) );
@@ -11586,21 +12085,52 @@ void idSessionLocal::HandleRetainedSettingsPageRequest( idUserInterface *gui, co
 			} else if ( !idStr::Icmp( verb, "videoDetect" ) ) {
 				HandleMainMenuCommands( "play guisounds_menu_clickin ; autoDetectPerformancePreset" );
 			} else if ( !idStr::Icmp( verb, "videoApply" ) ) {
+				const bool modeChanged =
+					gui->State().GetBool( "video.fullscreen" ) != cvarSystem->GetCVarBool( "r_fullscreen" ) ||
+					gui->State().GetInt( "applied.r_mode" ) != cvarSystem->GetCVarInteger( "r_mode" ) ||
+					gui->State().GetInt( "applied.r_customWidth" ) != cvarSystem->GetCVarInteger( "r_customWidth" ) ||
+					gui->State().GetInt( "applied.r_customHeight" ) != cvarSystem->GetCVarInteger( "r_customHeight" ) ||
+					gui->State().GetInt( "applied.r_screen" ) != cvarSystem->GetCVarInteger( "r_screen" ) ||
+					gui->State().GetInt( "applied.r_fullscreenDesktop" ) != cvarSystem->GetCVarInteger( "r_fullscreenDesktop" ) ||
+					gui->State().GetInt( "applied.r_borderless" ) != cvarSystem->GetCVarInteger( "r_borderless" ) ||
+					gui->State().GetInt( "applied.r_displayRefresh" ) != cvarSystem->GetCVarInteger( "r_displayRefresh" ) ||
+					gui->State().GetInt( "applied.r_multiScreen" ) != cvarSystem->GetCVarInteger( "r_multiScreen" ) ||
+					gui->State().GetInt( "applied.r_windowWidth" ) != cvarSystem->GetCVarInteger( "r_windowWidth" ) ||
+					gui->State().GetInt( "applied.r_windowHeight" ) != cvarSystem->GetCVarInteger( "r_windowHeight" );
+				if ( modeChanged ) {
+					Session_SnapshotPreyVideoForConfirm( gui );
+				}
 				cvarSystem->SetCVarBool( "r_fullscreen", gui->State().GetBool( "video.fullscreen" ) );
 				cmdSystem->BufferCommandText( CMD_EXEC_NOW, "vid_restart\n" );
-				// The restart can normalise the request (a display that went
-				// away, a mode the device refused): the rows show what is now
-				// in effect.
 				applied = true;
+				if ( modeChanged ) {
+					preyVideoConfirm.active = true;
+					preyVideoConfirm.expiresAt = common->GetPresentationTime() + 15000;
+					preyVideoConfirm.lastSeconds = 15;
+					gui->SetStateBool( "video.confirmOpen", true );
+					gui->SetStateInt( "video.confirmSeconds", 15 );
+				}
+			} else if ( !idStr::Icmp( verb, "videoKeep" ) ) {
+				Session_ClearPreyVideoConfirm( gui );
+				gui->HandleNamedEvent( "videoConfirmHide" );
+				gui->HandleNamedEvent( "videoApplied" );
+				PumpApplicationActions( gui );
+				return;
+			} else if ( !idStr::Icmp( verb, "videoRevert" ) ) {
+				Session_RevertPreyVideoConfirm( gui );
+				PumpApplicationActions( gui );
+				return;
 			} else {
 				video = false;
 			}
 			if ( video ) {
 				Session_PublishPreyOptionsVideo( gui, applied );
 				if ( applied ) {
-					// The restart rebuilt the page's view, which dropped the
-					// focus: the page puts it back on the tab it shows.
-					gui->HandleNamedEvent( "videoApplied" );
+					if ( preyVideoConfirm.active ) {
+						gui->HandleNamedEvent( "videoConfirmShow" );
+					} else {
+						gui->HandleNamedEvent( "videoApplied" );
+					}
 					PumpApplicationActions( gui );
 				}
 				return;
@@ -12006,8 +12536,8 @@ static int Session_RetainedCreateArchiveFlags( const char *cvar ) {
 // matching the CVar declarations in SysCvar.cpp and AsyncNetwork.cpp.
 static int Session_RetainedCreateDefaultValue( const retainedCreateSetting_t &setting ) {
 	if ( !idStr::Icmp( setting.state, "pure" ) ) {
-		// game_sp registers si_pure as 0 and game_mp registers it as 1.
-		return !idStr::Icmp( cvarSystem->GetCVarString( "com_activeGameModule" ), "game_sp" ) ? 0 : 1;
+		// openPR06's unified game module always registers si_pure with default 1 (SysCvar.cpp).
+		return 1;
 	}
 	struct retainedCreateDefault_t {
 		const char *	state;
@@ -12067,12 +12597,39 @@ static int Session_RetainedCreateDefaultValue( const retainedCreateSetting_t &se
 
 static const char *Session_RetainedCreateDefaultText( const char *cvar ) {
 	if ( !idStr::Icmp( cvar, "si_name" ) ) {
-		return "openQ4 Server";
+		return "openPR06 Server";
 	}
 	if ( !idStr::Icmp( cvar, "g_mapCycle" ) ) {
 		return "mapcycle";
 	}
 	return "";
+}
+
+// Keep Horde's starting wave within a finite run's wave limit: lowering a
+// finite si_hordeWaves lowers si_hordeStartWave to match, and raising
+// si_hordeStartWave above a finite si_hordeWaves raises si_hordeWaves to match.
+// Endless runs (si_hordeWaves == 0) allow any starting wave.
+static void Session_SyncRetainedHordeWaveBounds( const char *changedCVar, int value ) {
+	if ( !idStr::Icmp( changedCVar, "si_hordeWaves" ) ) {
+		if ( value > 0 && cvarSystem->GetCVarInteger( "si_hordeStartWave" ) > value ) {
+			cvarSystem->SetCVarInteger( "si_hordeStartWave", value, CVAR_ARCHIVE );
+		}
+	} else if ( !idStr::Icmp( changedCVar, "si_hordeStartWave" ) ) {
+		const int waves = cvarSystem->GetCVarInteger( "si_hordeWaves" );
+		if ( waves > 0 && waves < value ) {
+			cvarSystem->SetCVarInteger( "si_hordeWaves", value, CVAR_ARCHIVE );
+		}
+	}
+}
+
+// Update Create Server's chosen game type without overwriting a single-player
+// si_gameType until the server actually starts (createStart).
+static void Session_UpdateRetainedCreateGameType( const char *gameType, bool clearSaved ) {
+	const char *current = cvarSystem->GetCVarString( "si_gameType" );
+	if ( current != NULL && current[ 0 ] != '\0' && idStr::Icmp( current, "singleplayer" ) != 0 ) {
+		cvarSystem->SetCVarString( "si_gameType", gameType, CVAR_ARCHIVE );
+	}
+	cvarSystem->SetCVarString( "gui_createServerGameType", clearSaved ? "" : gameType, CVAR_ARCHIVE );
 }
 
 static bool Session_ResetRetainedCreateSetting( const char *state, bool &gameTypeChanged ) {
@@ -12082,8 +12639,7 @@ static bool Session_ResetRetainedCreateSetting( const char *state, bool &gameTyp
 	}
 	if ( !idStr::Icmp( state, "gametype" ) ) {
 		const int before = Session_RetainedCreateGameType();
-		cvarSystem->SetCVarString( "si_gameType", RETAINED_CREATE_GAMETYPES[ 0 ], CVAR_ARCHIVE );
-		cvarSystem->SetCVarString( "gui_createServerGameType", "", CVAR_ARCHIVE );
+		Session_UpdateRetainedCreateGameType( RETAINED_CREATE_GAMETYPES[ 0 ], true );
 		Session_SyncRetainedCreateProfile();
 		gameTypeChanged = ( before != 0 );
 		return true;
@@ -12107,6 +12663,7 @@ static bool Session_ResetRetainedCreateSetting( const char *state, bool &gameTyp
 		} else if ( !idStr::Icmp( setting.cvar, "si_minPlayers" ) && cvarSystem->GetCVarInteger( "si_maxPlayers" ) < defaultValue ) {
 			cvarSystem->SetCVarInteger( "si_maxPlayers", defaultValue, CVAR_ARCHIVE );
 		}
+		Session_SyncRetainedHordeWaveBounds( setting.cvar, defaultValue );
 		return true;
 	}
 	for ( int i = 0; i < RETAINED_CREATE_TEXT_COUNT; ++i ) {
@@ -12122,8 +12679,7 @@ static bool Session_ResetRetainedCreateSetting( const char *state, bool &gameTyp
 static void Session_ResetRetainedCreateDefaults( bool &gameTypeChanged ) {
 	const int before = Session_RetainedCreateGameType();
 	cvarSystem->SetCVarString( "si_preset", "", CVAR_ARCHIVE );
-	cvarSystem->SetCVarString( "si_gameType", RETAINED_CREATE_GAMETYPES[ 0 ], CVAR_ARCHIVE );
-	cvarSystem->SetCVarString( "gui_createServerGameType", "", CVAR_ARCHIVE );
+	Session_UpdateRetainedCreateGameType( RETAINED_CREATE_GAMETYPES[ 0 ], true );
 	for ( int i = 0; i < RETAINED_CREATE_SETTING_COUNT; ++i ) {
 		const retainedCreateSetting_t &setting = RETAINED_CREATE_SETTINGS[ i ];
 		if ( !idStr::Icmp( setting.verb, "createPreset" ) ) {
@@ -12482,8 +13038,7 @@ void idSessionLocal::HandleRetainedCreateServerRequest( idUserInterface *gui, co
 			common->Warning( "retained UI: Create Server asked for game type %d", value );
 			return;
 		}
-		cvarSystem->SetCVarString( "si_gameType", RETAINED_CREATE_GAMETYPES[ value ], CVAR_ARCHIVE );
-		cvarSystem->SetCVarString( "gui_createServerGameType", RETAINED_CREATE_GAMETYPES[ value ], CVAR_ARCHIVE );
+		Session_UpdateRetainedCreateGameType( RETAINED_CREATE_GAMETYPES[ value ], false );
 		Session_SyncRetainedCreateProfile();
 		PublishRetainedCreateServer( gui );
 		PublishRetainedCreateMaps( gui, true );
@@ -12509,6 +13064,7 @@ void idSessionLocal::HandleRetainedCreateServerRequest( idUserInterface *gui, co
 		} else if ( !idStr::Icmp( setting.cvar, "si_minPlayers" ) && cvarSystem->GetCVarInteger( "si_maxPlayers" ) < value ) {
 			cvarSystem->SetCVarInteger( "si_maxPlayers", value, CVAR_ARCHIVE );
 		}
+		Session_SyncRetainedHordeWaveBounds( setting.cvar, value );
 		PublishRetainedCreateServer( gui );
 		return;
 	}
@@ -12688,7 +13244,7 @@ void idSessionLocal::PublishRetainedJoinGame( idUserInterface *gui ) {
 		retainedJoinRowAddresses[ row ] = server != NULL ? Sys_NetAdrToString( server->adr ) : "";
 		idStr name, ping, players, type, map;
 		if ( server != NULL ) {
-			name = Session_RetainedPlayerText( server->serverInfo.GetString( "si_name" ), 96, 1 );
+			name = Session_RetainedColoredText( server->serverInfo.GetString( "si_name" ), 96, 1 );
 			if ( name.Length() == 0 ) {
 				name = Sys_NetAdrToString( server->adr );
 			}
@@ -13433,36 +13989,73 @@ touchpad. Values that did not change cost nothing.
 */
 void idSessionLocal::UpdateControllerTestPanel() {
 #ifndef ID_DEDICATED
-	idUserInterface *gui = guiRetainedControls;
+	idUserInterface *gui = ( guiActive == guiRetainedSettingsPage ) ? guiRetainedSettingsPage : guiRetainedControls;
 	if ( gui == NULL || guiActive != gui ) {
+		return;
+	}
+	if ( gui == guiRetainedSettingsPage && !gui->State().GetBool( "controllerTestModal.visible" ) ) {
 		return;
 	}
 	controllerTestState_t state;
 	Sys_GetControllerTestState( state );
 	const auto hundredths = []( float value ) { return idMath::Rint( value * 100.0f ) * 0.01f; };
-	gui->SetStateBool( "controllerTest.present", state.present );
-	gui->SetStateString( "controllerTest.name", cvarSystem->GetCVarString( "in_gamepadName" ) );
+	bool changed = false;
+	const auto setBool = [&]( const char *key, bool val ) {
+		if ( !gui->State().FindKey( key ) || gui->State().GetBool( key ) != val ) {
+			gui->SetStateBool( key, val );
+			changed = true;
+		}
+	};
+	const auto setInt = [&]( const char *key, int val ) {
+		if ( !gui->State().FindKey( key ) || gui->State().GetInt( key ) != val ) {
+			gui->SetStateInt( key, val );
+			changed = true;
+		}
+	};
+	const auto setFloat = [&]( const char *key, float val ) {
+		if ( !gui->State().FindKey( key ) || gui->State().GetFloat( key ) != val ) {
+			gui->SetStateFloat( key, val );
+			changed = true;
+		}
+	};
+	const auto setStr = [&]( const char *key, const char *val ) {
+		const idKeyValue *kv = gui->State().FindKey( key );
+		if ( kv == NULL || idStr::Cmp( kv->GetValue().c_str(), val ) != 0 ) {
+			gui->SetStateString( key, val );
+			changed = true;
+		}
+	};
+
+	setBool( "controllerTest.present", state.present );
+	setStr( "controllerTest.name", cvarSystem->GetCVarString( "in_gamepadName" ) );
 	const char *powerName = cvarSystem->GetCVarString( "in_gamepadPower" );
-	gui->SetStateInt( "controllerTest.power", !state.present ? 0 : !idStr::Icmp( powerName, "battery" ) ? 1 :
-		!idStr::Icmp( powerName, "charging" ) ? 2 : !idStr::Icmp( powerName, "charged" ) ? 3 : !idStr::Icmp( powerName, "wired" ) ? 4 : 0 );
-	gui->SetStateInt( "controllerTest.battery", state.present ? cvarSystem->GetCVarInteger( "in_gamepadBattery" ) : -1 );
-	gui->SetStateInt( "controllerTest.calibration", state.hasGyro ? cvarSystem->GetCVarInteger( "in_gyroCalibrationState" ) : 0 );
-	gui->SetStateFloat( "controllerTest.lx", hundredths( state.leftX ) );
-	gui->SetStateFloat( "controllerTest.ly", hundredths( state.leftY ) );
-	gui->SetStateFloat( "controllerTest.rx", hundredths( state.rightX ) );
-	gui->SetStateFloat( "controllerTest.ry", hundredths( state.rightY ) );
-	gui->SetStateFloat( "controllerTest.lt", hundredths( state.leftTrigger ) );
-	gui->SetStateFloat( "controllerTest.rt", hundredths( state.rightTrigger ) );
+	const int power = !state.present ? 0 : !idStr::Icmp( powerName, "battery" ) ? 1 :
+		!idStr::Icmp( powerName, "charging" ) ? 2 : !idStr::Icmp( powerName, "charged" ) ? 3 : !idStr::Icmp( powerName, "wired" ) ? 4 : 0;
+	setInt( "controllerTest.power", power );
+	setInt( "controllerTest.battery", state.present ? cvarSystem->GetCVarInteger( "in_gamepadBattery" ) : -1 );
+	setInt( "controllerTest.calibration", state.hasGyro ? cvarSystem->GetCVarInteger( "in_gyroCalibrationState" ) : 0 );
+	setFloat( "controllerTest.lx", hundredths( state.leftX ) );
+	setFloat( "controllerTest.ly", hundredths( state.leftY ) );
+	setFloat( "controllerTest.rx", hundredths( state.rightX ) );
+	setFloat( "controllerTest.ry", hundredths( state.rightY ) );
+	setFloat( "controllerTest.lt", hundredths( state.leftTrigger ) );
+	setFloat( "controllerTest.rt", hundredths( state.rightTrigger ) );
 	for ( int i = 0; i < CONTROLLER_TEST_BUTTONS; ++i ) {
-		gui->SetStateString( va( "controllerTest.key%d", i + 1 ), va( "^ik%02x", ( K_JOY1 + i ) & 0xff ) );
-		gui->SetStateBool( va( "controllerTest.b%d", i + 1 ), ( state.buttons & ( 1u << i ) ) != 0 );
+		char keyName[32], keyVal[16], btnName[32];
+		idStr::snPrintf( keyName, sizeof( keyName ), "controllerTest.key%d", i + 1 );
+		idStr::snPrintf( keyVal, sizeof( keyVal ), "^ik%02x", ( K_JOY1 + i ) & 0xff );
+		idStr::snPrintf( btnName, sizeof( btnName ), "controllerTest.b%d", i + 1 );
+		setStr( keyName, keyVal );
+		setBool( btnName, ( state.buttons & ( 1u << i ) ) != 0 );
 	}
-	gui->SetStateBool( "controllerTest.gyro", state.hasGyro );
-	gui->SetStateFloat( "controllerTest.gyroX", hundredths( idMath::ClampFloat( -1.0f, 1.0f, -state.gyroYaw / 180.0f ) ) );
-	gui->SetStateFloat( "controllerTest.gyroY", hundredths( idMath::ClampFloat( -1.0f, 1.0f, state.gyroPitch / 180.0f ) ) );
-	gui->SetStateInt( "controllerTest.motor", state.motor );
-	gui->SetStateBool( "controllerTest.steam", state.steamInput );
-	gui->StateChanged( common->GetPresentationTime() );
+	setBool( "controllerTest.gyro", state.hasGyro );
+	setFloat( "controllerTest.gyroX", hundredths( idMath::ClampFloat( -1.0f, 1.0f, -state.gyroYaw / 180.0f ) ) );
+	setFloat( "controllerTest.gyroY", hundredths( idMath::ClampFloat( -1.0f, 1.0f, state.gyroPitch / 180.0f ) ) );
+	setInt( "controllerTest.motor", state.motor );
+	setBool( "controllerTest.steam", state.steamInput );
+	if ( changed ) {
+		gui->StateChanged( common->GetPresentationTime() );
+	}
 #endif
 }
 
@@ -13595,6 +14188,9 @@ void idSessionLocal::HandleRetainedNoticeAction( idUserInterface *gui, int slot 
 	if ( notice.undo == RETAINED_NOTICE_UNDO_VR_START ) {
 		Session_VRTakeOffer();
 	}
+	if ( notice.undo == RETAINED_NOTICE_UNDO_OPEN_CAPTURE ) {
+		Sys_RevealFile( notice.subject.c_str() );
+	}
 	if ( notice.undo == RETAINED_NOTICE_UNDO_FAVORITE ) {
 		idServerScan &servers = idAsyncNetwork::client.serverList;
 		for ( int i = 0; i < servers.Num(); ++i ) {
@@ -13608,10 +14204,108 @@ void idSessionLocal::HandleRetainedNoticeAction( idUserInterface *gui, int slot 
 		if ( guiRetainedJoin != NULL && guiActive == guiRetainedJoin ) {
 			PublishRetainedJoinGame( guiRetainedJoin );
 		}
+		if ( guiRetainedMpPage != NULL && guiActive == guiRetainedMpPage ) {
+			PublishRetainedJoinGame( guiRetainedMpPage );
+		}
 	}
 	notice.leavingAt = common->GetPresentationTime();
 	gui->HandleNamedEvent( va( "noticeLeave%d", slot ) );
 #endif
+}
+
+/*
+===============
+idSessionLocal::NotifyCaptureSaved / DrawCaptureNotice
+
+Presents capture feedback both in retained menus (with an Open Folder action
+when a desktop file manager is usable) and during active gameplay via the
+non-interactive guis/hud/capture_notice.rui overlay.
+===============
+*/
+void idSessionLocal::NotifyCaptureSaved( bool isVideo, const char *osPath, const char *displayName ) {
+#if defined( ID_DEDICATED )
+	(void)isVideo;
+	(void)osPath;
+	(void)displayName;
+#else
+	if ( IsDedicatedServer() ) {
+		return;
+	}
+	const char *fmtKey = isVideo ? "#str_234155" : "#str_234154";
+	const char *fmt = Session_LocalizedOrFallback( fmtKey, isVideo ? "Video saved: %s" : "Screenshot saved: %s" );
+	const char *label = ( displayName != NULL && displayName[0] != '\0' ) ? displayName : ( osPath != NULL ? osPath : "" );
+	idStr message;
+	if ( strstr( fmt, "%s" ) != NULL ) {
+		message = va( fmt, label );
+	} else {
+		message = va( "%s %s", fmt, label );
+	}
+
+	const bool canOpen = UserStorage_CanOpenFileManager() && osPath != NULL && osPath[0] != '\0';
+	if ( guiActive != NULL ) {
+		PushRetainedNotice(
+			message.c_str(),
+			RETAINED_NOTICE_CAPTURE,
+			canOpen ? "#str_234156" : "",
+			canOpen ? osPath : "",
+			canOpen ? RETAINED_NOTICE_UNDO_OPEN_CAPTURE : RETAINED_NOTICE_UNDO_NONE,
+			false );
+	} else if ( Session_RetainedScreensEnabled() ) {
+		captureNoticeText = message;
+		captureNoticeShownAt = common->GetPresentationTime();
+		captureNoticeLeavingAt = -1;
+		if ( guiCaptureNotice != NULL ) {
+			guiCaptureNotice->SetStateString( "capture.text", captureNoticeText.c_str() );
+			guiCaptureNotice->SetStateBool( "capture.shown", true );
+			guiCaptureNotice->StateChanged( captureNoticeShownAt );
+			guiCaptureNotice->HandleNamedEvent( "captureRest" );
+			guiCaptureNotice->HandleNamedEvent( "captureEnter" );
+		}
+	}
+#endif
+}
+
+void idSessionLocal::DrawCaptureNotice( int presentationTime ) {
+#if defined( ID_DEDICATED )
+	(void)presentationTime;
+#else
+	if ( captureNoticeShownAt < 0 || !Session_RetainedScreensEnabled() ) {
+		return;
+	}
+	static const int holdMs = 3500;
+	static const int leaveMs = 200;
+	if ( guiCaptureNotice != NULL && UI_RetainedViewFailed( guiCaptureNotice ) ) {
+		guiCaptureNotice = NULL;
+	}
+	if ( guiCaptureNotice == NULL ) {
+		guiCaptureNotice = FindRetainedGui( "guis/hud/capture_notice.rui", false, false );
+		if ( guiCaptureNotice == NULL ) {
+			captureNoticeShownAt = -1;
+			captureNoticeLeavingAt = -1;
+			return;
+		}
+		guiCaptureNotice->SetStateString( "capture.text", captureNoticeText.c_str() );
+		guiCaptureNotice->SetStateBool( "capture.shown", true );
+		guiCaptureNotice->StateChanged( presentationTime );
+		guiCaptureNotice->HandleNamedEvent( "captureEnter" );
+	}
+	if ( captureNoticeLeavingAt < 0 && presentationTime - captureNoticeShownAt >= holdMs ) {
+		captureNoticeLeavingAt = presentationTime;
+		guiCaptureNotice->HandleNamedEvent( "captureLeave" );
+	} else if ( captureNoticeLeavingAt >= 0 && presentationTime - captureNoticeLeavingAt >= leaveMs ) {
+		captureNoticeShownAt = -1;
+		captureNoticeLeavingAt = -1;
+		guiCaptureNotice->SetStateBool( "capture.shown", false );
+		guiCaptureNotice->StateChanged( presentationTime );
+		guiCaptureNotice->HandleNamedEvent( "captureRest" );
+		return;
+	}
+	guiCaptureNotice->Redraw( presentationTime );
+#endif
+}
+
+void Session_NotifyCaptureSaved( bool isVideo, const char *osPath, const char *displayName ) {
+	sessLocal.NotifyCaptureSaved( isVideo, osPath, displayName );
 }
 
 /*
@@ -13640,9 +14334,9 @@ void idSessionLocal::PublishRetainedJoinDetail( idUserInterface *gui ) {
 	gui->SetStateString( "join.detail.address", Session_RetainedPlayerText( address.c_str(), 64, 1 ).c_str() );
 	// The server's name in full, which its row cuts (section 13.13).
 	gui->SetStateString( "join.detail.name", described ?
-		Session_RetainedPlayerText( idAsyncNetwork::client.serverList[ index ].serverInfo.GetString( "si_name" ), 96, 1 ).c_str() : "" );
+		Session_RetainedColoredText( idAsyncNetwork::client.serverList[ index ].serverInfo.GetString( "si_name" ), 96, 1 ).c_str() : "" );
 	for ( int i = 0; i < RETAINED_JOIN_DETAIL_PLAYERS; ++i ) {
-		const idStr player = i < players.Num() ? Session_RetainedPlayerText( players[ i ].c_str(), 64, 1 ) : idStr();
+		const idStr player = i < players.Num() ? Session_RetainedColoredText( players[ i ].c_str(), 64, 1 ) : idStr();
 		gui->SetStateString( va( "join.detail.player%d", i ), player.c_str() );
 	}
 	for ( int i = 0; i < RETAINED_JOIN_DETAIL_SETTINGS; ++i ) {
@@ -13843,6 +14537,7 @@ Servers tab asks on arrival.
 void idSessionLocal::PublishRetainedMultiPrey( idUserInterface *page ) {
 #ifndef ID_DEDICATED
 	page->SetStateString( "mp.name", cvarSystem->GetCVarString( "ui_name" ) );
+	page->SetStateString( "mp.master", cvarSystem->GetCVarString( "net_masterCustom" ) );
 	Session_ScanPlayerModels( page, common->GetPresentationTime() );
 	// Any levelshot the idle frames have not read yet, so browsing the maps
 	// never loads one.
@@ -13883,6 +14578,13 @@ bool idSessionLocal::HandleRetainedMultiPreyRequest( idUserInterface *gui, const
 		const idStr name = Session_RetainedCreateText( gui, "mp.name", 40 );
 		cvarSystem->SetCVarString( "ui_name", name.c_str() );
 		gui->SetStateString( "mp.name", cvarSystem->GetCVarString( "ui_name" ) );
+		gui->StateChanged( common->GetPresentationTime() );
+		return true;
+	}
+	if ( !idStr::Icmp( request, "mpPreyMaster" ) ) {
+		const idStr master = Session_RetainedCreateText( gui, "mp.master", 96 );
+		cvarSystem->SetCVarString( "net_masterCustom", master.c_str() );
+		gui->SetStateString( "mp.master", cvarSystem->GetCVarString( "net_masterCustom" ) );
 		gui->StateChanged( common->GetPresentationTime() );
 		return true;
 	}
@@ -14072,6 +14774,7 @@ void idSessionLocal::PublishRetainedDemosPage( idUserInterface *gui, const char 
 	retainedDemoSelected = select;
 	retainedDemoFirst = select > 0 ? select / RETAINED_DEMO_ROWS * RETAINED_DEMO_ROWS : 0;
 	gui->SetStateInt( "demos.filter", retainedDemoFilter );
+	gui->SetStateBool( "demos.canOpenFolder", UserStorage_CanOpenFileManager() );
 	PublishRetainedDemoRows( gui );
 	PublishRetainedDemoSelection( gui, error );
 #endif
@@ -14153,6 +14856,10 @@ void idSessionLocal::HandleRetainedDemosRequest( idUserInterface *gui, const cha
 	const idStr selectedPath = chosen ? demoLibrary[ retainedDemoRows[ retainedDemoSelected ] ].path : idStr();
 	if ( !idStr::Icmp( request, "demosBack" ) ) {
 		BeginRetainedSubpage( gui, false, RETAINED_SUBPAGE_DEMOS );
+		return;
+	}
+	if ( !idStr::Icmp( request, "demosOpenFolder" ) ) {
+		UserStorage_OpenFolderByKind( "demos" );
 		return;
 	}
 	if ( !idStr::Icmp( request, "demosSelect" ) ) {
@@ -14291,7 +14998,7 @@ void idSessionLocal::PrefetchRetainedScreens() {
 		return;
 	}
 	const char *const documents[] = {
-		RETAINED_TITLE_GUI, RETAINED_LOADGAME_GUI, RETAINED_CREDITS_GUI, RETAINED_DEMOS_GUI, RETAINED_ARENA_GUI,
+		RETAINED_TITLE_GUI, RETAINED_SINGLEPLAYER_GUI, RETAINED_LOADGAME_GUI, RETAINED_CREDITS_GUI, RETAINED_DEMOS_GUI, RETAINED_ARENA_GUI,
 		RETAINED_MPPAGE_GUI, Session_RetainedCreateServerEnabled() ? RETAINED_CREATE_SERVER_GUI : NULL,
 		Session_RetainedJoinGameEnabled() ? RETAINED_JOIN_GAME_GUI : NULL
 	};
@@ -14458,6 +15165,13 @@ void idSessionLocal::PreloadRetainedScreens() {
 	}
 	if ( guiRetainedTitle == NULL ) {
 		guiRetainedTitle = FindRetainedGui( RETAINED_TITLE_GUI, false, true );
+	}
+	// The Single Player page (New Game and Chapters), which the title reaches.
+	if ( guiRetainedSinglePlayer == NULL && guiRetainedTitle != NULL ) {
+		guiRetainedSinglePlayer = FindRetainedGui( RETAINED_SINGLEPLAYER_GUI, true, false );
+		if ( guiRetainedSinglePlayer != NULL ) {
+			UI_RetainedPrecacheImage( RETAINED_LOAD_GENERIC_SHOT );
+		}
 	}
 	// The Load Game page too, which only a retained home reaches, so LOAD
 	// GAME never stalls its hand-off on a load (about 0.2 s), and the picture
@@ -14733,9 +15447,16 @@ void idSessionLocal::ReleaseRetainedLevelGuis() {
 // Whether the map change under way loads a multiplayer level, as
 // LoadLoadingGui decides it from the same spawn data.
 static bool Session_MultiplayerMapLoad( const idDict &serverInfo ) {
+	if ( idAsyncNetwork::IsActive() || idAsyncNetwork::multiViewDemo.IsPlaying() ) {
+		return true;
+	}
 	const char *gameType = serverInfo.GetString( "si_gameType", cvarSystem->GetCVarString( "si_gameType" ) );
+	if ( gameType[ 0 ] != '\0' ) {
+		return idStr::Icmp( gameType, "singleplayer" ) != 0;
+	}
 	const char *mapPath = serverInfo.GetString( "si_map", "" );
-	return !idStr::Icmpn( mapPath, "mp/", 3 ) || ( gameType[ 0 ] != '\0' && idStr::Icmp( gameType, "singleplayer" ) != 0 );
+	const char *entityFilter = serverInfo.GetString( "si_entityFilter", "" );
+	return Session_IsMultiplayerMapPath( mapPath, entityFilter );
 }
 #endif
 
@@ -15230,6 +15951,9 @@ void idSessionLocal::UpdateRetainedMultiplayer() {
 		return;
 	}
 	// The game writes only what changed, under a new revision.
+	if ( retainedSummaryTyping && retainedMultiplayerSummary && guiRetainedMultiplayer->State().GetInt( "card.tab" ) != 0 ) {
+		EndRetainedSummaryChat( false );
+	}
 	PreyGame_HandleMainMenuCommands( "retainedMultiplayerState", guiRetainedMultiplayer );
 	if ( !retainedMultiplayerSummary && !retainedMultiplayerBuy && Session_IsGameMenu( guiActive ) &&
 			Session_MirrorPreyGameMenu( guiActive, guiRetainedMultiplayer ) ) {
@@ -15448,9 +16172,64 @@ void idSessionLocal::HandleRetainedMultiplayerRequest( idUserInterface *gui, con
 		return;
 	}
 	if ( !idStr::Icmp( request, "mpSummaryChat" ) ) {
-		// The summary's chat field starts typing, which the session owns.
+		// On touch, a real retained text field supplies card.summary.chat_entry
+		// directly (preserving OSK/IME and avoiding mouse-down dismissal); on
+		// desktop, the chat bar starts session-owned summary typing.
 		if ( RetainedSummaryCovers() ) {
-			BeginRetainedSummaryChat( false );
+			const idStr direct = gui->State().GetString( "card.summary.chat_entry" );
+			if ( direct.Length() > 0 ) {
+				gui->SetStateString( "card.summary.chat_entry", "" );
+				gui->StateChanged( common->GetPresentationTime() );
+				idStr trimmed;
+				for ( int i = 0; i < direct.Length(); ) {
+					const unsigned char b = static_cast<unsigned char>( direct[ i ] );
+					int len = 1;
+					if ( b == '\n' || b == '\r' || b == '\t' ) {
+						if ( trimmed.Length() + 1 > RETAINED_SUMMARY_CHAT_LIMIT ) {
+							break;
+						}
+						trimmed += ' ';
+						i++;
+						continue;
+					} else if ( b < 0x20 || b == 0x7f ) {
+						i++;
+						continue;
+					} else if ( b < 0x80 ) {
+						len = 1;
+					} else if ( ( b & 0xe0 ) == 0xc0 && i + 1 < direct.Length() &&
+						( static_cast<unsigned char>( direct[ i + 1 ] ) & 0xc0 ) == 0x80 ) {
+						len = 2;
+					} else if ( ( b & 0xf0 ) == 0xe0 && i + 2 < direct.Length() &&
+						( static_cast<unsigned char>( direct[ i + 1 ] ) & 0xc0 ) == 0x80 &&
+						( static_cast<unsigned char>( direct[ i + 2 ] ) & 0xc0 ) == 0x80 ) {
+						len = 3;
+					} else if ( ( b & 0xf8 ) == 0xf0 && i + 3 < direct.Length() &&
+						( static_cast<unsigned char>( direct[ i + 1 ] ) & 0xc0 ) == 0x80 &&
+						( static_cast<unsigned char>( direct[ i + 2 ] ) & 0xc0 ) == 0x80 &&
+						( static_cast<unsigned char>( direct[ i + 3 ] ) & 0xc0 ) == 0x80 ) {
+						len = 4;
+					} else {
+						i++;
+						continue;
+					}
+					if ( trimmed.Length() + len > RETAINED_SUMMARY_CHAT_LIMIT ) {
+						break;
+					}
+					trimmed.Append( direct.c_str() + i, len );
+					i += len;
+				}
+				if ( trimmed.Length() > 0 ) {
+					const bool team = gui->State().GetBool( "card.summary.chat_team" ) &&
+						gui->State().GetBool( "mp.summary.channels" );
+					guiActive->SetStateInt( "messagemode", team ? 1 : 0 );
+					guiActive->SetStateString( "chattext", trimmed.c_str() );
+					DispatchCommand( guiActive, "chatmessage" );
+					retainedSummaryCaret = 0;
+					PublishRetainedSummaryChat();
+				}
+			} else {
+				BeginRetainedSummaryChat( false );
+			}
 		}
 		return;
 	}
@@ -15740,8 +16519,14 @@ void idSessionLocal::HandleRetainedMultiplayerRequest( idUserInterface *gui, con
 		// A model or the crosshair changes, and the menu stays open.
 		gameCommand = voteField < 3 ? va( "retained appearance %d %d", voteField, voteValue ) : va( "retained crosshair %d", voteValue );
 		command = gameCommand.c_str();
-	} else if ( !idStr::Icmp( request, "mpRail" ) ) {
-		const int rail = gui->State().GetInt( "card.rail", "-1" );
+	} else if ( !idStr::Icmp( request, "mpRail" ) || !idStr::Icmpn( request, "mpRail ", 7 ) ) {
+		static const char *const RETAINED_MP_RAIL_VERB[] = { "mpRail" };
+		int rail = -1;
+		if ( !idStr::Icmp( request, "mpRail" ) ) {
+			rail = gui->State().GetInt( "card.rail", "-1" );
+		} else if ( Session_RetainedValueRequest( request, RETAINED_MP_RAIL_VERB, 1, voteField, voteValue ) ) {
+			rail = voteValue;
+		}
 		if ( rail < 0 || rail >= RETAINED_MP_RAIL_COLORS ) {
 			common->Warning( "retained UI: the multiplayer card asked for rail color %d", rail );
 			return;
@@ -15772,23 +16557,41 @@ void idSessionLocal::HandleRetainedMultiplayerRequest( idUserInterface *gui, con
 		// The player's name or clan from the Settings pages' fields, as the
 		// stock fields set them; the game publishes the result.
 		const bool name = !idStr::Icmp( request, "mpSettingsName" );
-		const idStr text = gui->State().GetString( name ? "mp.settings.name_edit" : "mp.settings.clan_edit" );
+		const char *stateKey = name ? "mp.settings.name_edit" : "mp.settings.clan_edit";
+		const char *cvarKey = name ? "ui_name" : "ui_clan";
+		const idStr text = gui->State().GetString( stateKey );
 		if ( ( name && text.Length() == 0 ) || text.Length() > ( name ? RETAINED_MP_NAME_BYTES : RETAINED_MP_CLAN_BYTES ) ) {
+			// Restore the accepted setting immediately so a refused edit does
+			// not linger in the input when the game's delta cache sees no change.
+			gui->SetStateString( stateKey, cvarSystem->GetCVarString( cvarKey ) );
+			gui->StateChanged( common->GetPresentationTime() );
 			return;
 		}
-		cvarSystem->SetCVarString( name ? "ui_name" : "ui_clan", text.c_str() );
+		cvarSystem->SetCVarString( cvarKey, text.c_str() );
 		cvarSystem->SetCVarString( name ? "gui_ui_name" : "gui_ui_clan", text.c_str() );
 		return;
 	} else if ( !idStr::Icmp( request, "mpAdminConsole" ) ) {
-		// The console's command, through the stock console's own input.
+		// The console's command (or Tab completion when card.admin.command_tab
+		// is set), through the stock console's own input.
+		const bool tabComplete = gui->State().GetBool( "card.admin.command_tab" );
 		const idStr text = gui->State().GetString( "card.admin.command" );
-		gui->SetStateString( "card.admin.command", "" );
-		gui->StateChanged( common->GetPresentationTime() );
-		if ( text.Length() == 0 || text.Length() > RETAINED_MP_COMMAND_BYTES ) {
-			return;
+		if ( tabComplete ) {
+			gui->SetStateBool( "card.admin.command_tab", false );
+			gui->StateChanged( common->GetPresentationTime() );
+			if ( text.Length() > RETAINED_MP_COMMAND_BYTES ) {
+				return;
+			}
+			guiActive->SetStateString( "admin_console_input", text.c_str() );
+			command = "retained adminConsoleTab";
+		} else {
+			gui->SetStateString( "card.admin.command", "" );
+			gui->StateChanged( common->GetPresentationTime() );
+			if ( text.Length() == 0 || text.Length() > RETAINED_MP_COMMAND_BYTES ) {
+				return;
+			}
+			guiActive->SetStateString( "admin_console_input", text.c_str() );
+			command = "retained adminConsole";
 		}
-		guiActive->SetStateString( "admin_console_input", text.c_str() );
-		command = "retained adminConsole";
 	} else if ( !idStr::Icmp( request, "mpAdminBanPick" ) ) {
 		const int row = gui->State().GetInt( "card.admin_ban_pick", "-1" );
 		if ( row < 0 || row >= RETAINED_MP_ADMIN_BANS ) {
@@ -15882,8 +16685,11 @@ void idSessionLocal::BeginRetainedSummaryChat( bool team ) {
 	}
 	if ( !retainedSummaryTyping ) {
 		retainedSummaryTyping = true;
-		retainedSummaryCaret = idStr::Length( guiActive->State().GetString( "chattext" ) );
-		guiActive->SetStateInt( "messagemode", team && guiRetainedMultiplayer->State().GetBool( "mp.summary.channels" ) ? 1 : 0 );
+		const idStr existing = guiActive->State().GetString( "chattext" );
+		retainedSummaryCaret = existing.Length();
+		const bool channels = guiRetainedMultiplayer->State().GetBool( "mp.summary.channels" );
+		const bool keepTeam = !team && channels && existing.Length() > 0 && guiActive->State().GetInt( "messagemode" ) != 0;
+		guiActive->SetStateInt( "messagemode", ( ( team && channels ) || keepTeam ) ? 1 : 0 );
 		guiActive->HandleNamedEvent( "oq4_chatFocus" );
 	}
 	PublishRetainedSummaryChat();
@@ -15908,6 +16714,9 @@ void idSessionLocal::EndRetainedSummaryChat( bool clear ) {
 		guiActive->HandleNamedEvent( "oq4_chatBlur" );
 	}
 	PublishRetainedSummaryChat();
+	if ( typing && guiRetainedMultiplayer != NULL ) {
+		guiRetainedMultiplayer->HandleNamedEvent( "chatStop" );
+	}
 #endif
 }
 
@@ -15973,6 +16782,10 @@ bool idSessionLocal::RetainedSummaryChatEvent( const sysEvent_t *event ) {
 	if ( !retainedSummaryTyping || !RetainedSummaryCovers() ) {
 		return false;
 	}
+	if ( guiRetainedMultiplayer->State().GetInt( "card.tab" ) != 0 ) {
+		EndRetainedSummaryChat( false );
+		return false;
+	}
 	idStr text = guiActive->State().GetString( "chattext" );
 	int caret = idMath::ClampInt( 0, text.Length(), retainedSummaryCaret );
 	const auto insert = [&]( const char *bytes ) {
@@ -15985,7 +16798,8 @@ bool idSessionLocal::RetainedSummaryChatEvent( const sysEvent_t *event ) {
 	};
 	if ( event->evType == SE_CHAR ) {
 		const int code = event->evValue;
-		if ( code < 0x20 || code == 0x7f || code > 0xff || code == Sys_GetConsoleKey( false ) || code == Sys_GetConsoleKey( true ) ) {
+		if ( code < 0x20 || code == 0x7f || code > 0xff ||
+			( !openq4::Console_IgnoreConsoleKey() && ( code == Sys_GetConsoleKey( false ) || code == Sys_GetConsoleKey( true ) ) ) ) {
 			// Control characters arrive as keys too.
 			return true;
 		}
@@ -16057,20 +16871,49 @@ bool idSessionLocal::RetainedSummaryChatEvent( const sysEvent_t *event ) {
 		} else if ( ctrl && ( key == 'v' || key == 'V' ) ) {
 			char *clipboard = Sys_GetClipboardData();
 			if ( clipboard != NULL ) {
-				// One line of the clipboard's UTF-8 text.
+				// One line of valid UTF-8 text bounded to the remaining room in O(limit).
+				const int room = Max( 0, RETAINED_SUMMARY_CHAT_LIMIT - text.Length() );
 				idStr paste;
-				for ( const char *c = clipboard; *c != '\0'; c++ ) {
+				for ( const char *c = clipboard; *c != '\0' && paste.Length() < room; ) {
 					const unsigned char byte = static_cast<unsigned char>( *c );
 					if ( byte == '\n' || byte == '\r' || byte == '\t' ) {
+						if ( paste.Length() + 1 > room ) {
+							break;
+						}
 						paste += ' ';
-					} else if ( byte >= 0x20 && byte != 0x7f ) {
-						paste += static_cast<char>( byte );
+						c++;
+						continue;
 					}
+					if ( byte < 0x20 || byte == 0x7f ) {
+						c++;
+						continue;
+					}
+					int seqLen = 1;
+					if ( byte < 0x80 ) {
+						seqLen = 1;
+					} else if ( ( byte & 0xe0 ) == 0xc0 && byte >= 0xc2 &&
+						( static_cast<unsigned char>( c[ 1 ] ) & 0xc0 ) == 0x80 ) {
+						seqLen = 2;
+					} else if ( ( byte & 0xf0 ) == 0xe0 &&
+						( static_cast<unsigned char>( c[ 1 ] ) & 0xc0 ) == 0x80 &&
+						( static_cast<unsigned char>( c[ 2 ] ) & 0xc0 ) == 0x80 ) {
+						seqLen = 3;
+					} else if ( ( byte & 0xf8 ) == 0xf0 && byte <= 0xf4 &&
+						( static_cast<unsigned char>( c[ 1 ] ) & 0xc0 ) == 0x80 &&
+						( static_cast<unsigned char>( c[ 2 ] ) & 0xc0 ) == 0x80 &&
+						( static_cast<unsigned char>( c[ 3 ] ) & 0xc0 ) == 0x80 ) {
+						seqLen = 4;
+					} else {
+						c++;
+						continue;
+					}
+					if ( paste.Length() + seqLen > room ) {
+						break;
+					}
+					paste.Append( c, seqLen );
+					c += seqLen;
 				}
 				Mem_Free( clipboard );
-				while ( paste.Length() > 0 && text.Length() + paste.Length() > RETAINED_SUMMARY_CHAT_LIMIT ) {
-					paste = paste.Left( paste.Length() - Session_Utf8Step( paste, paste.Length(), true ) );
-				}
 				insert( paste.c_str() );
 			}
 		} else {

@@ -170,6 +170,12 @@ public:
 	void			PrintMessageEvent( int to, msg_evt_t evt, int parm1 = -1, int parm2 = -1 );
 
 	void			DisconnectClient( int clientNum );
+	void			ResetVoiceState( int clientNum = -1 );
+	void			ReceiveAndForwardVoiceData( int clientNum, const idBitMsg &inMsg );
+	void			ReceiveAndPlayVoiceData( const idBitMsg &inMsg );
+	void			XmitVoiceData( void );
+	static void		ServerVoiceMute_f( const idCmdArgs &args );
+	static void		ServerVoiceStats_f( const idCmdArgs &args );
 	static void		ForceReady_f( const idCmdArgs &args );
 	static void		TestObituary_f( const idCmdArgs &args );		// openPR06
 	static void		DropWeapon_f( const idCmdArgs &args );
@@ -252,6 +258,8 @@ public:
 	void			ServerClientConnect( int clientNum );
 
 	void			PlayerStats( int clientNum, char *data, const int len );
+	void			ShutdownMapResources( void );
+	static bool		SanitizeText( const char *in, char *out, int outSize, int maxVisible );
 
 private:
 	static const char	*MPGuis[];
@@ -278,6 +286,9 @@ private:
 	idStr			voteString;				// the vote string ( client )
 	bool			voted;					// hide vote box ( client )
 	int				kickVoteMap[ MAX_CLIENTS ];
+	int				serverChatThrottle[ MAX_CLIENTS ];
+	int				serverVoiceThrottle[ MAX_CLIENTS ];
+	int				serverVoteThrottle[ MAX_CLIENTS ];
 
 	// time related
 	int				nextStateSwitch;		// time next state switch

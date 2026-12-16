@@ -36,6 +36,7 @@
 #include "Session_local.h"
 #include "SessionVR.h"
 #include "VRSystemLocal.h"
+#include "VRConfigProfile.h"
 
 #ifndef ID_DEDICATED
 namespace {
@@ -68,10 +69,7 @@ const char *OfferBlocked( void ) {
 	if ( !VR_RuntimeInstalled() ) {
 		return "no OpenXR runtime is installed";
 	}
-	// openPR06: VR has no menu page yet (docs/user/vr.md: vr_enable at the
-	// console), so the question would send players to a Virtual Reality page
-	// that does not exist. vr_offer open still shows it.
-	return "openPR06 has no VR menu yet; VR Mode is vr_enable at the console";
+	return NULL;
 #endif
 }
 
@@ -120,6 +118,7 @@ bool OpenSetup( const char *reason ) {
 
 void Session_UpdateVR( void ) {
 #ifndef ID_DEDICATED
+	VRConfigProfile_SyncActiveState();
 	const int now = common->GetPresentationTime();
 
 	// The one-time question, on the title at rest: no level, no box, no
@@ -199,6 +198,14 @@ bool Session_VRRequest( idUserInterface *gui, const char *request ) {
 	if ( request == NULL ) {
 		return false;
 	}
+	if ( !idStr::Icmp( request, "vrSetupOpen" ) ) {
+		if ( gui != NULL ) {
+			gui->HandleNamedEvent( "vrSetupModalShow" );
+		} else {
+			OpenSetup( "menu" );
+		}
+		return true;
+	}
 	if ( !idStr::Icmp( request, "vrRecenter" ) ) {
 		cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "vr_recenter\n" );
 		return true;
@@ -209,6 +216,18 @@ bool Session_VRRequest( idUserInterface *gui, const char *request ) {
 	}
 	if ( !idStr::Icmp( request, "vrDetect" ) ) {
 		cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "vr_detect\n" );
+		return true;
+	}
+	if ( !idStr::Icmp( request, "vrProfileCopyDesktop" ) ) {
+		if ( VRConfigProfile_CopyDesktopToVR() ) {
+			sessLocal.PushRetainedNotice( "#str_234245", RETAINED_NOTICE_VR_HEADSET, "", "", RETAINED_NOTICE_UNDO_NONE, false );
+		}
+		return true;
+	}
+	if ( !idStr::Icmp( request, "vrProfileReset" ) ) {
+		if ( VRConfigProfile_ResetVRProfile() ) {
+			sessLocal.PushRetainedNotice( "#str_234246", RETAINED_NOTICE_VR_HEADSET, "", "", RETAINED_NOTICE_UNDO_NONE, false );
+		}
 		return true;
 	}
 #else

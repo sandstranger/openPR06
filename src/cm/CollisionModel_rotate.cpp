@@ -1633,7 +1633,7 @@ void idCollisionModelManagerLocal::Rotation( trace_t *results, const idVec3 &sta
 	assert( ((byte *)&start) < ((byte *)results) || ((byte *)&start) > (((byte *)results) + sizeof( trace_t )) );
 	assert( ((byte *)&trmAxis) < ((byte *)results) || ((byte *)&trmAxis) > (((byte *)results) + sizeof( trace_t )) );
 
-	memset( results, 0, sizeof( *results ) );
+	memset( static_cast<void *>( results ), 0, sizeof( *results ) );
 
 	// Legacy game code may pass NULL to indicate the current map's world model.
 	if ( model == NULL ) {

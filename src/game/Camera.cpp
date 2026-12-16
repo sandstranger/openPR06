@@ -80,8 +80,8 @@ void idCameraView::Save( idSaveGame *savefile ) const {
 	savefile->WriteFloat( fov.GetStartValue() );
 	savefile->WriteFloat( fov.GetEndValue() );
 
-	savefile->WriteObject( attachedTo );
-	savefile->WriteObject( attachedView );
+	savefile->WriteObject( attachedTo.GetEntity() );
+	savefile->WriteObject( attachedView.GetEntity() );
 	savefile->WriteBool( bPlayerBoundCamera );		// HUMANHEAD pdm
 
 }
@@ -102,8 +102,12 @@ void idCameraView::Restore( idRestoreGame *savefile ) {
 	savefile->ReadFloat( endPos );
 	fov.Init( startTime, accelTime, decelTime, duration, startPos, endPos );
 
-	savefile->ReadObject( reinterpret_cast<idClass *&>( attachedTo ) );
-	savefile->ReadObject( reinterpret_cast<idClass *&>( attachedView ) );
+	idEntity *restoredAttachedTo = NULL;
+	idEntity *restoredAttachedView = NULL;
+	savefile->ReadObject( reinterpret_cast<idClass *&>( restoredAttachedTo ) );
+	savefile->ReadObject( reinterpret_cast<idClass *&>( restoredAttachedView ) );
+	attachedTo = restoredAttachedTo;
+	attachedView = restoredAttachedView;
 	savefile->ReadBool( bPlayerBoundCamera );		// HUMANHEAD pdm
 }
 
@@ -158,7 +162,7 @@ void idCameraView::Stop( void ) {
 idCameraView::Spawn
 =====================
 */
-void idCameraView::SetAttachment( idEntity **e, const char *p  ) {
+void idCameraView::SetAttachment( idEntityPtr<idEntity> *e, const char *p  ) {
 	const char *cam = spawnArgs.GetString( p );
 	if ( strlen ( cam ) ) {
 		*e = gameLocal.FindEntity( cam );
@@ -201,15 +205,18 @@ void idCameraView::GetViewParms( renderView_t *view ) {
 	idVec3 dir;
 	idEntity *ent;
 
-	if ( attachedTo ) {
-		ent = attachedTo;
+	if ( attachedTo.IsValid() ) {
+		ent = attachedTo.GetEntity();
 	} else {
 		ent = this;
 	}
 
 	// HUMANHEAD pdm: allow non-zero viewID when needed for using privateCameraView that is bound to player model
 	if (bPlayerBoundCamera) {
-		view->viewID = gameLocal.GetLocalPlayer()->entityNumber + 1;
+		idPlayer *localPlayer = gameLocal.GetLocalPlayer();
+		if ( localPlayer != NULL ) {
+			view->viewID = localPlayer->entityNumber + 1;
+		}
 	}
 
 	// HUMANHEAD mdl:  ent and ent->GetPhysics() must be non-NULL
@@ -222,7 +229,7 @@ void idCameraView::GetViewParms( renderView_t *view ) {
 	// HUMANHEAD END
 
 	view->vieworg = ent->GetPhysics()->GetOrigin();
-	if ( attachedView ) {
+	if ( attachedView.IsValid() && attachedView->GetPhysics() ) {
 		dir = attachedView->GetPhysics()->GetOrigin() - view->vieworg;
 		dir.Normalize();
 		view->viewaxis = dir.ToMat3();
@@ -494,8 +501,9 @@ void idCameraAnim::Start( void ) {
 	BecomeActive( TH_THINK );
 
 	// if the player has already created the renderview for this frame, have him update it again so that the camera starts this frame
-	if ( gameLocal.GetLocalPlayer()->GetRenderView()->time == gameLocal.time ) {
-		gameLocal.GetLocalPlayer()->CalculateRenderView();
+	idPlayer *localPlayer = gameLocal.GetLocalPlayer();
+	if ( localPlayer && localPlayer->GetRenderView()->time == gameLocal.time ) {
+		localPlayer->CalculateRenderView();
 	}
 }
 

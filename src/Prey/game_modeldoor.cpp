@@ -176,6 +176,7 @@ hhModelDoor::hhModelDoor() {
 	finishedSpawn = false;
 	sndTrigger = NULL;
 	nextSndTriggerTime = 0;
+	areaPortal = 0;
 }
 
 //--------------------------------
@@ -1009,9 +1010,11 @@ void hhModelDoor::ReadFromSnapshot( const idBitMsgDelta &msg ) {
 	if (hasAnim) {
 		int animNum = msg.ReadBits(32);
 		hhAnimator *animator = (hhAnimator *)GetAnimator();
-		const idAnimBlend *anim = animator->CurrentAnim(ANIMCHANNEL_ALL);
-		if (!anim || anim->AnimNum() != animNum) {
-			animator->PlayAnim(ANIMCHANNEL_ALL, animNum, gameLocal.time, 500);
+		if ( animator && animNum >= 0 && animNum < animator->NumAnims() ) {
+			const idAnimBlend *anim = animator->CurrentAnim(ANIMCHANNEL_ALL);
+			if (!anim || anim->AnimNum() != animNum) {
+				animator->PlayAnim(ANIMCHANNEL_ALL, animNum, gameLocal.time, 500);
+			}
 		}
 	}
 

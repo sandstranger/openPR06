@@ -498,6 +498,7 @@ void idWeapon::Restore( idRestoreGame *savefile ) {
 	savefile->ReadInt( lastAttack );
 
 	savefile->ReadInt( nozzleGlowHandle );
+	nozzleGlowHandle = -1;
 	savefile->ReadRenderLight( nozzleGlow );
 
 	savefile->ReadVec3( nozzleGlowColor );
@@ -512,6 +513,11 @@ void idWeapon::Restore( idRestoreGame *savefile ) {
 
 	savefile->ReadBool( allowDrop );
 	savefile->ReadObject( reinterpret_cast<idClass *&>( projectileEnt ) );
+
+	// HUMANHEAD mdl
+	savefile->ReadInt( idleBob );
+	savefile->ReadBool( bHasRemoteView );
+	// HUMANHEAD end
 }
 
 /***********************************************************************
@@ -540,10 +546,6 @@ void idWeapon::Clear( void ) {
 	WEAPON_LOWERWEAPON.Unlink();
 	WEAPON_NEXTATTACK.Unlink(); //HUMANHEAD rww
 
-	if ( muzzleFlashHandle != -1 ) {
-		gameRenderWorld->FreeLightDef( muzzleFlashHandle );
-		muzzleFlashHandle = -1;
-	}
 	if ( muzzleFlashHandle != -1 ) {
 		gameRenderWorld->FreeLightDef( muzzleFlashHandle );
 		muzzleFlashHandle = -1;

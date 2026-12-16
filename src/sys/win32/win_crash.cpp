@@ -45,10 +45,16 @@ typedef BOOL(WINAPI* MiniDumpWriteDumpFn)(
 );
 
 static volatile LONG g_crashThreadId = 0;
+static volatile LONG g_crashReportWritten = 0;
 static volatile LONG g_crashFinished = 0;
 static LPTOP_LEVEL_EXCEPTION_FILTER g_prevExceptionFilter = NULL;
 static HMODULE g_dbghelpModule = NULL;
 static MiniDumpWriteDumpFn g_miniDumpWriteDump = NULL;
+static char g_preferredCrashDir[MAX_PATH] = "";
+
+// The crash dialog's title; another faulting thread finds the dialog by it.
+static const char CRASH_DIALOG_TITLE[] = "openPR06 Crash";
+static const wchar_t CRASH_DIALOG_TITLE_W[] = L"openPR06 Crash";
 
 static bool Sys_CrashDialogAllowed(void) {
 #if defined(ID_DEDICATED)
@@ -324,6 +330,74 @@ static bool Sys_TryPrepareCrashDir(const char* crashDir) {
 	return true;
 }
 
+static bool Sys_CreateDirectoriesRecursive(const char* path) {
+	if (path == NULL || path[0] == '\0') {
+		return false;
+	}
+	char buffer[MAX_PATH];
+	const size_t len = strlen(path);
+	if (len == 0 || len >= sizeof(buffer)) {
+		return false;
+	}
+	memcpy(buffer, path, len + 1);
+	for (size_t i = 0; i < len; ++i) {
+		if (buffer[i] == '/') {
+			buffer[i] = '\\';
+		}
+	}
+	size_t start = 0;
+	if (len >= 3 && buffer[1] == ':' && buffer[2] == '\\') {
+		start = 3;
+	} else if (len >= 2 && buffer[0] == '\\' && buffer[1] == '\\') {
+		start = 2;
+		while (start < len && buffer[start] != '\\') {
+			++start;
+		}
+		if (start < len) {
+			++start;
+		}
+		while (start < len && buffer[start] != '\\') {
+			++start;
+		}
+		if (start < len) {
+			++start;
+		}
+	}
+	for (size_t i = start; i < len; ++i) {
+		if (buffer[i] == '\\') {
+			buffer[i] = '\0';
+			CreateDirectoryA(buffer, NULL);
+			buffer[i] = '\\';
+		}
+	}
+	CreateDirectoryA(buffer, NULL);
+	const DWORD attrs = GetFileAttributesA(buffer);
+	return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+void Sys_SetCrashDirectory(const char* crashDir) {
+	if (crashDir == NULL || crashDir[0] == '\0') {
+		g_preferredCrashDir[0] = '\0';
+		return;
+	}
+	const size_t len = strlen(crashDir);
+	if (len >= sizeof(g_preferredCrashDir)) {
+		return;
+	}
+	char normalized[MAX_PATH];
+	memcpy(normalized, crashDir, len + 1);
+	for (size_t i = 0; i < len; ++i) {
+		if (normalized[i] == '/') {
+			normalized[i] = '\\';
+		}
+	}
+	size_t trimmedLen = len;
+	while (trimmedLen > 3 && normalized[trimmedLen - 1] == '\\') {
+		normalized[--trimmedLen] = '\0';
+	}
+	memcpy(g_preferredCrashDir, normalized, trimmedLen + 1);
+}
+
 static bool Sys_BuildCrashPaths(char* outLogPath, size_t outLogPathSize, char* outDumpPath, size_t outDumpPathSize) {
 	char exeDir[MAX_PATH];
 	char baseName[128];
@@ -334,8 +408,9 @@ static bool Sys_BuildCrashPaths(char* outLogPath, size_t outLogPathSize, char* o
 	}
 
 	bool haveDir = false;
-	if (Sys_GetExecutableDir(exeDir, sizeof(exeDir)) &&
-		Sys_StringPrintf(crashDir, sizeof(crashDir), "%s\\crashes", exeDir) &&
+	if (g_preferredCrashDir[0] != '\0' &&
+		Sys_StringPrintf(crashDir, sizeof(crashDir), "%s", g_preferredCrashDir) &&
+		Sys_CreateDirectoriesRecursive(crashDir) &&
 		Sys_TryPrepareCrashDir(crashDir)) {
 		haveDir = true;
 	}
@@ -344,15 +419,21 @@ static bool Sys_BuildCrashPaths(char* outLogPath, size_t outLogPathSize, char* o
 		char localAppData[MAX_PATH];
 		const DWORD len = GetEnvironmentVariableA("LOCALAPPDATA", localAppData, sizeof(localAppData));
 		if (len > 0 && len < sizeof(localAppData)) {
-			char parentDir[MAX_PATH];
-			if (Sys_StringPrintf(parentDir, sizeof(parentDir), "%s\\openPR06", localAppData)) {
-				CreateDirectoryA(parentDir, NULL);
-				if (Sys_StringPrintf(crashDir, sizeof(crashDir), "%s\\crashes", parentDir) &&
-					Sys_TryPrepareCrashDir(crashDir)) {
-					haveDir = true;
-				}
+			// openPR06: the save path's layout (%LOCALAPPDATA%\openPR06\basepr),
+			// as UserStorage_ResolveCrashesDir names it.
+			if (Sys_StringPrintf(crashDir, sizeof(crashDir), "%s\\openPR06\\basepr\\crashes", localAppData) &&
+				Sys_CreateDirectoriesRecursive(crashDir) &&
+				Sys_TryPrepareCrashDir(crashDir)) {
+				haveDir = true;
 			}
 		}
+	}
+
+	if (!haveDir &&
+		Sys_GetExecutableDir(exeDir, sizeof(exeDir)) &&
+		Sys_StringPrintf(crashDir, sizeof(crashDir), "%s\\crashes", exeDir) &&
+		Sys_TryPrepareCrashDir(crashDir)) {
+		haveDir = true;
 	}
 
 	if (!haveDir) {
@@ -602,6 +683,29 @@ static void Sys_WriteCrashLog(
 	CloseHandle(logFile);
 }
 
+static bool Sys_CrashFlagSet(volatile LONG* flag) {
+	return InterlockedCompareExchange(flag, 0, 0) != 0;
+}
+
+/*
+====================
+Sys_CrashDialogAwaitsUser
+
+True while the crashing thread's dialog is up and still pumping messages, that
+is, waiting on the user rather than stuck. Only calls that allocate nothing:
+the thread asking may have faulted holding the heap lock.
+====================
+*/
+static bool Sys_CrashDialogAwaitsUser(DWORD crashThreadId) {
+	HWND window = NULL;
+	while ((window = FindWindowExW(NULL, window, NULL, CRASH_DIALOG_TITLE_W)) != NULL) {
+		if (GetWindowThreadProcessId(window, NULL) == crashThreadId) {
+			return IsWindowVisible(window) && !IsHungAppWindow(window);
+		}
+	}
+	return false;
+}
+
 /*
 ====================
 Sys_UnhandledExceptionFilter
@@ -616,7 +720,16 @@ static LONG WINAPI Sys_UnhandledExceptionFilter(LPEXCEPTION_POINTERS exceptionIn
 	const LONG ownerThreadId = InterlockedCompareExchange(&g_crashThreadId, currentThreadId, 0);
 	if (ownerThreadId != 0) {
 		if (ownerThreadId != currentThreadId) {
-			for (int waitIter = 0; waitIter < 300 && InterlockedCompareExchange(&g_crashFinished, 0, 0) == 0; ++waitIter) {
+			// Returning ends the process, so wait for the thread reporting the
+			// first crash: up to 15 s for its log and dump, then as long as its
+			// dialog naming them waits on the user. A reporter that stops making
+			// progress holds the process at most another 15 s.
+			for (int waitIter = 0; waitIter < 300 && !Sys_CrashFlagSet(&g_crashReportWritten) && !Sys_CrashFlagSet(&g_crashFinished); ++waitIter) {
+				Sleep(50);
+			}
+			int idleIter = 0;
+			while (idleIter < 300 && Sys_CrashFlagSet(&g_crashReportWritten) && !Sys_CrashFlagSet(&g_crashFinished)) {
+				idleIter = Sys_CrashDialogAwaitsUser(static_cast<DWORD>(ownerThreadId)) ? 0 : idleIter + 1;
 				Sleep(50);
 			}
 		}
@@ -645,6 +758,7 @@ static LONG WINAPI Sys_UnhandledExceptionFilter(LPEXCEPTION_POINTERS exceptionIn
 	DWORD dumpError = ERROR_SUCCESS;
 	const bool dumpCreated = Sys_WriteMinidump(dumpPath, exceptionInfo, dumpError);
 	Sys_WriteCrashLog(logPath, dumpPath, dumpCreated, dumpError, exceptionInfo);
+	InterlockedExchange(&g_crashReportWritten, 1);
 
 	char message[1024];
 	if (dumpCreated) {
@@ -672,7 +786,7 @@ static LONG WINAPI Sys_UnhandledExceptionFilter(LPEXCEPTION_POINTERS exceptionIn
 	}
 
 	if (Sys_CrashDialogAllowed()) {
-		MessageBoxA(NULL, message, "openPR06 Crash", MB_ICONERROR | MB_OK | MB_SYSTEMMODAL);
+		MessageBoxA(NULL, message, CRASH_DIALOG_TITLE, MB_ICONERROR | MB_OK | MB_SYSTEMMODAL);
 	} else {
 		DWORD written = 0;
 		const DWORD msgLen = static_cast<DWORD>(strlen(message));

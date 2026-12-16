@@ -100,7 +100,7 @@ static void DrawSplashUnderlay( idDeviceContext *dc ) {
 	if ( dc == NULL ) {
 		return;
 	}
-	const idVec4 underlayColor( 24.0f / 255.0f, 26.0f / 255.0f, 8.0f / 255.0f, 1.0f );
+	const idVec4 underlayColor( 13.0f / 255.0f, 18.0f / 255.0f, 24.0f / 255.0f, 1.0f );
 	dc->DrawFilledRect( 0.0f, 0.0f, 640.0f, 480.0f, underlayColor );
 }
 
@@ -266,7 +266,7 @@ idSimpleWindow::~idSimpleWindow() {
 }
 
 void idSimpleWindow::StateChanged( bool redraw ) {
-	if ( redraw && gui != NULL && background && background->CinematicLength() ) { 
+	if ( redraw && gui != NULL && background && background->CinematicLength() ) {
 		background->UpdateCinematic( gui->GetTime() );
 	}
 }

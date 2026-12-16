@@ -637,6 +637,9 @@ void hhHarvesterSimple::Event_AppendFxToList(hhEntityFx *fx) {
 }
 
 void hhHarvesterSimple::Event_GibOnDeath(const idList<idStr>* parmList) {
+	if ( !parmList || parmList->Num() <= 0 ) {
+		return;
+	}
 	bGibOnDeath = (atoi((*parmList)[0].c_str()) != 0);
 }
 

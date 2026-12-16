@@ -413,6 +413,7 @@ void idAsyncClient::Clear( void ) {
 	connectProtocolKnown = false;
 	connectChallengeDeferred = false;
 	deferredServerInfo = false;
+	pureWaitActive = false;
 	serverId = 0;
 	serverChallenge = 0;
 	serverMessageSequence = 0;
@@ -737,6 +738,7 @@ void idAsyncClient::DisconnectFromServer( void ) {
 	connectProtocolKnown = false;
 	connectChallengeDeferred = false;
 	deferredServerInfo = false;
+	pureWaitActive = false;
 	serverId = 0;
 	serverChallenge = 0;
 	serverMessageSequence = 0;
@@ -1104,8 +1106,22 @@ void idAsyncClient::UpdateRemoteConsoleRequest( void ) {
 		return;
 	}
 	if ( AsyncClient_Elapsed( realTime, rcon2Request.startTime ) > RCON2_CLIENT_TIMEOUT_MSEC ) {
+		const bool currentServer = clientState >= CS_CONNECTED && AsyncClient_SameEndpoint( rcon2Request.address, serverAddress );
+		// Only a server that never answered the challenge is refusing rcon. Once
+		// the proof is sent the server consumes the challenge and sends one
+		// completion it never repeats, so losing that packet looks like this;
+		// a refused proof revokes through ProcessPrintMessage instead.
+		const bool revokeRcon = !rconVerifyPending && rcon2Request.state == RCON_REPLY_CHALLENGE && currentServer;
 		common->Printf( "remote console request timed out\n" );
 		ClearRemoteConsoleRequest();
+#if !defined( HUMANHEAD )
+		// OPENPR06-GATED(D9): Prey's v7 idGame has no rcon admin page callback.
+		if ( revokeRcon && game != NULL ) {
+			game->ProcessRconReturn( false );
+		}
+#else
+		(void)revokeRcon;
+#endif
 		return;
 	}
 	if ( rcon2Request.state == RCON_REPLY_LEGACY ) {
@@ -1132,6 +1148,9 @@ given, then waits for the game to hear the answer.
 void idAsyncClient::AnswerRconVerify( bool success ) {
 	rconVerifyPending = false;
 	rconVerifyRefused = false;
+	if ( rcon2Request.state != RCON_REPLY_NONE && AsyncClient_SameEndpoint( rcon2Request.address, rconVerifyAddress ) ) {
+		ClearRemoteConsoleRequest();
+	}
 	memset( &rconVerifyAddress, 0, sizeof( rconVerifyAddress ) );
 	rconVerifyTime = 0;
 #if !defined( HUMANHEAD )
@@ -1565,10 +1584,7 @@ void idAsyncClient::ProcessUnreliableServerMessage( const idBitMsg &msg ) {
 					frame.Init( batch + offset, length );
 					frame.SetSize( length );
 					frame.BeginReading();
-#if !defined( HUMANHEAD )
-					// OPENPR06-GATED(D9): Prey's v7 idGame has no voice recipients.
 					game->ClientReceiveVoice( frame );
-#endif
 					offset += length;
 				}
 			}
@@ -1642,10 +1658,12 @@ void idAsyncClient::ProcessUnreliableServerMessage( const idBitMsg &msg ) {
 			//cvarSystem->SetCVarBool( "ui_chat", false );
 
 			if ( pureWait ) {
+				pureWaitActive = true;
 				guiNetMenu = sessLocal.ConnectingScreen( uiManager->FindGui( "guis/netmenu.gui", true, false, true ) );
 				session->SetGUI( guiNetMenu, HandleGuiCommand );
 				session->MessageBox( MSG_ABORT, common->GetLanguageDict()->GetString ( "#str_04317" ), common->GetLanguageDict()->GetString ( "#str_04318" ), false, "pure_abort" );
 			} else {
+				pureWaitActive = false;
 				// load map
 				session->SetGUI( NULL, NULL );
 				sessLocal.ExecuteMapChange();
@@ -1658,7 +1676,7 @@ void idAsyncClient::ProcessUnreliableServerMessage( const idBitMsg &msg ) {
 			// openQ4: or this client has no game yet. After a deferred connect reply it
 			// reports no game, by the same id a server could put on a snapshot, and the
 			// game then read that snapshot with no map loaded.
-			if ( serverGameInitId != gameInitId || gameInitId == GAME_INIT_ID_INVALID ) {
+			if ( serverGameInitId != gameInitId || gameInitId == GAME_INIT_ID_INVALID || pureWaitActive ) {
 				if ( idAsyncNetwork::verbose.GetInteger() ) {
 					common->Printf( "ignoring snapshot with != gameInitId\n" );
 				}
@@ -1878,6 +1896,7 @@ void idAsyncClient::ProcessReliableMessagePure( const idBitMsg &msg ) {
 	}
 
 	// it is now ok to load the next map with updated pure checksums
+	pureWaitActive = false;
 	sessLocal.ExecuteMapChange( true );
 
 	// upon receiving our pure list, the server will send us SCS_INGAME and we'll start getting snapshots
@@ -2060,7 +2079,7 @@ void idAsyncClient::ProcessReliableServerMessages( void ) {
 					return;
 				}
 				sequence = msg.ReadLong();
-				if ( gameInitId == GAME_INIT_ID_INVALID ) {
+				if ( gameInitId == GAME_INIT_ID_INVALID || pureWaitActive ) {
 					// no game to apply it to (see the snapshot case)
 					break;
 				}
@@ -2084,7 +2103,7 @@ void idAsyncClient::ProcessReliableServerMessages( void ) {
 				break;
 			}
 			case SERVER_RELIABLE_MESSAGE_ENTERGAME: {
-				if ( gameInitId == GAME_INIT_ID_INVALID ) {
+				if ( gameInitId == GAME_INIT_ID_INVALID || pureWaitActive ) {
 					break;
 				}
 				SendUserInfoToServer();
@@ -2095,7 +2114,7 @@ void idAsyncClient::ProcessReliableServerMessages( void ) {
 			}
 			default: {
 				// pass reliable message on to game code
-				if ( gameInitId != GAME_INIT_ID_INVALID ) {
+				if ( gameInitId != GAME_INIT_ID_INVALID && !pureWaitActive ) {
 					idAsyncNetwork::multiViewDemo.CaptureClientReliable( msg );
 					game->ClientProcessReliableMessage( clientNum, msg );
 				}
@@ -2245,7 +2264,7 @@ static void AsyncClient_ReadConnectRoster( const idBitMsg &msg ) {
 		const idConnectRoster::entry_t &entry = roster.entries[ i ];
 		idDict info;
 		info.Set( "ui_name", entry.name );
-		info.Set( "ui_team", entry.team ? "Strogg" : "Marine" );
+		info.Set( "ui_team", entry.team ? "Blue" : "Red" );
 		info.Set( "ui_spectate", ( entry.flags & idConnectRoster::FLAG_SPECTATOR ) ? "Spectate" : "Play" );
 		sessLocal.NoteRetainedLoadingPlayer( info );
 	}
@@ -2462,7 +2481,7 @@ bool idAsyncClient::CheckConnectServerProtocol( const netadr_t from, int challen
 idAsyncClient::ProcessPrintMessage
 ==================
 */
-void idAsyncClient::ProcessPrintMessage( const netadr_t from, const idBitMsg &msg ) {
+void idAsyncClient::ProcessPrintMessage( const netadr_t from, const idBitMsg &msg, bool fromCurrentServer ) {
 	char		raw[ MAX_STRING_CHARS ];
 	char		string[ MAX_STRING_CHARS ];
 	int			opcode;
@@ -2471,6 +2490,10 @@ void idAsyncClient::ProcessPrintMessage( const netadr_t from, const idBitMsg &ms
 
 	opcode = msg.ReadLong();
 	if ( opcode == SERVER_PRINT_GAMEDENY ) {
+		if ( msg.GetRemainingReadBits() < 32 ) {
+			common->DPrintf( "got truncated gamedeny print from %s\n", Sys_NetAdrToString( from ) );
+			return;
+		}
 		game_opcode = msg.ReadLong();
 	}
 	msg.ReadString( raw, sizeof( raw ) );
@@ -2485,17 +2508,32 @@ void idAsyncClient::ProcessPrintMessage( const netadr_t from, const idBitMsg &ms
 #endif
 	// The server's answer to the Admin page's password check: "rcon
 	// verified", or the bad password reply, by Doom 3's id from openQ4
-	// servers or Quake 4's from retail ones.
-	if ( opcode != SERVER_PRINT_GAMEDENY && rconVerifyPending && !rconVerifyRefused &&
-		AsyncClient_SameEndpoint( from, rconVerifyAddress ) ) {
-		if ( idStr::Cmp( raw, "#str_107250" ) == 0 ) {
-			AnswerRconVerify( true );
-			return;
+	// servers or Quake 4's from retail ones. Also revoke cached remote admin
+	// state if the current server rejects any subsequent rcon command.
+	if ( opcode != SERVER_PRINT_GAMEDENY ) {
+		const bool badPass = idStr::Cmp( raw, "#str_04847" ) == 0 || idStr::Cmp( raw, "#str_104847" ) == 0;
+		if ( rconVerifyPending && !rconVerifyRefused && AsyncClient_SameEndpoint( from, rconVerifyAddress ) ) {
+			if ( idStr::Cmp( raw, "#str_107250" ) == 0 ) {
+				AnswerRconVerify( true );
+				return;
+			}
+			if ( badPass ) {
+				AnswerRconVerify( false );
+				return;
+			}
+		} else if ( badPass && ( ( clientState >= CS_CONNECTED && AsyncClient_SameEndpoint( from, serverAddress ) ) ||
+			( rcon2Request.state != RCON_REPLY_NONE && AsyncClient_SameEndpoint( from, rcon2Request.address ) ) ) ) {
+			ClearRemoteConsoleRequest();
+#if !defined( HUMANHEAD )
+			// OPENPR06-GATED(D9): Prey's v7 idGame has no rcon admin page callback.
+			if ( game != NULL ) {
+				game->ProcessRconReturn( false );
+			}
+#endif
 		}
-		if ( idStr::Cmp( raw, "#str_04847" ) == 0 || idStr::Cmp( raw, "#str_104847" ) == 0 ) {
-			AnswerRconVerify( false );
-			return;
-		}
+	}
+	if ( !fromCurrentServer ) {
+		return;
 	}
 	if ( guiNetMenu != NULL ) {
 		guiNetMenu->SetStateString( "status", string );
@@ -2919,7 +2957,7 @@ void idAsyncClient::ConnectionlessMessage( const netadr_t from, const idBitMsg &
 			common->DPrintf( "got truncated print from %s\n", Sys_NetAdrToString( from ) );
 			return;
 		}
-		ProcessPrintMessage( from, msg );
+		ProcessPrintMessage( from, msg, fromCurrentServer );
 		return;
 	}
 

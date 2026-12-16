@@ -30,6 +30,9 @@ If you have questions concerning this license or the applicable additional terms
 
 
 
+#include <csetjmp>
+#include <cstdlib>
+
 #include "../renderer/Image.h"
 #include "ImageTools.h"
 #include "LegacyScopeMask.h"
@@ -157,6 +160,42 @@ unless flipVertical is set. The encoder keeps the smallest lossless colour
 type, so opaque RGBA data is written without an alpha channel.
 ================
 */
+static bool R_WriteExplicitBuffer( const char *filename, const void *buffer, int size ) {
+	idFile *out = fileSystem->OpenExplicitFileWrite( filename );
+	if ( out == NULL ) {
+		return false;
+	}
+	const int written = out->Write( buffer, size );
+	fileSystem->CloseFile( out );
+	return written == size;
+}
+
+bool R_EncodePNGBytes( const byte *data, int width, int height, int channels, bool flipVertical, byte **outData, size_t *outSize ) {
+	if ( outData == NULL || outSize == NULL ) {
+		return false;
+	}
+	*outData = NULL;
+	*outSize = 0;
+	pngEncodeOptions_t options;
+	options.compressionLevel = image_pngCompressionLevel.GetInteger();
+	options.format = PNG_WRITE_AUTO;
+	options.flipVertical = flipVertical;
+
+	uint8_t *file = NULL;
+	size_t fileSize = 0;
+	const pngResult_t result = PNG_Encode( data, width, height, channels, 0, &options, &file, &fileSize );
+	if ( result != PNG_OK ) {
+		return false;
+	}
+	*outData = file;
+	*outSize = fileSize;
+	return true;
+}
+
+void R_FreePNGBytes( byte *data ) {
+	PNG_FreeEncoded( data );
+}
+
 bool R_WritePNG( const char *filename, const byte *data, int width, int height, int channels, bool flipVertical, const char *basePath ) {
 	pngEncodeOptions_t options;
 	options.compressionLevel = image_pngCompressionLevel.GetInteger();
@@ -170,8 +209,195 @@ bool R_WritePNG( const char *filename, const byte *data, int width, int height, 
 		common->Warning( "R_WritePNG( %s ): %s", filename, PNG_ResultString( result ) );
 		return false;
 	}
-	const bool written = fileSize <= 0x7FFFFFFF && fileSystem->WriteFile( filename, file, (int)fileSize, basePath ) == (int)fileSize;
+	bool written = false;
+	if ( fileSize <= 0x7FFFFFFF ) {
+		if ( basePath != NULL && idStr::Icmp( basePath, "fs_explicit" ) == 0 ) {
+			written = R_WriteExplicitBuffer( filename, file, (int)fileSize );
+		} else {
+			written = fileSystem->WriteFile( filename, file, (int)fileSize, basePath ) == (int)fileSize;
+		}
+	}
 	PNG_FreeEncoded( file );
+	return written;
+}
+
+/*
+================
+R_WriteJPG
+
+data holds width x height pixels of channels (3 or 4) bytes, top row first
+unless flipVertical is set. quality is clamped to 1..100.
+================
+*/
+namespace {
+
+const int JPEG_WRITE_RGB_SAMPLES = 4;	// RGB_PIXELSIZE in external/jpeg-6/jmorecfg.h
+
+struct jpegWriteBuf_t {
+	byte *	data;
+	size_t	size;
+	size_t	capacity;
+};
+
+struct jpegWriteErrorMgr_t {
+	jpeg_error_mgr	pub;
+	jmp_buf *		jump;
+	char			message[JMSG_LENGTH_MAX];
+};
+
+struct jpegWriteDest_t {
+	jpeg_destination_mgr	manager;
+	jpegWriteBuf_t *		buf;
+	jpegWriteErrorMgr_t *	error;
+};
+
+void JPEG_WriteErrorExit( j_common_ptr cinfo ) {
+	jpegWriteErrorMgr_t *err = reinterpret_cast<jpegWriteErrorMgr_t *>( cinfo->err );
+	( *cinfo->err->format_message )( cinfo, err->message );
+	longjmp( *err->jump, 1 );
+}
+
+void JPEG_WriteInitDestination( j_compress_ptr cinfo ) {
+	jpegWriteDest_t *dest = reinterpret_cast<jpegWriteDest_t *>( cinfo->dest );
+	const size_t initialCapacity = 64u * 1024u;
+	byte *mem = static_cast<byte *>( std::malloc( initialCapacity ) );
+	if ( mem == NULL ) {
+		idStr::Copynz( dest->error->message, "out of memory allocating JPEG output buffer", static_cast<int>( sizeof( dest->error->message ) ) );
+		longjmp( *dest->error->jump, 1 );
+	}
+	dest->buf->data = mem;
+	dest->buf->size = 0;
+	dest->buf->capacity = initialCapacity;
+	dest->manager.next_output_byte = mem;
+	dest->manager.free_in_buffer = initialCapacity;
+}
+
+boolean JPEG_WriteEmptyOutputBuffer( j_compress_ptr cinfo ) {
+	jpegWriteDest_t *dest = reinterpret_cast<jpegWriteDest_t *>( cinfo->dest );
+	const size_t used = dest->buf->capacity;
+	if ( used > static_cast<size_t>( 0x3FFFFFFFu ) ) {
+		idStr::Copynz( dest->error->message, "JPEG output exceeded maximum size", static_cast<int>( sizeof( dest->error->message ) ) );
+		longjmp( *dest->error->jump, 1 );
+	}
+	const size_t nextCapacity = used * 2u;
+	byte *mem = static_cast<byte *>( std::realloc( dest->buf->data, nextCapacity ) );
+	if ( mem == NULL ) {
+		idStr::Copynz( dest->error->message, "out of memory growing JPEG output buffer", static_cast<int>( sizeof( dest->error->message ) ) );
+		longjmp( *dest->error->jump, 1 );
+	}
+	dest->buf->data = mem;
+	dest->buf->capacity = nextCapacity;
+	dest->manager.next_output_byte = mem + used;
+	dest->manager.free_in_buffer = nextCapacity - used;
+	return TRUE;
+}
+
+void JPEG_WriteTermDestination( j_compress_ptr cinfo ) {
+	jpegWriteDest_t *dest = reinterpret_cast<jpegWriteDest_t *>( cinfo->dest );
+	dest->buf->size = dest->buf->capacity - dest->manager.free_in_buffer;
+}
+
+// Kept free of C++ objects with destructors so setjmp/longjmp unwinds cleanly.
+bool R_EncodeJPGInternal( const byte *data, int width, int height, int channels, int quality,
+		bool flipVertical, byte *rowScratch, jpegWriteBuf_t *outBuf, char *errorBuf, size_t errorBufSize ) {
+	jpeg_compress_struct cinfo;
+	jpegWriteErrorMgr_t jerr;
+	jpegWriteDest_t dest;
+	jmp_buf jump;
+
+	memset( &cinfo, 0, sizeof( cinfo ) );
+	memset( &jerr, 0, sizeof( jerr ) );
+	memset( &dest, 0, sizeof( dest ) );
+
+	cinfo.err = jpeg_std_error( &jerr.pub );
+	jerr.pub.error_exit = JPEG_WriteErrorExit;
+	jerr.jump = &jump;
+
+	if ( setjmp( jump ) != 0 ) {
+		jpeg_destroy_compress( &cinfo );
+		idStr::Copynz( errorBuf, jerr.message[0] != '\0' ? jerr.message : "JPEG compression failed", static_cast<int>( errorBufSize ) );
+		return false;
+	}
+
+	jpeg_create_compress( &cinfo );
+
+	dest.buf = outBuf;
+	dest.error = &jerr;
+	dest.manager.init_destination = JPEG_WriteInitDestination;
+	dest.manager.empty_output_buffer = JPEG_WriteEmptyOutputBuffer;
+	dest.manager.term_destination = JPEG_WriteTermDestination;
+	cinfo.dest = &dest.manager;
+
+	cinfo.image_width = static_cast<JDIMENSION>( width );
+	cinfo.image_height = static_cast<JDIMENSION>( height );
+	// openQ4's jpeg-6 is Doom 3's RGBA build (RGB_PIXELSIZE 4)
+	cinfo.input_components = JPEG_WRITE_RGB_SAMPLES;
+	cinfo.in_color_space = JCS_RGB;
+
+	jpeg_set_defaults( &cinfo );
+	jpeg_set_quality( &cinfo, quality, TRUE );
+	cinfo.optimize_coding = TRUE;
+	jpeg_start_compress( &cinfo, TRUE );
+
+	const size_t srcRowBytes = static_cast<size_t>( width ) * static_cast<size_t>( channels );
+	while ( cinfo.next_scanline < cinfo.image_height ) {
+		const int y = static_cast<int>( cinfo.next_scanline );
+		const int srcY = flipVertical ? ( height - 1 - y ) : y;
+		const byte *srcRow = data + static_cast<size_t>( srcY ) * srcRowBytes;
+		JSAMPROW rowPtr;
+		if ( channels == 4 ) {
+			rowPtr = const_cast<JSAMPROW>( srcRow );
+		} else {
+			byte *dst = rowScratch;
+			for ( int x = 0; x < width; ++x ) {
+				dst[0] = srcRow[0];
+				dst[1] = srcRow[1];
+				dst[2] = srcRow[2];
+				dst[3] = 0xFF;
+				srcRow += 3;
+				dst += 4;
+			}
+			rowPtr = rowScratch;
+		}
+		jpeg_write_scanlines( &cinfo, &rowPtr, 1 );
+	}
+
+	jpeg_finish_compress( &cinfo );
+	jpeg_destroy_compress( &cinfo );
+	return true;
+}
+
+}
+
+bool R_WriteJPG( const char *filename, const byte *data, int width, int height, int channels, int quality, bool flipVertical, const char *basePath ) {
+	if ( filename == NULL || data == NULL || width <= 0 || height <= 0 || width > 65500 || height > 65500 ) {
+		return false;
+	}
+	if ( channels != 3 && channels != 4 ) {
+		return false;
+	}
+
+	const int clampedQuality = idMath::ClampInt( 1, 100, quality );
+	idTempArray<byte> rowScratch( channels == 3 ? static_cast<unsigned int>( width ) * static_cast<unsigned int>( JPEG_WRITE_RGB_SAMPLES ) : 0u );
+
+	jpegWriteBuf_t outBuf = { NULL, 0u, 0u };
+	char errorBuf[JMSG_LENGTH_MAX] = "";
+	const bool encoded = R_EncodeJPGInternal(
+		data, width, height, channels, clampedQuality, flipVertical,
+		channels == 3 ? rowScratch.Ptr() : NULL, &outBuf, errorBuf, sizeof( errorBuf ) );
+
+	bool written = false;
+	if ( !encoded ) {
+		common->Warning( "R_WriteJPG( %s ): %s", filename, errorBuf );
+	} else if ( outBuf.data != NULL && outBuf.size > 0u && outBuf.size <= 0x7FFFFFFFu ) {
+		if ( basePath != NULL && idStr::Icmp( basePath, "fs_explicit" ) == 0 ) {
+			written = R_WriteExplicitBuffer( filename, outBuf.data, static_cast<int>( outBuf.size ) );
+		} else {
+			written = fileSystem->WriteFile( filename, outBuf.data, static_cast<int>( outBuf.size ), basePath ) == static_cast<int>( outBuf.size );
+		}
+	}
+
+	std::free( outBuf.data );
 	return written;
 }
 
@@ -179,13 +405,20 @@ bool R_WritePNG( const char *filename, const byte *data, int width, int height, 
 ================
 R_WriteImageFile
 
-Writes RGBA data as PNG when filename ends in .png, otherwise as TGA.
+Writes RGBA data as PNG for .png, JPEG for .jpg/.jpeg, otherwise as TGA.
 ================
 */
 bool R_WriteImageFile( const char *filename, const byte *data, int width, int height, bool flipVertical, const char *basePath ) {
 	idStr name( filename );
 	if ( name.CheckExtension( ".png" ) ) {
 		return R_WritePNG( filename, data, width, height, 4, flipVertical, basePath );
+	}
+	if ( name.CheckExtension( ".jpg" ) || name.CheckExtension( ".jpeg" ) ) {
+		int quality = 90;
+		if ( cvarSystem != NULL && cvarSystem->Find( "r_screenshotJpgQuality" ) != NULL ) {
+			quality = cvarSystem->GetCVarInteger( "r_screenshotJpgQuality" );
+		}
+		return R_WriteJPG( filename, data, width, height, 4, quality, flipVertical, basePath );
 	}
 	return R_WriteTGA( filename, data, width, height, flipVertical, basePath );
 }
@@ -2291,9 +2524,90 @@ static void R_DXTBlackenGreenTintedBlack( byte *blocks, int size, bool dxt1 ) {
 }
 
 static imageDDSPrefetchTake_t ddsPrefetchTake = NULL;
+static imageDDSPrefetchTakeBinary_t ddsPrefetchTakeBinary = NULL;
 
 void R_SetDDSPrefetchSource( imageDDSPrefetchTake_t take ) {
 	ddsPrefetchTake = take;
+}
+
+void R_SetDDSPrefetchBinarySource( imageDDSPrefetchTakeBinary_t take ) {
+	ddsPrefetchTakeBinary = take;
+}
+
+bool R_HashPrecompressedDDSIdentity( const char *qpath, const byte *buffer, int fileSize,
+		textureUsage_t usage, const imageDownsizePolicy_t &downsizePolicy, bool useMipmaps,
+		imageFileContent_t &fileOut, imageBinaryContent_t &binaryOut, bool &binaryObservedOut ) {
+	binaryObservedOut = false;
+	binaryOut = {};
+	if ( qpath == NULL || buffer == NULL || fileSize <= 0 ) {
+		return false;
+	}
+
+	ddsFileInfo_t info;
+	idList<int> levelOffsets;
+	idList<int> levelSizes;
+	imageReductionResult_t selected{};
+	if ( R_ParseDDSFileInfo( buffer, fileSize, fileSize, info ) &&
+		 R_DDSStoredFormatIsDirect( info.format ) &&
+		 R_DDSComputeLevelLayout( fileSize, info.dataOffset, info.width, info.height, info.format, info.numLevels, &levelOffsets, &levelSizes ) &&
+		 R_ResolveImageReduction( downsizePolicy, info.width, info.height, info.numLevels, selected ) ) {
+		const bool bc6h = ( info.format == DDS_STORED_FORMAT_BC6H_UF16 || info.format == DDS_STORED_FORMAT_BC6H_SF16 );
+		const bool decodeBC6H = bc6h && !ImageTools_GetCompressionCaps().bptcTextureCompressionAvailable;
+		const bool bc7Ok = ( info.format != DDS_STORED_FORMAT_BC7 ) || ImageTools_GetCompressionCaps().bptcTextureCompressionAvailable;
+		const bool s3tcOk = ( info.format != DDS_STORED_FORMAT_DXT1 && info.format != DDS_STORED_FORMAT_DXT5 && info.format != DDS_STORED_FORMAT_RXGB ) ||
+			ImageTools_GetCompressionCaps().textureCompressionAvailable;
+		const int firstLevel = selected.firstLevel;
+		const int selectedLevels = useMipmaps ? info.numLevels - firstLevel : 1;
+		textureFormat_t textureFormat = FMT_NONE;
+		switch ( info.format ) {
+			case DDS_STORED_FORMAT_DXT1: textureFormat = FMT_DXT1; break;
+			case DDS_STORED_FORMAT_DXT5:
+			case DDS_STORED_FORMAT_RXGB: textureFormat = FMT_DXT5; break;
+			case DDS_STORED_FORMAT_BC7: textureFormat = FMT_BC7; break;
+			case DDS_STORED_FORMAT_BC6H_UF16: textureFormat = FMT_BC6H_UF16; break;
+			case DDS_STORED_FORMAT_BC6H_SF16: textureFormat = FMT_BC6H_SF16; break;
+			default: break;
+		}
+		if ( !decodeBC6H && bc7Ok && s3tcOk && textureFormat != FMT_NONE && selectedLevels > 0 && selectedLevels <= 32 ) {
+			bool rxgbNormal = ( info.format == DDS_STORED_FORMAT_RXGB ) ||
+				( usage == TD_BUMP && textureFormat == FMT_DXT5 );
+			if ( !rxgbNormal && usage == TD_BUMP && textureFormat == FMT_BC7 &&
+				 R_BC7LevelsAreRXGBNormalMap( buffer, fileSize, levelOffsets, levelSizes, info.width, info.height ) ) {
+				rxgbNormal = true;
+			}
+			const textureColor_t colorFormat = rxgbNormal ? CFM_NORMAL_DXT5 : CFM_DEFAULT;
+			imageBinaryContent_t header{};
+			header.textureType = TT_2D;
+			header.format = textureFormat;
+			header.colorFormat = colorFormat;
+			header.width = selected.selectedWidth;
+			header.height = selected.selectedHeight;
+			header.levels = selectedLevels;
+			header.layers = 1;
+			imageContentMipView_t views[32]{};
+			bool validMips = true;
+			int mw = selected.selectedWidth;
+			int mh = selected.selectedHeight;
+			for ( int lvl = 0; lvl < selectedLevels; ++lvl ) {
+				const int off = levelOffsets[ firstLevel + lvl ];
+				const int sz = levelSizes[ firstLevel + lvl ];
+				if ( off < 0 || sz <= 0 || off + sz > fileSize ) {
+					validMips = false;
+					break;
+				}
+				views[lvl] = { lvl, 0, mw, mh, sz, buffer + off };
+				mw = Max( 1, mw >> 1 );
+				mh = Max( 1, mh >> 1 );
+			}
+			if ( validMips && R_MakeImageFileAndBinaryContent( IFC_DIRECT_DDS, qpath, buffer,
+					static_cast<std::size_t>( fileSize ), header, views,
+					static_cast<std::size_t>( selectedLevels ), fileOut, binaryOut ) ) {
+				binaryObservedOut = true;
+				return true;
+			}
+		}
+	}
+	return R_MakeImageFileContent( IFC_DIRECT_DDS, qpath, buffer, static_cast<std::size_t>( fileSize ), fileOut );
 }
 
 /*
@@ -2327,10 +2641,16 @@ bool R_LoadPrecompressedDDS( const char *cname, idBinaryImage &image, ID_TIME_T 
 	int fileSize = 0;
     imageFileContent_t actualContent;
     bool contentObserved = false;
+    imageBinaryContent_t actualBinaryContent{};
+    bool binaryContentObserved = false;
 	// A level load may already have read and fingerprinted this exact file on a
 	// worker thread; that buffer also comes from this binary's heap.
-	const bool prefetched = expected == NULL && ddsPrefetchTake != NULL
-		&& ddsPrefetchTake( name.c_str(), &buffer, &fileSize, timestamp, &actualContent, &contentObserved );
+	const bool prefetched = ( expected == NULL && ddsPrefetchTakeBinary != NULL
+		&& ddsPrefetchTakeBinary( name.c_str(), &buffer, &fileSize, timestamp,
+			&actualContent, &contentObserved, &actualBinaryContent, &binaryContentObserved ) )
+		|| ( expected == NULL && ddsPrefetchTake != NULL
+		&& ddsPrefetchTake( name.c_str(), &buffer, &fileSize, timestamp,
+			&actualContent, &contentObserved ) );
 	if ( !prefetched ) {
 		idFile *ddsFile = fileSystem->OpenFileRead( name.c_str() );
 	    struct CloseFile { idFile*& file; ~CloseFile() { if (file) fileSystem->CloseFile(file); } } closeFile{ddsFile};
@@ -2350,7 +2670,8 @@ bool R_LoadPrecompressedDDS( const char *cname, idBinaryImage &image, ID_TIME_T 
 		fileSystem->CloseFile( ddsFile );
 	    ddsFile = NULL;
 		if ( !readOk ) return false;
-	    contentObserved = R_MakeImageFileContent(IFC_DIRECT_DDS,name.c_str(),buffer,fileSize,actualContent);
+		contentObserved = R_HashPrecompressedDDSIdentity( name.c_str(), buffer, fileSize,
+			usage, downsizePolicy, useMipmaps, actualContent, actualBinaryContent, binaryContentObserved );
 	}
     if (expected && (!contentObserved || !R_ImageFileContentEqual(requested,actualContent))) return false;
 
@@ -2469,6 +2790,15 @@ bool R_LoadPrecompressedDDS( const char *cname, idBinaryImage &image, ID_TIME_T 
 			buffer, levelOffsets.Ptr() + firstLevel, levelSizes.Ptr() + firstLevel );
 		buffer = NULL;	// the binary image now owns the file buffer
         if (contentObserved) image.ObserveFileContent(actualContent);
+        if (binaryContentObserved &&
+            actualBinaryContent.textureType == TT_2D &&
+            actualBinaryContent.format == textureFormat &&
+            actualBinaryContent.colorFormat == colorFormat &&
+            actualBinaryContent.width == selectedWidth &&
+            actualBinaryContent.height == selectedHeight &&
+            actualBinaryContent.levels == selectedLevels) {
+            image.ObserveBinaryContent(actualBinaryContent);
+        }
         if (reduction) *reduction = selected;
 		loaded = true;
 	} while ( false );
@@ -3127,9 +3457,10 @@ static void LoadDDS( const char *name, byte **pic, int *width, int *height, ID_T
 		decoder.DecompressImageDXT5( buffer + dataOffset, decodedRgba, paddedWidth, paddedHeight );
 	}
 
-	// Bump maps leave here with X in red, as DecompressNormalMapDXT5 writes
-	// RXGB. BC7 and uncompressed packs normally store X in red already, but
-	// one that carried Quake 4's RXGB layout across keeps it in alpha (#255).
+	// Bump maps leave here with X in red: the RXGB branch above decodes plain
+	// DXT5 and moves X from alpha to red (Z rebuilt when stored as 0). BC7 and
+	// uncompressed packs normally store X in red already, but one that carried
+	// Quake 4's RXGB layout across keeps it in alpha (#255).
 	if ( decodeRXGBNormalMap && ( compression == DDS_COMPRESSION_BC7 || compression == DDS_COMPRESSION_NONE ) &&
 		 R_RGBAIsRXGBNormalMap( decodedRgba, paddedWidth, paddedHeight ) ) {
 		if ( image_showPrecompressedTextures.GetBool() ) {

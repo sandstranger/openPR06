@@ -109,7 +109,11 @@ void main() {
     light *= textureProj(uLightFalloffMap, vLightFalloffTexCoord).rgb;
     light *= textureProj(uLightProjectionMap, vLightProjectionTexCoord).rgb;
 
-    vec3 diffuse = texture(uDiffuseMap, vDiffuseTexCoord).rgb * uDiffuseColor.rgb;
+    vec4 diffuseSample = texture(uDiffuseMap, vDiffuseTexCoord);
+    if (uDiffuseColor.a >= 0.0 && diffuseSample.a < uDiffuseColor.a) {
+        discard;
+    }
+    vec3 diffuse = diffuseSample.rgb * uDiffuseColor.rgb;
 
 #ifdef GLESD3_AMBIENT
     // an ambient light has no specular term: GLESD3_SubmitInteraction binds

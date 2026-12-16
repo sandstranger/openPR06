@@ -96,6 +96,8 @@ END_CLASS
 
 hhPortal::hhPortal(void) {
 	areaPortal = 0;
+	onlyWarpSkin = NULL;
+	onlyWarpSkinCached = false;
 }
 
 hhPortal::~hhPortal() {
@@ -390,8 +392,14 @@ void hhPortal::Think( void ) {
 			CheckPlayerDistances();
 		}
 		else { //since this is not sync'd, and we don't need to sync it, do an extra check here (for mp)
-			if (portalState == PORTAL_OPENED && renderEntity.customSkin && renderEntity.customSkin == declManager->FindSkin(spawnArgs.GetString( "skin_onlyWarp" ))) {
-				SetSkinByName( spawnArgs.GetString( "skin" ) );
+			if ( portalState == PORTAL_OPENED && renderEntity.customSkin ) {
+				if ( !onlyWarpSkinCached ) {
+					onlyWarpSkin = declManager->FindSkin( spawnArgs.GetString( "skin_onlyWarp" ) );
+					onlyWarpSkinCached = true;
+				}
+				if ( renderEntity.customSkin == onlyWarpSkin ) {
+					SetSkinByName( spawnArgs.GetString( "skin" ) );
+				}
 			}
 		}
 
@@ -457,6 +465,7 @@ void hhPortal::Think( void ) {
 		if ( !proximityEntities[i].entity.IsValid() ) {
 			// Remove this entity from the list
 			proximityEntities.RemoveIndex( i );
+			--i;
 			continue;
 		}
 
@@ -466,6 +475,7 @@ void hhPortal::Think( void ) {
 		proximityEntities[i].lastPortalPoint = nextLocation;
 		if ( !AttemptPortal( plane, hit, location, nextLocation ) ) {
 			proximityEntities.RemoveIndex( i );
+			--i;
 
 			// If the entity is a player, then inform the player that they are no longer close to a portal
 			if ( hit->IsType( hhPlayer::Type ) ) {
@@ -526,12 +536,16 @@ bool hhPortal::AttemptPortal( idPlane &plane, idEntity *hit, idVec3 location, id
 	}		
 
 	// Compute the location on the plane where the entity would hit
-	float scale;
+	float scale = 0.0f;
 	idVec3 dir = nextLocation - location;
-	plane.RayIntersection( location, dir, scale );
+	idVec3 portalPoint = nextLocation;
+	if ( plane.RayIntersection( location, dir, scale ) ) {
+		scale = idMath::ClampFloat( 0.0f, 1.0f, scale );
+		portalPoint = location + dir * scale * 1.01f;
+	}
 
 	// Portal the entity
-	PortalEntity( hit, location + dir * scale * 1.01f );
+	PortalEntity( hit, portalPoint );
 
 	// Add this entity to the destination portal's proximityEntity list
 	if (cameraTarget && cameraTarget->IsType(hhPortal::Type)) {
@@ -912,7 +926,7 @@ bool hhPortal::PortalTeleport( idEntity *ent, const idVec3 &origin, const idMat3
 	// Set the gravity correctly on the entity that was portaled, based upon the destination portal's gravity
 	ent->CancelEvents( &EV_ResetGravity );
 
-	if (!ent->IsType(hhVehicle::Type)) {
+	if ( !ent->IsType( hhVehicle::Type ) && cameraTarget ) {
 		ent->SetGravity( cameraTarget->GetGravity() );
 	}
 
@@ -954,7 +968,9 @@ void hhPortal::Event_Trigger(idEntity *activator) {
 	// If we have slave portals, trigger them first
 	if ( slavePortals.Num() > 0 ) {
 		for ( int i = 0; i < slavePortals.Num(); ++i ) {
-			slavePortals[ i ]->Trigger( activator );
+			if ( slavePortals[ i ].IsValid() ) {
+				slavePortals[ i ]->Trigger( activator );
+			}
 		}
 	}
 

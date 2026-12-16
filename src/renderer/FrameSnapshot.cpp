@@ -5,7 +5,6 @@
 #include "FrameSnapshotCopy.h"
 #include "FrameSnapshotRetain.h"
 #include <cstdint>
-#include <unordered_set>
 #include <new>
 #include <ctime>
 #include <condition_variable>
@@ -30,6 +29,7 @@ struct snapshotStats_t {
 	unsigned long long retainedVertexBytes;	// part of reusedBytes: static vertex-class bytes served across views
 	unsigned long long temporaryIndexBytes;	// frame-temporary index bytes kept out of the retained cache
 	unsigned long long omittedBytes;		// front-end-only stream bytes the snapshot did not take
+	unsigned long long aliasedVertexBytes;	// tri->verts bytes served directly from tri->ambientCache
 	unsigned long long threadWork;		// SnapshotThreadWork() units spent freezing views
 	int lastFrame;
 };
@@ -128,6 +128,11 @@ void ReleaseRetainedLeases( int slot, bool shrink = false ) {
 }
 void ClearRetainedIndexes() { for ( int i = 0; i < SNAPSHOT_SHARDS; ++i ) snapshotShards[i].indexes.Clear(); }
 void ClearRetainedStreams() { for ( int i = 0; i < SNAPSHOT_SHARDS; ++i ) snapshotShards[i].streams.Clear(); }
+std::size_t RetainedStreamEntries() {
+	std::size_t entries = 0;
+	for ( int i = 0; i < SNAPSHOT_SHARDS; ++i ) entries += snapshotShards[i].streams.Size();
+	return entries;
+}
 
 // The source ranges one view freezes. Freezing records a request per distinct
 // range (source address and length) and the pointer fields of the copies that
@@ -144,6 +149,13 @@ struct streamRequest_t {
 	void *data;				// STREAM_COPY: allocated when recorded; otherwise set by the resolve
 	streamKind_t kind;
 	streamBucket_t bucket;	// what a copy counts as in the statistics
+	bool neverRewritten;	// STREAM_VERTEXES: the range never compared unequal since it was retained
+};
+// a copied header of a persistent vertex cache: it names its source once the resolve finds its bytes immutable
+struct staticCache_t {
+	vertCache_t *copy;
+	const vertCache_t *source;
+	int request;
 };
 struct streamField_t {
 	void *field;			// the address of a pointer member of a copy
@@ -212,6 +224,7 @@ struct snapshotStreams_t {
 	streamTable_t table;
 	std::vector<streamRequest_t> requests;
 	std::vector<streamField_t> fields;
+	std::vector<staticCache_t> staticCaches;
 	std::size_t bytes = 0;		// of the distinct ranges
 	int slot = 0;				// the frame slot and lease epoch of the view resolving
 	std::uint64_t epoch = 0;
@@ -219,6 +232,7 @@ struct snapshotStreams_t {
 		table.Begin();
 		requests.clear();
 		fields.clear();
+		staticCaches.clear();
 		bytes = 0;
 		for ( int i = 0; i < SNAPSHOT_SHARDS; ++i ) snapshotShards[i].requests.clear();
 	}
@@ -327,7 +341,7 @@ void ResolveShard( int index ) {
 		} else if ( request.kind == STREAM_INDEXES ) {
 			request.data = const_cast<std::uint32_t *>( shard.indexes.Lease( request.source, request.bytes, epoch, holder, reused ) );
 		} else {
-			request.data = const_cast<void *>( shard.streams.Lease( request.source, request.bytes, epoch, holder, reused ) );
+			request.data = const_cast<void *>( shard.streams.Lease( request.source, request.bytes, epoch, holder, reused, &request.neverRewritten ) );
 			if ( reused ) stats.retainedVertexBytes += request.bytes;
 		}
 		if ( request.data == nullptr ) request.data = OwnedCopy( request.source, request.bytes, holder );
@@ -426,7 +440,7 @@ class viewSnapshot_t {
 			if ( kind == STREAM_INDEXES && ( bytes % sizeof( std::uint32_t ) != 0 || bytes > snapshotShards[shard].indexes.Budget() ) ) {
 				kind = STREAM_COPY;
 			}
-			streamRequest_t request = { source, bytes, nullptr, kind, bucket };
+			streamRequest_t request = { source, bytes, nullptr, kind, bucket, false };
 			if ( kind == STREAM_COPY ) request.data = R_FrameAlloc( static_cast<int>( bytes ) );
 			slot = static_cast<int>( streams.requests.size() );
 			streams.requests.push_back( request );
@@ -491,6 +505,9 @@ public:
 		for ( const streamField_t &field : streams.fields ) {
 			std::memcpy( field.field, &streams.requests[field.request].data, sizeof( void * ) );
 		}
+		for ( const staticCache_t &cache : streams.staticCaches ) {
+			if ( streams.requests[cache.request].neverRewritten ) cache.copy->snapshotSource = cache.source;
+		}
 		if ( snapshotProfiling ) {
 			for ( int i = 0; i < SNAPSHOT_SHARDS; ++i ) {
 				const shardStats_t &stats = snapshotShards[i].stats;
@@ -517,6 +534,10 @@ public:
 				Indexes( copy->virtMem, bytes, static_cast<size_t>( source->size ), BUCKET_CACHE, source->tag == TAG_TEMP );
 			} else {
 				StableStream( copy->virtMem, bytes, static_cast<size_t>( source->size ), stable && source->tag != TAG_TEMP, BUCKET_CACHE );
+				// the retained version knows after the resolve whether the bytes ever changed
+				if ( source->tag == TAG_USED && source->serial != 0 ) {
+					streams.staticCaches.push_back( staticCache_t{ copy, source, streams.fields.back().request } );
+				}
 			}
 			copy->offset = 0;
 		} else {
@@ -525,6 +546,7 @@ public:
 			// slot is reused, frames later. Zeroing it drew every frame temp from the slot's start.
 			copy->virtMem = NULL;
 		}
+		copy->snapshotSource = NULL;	// (Resolve names the source of a static cache whose bytes never changed)
 		copy->tag = TAG_TEMP;
 		copy->user = NULL;
 		copy->next = copy->prev = NULL;
@@ -573,6 +595,24 @@ public:
 		const size_t numSilEdges = source->numSilEdges > 0 ? static_cast<size_t>( source->numSilEdges ) : 0;
 		const size_t numMirroredVerts = source->numMirroredVerts > 0 ? static_cast<size_t>( source->numMirroredVerts ) : 0;
 		const size_t numDupVerts = source->numDupVerts > 0 ? static_cast<size_t>( source->numDupVerts ) : 0;
+		// Freeze ambientCache first: Vulkan draws from ambientCache, which holds
+		// the verbatim idDrawVert[numVerts] stream prepared before snapshot.
+		// Taking copy->verts from the same range avoids validating and retaining
+		// static vertex bytes twice and double-copying dynamic vertices into
+		// frame memory, while still supplying owned idDrawVert storage to every
+		// back-end reader (debug tools, ray tracing). The OpenGL module's caches
+		// are buffer objects: they have no bytes to take.
+		copy->ambientCache = Cache( source->ambientCache, false, stable );
+		const size_t vertBytes = ( numVerts > 0 && numVerts <= ( idMath::INT_MAX - 16 ) / sizeof( idDrawVert ) )
+			? numVerts * sizeof( idDrawVert ) : 0;
+		const bool aliasVertsToAmbientCache = !frontEndStreams
+			&& !source->gpuSkinningDeferred
+			&& !R_TriHasPrimBatchMesh( source )
+			&& source->verts != NULL && vertBytes > 0
+			&& copy->ambientCache != NULL
+			&& copy->ambientCache->virtMem != NULL
+			&& copy->ambientCache->offset == 0
+			&& static_cast<size_t>( copy->ambientCache->size ) >= vertBytes;
 		// Only static geometry: posed and generated surfaces (animated meshes,
 		// particles, effects) may rewrite their arrays in place for the next
 		// frame, and keep their copies.
@@ -580,7 +620,15 @@ public:
 			copy->verts = numVerts > 0 ? source->verts : NULL;
 			copy->indexes = numIndexes > 0 ? source->indexes : NULL;
 		} else {
-			StableStream( copy->verts, source->verts, numVerts, stable, BUCKET_GEOMETRY );
+			if ( aliasVertsToAmbientCache ) {
+				// the cache's own range: one request, the same frozen bytes for both
+				const vertCache_t *cache = source->ambientCache;
+				Stream( copy->verts, static_cast<const byte *>( cache->virtMem ) + cache->offset, static_cast<size_t>( cache->size ),
+					stable && retainStreams && cache->tag != TAG_TEMP ? STREAM_VERTEXES : STREAM_COPY, BUCKET_CACHE );
+				if ( snapshotProfiling ) snapshotStats.aliasedVertexBytes += vertBytes;
+			} else {
+				StableStream( copy->verts, source->verts, numVerts, stable, BUCKET_GEOMETRY );
+			}
 			Indexes( copy->indexes, source->indexes, numIndexes, BUCKET_GEOMETRY );
 		}
 		// A copy still deferring its skinning would be repaired on the render
@@ -613,7 +661,6 @@ public:
 			copy->mirroredVerts = NULL;
 			copy->dupVerts = NULL;
 		}
-		copy->ambientCache = Cache( source->ambientCache, false, stable );
 		copy->indexCache = Cache( source->indexCache, true );
 		copy->shadowCache = Cache( source->shadowCache, false, stable );
 		copy->lightingCache = Cache( source->lightingCache, false, stable );
@@ -741,7 +788,11 @@ static void R_SnapshotRenderViewInternal( viewDef_t *view ) {
 }
 
 void R_SnapshotRenderView( viewDef_t *view ) {
-	if ( !R_RenderThread_OverlapRequested() || view == NULL || view->frameSnapshot ) return;
+	// Ray-traced frames run inline (R_RenderThread_FrameQualifies) and the RT
+	// scene matches drawn surfaces against live model geometry, so their views
+	// stay uncopied.
+	if ( !R_RenderThread_OverlapRequested() || R_RayTracing_IsActiveInFrontEnd()
+			|| view == NULL || view->frameSnapshot ) return;
 	const unsigned long long begin = snapshotProfiling ? R_RendererMetrics_CpuClock() : 0;
 	const unsigned long long beginWork = snapshotProfiling ? SnapshotThreadWork() : 0;
 	R_SnapshotRenderViewInternal( view );
@@ -774,11 +825,11 @@ void R_FrameSnapshotStats_f( const idCmdArgs &args ) {
 		leases += shard.leases[0].size() + shard.leases[1].size();
 	}
 	common->Printf( "Frame snapshot stats %s: frames=%llu views=%llu copies=%llu bytes=%llu geometryBytes=%llu cacheBytes=%llu cpuUs=%llu threadWork=%llu threadWorkUnit=%s reusedBytes=%llu"
-		" retainedVertexBytes=%llu temporaryIndexBytes=%llu omittedBytes=%llu indexEntries=%llu indexResidentBytes=%llu vertexEntries=%llu vertexResidentBytes=%llu leases=%llu workers=%d\n",
+		" retainedVertexBytes=%llu temporaryIndexBytes=%llu omittedBytes=%llu aliasedVertexBytes=%llu indexEntries=%llu indexResidentBytes=%llu vertexEntries=%llu vertexResidentBytes=%llu leases=%llu workers=%d\n",
 		args.Argc() > 1 ? args.Argv( 1 ) : "total", snapshotStats.frames, snapshotStats.views,
 		snapshotStats.copies, snapshotStats.copiedBytes, snapshotStats.geometryBytes,
 		snapshotStats.cacheBytes, snapshotStats.microseconds, snapshotStats.threadWork, SnapshotThreadWorkUnit(), snapshotStats.reusedBytes,
-		snapshotStats.retainedVertexBytes, snapshotStats.temporaryIndexBytes, snapshotStats.omittedBytes,
+		snapshotStats.retainedVertexBytes, snapshotStats.temporaryIndexBytes, snapshotStats.omittedBytes, snapshotStats.aliasedVertexBytes,
 		indexEntries, indexResidentBytes, vertexEntries, vertexResidentBytes, leases, snapshotWorkers.Count() );
 	snapshotProfiling = false;
 }
@@ -843,12 +894,25 @@ void R_FrameSnapshot_StopWorkers() {
 // Device uploads and light-grid residency changes run after joining the prior
 // consumer and before publishing this frame. Ordinary stock worlds have no grid.
 void R_PrepareRenderFrameResources( const emptyCommand_t *commands ) {
-	std::unordered_set<const idMaterial *> materials;
+	// Main-thread only. The material set is a hash index over a list, and both
+	// are cleared without freeing, so a frame allocates nothing once they grew.
+	static idHashIndex materialHash;
+	static idList<const idMaterial *> materials;
+	static std::vector<idRenderWorldLocal *> worlds;
+	materialHash.Clear();
+	materials.SetNum( 0, false );
+	worlds.clear();
 	auto prepareImage = []( idImage *image ) {
 		if ( image != NULL && !image->IsLoaded() ) image->ActuallyLoadImage( false );
 	};
 	auto prepareMaterial = [&]( const idMaterial *material ) {
-		if ( material == NULL || !materials.insert( material ).second ) return;
+		if ( material == NULL ) return;
+		const uintptr_t bits = reinterpret_cast<uintptr_t>( material );
+		const int key = static_cast<int>( ( bits >> 4 ) ^ ( bits >> 15 ) );
+		for ( int i = materialHash.First( key ); i != -1; i = materialHash.Next( i ) ) {
+			if ( materials[i] == material ) return;
+		}
+		materialHash.Add( key, materials.Append( material ) );
 		for ( int i = 0; i < material->GetNumStages(); ++i ) {
 			const shaderStage_t *stage = material->GetStage( i );
 			prepareImage( stage->texture.image );
@@ -882,7 +946,6 @@ void R_PrepareRenderFrameResources( const emptyCommand_t *commands ) {
 	auto prepareChain = [&]( const drawSurf_t *surf ) {
 		for ( ; surf != NULL; surf = surf->nextOnLight ) prepareMaterial( surf->material );
 	};
-	std::unordered_set<idRenderWorldLocal *> worlds;
 	for ( const emptyCommand_t *cmd = commands; cmd != NULL; cmd = reinterpret_cast<const emptyCommand_t *>( cmd->next ) ) {
 		if ( cmd->commandId != RC_DRAW_VIEW ) continue;
 		viewDef_t *view = reinterpret_cast<const drawSurfsCommand_t *>( cmd )->viewDef;
@@ -898,7 +961,16 @@ void R_PrepareRenderFrameResources( const emptyCommand_t *commands ) {
 			prepareChain( light->globalShadowMapDynamicCasters ); prepareChain( light->localShadowMapDynamicCasters );
 			prepareChain( light->globalTranslucentShadowMapCasters ); prepareChain( light->localTranslucentShadowMapCasters );
 		}
-		if ( view->renderWorld == NULL || !worlds.insert( view->renderWorld ).second ) continue;
+		if ( view->renderWorld == NULL ) continue;
+		bool worldSeen = false;
+		for ( size_t wi = 0; wi < worlds.size(); ++wi ) {
+			if ( worlds[ wi ] == view->renderWorld ) {
+				worldSeen = true;
+				break;
+			}
+		}
+		if ( worldSeen ) continue;
+		worlds.push_back( view->renderWorld );
 		idRenderWorldLocal *world = view->renderWorld;
 		if ( !world->AnyLightGridAvailable() ) continue;
 		for ( int area = 0; area < world->numPortalAreas; ++area ) {
@@ -999,6 +1071,8 @@ void R_FrameOwnershipSelfTest_f( const idCmdArgs &args ) {
 		&& submitted->gpuSkinningJointPalette[0] == 7 && submitted->previousPositions[0].x == 8
 		&& submitted->ambientCache != &cache && submitted->ambientCache->offset == 0
 		&& submitted->ambientCache->tag == TAG_TEMP
+		&& submitted->ambientCache->snapshotSource == NULL
+		&& ( SnapshotKeepsFrontEndStreams() || submitted->verts == submitted->ambientCache->virtMem )
 		&& static_cast<const idDrawVert *>( submitted->ambientCache->virtMem )[0].xyz.x == 1
 		&& surf.previousPositionCache == submitted->ambientCache
 		&& space.entityDef != &entity && space.entityDef->parms.origin.x == 14
@@ -1053,6 +1127,7 @@ void R_FrameOwnershipSelfTest_f( const idCmdArgs &args ) {
 		staticCache.virtMem = staticCacheBytes;
 		staticCache.size = sizeof( staticVerts );
 		staticCache.tag = TAG_USED;
+		staticCache.serial = 42;
 		glIndex_t staticIndexes[3] = { 0, 1, 0 };
 		srfTriangles_t staticGeometry = {};
 		staticGeometry.verts = staticVerts;
@@ -1078,6 +1153,7 @@ void R_FrameOwnershipSelfTest_f( const idCmdArgs &args ) {
 		};
 		const srfTriangles_t *first = freeze( 0 );
 		const srfTriangles_t *second = freeze( 1 );
+		const std::size_t staticEntriesAfterSecond = RetainedStreamEntries();
 		staticVerts[0].xyz.Zero();
 		memset( staticCacheBytes, 0, sizeof( staticCacheBytes ) );
 		const srfTriangles_t *rewritten = freeze( 2 );
@@ -1093,11 +1169,15 @@ void R_FrameOwnershipSelfTest_f( const idCmdArgs &args ) {
 			&& first->ambientCache != second->ambientCache
 			&& first->ambientCache->virtMem == second->ambientCache->virtMem
 			&& first->ambientCache->virtMem != staticCacheBytes
+			&& first->ambientCache->snapshotSource == &staticCache
+			&& second->ambientCache->snapshotSource == &staticCache
+			&& ( SnapshotKeepsFrontEndStreams() || ( first->verts == first->ambientCache->virtMem && staticEntriesAfterSecond == 1 ) )
 			&& first->verts[0].xyz.x == 21
 			&& static_cast<const idDrawVert *>( first->ambientCache->virtMem )[0].xyz.x == 21
 			&& rewritten->verts != first->verts && rewritten->verts != staticVerts
 			&& rewritten->verts[0].xyz.x == 0
 			&& rewritten->ambientCache->virtMem != first->ambientCache->virtMem
+			&& rewritten->ambientCache->snapshotSource == NULL
 			&& static_cast<const idDrawVert *>( rewritten->ambientCache->virtMem )[0].xyz.x == 0;
 		ClearRetainedStreams();
 	}

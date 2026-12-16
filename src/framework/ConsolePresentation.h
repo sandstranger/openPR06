@@ -3,6 +3,8 @@
 #ifndef __CONSOLE_PRESENTATION_H__
 #define __CONSOLE_PRESENTATION_H__
 
+#include <cmath>
+
 /*
 ===============================================================================
 
@@ -32,6 +34,8 @@ constexpr float RETAINED_CANVAS_HEIGHT = 720.0f;
 constexpr float RETAINED_ROW_HEIGHT = 16.0f;
 constexpr float RETAINED_COMPLETION_ROW_HEIGHT = 20.0f;
 constexpr float RETAINED_COMPLETION_PAD = 4.0f;
+constexpr float RETAINED_COMPLETION_FOOTER_HEIGHT = 22.0f;
+constexpr float RETAINED_COMPLETION_DEFAULT_X = 42.0f;
 constexpr float RETAINED_RULER = 100.0f;	// the con-ruler node's side
 // The least the panel drops, so the edit line and a row of the log show.
 constexpr float RETAINED_MIN_PANEL = 96.0f;
@@ -125,6 +129,66 @@ inline float CaretAt( const float *carets, int count, int column, float advance 
 
 /*
 ====================
+LogRowLine
+
+The newest log line whose bottom rides at or below the log's foot while the
+view sits at smoothed row `displayLine`: ceil(displayLine).
+====================
+*/
+inline int LogRowLine( float displayLine ) {
+	return static_cast<int>( std::ceil( displayLine ) );
+}
+
+/*
+====================
+VisibleLogSlots
+
+How many log rows fit wholly inside a log box of height `logHeight` when each
+row is `rowHeight` tall and the rows ride `scrollOffsetRows` (0..1) rows below
+the log's foot, capped at `maxSlots`.
+====================
+*/
+inline int VisibleLogSlots( float logHeight, float rowHeight, float scrollOffsetRows, int maxSlots ) {
+	if ( !( rowHeight > 0.0f ) || maxSlots <= 0 ) {
+		return 0;
+	}
+	const int count = static_cast<int>( std::floor( ( logHeight + scrollOffsetRows * rowHeight ) / rowHeight ) );
+	if ( count < 0 ) {
+		return 0;
+	}
+	return count < maxSlots ? count : maxSlots;
+}
+
+/*
+====================
+LogSlotFromY
+
+The log row slot (0 at the foot, increasing upwards) under pointer coordinate
+`y`, for a log whose bottom edge is `logBottom`, row height `rowHeight`, and
+smooth-scroll downward shift `scrollOffsetRows` (0..1) rows, clamped to
+[minSlot, maxSlot].
+====================
+*/
+inline int LogSlotFromY( float logBottom, float rowHeight, float scrollOffsetRows, float y, int minSlot, int maxSlot ) {
+	if ( maxSlot < minSlot ) {
+		maxSlot = minSlot;
+	}
+	if ( !( rowHeight > 0.0f ) ) {
+		return minSlot;
+	}
+	const float foot = logBottom + scrollOffsetRows * rowHeight;
+	const int slot = static_cast<int>( std::floor( ( foot - y ) / rowHeight ) );
+	if ( slot < minSlot ) {
+		return minSlot;
+	}
+	if ( slot > maxSlot ) {
+		return maxSlot;
+	}
+	return slot;
+}
+
+/*
+====================
 ThumbPercent
 
 The scrollbar thumb of a list showing `visible` of `total` entries, scrolled
@@ -195,6 +259,42 @@ inline float PanelHeight( float openFraction, float limit ) {
 		height = RETAINED_CANVAS_HEIGHT;
 	}
 	return height;
+}
+
+/*
+====================
+CompletionCardHeight / MaxVisibleCompletionRows
+
+The completion card's height for `visibleRows` entries (with or without its
+metadata footer), and the most rows that fit inside `availableHeight` dp above
+the edit line so a reduced-height console never clips the card off screen.
+====================
+*/
+inline float CompletionCardHeight( int visibleRows, bool hasFooter ) {
+	if ( visibleRows <= 0 ) {
+		return 0.0f;
+	}
+	return visibleRows * RETAINED_COMPLETION_ROW_HEIGHT + 2.0f * RETAINED_COMPLETION_PAD +
+		( hasFooter ? RETAINED_COMPLETION_FOOTER_HEIGHT : 0.0f );
+}
+
+inline int MaxVisibleCompletionRows( float availableHeight, bool hasFooter, int maxRows ) {
+	if ( maxRows <= 0 ) {
+		return 0;
+	}
+	const float overhead = 2.0f * RETAINED_COMPLETION_PAD + ( hasFooter ? RETAINED_COMPLETION_FOOTER_HEIGHT : 0.0f );
+	const float rowsSpace = availableHeight - overhead;
+	if ( rowsSpace < RETAINED_COMPLETION_ROW_HEIGHT ) {
+		return availableHeight >= ( RETAINED_COMPLETION_ROW_HEIGHT + 2.0f * RETAINED_COMPLETION_PAD ) ? 1 : 0;
+	}
+	int fit = static_cast<int>( rowsSpace / RETAINED_COMPLETION_ROW_HEIGHT );
+	if ( fit < 1 ) {
+		fit = 1;
+	}
+	if ( fit > maxRows ) {
+		fit = maxRows;
+	}
+	return fit;
 }
 
 }	// namespace oq4console

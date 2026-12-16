@@ -917,6 +917,8 @@ hhHand::Present
 ============
 */
 void hhHand::Present() {
+	renderEntity.weaponDepthHack = !( owner.IsValid() && owner->IsType( hhPlayer::Type )
+		&& static_cast<hhPlayer *>( owner.GetEntity() )->IsVRHandAiming() );
 	hhAnimatedEntity::Present();
 }
 
