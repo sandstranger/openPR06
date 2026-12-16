@@ -1364,6 +1364,34 @@ void RB_GLES3_ShowOverdraw( void ) {
 	}
 }
 
+// whether a tool draws over the view (or reads it): the view keeps its own target and depth for it (the game's debug
+// lines, text and polygons: RB_GLES3_DebugGeometryWaits)
+bool RB_GLES3_DebugToolsWanted( void ) {
+	static const char *const names[] = {
+		"r_showDepth", "r_showDominantTri", "r_showEdges", "r_showIntensity",
+		"r_showLightCount", "r_showLightGrid", "r_showLights", "r_showNormals",
+		"r_showPortals", "r_showShadowCount", "r_showSilhouette", "r_showSurfaceInfo",
+		"r_showTangentSpace", "r_showTexturePolarity", "r_showTextureVectors", "r_showTrace",
+		"r_showTris", "r_showUnsmoothedTangents", "r_showVertexColor", "r_showViewEntitys",
+		"r_showViewLights", "r_testGamma", "r_testGammaBias", "r_testImage",
+		"r_shadowMapDebugOverlay",
+	};
+	static idCVar *cvars[ sizeof( names ) / sizeof( names[0] ) ];
+	static bool found = false;
+	if ( !found ) {
+		for ( int i = 0; i < static_cast<int>( sizeof( names ) / sizeof( names[0] ) ); i++ ) {
+			cvars[i] = cvarSystem->Find( names[i] );
+		}
+		found = true;
+	}
+	for ( const idCVar *cvar : cvars ) {
+		if ( cvar != NULL && cvar->GetString()[0] != '\0' && idStr::Cmp( cvar->GetString(), "0" ) != 0 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
 /*
 =================
 RB_GLES3_ClassicDebugTools

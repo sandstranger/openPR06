@@ -335,6 +335,16 @@ static int R_GLES3_CeilPowerOfTwo( int value ) {
 	return p;
 }
 
+// The edge of a frame atlas whose blocks reach this far: a power of two or three quarters of one. The pass writes out all
+// of the atlas (two bytes a texel) whatever is in it: one block past 2048 made it 4096, 33 MB a frame
+static int R_GLES3_FrameAtlasEdge( int extent ) {
+	if ( extent <= 0 ) {
+		return 0;
+	}
+	const int edge = R_GLES3_CeilPowerOfTwo( extent );
+	return edge >= 1024 && extent <= edge / 4 * 3 ? edge / 4 * 3 : edge;
+}
+
 static void R_GLES3_ShadowFallBackToStencil( gles3ShadowLight_t &light ) {
 	light.valid = false;
 	gles3ShadowStats.fallbacks++;
@@ -1697,7 +1707,7 @@ static int RB_GLES3_PackProjected( void ) {
 			}
 		}
 	}
-	return extent > 0 ? R_GLES3_CeilPowerOfTwo( extent ) : 0;
+	return R_GLES3_FrameAtlasEdge( extent );
 }
 
 /*
@@ -1798,7 +1808,7 @@ static int RB_GLES3_PackPoint( void ) {
 			}
 		}
 	}
-	return extent > 0 ? R_GLES3_CeilPowerOfTwo( extent ) : 0;
+	return R_GLES3_FrameAtlasEdge( extent );
 }
 
 /*
@@ -1872,7 +1882,7 @@ static bool RB_GLES3_MergePointFaces( int &projectedEdge, int pointEdge ) {
 		area += static_cast<long long>( blocks[k].edge ) * blocks[k].edge;
 		extent = Max( extent, Max( blocks[k].x, blocks[k].y ) + blocks[k].edge );
 	}
-	const int merged = extent > 0 ? R_GLES3_CeilPowerOfTwo( extent ) : 0;
+	const int merged = R_GLES3_FrameAtlasEdge( extent );
 	const long long separate = static_cast<long long>( projectedEdge ) * projectedEdge + static_cast<long long>( pointEdge ) * pointEdge;
 	if ( merged <= 0 || merged > rootEdge || static_cast<long long>( merged ) * merged > separate ) {
 		return false;
@@ -3338,8 +3348,8 @@ int RB_GLES3_ShadowDebugMode( void ) {
 }
 
 static idCVar r_gles3ShadowSkipDark( "r_gles3ShadowSkipDark", "1", CVAR_RENDERER | CVAR_BOOL,
-	"OpenGL ES 3.2 renderer: a receiver the light leaves dark (facing away, past the falloff or the projection) skips its "
-	"shadow map lookups, black either way; 0 looks them up everywhere (comparisons)" );
+	"OpenGL ES 3.2 renderer: a receiver the light leaves dark (facing away, past the falloff or the projection) reads "
+	"neither its material's maps nor its shadow map, black either way; 0 reads them everywhere (comparisons)" );
 
 // a receiver's debug view (rp_shadowDebug): the variant bits, 0 when off (and r_gles3ShadowSkipDark's)
 int RB_GLES3_ShadowDebugReason( float reason ) {

@@ -574,7 +574,11 @@ void main() {
 	"in mediump vec4 v_color;\nuniform mediump vec4 rp_env0;\nlayout(location = 0) out mediump vec4 fragColor;\n" \
 	"vec4 NormalizeAll( vec4 v ) { return v * inversesqrt( dot( v.xyz, v.xyz ) ); }\n" \
 	"vec4 LightFalloffAndImage( sampler2D falloff, sampler2D image ) {\n" \
-	"	return textureProj( image, v_lightProjection ) * textureProj( falloff, v_falloff );\n" \
+	"	vec4 light = textureProj( image, v_lightProjection ) * textureProj( falloff, v_falloff );\n" \
+	"#if !defined( SHADOW_DEBUG ) && !defined( SHADOW_EVERY )\n" \
+	"	if ( max( max( light.r, light.g ), light.b ) < 0.0002 ) { discard; }	// black whatever the surface: its maps are not read\n" \
+	"#endif\n" \
+	"	return light;\n" \
 	"}\n"
 
 // the rxgb normal of unit 1 at the coordinate, normalized
@@ -605,6 +609,7 @@ uniform vec4 rp_user5;
 uniform vec4 rp_user6;
 )glsl" GLES3_PREY_INTERACTION_IN R"glsl(
 void main() {
+	vec4 lightImage = LightFalloffAndImage( u_tex2, u_tex3 );
 	mediump vec4 toLight = NormalizeAll( v_toLight );
 	mediump vec4 toViewer = NormalizeAll( v_toViewer );
 	mediump vec4 localNormal = BumpTexel( MaterialTexture( u_tex1, v_texCoord1.xy ) );
@@ -631,7 +636,7 @@ void main() {
 	sss = -( light * light ) * sss + sss;
 	color += sss;
 	color *= clamp( 1.5 * dot( toLight.xyz, localNormal.xyz ) + 0.25, 0.0, 1.0 );
-	color *= LightFalloffAndImage( u_tex2, u_tex3 );
+	color *= lightImage;
 	color *= dot( MaterialTexture( u_tex7, v_texCoord1.xy ), rp_user0 );
 	fragColor = color * rp_env0;
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
@@ -652,10 +657,11 @@ uniform sampler2D u_tex7;
 uniform vec4 rp_user0;
 )glsl" GLES3_PREY_INTERACTION_IN GLES3_PREY_RXGB_NORMAL R"glsl(
 void main() {
+	vec4 lightImage = LightFalloffAndImage( u_tex2, u_tex3 );
 	mediump vec4 toLight = NormalizeAll( v_toLight );
 	mediump vec4 toViewer = NormalizeAll( v_toViewer );
 	mediump vec4 localNormal = RxgbNormal( v_texCoord1.xy );
-	mediump vec4 light = dot( toLight.xyz, localNormal.xyz ) * LightFalloffAndImage( u_tex2, u_tex3 );
+	mediump vec4 light = dot( toLight.xyz, localNormal.xyz ) * lightImage;
 	mediump vec4 color = MaterialTexture( u_tex4, v_texCoord1.xy );
 	mediump vec3 halfAngle = toLight.xyz + toViewer.xyz;
 	halfAngle *= inversesqrt( dot( halfAngle, halfAngle ) );
@@ -685,6 +691,7 @@ uniform vec4 rp_user2;
 uniform vec4 rp_user3;
 )glsl" GLES3_PREY_INTERACTION_IN GLES3_PREY_RXGB_NORMAL R"glsl(
 void main() {
+	vec4 lightImage = LightFalloffAndImage( u_tex2, u_tex3 );
 	mediump vec4 toLight = NormalizeAll( v_toLight );
 	mediump vec4 toViewer = NormalizeAll( v_toViewer );
 	mediump vec4 localNormal = RxgbNormal( v_texCoord1.xy );
@@ -701,7 +708,7 @@ void main() {
 	r1 = pow( 1.0 - clamp( dot( localNormal.xyz, toViewer.xyz ), 0.0, 1.0 ), rp_user2.y ) * rp_user2.z;
 	light = pow( r1 * light, rp_user2.w );
 	color = light * rp_user3.x + color;
-	color *= LightFalloffAndImage( u_tex2, u_tex3 );
+	color *= lightImage;
 	color *= dot( MaterialTexture( u_tex6, v_texCoord1.xy ), rp_user0 );
 	fragColor = vec4( color.xyz * rp_env0.xyz, color.w );
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
@@ -728,6 +735,7 @@ uniform vec4 rp_user4;
 uniform vec4 rp_user5;
 )glsl" GLES3_PREY_INTERACTION_IN GLES3_PREY_RXGB_NORMAL R"glsl(
 void main() {
+	vec4 lightImage = LightFalloffAndImage( u_tex2, u_tex3 );
 	mediump vec4 toLight = NormalizeAll( v_toLight );
 	mediump vec4 toViewer = NormalizeAll( v_toViewer );
 	mediump vec4 localNormal = RxgbNormal( v_texCoord1.xy );
@@ -747,7 +755,7 @@ void main() {
 	color = MaterialTexture( u_tex4, v_texCoord1.xy ) * rp_user5 * light + color;
 	color *= clamp( 1.75 * dot( localNormal.xyz, toLight.xyz ) + 0.25, 0.0, 1.0 );
 	color *= MaterialTexture( u_tex5, v_texCoord1.xy );
-	color *= LightFalloffAndImage( u_tex2, u_tex3 );
+	color *= lightImage;
 	color *= dot( MaterialTexture( u_tex7, v_texCoord1.xy ), rp_user0 );
 	fragColor = color * rp_env0 * 0.75;
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
@@ -769,6 +777,7 @@ uniform vec4 rp_user0;
 uniform vec4 rp_user1;
 )glsl" GLES3_PREY_INTERACTION_IN GLES3_PREY_RXGB_NORMAL R"glsl(
 void main() {
+	vec4 lightImage = LightFalloffAndImage( u_tex2, u_tex3 );
 	mediump vec3 toLight = v_toLight.xyz * inversesqrt( dot( v_toLight.xyz, v_toLight.xyz ) );
 	mediump float viewerScale = inversesqrt( dot( v_toViewer.xyz, v_toViewer.xyz ) );
 	mediump vec4 toViewer = vec4( v_toViewer.xyz * viewerScale, viewerScale );
@@ -776,7 +785,7 @@ void main() {
 	vec4 newTexCoord = height * toViewer + v_texCoord1;
 	mediump vec4 localNormal = RxgbNormal( newTexCoord.xy );
 	mediump float lightDot = dot( toLight, localNormal.xyz );
-	mediump vec4 light = vec4( lightDot * LightFalloffAndImage( u_tex2, u_tex3 ).rgb, lightDot );
+	mediump vec4 light = vec4( lightDot * lightImage.rgb, lightDot );
 	mediump vec4 color = MaterialTexture( u_tex4, newTexCoord.xy );
 	mediump vec3 halfAngle = toLight + toViewer.xyz;
 	halfAngle *= inversesqrt( dot( halfAngle, halfAngle ) );
@@ -804,6 +813,7 @@ uniform vec4 rp_user1;
 uniform vec4 rp_user2;
 )glsl" GLES3_PREY_INTERACTION_IN R"glsl(
 void main() {
+	vec4 lightImage = LightFalloffAndImage( u_tex2, u_tex3 );
 	mediump vec4 toLight = NormalizeAll( v_toLight );
 	mediump vec4 toViewer = NormalizeAll( v_toViewer );
 	vec4 newTexCoord = v_texCoord1 * rp_user0.xyxy + rp_user0.zwzw;
@@ -812,7 +822,7 @@ void main() {
 	mediump vec4 localNormal = BumpTexel( MaterialTexture( u_tex1, newTexCoord.xy ) );
 	localNormal.xyz = localNormal.wyz * 2.0 - 1.0;
 	localNormal.xyz *= inversesqrt( dot( localNormal.xyz, localNormal.xyz ) );
-	mediump vec4 light = dot( toLight.xyz, localNormal.xyz ) * LightFalloffAndImage( u_tex2, u_tex3 );
+	mediump vec4 light = dot( toLight.xyz, localNormal.xyz ) * lightImage;
 	mediump vec4 color = MaterialTexture( u_tex4, newTexCoord.xy );
 	mediump vec3 halfAngle = toLight.xyz + toViewer.xyz;
 	halfAngle *= inversesqrt( dot( halfAngle, halfAngle ) );
@@ -838,6 +848,7 @@ uniform sampler2D u_tex7;
 uniform vec4 rp_user0;
 )glsl" GLES3_PREY_INTERACTION_IN GLES3_PREY_RXGB_NORMAL R"glsl(
 void main() {
+	vec4 lightImage = LightFalloffAndImage( u_tex2, u_tex3 );
 	mediump vec4 toLight = texture( u_tex0, v_toLight.xyz ) * 2.0 - 1.0;
 	mediump float viewerScale = inversesqrt( dot( v_toViewer.xyz, v_toViewer.xyz ) );
 	mediump vec4 toViewer = viewerScale * v_toViewer;
@@ -845,7 +856,7 @@ void main() {
 	vec4 newTexCoord = height * toViewer + v_texCoord1;
 	mediump vec4 localNormal = RxgbNormal( newTexCoord.xy );
 	mediump float lightDot = dot( toLight.xyz, localNormal.xyz );
-	mediump vec4 light = vec4( lightDot * LightFalloffAndImage( u_tex2, u_tex3 ).rgb, lightDot );
+	mediump vec4 light = vec4( lightDot * lightImage.rgb, lightDot );
 	mediump vec4 color = MaterialTexture( u_tex4, newTexCoord.xy );
 	mediump vec3 halfAngle = toLight.xyz + toViewer.xyz;
 	halfAngle *= inversesqrt( dot( halfAngle, halfAngle ) );
@@ -870,10 +881,11 @@ uniform sampler2D u_tex5;
 uniform vec4 rp_user0;
 )glsl" GLES3_PREY_INTERACTION_IN GLES3_PREY_RXGB_NORMAL R"glsl(
 void main() {
+	vec4 lightImage = LightFalloffAndImage( u_tex2, u_tex3 );
 	mediump vec4 toLight = NormalizeAll( v_toLight );
 	mediump vec4 toViewer = NormalizeAll( v_toViewer );
 	mediump vec4 localNormal = RxgbNormal( v_texCoord1.xy );
-	mediump vec4 light = dot( toLight.xyz, localNormal.xyz ) * LightFalloffAndImage( u_tex2, u_tex3 );
+	mediump vec4 light = dot( toLight.xyz, localNormal.xyz ) * lightImage;
 	mediump vec4 color = MaterialTexture( u_tex4, v_texCoord1.xy );
 	mediump vec3 halfAngle = toLight.xyz + toViewer.xyz;
 	halfAngle *= inversesqrt( dot( halfAngle, halfAngle ) );
@@ -900,6 +912,7 @@ uniform vec4 rp_user1;
 uniform vec4 rp_user2;
 )glsl" GLES3_PREY_INTERACTION_IN R"glsl(
 void main() {
+	vec4 lightImage = LightFalloffAndImage( u_tex2, u_tex3 );
 	mediump vec4 toLight = NormalizeAll( v_toLight );
 	mediump vec4 toViewer = NormalizeAll( v_toViewer );
 	mediump float light = clamp( 1.25 * toLight.z + 0.25, 0.0, 1.0 );
@@ -907,7 +920,7 @@ void main() {
 	mediump float fresnel = pow( 1.0 - toViewer.z, rp_user0.x );
 	mediump vec4 color = texture( u_tex4, vec2( fresnel ) ) * rp_user1 * light;
 	color = toViewer.z * toLight.z * rp_user2 + color;
-	color *= LightFalloffAndImage( u_tex2, u_tex3 );
+	color *= lightImage;
 	fragColor = color * rp_env0;
 	// the light's shadow map, where it has one (stencil shadows test before the program runs)
 	fragColor = max( fragColor, vec4( 0.0 ) );
@@ -927,6 +940,7 @@ uniform vec4 rp_user0;
 uniform vec4 rp_user1;		// scroll
 )glsl" GLES3_PREY_INTERACTION_IN R"glsl(
 void main() {
+	vec4 lightImage = LightFalloffAndImage( u_tex2, u_tex3 );
 	mediump vec4 toLight = NormalizeAll( v_toLight );
 	mediump vec4 toViewer = NormalizeAll( v_toViewer );
 	vec4 scroll = rp_user1;
@@ -937,7 +951,7 @@ void main() {
 	localNormal = localNormal.agbr * 2.0 - 4.0;
 	localNormal.xy *= 1.5;
 	localNormal.xyz *= inversesqrt( dot( localNormal.xyz, localNormal.xyz ) );
-	mediump vec4 light = dot( toLight.xyz, localNormal.xyz ) * LightFalloffAndImage( u_tex2, u_tex3 );
+	mediump vec4 light = dot( toLight.xyz, localNormal.xyz ) * lightImage;
 	mediump vec4 color = MaterialTexture( u_tex4, v_texCoord1.xy );
 	mediump vec3 halfAngle = toLight.xyz + toViewer.xyz;
 	halfAngle *= inversesqrt( dot( halfAngle, halfAngle ) );

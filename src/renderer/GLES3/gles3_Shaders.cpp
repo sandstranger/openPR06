@@ -797,14 +797,25 @@ void main() {
 		discard;
 	}
 #endif
+	// What the light cannot light stops here, before the maps of the surface are read: a quarter of the light's pixels
+	// are where its own images are black (the corners of its box, the dark of a projected picture), a fifth on
+	// surfaces that face away from it. The lights are added and write no depth: the discard changes nothing but the
+	// work, the depth and stencil tests stay before the program
+#if !defined( CEL ) && !defined( SHADOW_DEBUG ) && !defined( SHADOW_EVERY )
+#define LIGHT_SKIPS_DARK 1
+#endif
+	mediump vec3 lightMap = LIGHT_PROJECTION( v_lightProjection ).rgb * LIGHT_FALLOFF( v_lightFalloff ).rgb;
+#if defined( LIGHT_SKIPS_DARK )
+	if ( max( max( lightMap.r, lightMap.g ), lightMap.b ) < 0.0002 ) {
+		discard;
+	}
+#endif
 #if defined( ALPHA_TEST )
 	// unbiased where it is cut: the cut-out is the depth pass's
 	mediump vec4 diffuseMap = texture( u_tex4, v_bumpDiffuse.zw );
 	if ( diffuseMap.a < rp_alphaTest.x ) {
 		discard;
 	}
-#else
-	mediump vec4 diffuseMap = MaterialTexture( u_tex4, v_bumpDiffuse.zw );
 #endif
 	mediump vec4 bump = BumpTexel( MaterialTexture( u_tex1, v_bumpDiffuse.xy ) );
 #if defined( ENHANCED )
@@ -817,10 +828,17 @@ void main() {
 	}
 #endif
 	vec3 l = normalize( v_lightVector );
+#if defined( LIGHT_SKIPS_DARK )
+	if ( dot( l, n ) <= 0.0 ) {
+		discard;		// the zero floor at the end
+	}
+#endif
+#if !defined( ALPHA_TEST )
+	mediump vec4 diffuseMap = MaterialTexture( u_tex4, v_bumpDiffuse.zw );
+#endif
 
 	// N.L unclamped, as retail's DP3: the zero floor at the end keeps the result from going negative
-	mediump vec3 light = dot( l, n ) * LIGHT_PROJECTION( v_lightProjection ).rgb
-		* LIGHT_FALLOFF( v_lightFalloff ).rgb;
+	mediump vec3 light = dot( l, n ) * lightMap;
 #if defined( CEL )
 	light = CelQuantizeLight( light );
 #endif
@@ -966,6 +984,9 @@ uniform mediump vec4 rp_color;		// the texture modulated (the glow's strength)
 #if defined( PROGRAM_B )
 uniform vec4 rp_user0;				// x: a level of it, texel for texel (gles3_LightImages.cpp)
 #endif
+#if defined( PROGRAM_C )
+uniform highp vec4 rp_user0;		// the region of the texture that is read, half a texel inside its edges (r_screenFraction)
+#endif
 in vec2 v_texCoord;
 layout(location = 0) out mediump vec4 fragColor;
 void main() {
@@ -973,6 +994,8 @@ void main() {
 	fragColor = texture( u_tex0, v_texCoord ) * rp_color;
 #elif defined( PROGRAM_B )
 	fragColor = texelFetch( u_tex0, ivec2( gl_FragCoord.xy ), int( rp_user0.x ) );
+#elif defined( PROGRAM_C )
+	fragColor = texture( u_tex0, clamp( v_texCoord, rp_user0.xy, rp_user0.zw ) );
 #else
 	fragColor = texture( u_tex0, v_texCoord );
 #endif
@@ -4073,11 +4096,16 @@ static const char *const gles3PostResolutionScaleFS = R"glsl(
 uniform mediump sampler2D u_tex0;		// Scene: the scene drawn below the view's size
 uniform vec4 rp_post0;		// xy invTexSize, zw invLowResSize
 uniform vec4 rp_post1;		// x sharpenAmount
+uniform highp vec4 rp_post2;	// the scene's region of its texture: xy its size, zw its corner
 in vec2 v_texCoord;
 layout(location = 0) out vec4 fragColor;
 #define invTexSize rp_post0.xy
 #define invLowResSize rp_post0.zw
 #define sharpenAmount rp_post1.x
+// the scene's own edge where the copy of it clamped
+vec4 Scene( vec2 uv ) {
+	return texture( u_tex0, clamp( uv, 0.5 * invLowResSize, 1.0 - 0.5 * invLowResSize ) * rp_post2.xy + rp_post2.zw );
+}
 vec3 SampleLowRes( vec2 uv ) {
 	vec2 lowInv = max( invLowResSize, vec2( 0.000001, 0.000001 ) );
 	vec2 lowSize = 1.0 / lowInv;
@@ -4096,10 +4124,10 @@ vec3 SampleLowRes( vec2 uv ) {
 	uv01 = clamp( uv01, vec2( 0.0, 0.0 ), vec2( 1.0, 1.0 ) );
 	uv11 = clamp( uv11, vec2( 0.0, 0.0 ), vec2( 1.0, 1.0 ) );
 
-	vec3 c00 = texture( u_tex0, uv00 ).rgb;
-	vec3 c10 = texture( u_tex0, uv10 ).rgb;
-	vec3 c01 = texture( u_tex0, uv01 ).rgb;
-	vec3 c11 = texture( u_tex0, uv11 ).rgb;
+	vec3 c00 = Scene( uv00 ).rgb;
+	vec3 c10 = Scene( uv10 ).rgb;
+	vec3 c01 = Scene( uv01 ).rgb;
+	vec3 c11 = Scene( uv11 ).rgb;
 
 	vec3 c0 = mix( c00, c10, f.x );
 	vec3 c1 = mix( c01, c11, f.x );
@@ -4108,7 +4136,7 @@ vec3 SampleLowRes( vec2 uv ) {
 
 void main() {
 	vec2 uv = v_texCoord;
-	vec4 scene = texture( u_tex0, uv );
+	vec4 scene = Scene( uv );
 
 	vec3 center = SampleLowRes( uv );
 	if ( sharpenAmount <= 0.0001 ) {

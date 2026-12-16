@@ -437,6 +437,7 @@ static bool RB_GLES3_DrawSurfIsOrdered2D( const drawSurf_t *surf ) {
 }
 
 static void RB_GLES3_RenderDebugTools( void );
+static bool RB_GLES3_DebugGeometryWaits( void );
 static void RB_GLES3_ShadowDebugOverlay( void );
 
 // the root 3D view of a loaded map: the one gfxInfo's MSAA report describes
@@ -454,7 +455,7 @@ static bool RB_GLES3_IsMainSceneView( const viewDef_t *viewDef ) {
 }
 
 // the command after the view being drawn (RB_DrawView): what RB_GLES3_DiscardViewDepth looks ahead from
-static const emptyCommand_t *gles3ViewNextCommand = NULL;
+const emptyCommand_t *gles3ViewNextCommand = NULL;
 
 /*
 ====================
@@ -694,7 +695,10 @@ static void RB_GLES3_DrawView( void ) {
 	// the scene's own post process (bloom, tone mapping: gles3_Post.cpp), where the GL module draws it
 	if ( !ordered2DView ) {
 		RB_GLES3_DrawCategory( GLES3_DRAW_POST );
-		RB_GLES3_ScenePostProcess();
+		// nothing of the view but the glow after it: its last effect ends the view's target (gles3_Post.cpp)
+		RB_GLES3_ScenePostProcess( processed >= numDrawSurfs && !RB_GLES3_CelWorldOutlineWaits() && backEnd.viewDef->underwaterAmount <= 0.001f
+			&& !RB_GLES3_DebugToolsWanted() && !RB_GLES3_DebugGeometryWaits(),
+			!RB_GLES3_CelWorldOutlineWaits() && RB_GLES3_PostStagesReadRender( drawSurfs + processed, numDrawSurfs - processed ) );
 		// the world's cel edges after the bloom, so the ink stays crisp
 		RB_GLES3_CelWorldOutline();
 	}
@@ -1281,6 +1285,10 @@ static void RB_GLES3_ShadowDebugOverlay( void ) {
 		backEnd.viewDef->scissor.x2 - backEnd.viewDef->scissor.x1 + 1, backEnd.viewDef->scissor.y2 - backEnd.viewDef->scissor.y1 + 1 );
 	backEnd.currentScissor = backEnd.viewDef->scissor;
 	backEnd.glState.forceGlState = true;
+}
+
+static bool RB_GLES3_DebugGeometryWaits( void ) {
+	return rb_numDebugLines != 0 || rb_numDebugText != 0 || rb_numDebugPolygons != 0;
 }
 
 static void RB_GLES3_RenderDebugTools( void ) {

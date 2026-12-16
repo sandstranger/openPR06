@@ -1893,6 +1893,20 @@ void RB_GLES3_RenderShaderPassesForSurf( const drawSurf_t *surf ) {
 	RB_GLES3_LeaveDepthHack( surf->space );
 }
 
+// whether the post process stages of a view begin with a copy of it (RB_GLES3_DrawShaderPasses)
+bool RB_GLES3_PostStagesReadRender( drawSurf_t *const *drawSurfs, int numDrawSurfs ) {
+	if ( numDrawSurfs <= 0 || r_skipPostProcess.GetBool() || r_skipAmbient.GetBool() || backEnd.viewDef->viewEntitys == NULL ) {
+		return false;
+	}
+	for ( int i = 0; i < numDrawSurfs; i++ ) {
+		const idMaterial *material = drawSurfs[i]->material;
+		if ( material->TestMaterialFlag( MF_NEED_CURRENT_RENDER ) || RB_GLES3_MaterialUsesImage( material, globalImages->currentRenderImage ) ) {
+			return true;
+		}
+	}
+	return false;
+}
+
 int RB_GLES3_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs, gles3SurfFilter_t filter ) {
 	if ( drawSurfs == NULL || numDrawSurfs <= 0 ) {
 		return 0;
@@ -1914,7 +1928,8 @@ int RB_GLES3_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs, gles3Su
 			needsDepth = needsDepth || RB_GLES3_MaterialUsesImage( material, globalImages->currentDepthImage );
 		}
 		if ( backEnd.viewDef->viewEntitys != NULL ) {
-			if ( needsRender ) {
+			// (the scene's last effect may have drawn it: gles3_Post.cpp)
+			if ( needsRender && !RB_GLES3_TakeCurrentRenderDrawn() ) {
 				RB_GLES3_CaptureCurrentRender();
 			}
 			if ( needsDepth ) {

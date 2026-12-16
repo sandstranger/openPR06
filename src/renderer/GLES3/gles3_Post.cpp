@@ -171,6 +171,7 @@ extern idCVar r_motionBlurObjectVectors;
 extern idCVar r_jitter;
 extern idCVar r_crt;
 extern idCVar r_crtAmount;
+extern idCVar r_gles3LateWindow;
 extern idCVar r_crtScanlineStrength;
 extern idCVar r_crtMaskStrength;
 extern idCVar r_crtCurvature;
@@ -544,8 +545,38 @@ bool RB_GLES3_PostNeedsFrameTarget( void ) {
 		return false;
 	}
 	const int postAA = r_postAA.GetInteger();
-	return RB_GLES3_SceneHDRWanted() || ( postAA >= 1 && postAA <= 4 ) || R_TemporalPresentation_TemporalAARequested()
+	// (bloom and tone mapping without the HDR scene target too: they read the scene, which the window is not for)
+	return RB_GLES3_BloomRequested() || RB_GLES3_ToneMapRequested() || ( postAA >= 1 && postAA <= 4 ) || R_TemporalPresentation_TemporalAARequested()
 		|| r_motionBlur.GetBool() || ( r_crt.GetBool() && r_crtAmount.GetFloat() > 0.001f );
+}
+
+// the effects of the settings that read the scene's depth (depth of field: RB_GLES3_PostViewNeedsFrameTarget)
+bool RB_GLES3_PostDepthReadWanted( void ) {
+	return !r_skipPostProcess.GetBool() && ( r_motionBlur.GetBool() || R_TemporalPresentation_TemporalAARequested()
+		|| R_TemporalPresentation_ScreenSpaceEffectsRequested() );
+}
+
+/*
+====================
+RB_GLES3_PostReadDepthFrom / RB_GLES3_PostBindDepth
+
+The scene's depth for the effects: the depth texture of the surface itself (named while it is read), or the copy of it in
+_currentDepth.
+====================
+*/
+static GLuint	gles3PostDepth = 0;
+
+void RB_GLES3_PostReadDepthFrom( GLuint texture ) {
+	gles3PostDepth = texture;
+}
+
+static void RB_GLES3_PostBindDepth( int unit ) {
+	if ( gles3PostDepth != 0 ) {
+		RB_GLES3_PostBindTexture( unit, gles3PostDepth );
+		return;
+	}
+	GL_SelectTexture( unit );
+	globalImages->currentDepthImage->Bind();
 }
 
 bool RB_GLES3_PostViewNeedsFrameTarget( const viewDef_t *view ) {
@@ -849,6 +880,51 @@ static void RB_GLES3_PostBeginView( const viewDef_t *view, int viewWidth, int vi
 }
 
 /*
+====================
+RB_GLES3_PostBeginOutput
+
+The last pass of the chain. Over a view that is the whole surface nothing is copied or loaded: the window where the view
+ends with it (RB_GLES3_MoveFrameToWindow), else the surface with a fresh colour where the effect reads the old one.
+====================
+*/
+struct gles3PostOutput_t {
+	bool	whole;			// the effect writes every pixel of the surface, the scene is its own colour texture
+	bool	toWindow;
+	bool	toCurrentRender;	// post process stages follow that begin with a copy of the view: the effect draws the copy, the surface takes it
+	bool	currentRenderDrawn;
+	bool	depthRead;		// the effect may read the surface's own depth texture
+	GLuint	sceneColor;
+	GLuint	replaced;		// the colour the surface had, for the pool after the draw
+};
+static gles3PostOutput_t	gles3PostOutput;
+
+static void RB_GLES3_PostBeginOutput( const viewDef_t *view, int viewWidth, int viewHeight, gles3PostScene_t &scene ) {
+	gles3PostOutput_t &output = gles3PostOutput;
+	if ( output.toCurrentRender ) {
+		if ( RB_GLES3_BeginCurrentRenderTarget( viewWidth, viewHeight ) ) {
+			output.currentRenderDrawn = true;
+			return;
+		}
+		output.toCurrentRender = false;
+		if ( output.depthRead ) {
+			// back over the surface, whose depth the effect reads: the copy of it
+			RB_GLES3_PostReadDepthFrom( 0 );
+			RB_GLES3_CaptureCurrentDepth();
+			output.depthRead = false;
+		}
+	}
+	if ( output.toWindow ) {
+		RB_GLES3_MoveFrameToWindow( output.depthRead );
+	} else if ( output.whole && !RB_GLES3_FrameFreshColor( output.replaced, scene.texture == output.sceneColor ) ) {
+		// no second colour texture: the copy
+		if ( scene.texture == output.sceneColor ) {
+			( void )RB_GLES3_PostCopyScene( view, viewWidth, viewHeight, scene );
+		}
+	}
+	RB_GLES3_PostBeginView( view, viewWidth, viewHeight );
+}
+
+/*
 ===============================================================================
 
 	Depth of field
@@ -928,8 +1004,7 @@ static void RB_GLES3_DofBlock( const viewDef_t *view, const depthOfFieldSettings
 }
 
 static void RB_GLES3_DofBindDepth( void ) {
-	GL_SelectTexture( 1 );
-	globalImages->currentDepthImage->Bind();
+	RB_GLES3_PostBindDepth( 1 );
 }
 
 /*
@@ -1013,7 +1088,10 @@ static bool RB_GLES3_DrawDepthOfField( const viewDef_t *view, int viewWidth, int
 	// the composite
 	gles3PostTarget_t &chain = RB_GLES3_PostChainTarget( scene );
 	if ( toView ) {
-		RB_GLES3_PostBeginView( view, viewWidth, viewHeight );
+		RB_GLES3_PostBeginOutput( view, viewWidth, viewHeight, scene );
+		GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+		GL_Cull( CT_TWO_SIDED );
+		glDisable( GL_STENCIL_TEST );
 	} else {
 		if ( !RB_GLES3_PostTarget( chain, viewWidth, viewHeight, scene.hdr ? GL_RGBA16F : GL_RGBA8, "post chain" ) ) {
 			return false;
@@ -1024,7 +1102,8 @@ static bool RB_GLES3_DrawDepthOfField( const viewDef_t *view, int viewWidth, int
 	RB_GLES3_DofBindDepth();
 	RB_GLES3_PostBindTexture( 2, focus );
 	RB_GLES3_PostBindTexture( 3, gles3DofTargets[GLES3_DOF_POSTFILTER].color );
-	RB_GLES3_DofBlock( view, settings, DOF_PASS_COMPOSITE, viewWidth, viewHeight, scene, 1.0f, false, toView );
+	// (over the view as it was, the pixels in focus are left alone; a target of its own gets every pixel)
+	RB_GLES3_DofBlock( view, settings, DOF_PASS_COMPOSITE, viewWidth, viewHeight, scene, 1.0f, false, toView && !gles3PostOutput.whole );
 	R_GLES3_UseProgram( program );
 	RB_GLES3_DrawFullscreenTriangle();
 	for ( int unit = 3; unit >= 1; unit-- ) {
@@ -1465,8 +1544,7 @@ static bool RB_GLES3_DrawMotionVectors( const viewDef_t *view, int viewWidth, in
 	glClear( GL_COLOR_BUFFER_BIT );
 	glDisable( GL_STENCIL_TEST );
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_ALWAYS );
-	GL_SelectTexture( 0 );
-	globalImages->currentDepthImage->Bind();
+	RB_GLES3_PostBindDepth( 0 );
 	R_GLES3_SetParm( RP_POST_5, static_cast<float>( viewWidth ), static_cast<float>( viewHeight ), 0.0f, 0.0f );
 	R_GLES3_UseProgram( program );
 	bool drew = false;
@@ -1638,7 +1716,8 @@ static bool RB_GLES3_DrawMotionBlur( const viewDef_t *view, int viewWidth, int v
 
 	gles3PostTarget_t &chain = RB_GLES3_PostChainTarget( scene );
 	if ( toView ) {
-		RB_GLES3_PostBeginView( view, viewWidth, viewHeight );
+		RB_GLES3_PostBeginOutput( view, viewWidth, viewHeight, scene );
+		glDisable( GL_STENCIL_TEST );
 	} else {
 		if ( !RB_GLES3_PostTarget( chain, viewWidth, viewHeight, scene.hdr ? GL_RGBA16F : GL_RGBA8, "post chain" ) ) {
 			return false;
@@ -1648,8 +1727,7 @@ static bool RB_GLES3_DrawMotionBlur( const viewDef_t *view, int viewWidth, int v
 	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
 	GL_Cull( CT_TWO_SIDED );
 	RB_GLES3_PostBindScene( scene, 0 );
-	GL_SelectTexture( 1 );
-	globalImages->currentDepthImage->Bind();
+	RB_GLES3_PostBindDepth( 1 );
 	RB_GLES3_PostBindTexture( 2, gles3MotionVectorsValid ? gles3MotionVectors.color : 0 );
 	const gles3MotionViewState_t &current = frame.current;
 	const gles3MotionViewState_t &previous = frame.previous;
@@ -2036,14 +2114,47 @@ static void RB_GLES3_ResolveSSAO( const viewDef_t *view, int viewWidth, int view
 	RB_GLES3_SSAOReleaseTargets();
 }
 
+// the last effect drew _currentRender, the surface holds the same: the stages' copy is made
+static bool		gles3CurrentRenderDrawn = false;
+
+bool RB_GLES3_TakeCurrentRenderDrawn( void ) {
+	const bool drawn = gles3CurrentRenderDrawn;
+	gles3CurrentRenderDrawn = false;
+	return drawn;
+}
+
 // the chain drawn: the view's state back, the targets to the pool
 static void RB_GLES3_PostEndChain( void ) {
 	GL_SelectTexture( 0 );
+	gles3CurrentRenderDrawn = false;
+	if ( gles3PostOutput.currentRenderDrawn ) {
+		// the surface from it: the pass its stages are drawn in begins with this draw, its colour is not loaded
+		gles3Program_t *program = R_GLES3_Program( GLES3_PROG_BLIT, 0 );
+		RB_GLES3_EndCurrentRenderTarget();
+		GLuint none = 0;
+		( void )RB_GLES3_FrameFreshColor( none, false );
+		const viewDef_t *view = backEnd.viewDef;
+		RB_GLES3_PostBeginView( view, view->viewport.x2 - view->viewport.x1 + 1, view->viewport.y2 - view->viewport.y1 + 1 );
+		GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+		GL_Cull( CT_TWO_SIDED );
+		glDisable( GL_STENCIL_TEST );
+		if ( program != NULL ) {
+			GL_SelectTexture( 0 );
+			globalImages->currentRenderImage->Bind();
+			R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
+			R_GLES3_UseProgram( program );
+			RB_GLES3_DrawFullscreenTriangle();
+			gles3CurrentRenderDrawn = true;
+		}
+	}
 	RB_GLES3_BindViewTarget();
 	glEnable( GL_SCISSOR_TEST );
 	glEnable( GL_STENCIL_TEST );
 	GL_Cull( CT_FRONT_SIDED );
 	RB_GLES3_PostReleaseTargets();
+	R_GLES3_ReleaseTarget( gles3PostOutput.replaced, false );
+	memset( &gles3PostOutput, 0, sizeof( gles3PostOutput ) );
+	RB_GLES3_PostReadDepthFrom( 0 );
 	RB_GLES3_InvalidateGeometryState();
 	// the scene changed: a post process stage takes its own copy
 	backEnd.currentRenderCopied = false;
@@ -2054,10 +2165,12 @@ static void RB_GLES3_PostEndChain( void ) {
 ====================
 RB_GLES3_ScenePostProcess
 
-The GL module's order (draw_common.cpp): the ambient occlusion, then the bloom and the tone mapping.
+The GL module's order (draw_common.cpp): the ambient occlusion, then the bloom and the tone mapping. endsView: only the
+glow is drawn over the view after this, the last effect may end the view's target (RB_GLES3_PostBeginOutput).
+currentRenderNext: the view's post process stages follow and begin with a copy of it.
 ====================
 */
-void RB_GLES3_ScenePostProcess( void ) {
+void RB_GLES3_ScenePostProcess( bool endsView, bool currentRenderNext ) {
 	const viewDef_t *view = backEnd.viewDef;
 	const int viewWidth = view->viewport.x2 - view->viewport.x1 + 1;
 	const int viewHeight = view->viewport.y2 - view->viewport.y1 + 1;
@@ -2082,15 +2195,49 @@ void RB_GLES3_ScenePostProcess( void ) {
 	if ( !depthOfField && !motionBlur && composite == NULL ) {
 		return;
 	}
+	// a view that is the whole surface: the effects read the surface's own colour, the last one draws into the window or
+	// over a fresh colour of the surface
+	gles3PostOutput_t &output = gles3PostOutput;
+	memset( &output, 0, sizeof( output ) );
+	output.whole = RB_GLES3_ViewCoversFrame( view );
+	output.toWindow = output.whole && endsView && RB_GLES3_FrameCanMoveToWindow();
+	// (the copy is RGBA8: a scene past 1 that no tone mapping brings back keeps its own)
+	output.toCurrentRender = output.whole && !output.toWindow && currentRenderNext && r_gles3LateWindow.GetBool()
+		&& R_GLES3_Program( GLES3_PROG_BLIT, 0 ) != NULL && ( toneMap || RB_GLES3_FrameColorFormat() != GL_RGBA16F );
 	if ( ( depthOfField || motionBlur ) && !backEnd.currentDepthCopied ) {
-		RB_GLES3_CaptureCurrentDepth();
+		// its own depth too, where the effect that reads it does not draw into the surface it is attached to
+		const GLuint depthInPlace = output.whole && ( output.toWindow || output.toCurrentRender || composite != NULL )
+			? RB_GLES3_FrameDepthTexture() : 0;
+		if ( depthInPlace != 0 ) {
+			RB_GLES3_PostReadDepthFrom( depthInPlace );
+			backEnd.currentDepthCopied = true;
+			output.depthRead = true;
+		} else {
+			RB_GLES3_CaptureCurrentDepth();
+		}
 	}
 
-	// the scene, once: in place for the composite alone where the context fetches the framebuffer, else a copy
+	// the scene, once: in place for the composite alone where the context fetches the framebuffer, else the surface's
+	// colour texture, else a copy
 	gles3PostScene_t scene;
-	gles3Program_t *fetchComposite = composite != NULL && !depthOfField && !motionBlur && R_GLES3_FramebufferFetchMode() != 0
+	gles3Program_t *fetchComposite = composite != NULL && !depthOfField && !motionBlur && !output.toWindow && !output.toCurrentRender
+		&& R_GLES3_FramebufferFetchMode() != 0
 		? R_GLES3_Program( GLES3_PROG_POST_COMPOSITE, GLES3_VAR_FRAMEBUFFER_FETCH ) : NULL;
 	const bool inPlace = fetchComposite != NULL && RB_GLES3_PostSceneInPlace( view, viewWidth, viewHeight, scene );
+	bool sceneRead = inPlace;
+	if ( inPlace ) {
+		output.whole = false;		// the composite over the surface as it is
+	} else if ( output.whole ) {
+		memset( &scene, 0, sizeof( scene ) );
+		scene.texture = RB_GLES3_FrameColorResolved( scene.textureWidth, scene.textureHeight );
+		scene.scaleS = scene.scaleT = 1.0f;
+		scene.hdr = RB_GLES3_FrameColorFormat() == GL_RGBA16F;
+		output.sceneColor = scene.texture;
+		sceneRead = scene.texture != 0;
+		output.whole = sceneRead;
+		output.toWindow = output.toWindow && sceneRead;
+		output.toCurrentRender = output.toCurrentRender && sceneRead;
+	}
 	if ( inPlace ) {
 		composite = fetchComposite;
 		static bool logged = false;
@@ -2098,7 +2245,9 @@ void RB_GLES3_ScenePostProcess( void ) {
 			logged = true;
 			common->Printf( "GLES3: the scene's composite reads it in place (framebuffer fetch), no copy\n" );
 		}
-	} else if ( !RB_GLES3_PostCopyScene( view, viewWidth, viewHeight, scene ) ) {
+	} else if ( !sceneRead && !RB_GLES3_PostCopyScene( view, viewWidth, viewHeight, scene ) ) {
+		RB_GLES3_PostReadDepthFrom( 0 );
+		backEnd.currentDepthCopied = backEnd.currentDepthCopied && !output.depthRead;
 		if ( motionBlur ) {
 			RB_GLES3_UpdateMotionEntities( view );
 		}
@@ -2135,8 +2284,10 @@ void RB_GLES3_ScenePostProcess( void ) {
 	}
 
 	// over the view
-	RB_GLES3_PostBeginView( view, viewWidth, viewHeight );
+	RB_GLES3_PostBeginOutput( view, viewWidth, viewHeight, scene );
 	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+	GL_Cull( CT_TWO_SIDED );
+	glDisable( GL_STENCIL_TEST );
 	// the bloom (every level in the first: RB_GLES3_DrawBloomLevels); none read with no weight: the scene will do, or
 	// nothing when the scene is the target itself (no texture of it bound while it is drawn into)
 	if ( levels[0] != 0 ) {
@@ -2408,7 +2559,7 @@ static void RB_GLES3_DrawTemporalResolve( const viewDef_t *view, GLuint sceneCol
 	RB_GLES3_PostBindTexture( 0, sceneColor );
 	GL_SelectTexture( 1 );
 	if ( depthValid ) {
-		globalImages->currentDepthImage->Bind();
+		RB_GLES3_PostBindDepth( 1 );
 	} else {
 		globalImages->whiteImage->Bind();
 	}
@@ -3344,6 +3495,11 @@ After the bloom and the tone mapping, before the post process stages: celoutline
 (r_celShadingWorldDebug: the edge mask over black).
 ====================
 */
+// the world's outlines are drawn over the view being drawn, by its depth
+bool RB_GLES3_CelWorldOutlineWaits( void ) {
+	return gles3CelWorldView != NULL && gles3CelWorldView == backEnd.viewDef && gles3CelWorldFrame == backEnd.frameCount;
+}
+
 void RB_GLES3_CelWorldOutline( void ) {
 	const viewDef_t *view = backEnd.viewDef;
 	if ( gles3CelWorldView == NULL || gles3CelWorldView != view || gles3CelWorldFrame != backEnd.frameCount ) {

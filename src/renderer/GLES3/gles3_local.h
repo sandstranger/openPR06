@@ -593,7 +593,13 @@ void			RB_GLES3_FogAllLights( void );
 void			RB_GLES3_RenderShaderPassesForSurf( const drawSurf_t *surf );
 void			RB_GLES3_CaptureCurrentRender( void );
 // the main scene's post process after the fog, before the post process stages (gles3_Post.cpp)
-void			RB_GLES3_ScenePostProcess( void );
+void			RB_GLES3_ScenePostProcess( bool endsView, bool currentRenderNext );
+bool			RB_GLES3_PostStagesReadRender( drawSurf_t *const *drawSurfs, int numDrawSurfs );
+bool			RB_GLES3_TakeCurrentRenderDrawn( void );
+bool			RB_GLES3_CelWorldOutlineWaits( void );
+bool			RB_GLES3_DebugToolsWanted( void );
+bool			RB_GLES3_PostDepthReadWanted( void );
+extern const emptyCommand_t *	gles3ViewNextCommand;		// what follows the view being drawn (gles3_Backend.cpp)
 // whether the main 3D view draws into the HDR scene target: r_hdrSceneTarget with an effect that reads its range
 bool			RB_GLES3_SceneTargetWanted( void );
 void			RB_GLES3_PrepareSSAO( void );		// gles3_Post.cpp: the world depth and the occlusion, before the view's pass
@@ -647,6 +653,16 @@ bool			RB_GLES3_SceneTargetActive( void );
 GLenum			RB_GLES3_FrameColorFormat( void );
 // the colour texture the view draws into when it is the attachment itself (no samples): read in place, 0 otherwise
 GLuint			RB_GLES3_FrameColorInPlace( int &width, int &height );
+// the last draws of a frame go straight into the window (gles3_Targets.cpp's "The frame in the window")
+bool			RB_GLES3_FrameCanMoveToWindow( void );
+void			RB_GLES3_MoveFrameToWindow( bool depthRead );
+bool			RB_GLES3_ViewCoversFrame( const viewDef_t *view );
+GLuint			RB_GLES3_FrameColorResolved( int &width, int &height );
+GLuint			RB_GLES3_FrameDepthTexture( void );
+bool			RB_GLES3_FrameFreshColor( GLuint &replaced, bool read );
+bool			RB_GLES3_BeginCurrentRenderTarget( int width, int height );
+void			RB_GLES3_EndCurrentRenderTarget( void );
+void			RB_GLES3_PostReadDepthFrom( GLuint texture );
 // EXT_shader_framebuffer_fetch: 1 coherent, 2 the non-coherent one (glFramebufferFetchBarrierEXT before a read), 0 none
 int				R_GLES3_FramebufferFetchMode( void );
 bool			RB_GLES3_CopyFrameToTexture( GLuint texture, int x, int y, int width, int height );

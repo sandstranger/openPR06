@@ -65,6 +65,8 @@ idCVar r_gles3FramebufferFetch( "r_gles3FramebufferFetch", "1", CVAR_RENDERER | 
 	"the scene's composite (bloom, tone mapping) reads its pixel on the tile (EXT_shader_framebuffer_fetch) instead of a copy of the whole scene; 0 = the copy" );
 idCVar r_gles3WindowFrames( "r_gles3WindowFrames", "1", CVAR_RENDERER | CVAR_BOOL,
 	"a frame that needs nothing of the frame target (no MSAA, HDR scene, SMAA, temporal AA, depth of field, motion blur, CRT, resolution scale, captures, depth copies or screenshot) draws straight into the window, its brightness and gamma applied at the end of that pass (framebuffer fetch): no frame target stored and drawn into the window again; 0 = every frame through the frame target" );
+idCVar r_gles3LateWindow( "r_gles3LateWindow", "1", CVAR_RENDERER | CVAR_BOOL,
+	"the last effect of the main view (SMAA, temporal AA, the resolution scale, depth of field, motion blur, bloom, tone mapping) draws straight into the window and the rest of the frame with it, the effects read the frame's own colour and depth; 0 = copies of them, the effect back into the frame target and a present" );
 idCVar r_gles3CaptureTargets( "r_gles3CaptureTargets", "1", CVAR_RENDERER | CVAR_BOOL,
 	"a subview copied into an image (remote cameras, render map portals and mirrors) draws into a target of its capture's size, its skybox and direct subviews with it, instead of a corner of the frame: the frame's pass is not broken by it; 0 = into the frame" );
 
@@ -340,6 +342,7 @@ struct gles3FrameTarget_t {
 	GLuint			colorTexture;
 	GLuint			colorRenderbuffer;		// GLES3_MSAA_RENDERBUFFERS
 	GLuint			depthStencil;
+	bool			depthTexture;			// depthStencil is a texture: an effect reads it (RB_GLES3_FrameDepthTexture)
 	GLuint			fbo;
 	GLuint			readFbo;				// colorTexture single-sampled: where the frame is read
 	bool			active;					// the frame draws into fbo
@@ -379,6 +382,9 @@ static bool					gles3FrameSubviews = false;
 static int					gles3FrameSubviewRect[4];
 static int					gles3SceneLastFrame = 0;
 
+// an effect of this frame reads the scene's depth: the targets made for it keep it in a texture
+static bool					gles3FrameDepthRead = false;
+
 static void R_GLES3_SwapSurfaces( void ) {
 	const bool active = gles3Frame.active;
 	const bool presented = gles3Frame.presented;
@@ -396,6 +402,7 @@ static void R_GLES3_FrameForgetNames( void ) {
 	gles3Frame.colorTexture = 0;
 	gles3Frame.colorRenderbuffer = 0;
 	gles3Frame.depthStencil = 0;
+	gles3Frame.depthTexture = false;
 	gles3Frame.fbo = 0;
 	gles3Frame.readFbo = 0;
 	gles3Frame.width = gles3Frame.height = gles3Frame.samples = 0;
@@ -416,8 +423,9 @@ static void R_GLES3_FrameReleaseAttachments( void ) {
 	gles3BackdropImage = NULL;
 	R_GLES3_ReleaseTarget( gles3Frame.colorTexture, false );
 	R_GLES3_ReleaseTarget( gles3Frame.colorRenderbuffer, true );
-	R_GLES3_ReleaseTarget( gles3Frame.depthStencil, true );
+	R_GLES3_ReleaseTarget( gles3Frame.depthStencil, !gles3Frame.depthTexture );
 	gles3Frame.colorTexture = gles3Frame.colorRenderbuffer = gles3Frame.depthStencil = 0;
+	gles3Frame.depthTexture = false;
 }
 
 /*
@@ -562,7 +570,11 @@ static bool R_GLES3_AttachFrame( void ) {
 			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gles3Frame.colorTexture, 0 );
 			break;
 	}
-	glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, gles3Frame.depthStencil );
+	if ( gles3Frame.depthTexture ) {
+		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, gles3Frame.depthStencil, 0 );
+	} else {
+		glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, gles3Frame.depthStencil );
+	}
 	const GLenum status = glCheckFramebufferStatus( GL_FRAMEBUFFER );
 	if ( status != GL_FRAMEBUFFER_COMPLETE ) {
 		common->Warning( "GLES3: the %dx%d frame target with %d samples is incomplete (0x%04x)", gles3Frame.width,
@@ -657,8 +669,11 @@ static bool R_GLES3_EnsureFrameTarget( int width, int height, bool scene, bool h
 	gles3MsaaMode_t mode;
 	int samples = R_GLES3_FrameSamples( mode );
 	GLenum colorFormat = scene && hdr && !gles3Frame.floatRefused && R_GLES3_FloatFrameAvailable() ? GL_RGBA16F : GL_RGBA8;
+	// the depth in a texture while an effect reads it (no copy of it then): of one sample, as it is stored
+	const bool depthTexture = samples == 0 && gles3FrameDepthRead;
 	if ( gles3Frame.fbo != 0 && gles3Frame.width == width && gles3Frame.height == height
-			&& gles3Frame.samples == samples && gles3Frame.mode == mode && gles3Frame.colorFormat == colorFormat ) {
+			&& gles3Frame.samples == samples && gles3Frame.mode == mode && gles3Frame.colorFormat == colorFormat
+			&& gles3Frame.depthTexture == depthTexture ) {
 		return true;
 	}
 	if ( gles3Frame.fbo == 0 ) {
@@ -673,7 +688,8 @@ static bool R_GLES3_EnsureFrameTarget( int width, int height, bool scene, bool h
 		gles3Frame.mode = mode;
 		gles3Frame.colorFormat = colorFormat;
 		gles3TargetDesc_t color = { false, width, height, colorFormat, 0, false, true };
-		gles3TargetDesc_t depth = { true, width, height, GL_DEPTH24_STENCIL8, samples, mode == GLES3_MSAA_ON_TILE, false };
+		gles3TargetDesc_t depth = { !depthTexture, width, height, GL_DEPTH24_STENCIL8, samples, mode == GLES3_MSAA_ON_TILE, false };
+		gles3Frame.depthTexture = depthTexture;
 		gles3Frame.colorTexture = R_GLES3_AcquireTarget( color, scene ? "scene colour" : "frame colour" );
 		gles3Frame.depthStencil = R_GLES3_AcquireTarget( depth, scene ? "scene depth stencil" : "frame depth stencil" );
 		if ( mode == GLES3_MSAA_RENDERBUFFERS ) {
@@ -763,6 +779,9 @@ GLuint RB_GLES3_FrameFramebuffer( void ) {
 static int R_GLES3_StencilClearValue( void ) {
 	return 1 << ( idMath::ClampInt( 1, 8, glConfig.stencilBits > 0 ? glConfig.stencilBits : 8 ) - 1 );
 }
+
+static GLuint RB_GLES3_FrameReadFramebuffer( int x, int y, int width, int height );
+static void RB_GLES3_DiscardFrameSamples( bool depthStencil );
 
 static GLuint R_GLES3_BoundDrawFramebuffer( void ) {
 	GLuint drawFbo = 0;
@@ -1010,6 +1029,7 @@ static bool RB_GLES3_PushCapture( const viewDef_t *root, const emptyCommand_t *e
 	gles3Frame.height = height;
 	gles3Frame.colorFormat = GL_RGBA8;
 	gles3Frame.colorTexture = gles3Frame.colorRenderbuffer = gles3Frame.depthStencil = 0;
+	gles3Frame.depthTexture = false;		// (the surface under it may keep its depth in one)
 	const gles3TargetDesc_t color = { false, width, height, GL_RGBA8, 0, false, true };
 	const gles3TargetDesc_t depth = { true, width, height, GL_DEPTH24_STENCIL8, under.samples, under.mode == GLES3_MSAA_ON_TILE, false };
 	gles3Frame.colorTexture = R_GLES3_AcquireTarget( color, "capture colour" );
@@ -1269,8 +1289,225 @@ static bool RB_GLES3_FrameTargetNeeded( const emptyCommand_t *cmds ) {
 	return false;
 }
 
+// motion blur, temporal AA and its screen space effects read the scene's depth, depth of field where a view asks for it
+static bool RB_GLES3_FrameDepthReadWanted( const emptyCommand_t *cmds ) {
+	if ( RB_GLES3_PostDepthReadWanted() ) {
+		return true;
+	}
+	int scanned = 0;
+	for ( const emptyCommand_t *cmd = cmds; cmd != NULL && ++scanned <= 4096; cmd = R_GLES3_NextCommand( cmd ) ) {
+		if ( cmd->commandId == RC_DRAW_VIEW ) {
+			const viewDef_t *view = reinterpret_cast<const drawSurfsCommand_t *>( cmd )->viewDef;
+			if ( view != NULL && RB_GLES3_PostViewNeedsFrameTarget( view ) ) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
 bool RB_GLES3_WindowFrameActive( void ) {
 	return gles3WindowFrame;
+}
+
+/*
+===============================================================================
+
+	The frame in the window
+
+	A frame that needs its target (an effect reads the scene) needs it only as far
+	as that effect: the last one drew its image back into the frame target, over
+	which the glow and the HUD were drawn, and the present took all of it into the
+	window in one more pass - the frame stored and read once for nothing, with
+	MSAA in all its samples. The last effect of the main view draws into the
+	window instead and the frame goes on there, as a frame that never had a
+	target (r_gles3WindowFrames): brightness and gamma at the end of that pass.
+
+===============================================================================
+*/
+
+/*
+====================
+RB_GLES3_FrameCanMoveToWindow
+
+Whether what follows the view being drawn can be drawn into the window: nothing of it reads the frame (captures, a
+second view of the world with effects, the CRT, a screenshot), and the frame ends in this list.
+====================
+*/
+bool RB_GLES3_FrameCanMoveToWindow( void ) {
+	if ( !r_gles3LateWindow.GetBool() || !r_gles3WindowFrames.GetBool() || backEnd.renderTexture != NULL || gles3NumCaptures > 0
+			|| ( gles3SceneActive && ( gles3SceneSMAA || gles3SceneTemporal ) ) || tr.takingScreenshot || ( !gles3Frame.active && !gles3SceneActive ) || RB_TileOffsetX() != 0 || RB_TileOffsetY() != 0
+			|| ( r_crt.GetBool() && r_crtAmount.GetFloat() > 0.001f && !r_skipPostProcess.GetBool() ) ) {
+		return false;
+	}
+	const float brightness = idMath::ClampFloat( 0.0f, 16.0f, r_brightness.GetFloat() );
+	const float gamma = Max( r_gamma.GetFloat(), 0.001f );
+	if ( ( idMath::Fabs( brightness - 1.0f ) > 0.0001f || idMath::Fabs( gamma - 1.0f ) > 0.0001f ) && R_GLES3_FramebufferFetchMode() == 0 ) {
+		return false;
+	}
+	int scanned = 0;
+	for ( const emptyCommand_t *cmd = gles3ViewNextCommand; cmd != NULL && ++scanned <= 4096; cmd = R_GLES3_NextCommand( cmd ) ) {
+		switch ( cmd->commandId ) {
+			case RC_DRAW_VIEW: {
+				const viewDef_t *view = reinterpret_cast<const drawSurfsCommand_t *>( cmd )->viewDef;
+				if ( view != NULL && view->viewEntitys != NULL && ( view->sceneResolutionScaled || RB_GLES3_PostViewNeedsFrameTarget( view )
+						|| view->renderWorld == NULL || view->renderWorld->mapName.Length() > 0 ) ) {
+					return false;
+				}
+				break;
+			}
+			case RC_SWAP_BUFFERS:
+				return true;
+			case RC_NOP:
+			case RC_SET_RENDERTEXTURE:
+			case RC_SET_POSTPROCESS_SOURCE_SIZE:
+			case RC_SET_POSTPROCESS_SOURCE_COLOR_SPACE:
+			case RC_SET_POSTPROCESS_SMAA_QUALITY:
+				break;
+			default:
+				return false;
+		}
+	}
+	return false;
+}
+
+/*
+====================
+RB_GLES3_MoveFrameToWindow
+
+The window is the frame from here on; the draw after this writes every pixel of it (its clear starts the pass). What
+that draw reads of the scene and the frame stays in their textures: their colour, and with depthRead their depth.
+====================
+*/
+void RB_GLES3_MoveFrameToWindow( bool depthRead ) {
+	if ( gles3SceneActive ) {
+		RB_GLES3_DiscardFrameSamples( !depthRead );
+		R_GLES3_SwapSurfaces();
+		gles3SceneActive = false;
+		gles3SceneSMAA = gles3SceneTemporal = false;
+		// nothing of the frame under the scene is wanted
+		if ( !gles3Frame.clearPending ) {
+			R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
+			static const GLenum everything[2] = { GL_COLOR_ATTACHMENT0, GL_DEPTH_STENCIL_ATTACHMENT };
+			glInvalidateFramebuffer( GL_FRAMEBUFFER, 2, everything );
+		}
+	} else {
+		RB_GLES3_DiscardFrameSamples( !depthRead );
+	}
+	gles3Frame.active = false;
+	gles3Frame.clearPending = false;
+	gles3BackdropImage = NULL;
+	R_GLES3_NotePendingClear();
+	R_SetDefaultFramebufferStandIn( 0 );
+	idRenderTexture::BindNull();
+	RB_GLES3_InvalidateGeometryState();
+	gles3WindowFrame = true;
+	gles3WindowOpaque = false;
+	gles3WindowClearColor[0] = gles3WindowClearColor[1] = gles3WindowClearColor[2] = 0.0f;
+	gles3WindowClearColor[3] = 1.0f;
+	gles3WindowClearPending = true;
+	RB_GLES3_ClearPendingSurface();
+	static bool logged = false;
+	if ( !logged ) {
+		logged = true;
+		common->Printf( "GLES3: the last effect of the view draws into the window, no present of the frame target\n" );
+	}
+}
+
+// the view's viewport and scissor are the whole surface it draws into
+bool RB_GLES3_ViewCoversFrame( const viewDef_t *view ) {
+	if ( !gles3Frame.active || backEnd.renderTexture != NULL || RB_TileOffsetX() != 0 || RB_TileOffsetY() != 0 ) {
+		return false;
+	}
+	const int width = view->viewport.x2 - view->viewport.x1 + 1;
+	const int height = view->viewport.y2 - view->viewport.y1 + 1;
+	return view->viewport.x1 == 0 && view->viewport.y1 == 0 && width == gles3Frame.width && height == gles3Frame.height
+		&& view->scissor.x1 <= 0 && view->scissor.y1 <= 0 && view->scissor.x2 >= width - 1 && view->scissor.y2 >= height - 1;
+}
+
+/*
+====================
+RB_GLES3_BeginCurrentRenderTarget / RB_GLES3_EndCurrentRenderTarget
+
+_currentRender as the target of an effect that writes the whole view, for the post process stages that begin with a copy
+of it. False where the copy is not the view's size (g_lowresFullscreenFX) or the image can't be made.
+====================
+*/
+static GLuint R_GLES3_CopyFramebuffer( void );
+
+bool RB_GLES3_BeginCurrentRenderTarget( int width, int height ) {
+	idImage *image = globalImages->currentRenderImage;
+	if ( image == NULL || ( cvarSystem->GetCVarBool( "g_lowresFullscreenFX" ) && ( width > 512 || height > 512 ) ) ) {
+		return false;
+	}
+	const idImageOpts &opts = image->GetOpts();
+	if ( !image->IsLoaded() || opts.format != FMT_RGBA8 || opts.numLevels != 1 || opts.width != width || opts.height != height ) {
+		image->RespecifyColorCopyTarget( width, height );
+		if ( !image->IsLoaded() || image->GetOpts().width != width || image->GetOpts().height != height ) {
+			return false;
+		}
+	}
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, R_GLES3_CopyFramebuffer() );
+	glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image->GetDeviceHandle(), 0 );
+	static const GLenum color[1] = { GL_COLOR_ATTACHMENT0 };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, color );
+	glViewport( 0, 0, width, height );
+	return true;
+}
+
+void RB_GLES3_EndCurrentRenderTarget( void ) {
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, R_GLES3_CopyFramebuffer() );
+	glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0 );
+	RB_GLES3_RebindDrawTarget();
+	backEnd.c_copyFrameBuffer++;
+}
+
+/*
+====================
+RB_GLES3_FrameColorResolved / RB_GLES3_FrameDepthTexture / RB_GLES3_FrameFreshColor
+
+The surface's own colour and depth for an effect that writes every pixel: its colour texture (the renderbuffers'
+samples resolved into it), its depth where it is in a texture (0 otherwise), and a fresh colour texture in its place
+for an effect that draws into the same surface: the old one, where the effect reads it, is handed back for
+R_GLES3_ReleaseTarget after the draw. With renderbuffers nothing is replaced: the surface does not draw into the texture.
+====================
+*/
+GLuint RB_GLES3_FrameColorResolved( int &width, int &height ) {
+	if ( !r_gles3LateWindow.GetBool() || !gles3Frame.active || backEnd.renderTexture != NULL ) {
+		return 0;
+	}
+	( void )RB_GLES3_FrameReadFramebuffer( 0, 0, gles3Frame.width, gles3Frame.height );
+	width = gles3Frame.width;
+	height = gles3Frame.height;
+	return gles3Frame.colorTexture;
+}
+
+GLuint RB_GLES3_FrameDepthTexture( void ) {
+	return gles3Frame.active && backEnd.renderTexture == NULL && gles3Frame.depthTexture ? gles3Frame.depthStencil : 0;
+}
+
+bool RB_GLES3_FrameFreshColor( GLuint &replaced, bool read ) {
+	replaced = 0;
+	if ( read && gles3Frame.mode != GLES3_MSAA_RENDERBUFFERS ) {
+		const gles3TargetDesc_t desc = { false, gles3Frame.width, gles3Frame.height, gles3Frame.colorFormat, 0, false, true };
+		const GLuint fresh = R_GLES3_AcquireTarget( desc, gles3SceneActive ? "scene colour" : "frame colour" );
+		if ( fresh == 0 ) {
+			return false;
+		}
+		replaced = gles3Frame.colorTexture;
+		gles3Frame.colorTexture = fresh;
+		if ( !R_GLES3_AttachFrame() ) {
+			gles3Frame.colorTexture = replaced;
+			replaced = 0;
+			( void )R_GLES3_AttachFrame();
+			R_GLES3_ReleaseTarget( fresh, false );
+			return false;
+		}
+	}
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
+	static const GLenum color[1] = { GL_COLOR_ATTACHMENT0 };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, color );
+	return true;
 }
 
 /*
@@ -1328,6 +1565,7 @@ bool RB_GLES3_BeginFrame( GLenum drawBuffer, const emptyCommand_t *frameCommands
 	gles3WindowFrame = false;
 	gles3WindowClearPending = false;
 	gles3WindowOpaque = false;
+	gles3FrameDepthRead = r_gles3LateWindow.GetBool() && RB_GLES3_FrameDepthReadWanted( frameCommands );
 	R_SetDefaultFramebufferStandIn( 0 );
 	if ( drawBuffer != GL_BACK || r_frontBuffer.GetBool() || !r_gles3FrameTarget.GetBool()
 			|| glConfig.vidWidth <= 0 || glConfig.vidHeight <= 0 ) {
@@ -1395,9 +1633,7 @@ once at the end of the view; the scene's depth and stencil are never stored. Fal
 (no float target here, or a render texture of the game's).
 ====================
 */
-static GLuint RB_GLES3_FrameReadFramebuffer( int x, int y, int width, int height );
 static void RB_GLES3_ResolveBlit( int x, int y, int width, int height, int dstX, int dstY, GLbitfield mask );
-static void RB_GLES3_DiscardFrameSamples( bool depthStencil );
 static void RB_GLES3_SceneTakeFrameSubviews( GLuint frameColor );
 
 bool RB_GLES3_BeginSceneTarget( void ) {
@@ -1568,9 +1804,13 @@ void RB_GLES3_EndSceneTarget( void ) {
 	// temporal tail reads copied out, then the samples given up (RB_GLES3_DiscardFrameSamples)
 	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
 	( void )RB_GLES3_FrameReadFramebuffer( x, y, width, height );
-	gles3SceneDepthCopied = gles3SceneTemporal
-		&& RB_GLES3_CopyFrameDepthToImage( globalImages->currentDepthImage, x, y, regionWidth, regionHeight );
-	RB_GLES3_DiscardFrameSamples( true );
+	// (a scene of the target's size in a texture: the temporal tail reads that, no copy)
+	const bool wholeScene = x == 0 && y == 0 && regionWidth == gles3Frame.width && regionHeight == gles3Frame.height;
+	const GLuint depthInPlace = gles3SceneTemporal && wholeScene ? RB_GLES3_FrameDepthTexture() : 0;
+	RB_GLES3_PostReadDepthFrom( depthInPlace );
+	gles3SceneDepthCopied = gles3SceneTemporal && ( depthInPlace != 0
+		|| RB_GLES3_CopyFrameDepthToImage( globalImages->currentDepthImage, x, y, regionWidth, regionHeight ) );
+	RB_GLES3_DiscardFrameSamples( depthInPlace == 0 );
 	const GLuint sceneColor = gles3Frame.colorTexture;
 	const float sceneWidth = static_cast<float>( gles3Frame.width );
 	const float sceneHeight = static_cast<float>( gles3Frame.height );
@@ -1588,12 +1828,18 @@ void RB_GLES3_EndSceneTarget( void ) {
 	}
 	gles3SceneTemporal = false;
 	gles3SceneDepthCopied = false;
+	RB_GLES3_PostReadDepthFrom( 0 );
 
 	// r_postAA: the edges and their blend weights from what the frame shows, in targets of their own before the frame
 	const GLuint smaaSource = temporal ? temporalImage.texture : sceneColor;
 	const float *smaaTransform = temporal ? temporalImage.transform : sceneTransform;
 	const bool smaa = gles3SceneSMAA && RB_GLES3_SMAAWeights( smaaSource, smaaTransform, width, height );
 	gles3SceneSMAA = false;
+	const bool wholeFrame = x == 0 && y == 0 && width >= glConfig.vidWidth && height >= glConfig.vidHeight;
+	if ( wholeFrame && RB_GLES3_FrameCanMoveToWindow() ) {
+		// this draw and all that follow it go into the window
+		RB_GLES3_MoveFrameToWindow( depthInPlace != 0 );
+	} else {
 	R_GLES3_SwapSurfaces();
 	gles3SceneActive = false;
 	R_SetDefaultFramebufferStandIn( gles3Frame.fbo );
@@ -1606,6 +1852,7 @@ void RB_GLES3_EndSceneTarget( void ) {
 		R_GLES3_NotePendingClear();
 	}
 	RB_GLES3_ClearPendingSurface();
+	}
 
 	// the view's region of the scene into the frame, its range clamped: SMAA's blend, the temporal tail's present, or
 	// a blit
@@ -2068,8 +2315,27 @@ void RB_GLES3_ResolveSceneResolutionScale( void ) {
 	if ( sourceWidth <= 0 || sourceHeight <= 0 || ( sourceWidth == viewWidth && sourceHeight == viewHeight ) ) {
 		return;
 	}
-	const gles3TargetDesc_t desc = { false, sourceWidth, sourceHeight, gles3Frame.colorFormat, 0, false,
-		r_resolutionScaleMode.GetInteger() != RB_RESOLUTION_SCALE_MODE_NEAREST };
+	// the frame's own colour read in its corner, the display all of the window or of a fresh colour of the frame: nothing
+	// copied, nothing loaded. (Nearest needs a texture with that filter: the copy)
+	const bool nearest = r_resolutionScaleMode.GetInteger() == RB_RESOLUTION_SCALE_MODE_NEAREST;
+	int frameWidth = 0;
+	int frameHeight = 0;
+	const bool wholeFrame = outX == 0 && outY == 0 && viewWidth == glConfig.vidWidth && viewHeight == glConfig.vidHeight
+		&& gles3Frame.width == glConfig.vidWidth && gles3Frame.height == glConfig.vidHeight;
+	const GLuint frameColor = !nearest && wholeFrame ? RB_GLES3_FrameColorResolved( frameWidth, frameHeight ) : 0;
+	GLuint replaced = 0;
+	bool inPlace = false;
+	if ( frameColor != 0 ) {
+		// (inside the HDR scene target SMAA still reads the display it fills)
+		if ( RB_GLES3_FrameCanMoveToWindow() ) {
+			RB_GLES3_MoveFrameToWindow( false );
+			inPlace = true;
+		} else if ( RB_GLES3_FrameFreshColor( replaced, true ) ) {
+			inPlace = true;
+		}
+	}
+	const gles3TargetDesc_t desc = { false, sourceWidth, sourceHeight, gles3Frame.colorFormat, 0, false, !nearest };
+	if ( !inPlace ) {
 	gles3ScaleTexture = R_GLES3_AcquireTarget( desc, "r_screenFraction" );
 	if ( gles3ScaleTexture == 0 ) {
 		tr.resolutionScaleSuppressed = true;
@@ -2080,7 +2346,14 @@ void RB_GLES3_ResolveSceneResolutionScale( void ) {
 	glDisable( GL_SCISSOR_TEST );
 	glCopyImageSubData( gles3Frame.colorTexture, GL_TEXTURE_2D, 0, viewX, viewY, 0, gles3ScaleTexture, GL_TEXTURE_2D, 0,
 		0, 0, 0, sourceWidth, sourceHeight, 1 );
+	}
 	idRenderTexture::BindNull();
+	glDisable( GL_SCISSOR_TEST );
+	const GLuint source = inPlace ? frameColor : gles3ScaleTexture;
+	// the scene's region of the source: its size, its corner
+	const float region[4] = {
+		inPlace ? static_cast<float>( sourceWidth ) / frameWidth : 1.0f, inPlace ? static_cast<float>( sourceHeight ) / frameHeight : 1.0f,
+		inPlace ? static_cast<float>( viewX ) / frameWidth : 0.0f, inPlace ? static_cast<float>( viewY ) / frameHeight : 0.0f };
 
 	// drawn over the whole view: bilinear, nearest, or (r_resolutionScaleMode 2) with resolutionscale.fs' unsharp mask
 	const bool sharpen = r_resolutionScaleMode.GetInteger() == RB_RESOLUTION_SCALE_MODE_SHARPEN;
@@ -2088,8 +2361,15 @@ void RB_GLES3_ResolveSceneResolutionScale( void ) {
 	if ( program != NULL ) {
 		R_GLES3_SetParm( RP_POST_0, 1.0f / sourceWidth, 1.0f / sourceHeight, 1.0f / sourceWidth, 1.0f / sourceHeight );
 		R_GLES3_SetParm( RP_POST_1, idMath::ClampFloat( 0.0f, 1.5f, r_resolutionScaleSharpness.GetFloat() ), 0.0f, 0.0f, 0.0f );
+		R_GLES3_SetParm( RP_POST_2, region );
+		R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
 	} else {
-		program = R_GLES3_Program( GLES3_PROG_BLIT, 0 );
+		program = R_GLES3_Program( GLES3_PROG_BLIT, inPlace ? GLES3_VAR_PROGRAM_C : 0 );
+		R_GLES3_SetParm( RP_TEXMATRIX_S, region );
+		if ( inPlace ) {
+			R_GLES3_SetParm( RP_USER_0, region[2] + 0.5f / frameWidth, region[3] + 0.5f / frameHeight,
+				region[2] + region[0] - 0.5f / frameWidth, region[3] + region[1] - 0.5f / frameHeight );
+		}
 	}
 	if ( program != NULL ) {
 		glViewport( outX, outY, viewWidth, viewHeight );
@@ -2097,12 +2377,13 @@ void RB_GLES3_ResolveSceneResolutionScale( void ) {
 		GL_Cull( CT_TWO_SIDED );
 		glDisable( GL_STENCIL_TEST );
 		GL_SelectTexture( 0 );
-		R_BindTextureForDirectAccess( GL_TEXTURE_2D, gles3ScaleTexture );
-		R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
+		R_BindTextureForDirectAccess( GL_TEXTURE_2D, source );
 		R_GLES3_UseProgram( program );
 		RB_GLES3_DrawFullscreenTriangle();
+		R_BindTextureForDirectAccess( GL_TEXTURE_2D, 0 );
 		GL_Cull( CT_FRONT_SIDED );
 	}
+	R_GLES3_ReleaseTarget( replaced, false );
 	R_GLES3_ReleaseTarget( gles3ScaleTexture, false );
 	gles3ScaleTexture = 0;
 	glScissor( outX, outY, viewWidth, viewHeight );

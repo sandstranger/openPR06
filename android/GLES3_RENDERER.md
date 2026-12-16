@@ -169,6 +169,22 @@ Every step above is written; none was run on a device before it was committed (t
   of 8 bytes a pixel in RGBA16F) and the composite's read of it are gone. MSAA, depth of field, motion blur, a view off
   the target's corner and `r_gles3FramebufferFetch 0` keep the copy. The fetch variant checked on desktop ANGLE
   (compiled, linked, an RGBA16F target's pixel read back as written).
+- The last effect of a frame draws into the window (2026-12-17, checked on the desktop stand, not yet run on a device;
+  `r_gles3LateWindow`, `RB_GLES3_FrameCanMoveToWindow` / `RB_GLES3_MoveFrameToWindow`). A frame with an effect went back
+  into the frame target and through the present, stored and read once for nothing (with MSAA in all its samples). Now
+  SMAA's blend, the temporal present, the resolution scale, depth of field, motion blur, bloom and tone mapping draw
+  straight into the window when nothing after them reads the frame, the glow and the HUD after them in the same pass.
+  The effects read the surface's own colour texture and, with one sample, its own depth texture instead of copies;
+  where the view goes on (post process stages with glass or heat haze) the effect draws `_currentRender` itself, which
+  those stages copied next, and the surface starts from it without loading its colour. 720p, loads + stores + copies,
+  frames with and without glass: motion blur 47 -> 17 MB, depth of field 51 -> 21, tone mapping 28 -> 21, resolution
+  scale 33 -> 14, temporal AA 44 -> 33, SMAA 27 -> 24, MSAA 4x with bloom, tone mapping and motion blur 252 -> 109.
+- The light's dark pixels (2026-12-17, frame for frame the same on the stand): 2.3 light layers a pixel on six maps (lotaa
+  5, its worst view 8), 24% of them where the light's own images are black, 20% on surfaces facing away. The
+  interaction programs read the light's images first and discard there before the maps of the surface are read
+  (`r_gles3ShadowSkipDark` 0: every pixel).
+- The frame's shadow atlas takes three quarters of a power of two as well (`R_GLES3_FrameAtlasEdge`): a pass writes all of
+  its atlas, and one block past 2048 made it 4096.
 - Fewer render passes a frame (2026-12-14, not yet run on a device; the roadhouse frame bound 9 framebuffers):
   - a frame that needs nothing of the frame target (no MSAA, HDR scene, SMAA, temporal AA, depth of field, motion blur,
     CRT, resolution scale, RC_COPY_RENDER captures, depth copies, screenshot; brightness / gamma need a framebuffer
