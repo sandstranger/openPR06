@@ -62,7 +62,7 @@ static idCVar r_gles3WorldMergeOnDefaulted( "r_gles3WorldMergeOnDefaulted", "0",
 	"set once the OpenGL ES 3.2 renderer has put r_gles3WorldMerge to 1, its default" );
 
 // the multi light draws are off by default (gles3_LightBatch.cpp): a 1 the config kept is put back to 0 once, the
-// player's choice stands after that
+// player's choice stands after that (made 2026-12-12, when they cost draws)
 extern idCVar r_gles3LightBatching;
 static idCVar r_gles3LightBatchingOffReset( "r_gles3LightBatchingOffReset", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"set once the OpenGL ES 3.2 renderer has put r_gles3LightBatching back to 0, its default" );
@@ -100,11 +100,12 @@ void RB_GLES3_EndFrameStats( void ) {
 			s.indexes[GLES3_DRAW_LIGHTING] / 3, s.draws[GLES3_DRAW_SHADOW], s.indexes[GLES3_DRAW_SHADOW] / 3, s.draws[GLES3_DRAW_POST],
 			s.instancedDraws, s.instances, s.mergedDraws, s.mergedSurfaces, cache.framebufferMisses, s.programBinds,
 			cache.textureMisses, gles3FrameStatsStart != 0 ? static_cast<int>( now - gles3FrameStatsStart ) : 0 );
-		common->Printf( "  lights %d (%d with stencil shadows, %d depth bounded), %d of them in %d multi light draws for %d light stage / surface pairs"
-			" | %d ranges in multi draws indirect | light instances: %d lights without shadows, %d light / surface pairs in %d"
-			" draws (%d with triangle masks)\n",
-			s.lights, s.stencilLights, s.lightDepthBounds, s.batchedLights, s.batchModelDraws, s.batchPairs, s.multiDrawCommands,
-			s.lightInstanceLights, s.lightInstancePairs, s.lightInstanceDraws, s.lightInstanceMasked );
+		common->Printf( "  lights %d (%d with stencil shadows, %d depth bounded) | light instances: %d lights, %d light / surface pairs in %d"
+			" draws (%d with triangle masks) and %d multi light draws (%d light stage / surface pairs) | multi draws indirect: %d ranges and"
+			" commands; %d draws of different geometry: %d geometries, %d instances; %d blocks copied into the pool\n",
+			s.lights, s.stencilLights, s.lightDepthBounds, s.lightInstanceLights, s.lightInstancePairs, s.lightInstanceDraws,
+			s.lightInstanceMasked, s.batchModelDraws, s.batchPairs, s.multiDrawCommands, s.mixedDraws, s.mixedCommands, s.mixedInstances,
+			s.poolCopies );
 		common->Printf( "  shadow maps: %d lights, %d maps, %d caster draws (%d merged world, %d instanced, %d single), %d point "
 			"faces culled | cache: %d read directly, %d copied under dynamic casters, %d drawn again | not cached: %d no cache, "
 			"%d moving, %d parallel or cascaded, %d no static caster, %d no contents, %d cache full, %d shared\n",
@@ -153,6 +154,8 @@ void RB_ShutdownScenePostProcess( void ) {
 	if ( glConfig.isInitialized ) {
 		R_GLES3_Cinematics_PurgeGL();
 		R_GLES3_WorldMerge_PurgeGL();
+		R_GLES3_GeometryPool_PurgeGL();
+		R_GLES3_LightImages_PurgeGL();
 		R_GLES3_ShadowBatches_PurgeGL();
 		R_GLES3_Shadows_PurgeGL();
 		R_GLES3_Targets_PurgeGL();
@@ -165,6 +168,8 @@ void R_GLES3_ContextShutdown( void ) {
 	R_GLES3_Cinematics_Forget();
 	R_GLES3_LightBatch_Shutdown();
 	R_GLES3_WorldMerge_Shutdown();
+	R_GLES3_GeometryPool_Shutdown();
+	R_GLES3_LightImages_Shutdown();
 	R_GLES3_Shadows_Shutdown();
 	R_GLES3_Targets_Shutdown();
 	R_GLES3_Programs_Shutdown();
@@ -561,6 +566,8 @@ void RB_GLES3_PrepareViewGroup( const emptyCommand_t *cmd ) {
 		RB_GLES3_InvalidateGeometryState();
 		R_GLES3_SetParm( RP_TEXTURE_LOD_BIAS, globalImages->AppliedLodBias(), 0.0f, 0.0f, 0.0f );
 		RB_GLES3_DrawCategory( GLES3_DRAW_SHADOW );
+		RB_GLES3_PoolView( views[i] );
+		RB_GLES3_PoolLightImages( views[i] );
 		RB_GLES3_ShadowAtlasPass();
 		if ( views[i] == root ) {
 			RB_GLES3_PrepareSSAO();
@@ -612,6 +619,8 @@ static void RB_GLES3_DrawView( void ) {
 		RB_GLES3_ShadowRestoreView( backEnd.viewDef );
 	} else {
 		RB_GLES3_DrawCategory( GLES3_DRAW_SHADOW );
+		RB_GLES3_PoolView( backEnd.viewDef );
+		RB_GLES3_PoolLightImages( backEnd.viewDef );
 		RB_GLES3_ShadowAtlasPass();
 		if ( !view2D ) {
 			RB_GLES3_PrepareSSAO();

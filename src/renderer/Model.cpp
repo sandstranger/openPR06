@@ -74,12 +74,13 @@ idCVar idRenderModelStatic::r_slopNormal( "r_slopNormal", "0.02", CVAR_RENDERER,
 #else
 #define R_STATIC_BATCHING_DEFAULT "0"
 #endif
-// The OpenGL ES 3.2 tile renderer merges the world itself (r_gles3WorldMerge, gles3_WorldMerge.cpp): the visible area
-// surfaces of a material in one draw, each light's triangles of them, every shadow tile's casters. The world's batches
-// undo it: each is an entity of its own (a space the merge does not join with the world's or another batch's), drawn
-// whole wherever one of its areas is seen and cast whole into every light it reaches. Six PREY maps on its Linux stand
-// (24 views, shadow maps): 4348 draws without them, 5428 with them; shadow draws 605 against 1437, shadow triangles
-// 272870 against 419919; the frames the same. The models' batches cost nothing there and stay.
+// The OpenGL ES 3.2 tile renderer draws the visible surfaces of a material together itself, the world's with the models'
+// (gles3_GeometryPool.cpp; r_gles3WorldMerge where the driver lacks multi draws). The world's batches save it nothing: each
+// is drawn whole wherever one of its areas is seen and lit and cast whole by every light it reaches. They used to cost a
+// quarter more draws (4348 to 5428 over 24 views of six PREY maps on its Linux stand, 2026-12-15: every batch was an entity
+// with a space of its own, which the merge did not join); since the spaces are compared by their matrices and the pool
+// takes any geometry it is 3 % (93.9 to 96.7 draws a view, 4 % more lit triangles; the frames the same, 2026-12-16): what is
+// left is their coarser culling. The models' batches cost nothing there and stay.
 #if defined( OPR06_GLES3 )
 #define R_STATIC_BATCHING_WORLD_DEFAULT "0"
 #else

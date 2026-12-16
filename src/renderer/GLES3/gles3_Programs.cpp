@@ -184,7 +184,7 @@ static const char *const gles3ProgramNames[GLES3_NUM_BUILTIN_PROGRAMS] = {
 	"radialBlur", "screenProcess",
 	"skin", "interactionMasked", "cloth", "hair", "parallaxExp", "deformInteraction", "parallax", "interactionExp",
 	"atmosphere", "interactionLiquid",
-	"glowBlur", "shadowCaster", "interactionMulti", "shadowCacheCopy",
+	"glowBlur", "shadowCaster", "shadowCacheCopy",
 	"postBloomExtract", "postDownsample", "postBlur", "postComposite", "postLuminance", "postSSAO",
 	"postDOF", "postMotionVectors", "postMotionBlur", "postCRT", "postSMAA",
 	"postTemporal", "postTemporalPresent", "postUnderwater", "postOutline", "postRimlight", "postCelWorldOutline",
@@ -252,6 +252,14 @@ static idStr R_GLES3_ProgramPrelude( int variant, bool fragment ) {
 	}
 	if ( variant & GLES3_VAR_LIGHT_INSTANCES ) {
 		prelude += "#define LIGHT_INSTANCES 1\n";
+		// the multi light draws' slots (gles3_LightBatch.cpp)
+		const int slots = variant & ( GLES3_VAR_PROGRAM_C | GLES3_VAR_PROGRAM_D );
+		if ( slots != 0 ) {
+			prelude += va( "#define LIGHT_SLOTS %d\n", slots == GLES3_VAR_PROGRAM_C ? 2 : slots == GLES3_VAR_PROGRAM_D ? 3 : 4 );
+		}
+	}
+	if ( variant & GLES3_VAR_LIGHT_ARRAY ) {
+		prelude += "#define LIGHT_ARRAY 1\n";
 	}
 	if ( variant & GLES3_VAR_TRIANGLE_MASK ) {
 		prelude += "#define TRIANGLE_MASK 1\n";

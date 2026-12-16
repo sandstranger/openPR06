@@ -499,6 +499,9 @@ void R_PrecacheLevelMaterialPrograms( void ) {
 		return;
 	}
 	R_GLES3_WarmPrograms();
+	// what the level before drew and lit with leaves the shared buffers and arrays
+	R_GLES3_GeometryPool_PurgeGL();
+	R_GLES3_LightImages_PurgeGL();
 }
 
 void R_ReloadARBPrograms_f( const idCmdArgs &args ) {

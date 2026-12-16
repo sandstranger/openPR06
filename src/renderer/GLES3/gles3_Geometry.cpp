@@ -92,10 +92,10 @@ struct gles3Stream_t {
 	int		used;
 };
 
-// the vertices, the indexes, the multi draws' indirect commands
-static gles3Stream_t gles3Streams[3] = { { GL_ARRAY_BUFFER, 0, 0 }, { GL_ELEMENT_ARRAY_BUFFER, 0, 0 },
-	{ GL_DRAW_INDIRECT_BUFFER, 0, 0 } };
-static const int GLES3_NUM_STREAMS = 3;
+// the vertices, the indexes, the multi draws' indirect commands, the light instances' lights
+static gles3Stream_t gles3Streams[4] = { { GL_ARRAY_BUFFER, 0, 0 }, { GL_ELEMENT_ARRAY_BUFFER, 0, 0 },
+	{ GL_DRAW_INDIRECT_BUFFER, 0, 0 }, { GL_UNIFORM_BUFFER, 0, 0 } };
+static const int GLES3_NUM_STREAMS = 4;
 
 static void R_GLES3_BindStream( const gles3Stream_t &stream ) {
 	if ( stream.target == GL_ARRAY_BUFFER ) {
@@ -108,13 +108,15 @@ static void R_GLES3_BindStream( const gles3Stream_t &stream ) {
 }
 
 // The data in the stream of its target, bound there; its offset, -1 if it does not fit
-static int R_GLES3_Stream( gles3Stream_t &stream, const void *data, int bytes ) {
-	if ( bytes <= 0 || bytes > GLES3_STREAM_BYTES ) {
+// (reserve: the bytes it takes, when they are more; alignment a power of two)
+static int R_GLES3_Stream( gles3Stream_t &stream, const void *data, int bytes, int alignment = 16, int reserve = 0 ) {
+	reserve = Max( reserve, bytes );
+	if ( bytes <= 0 || reserve > GLES3_STREAM_BYTES ) {
 		return -1;
 	}
 	R_GLES3_BindStream( stream );
-	const int offset = ( stream.used + 15 ) & ~15;
-	if ( stream.buffer == 0 || offset + bytes > GLES3_STREAM_BYTES ) {
+	const int offset = ( stream.used + alignment - 1 ) & ~( alignment - 1 );
+	if ( stream.buffer == 0 || offset + reserve > GLES3_STREAM_BYTES ) {
 		if ( stream.buffer == 0 ) {
 			glGenBuffers( 1, &stream.buffer );
 			R_GLES3_BindStream( stream );
@@ -122,7 +124,7 @@ static int R_GLES3_Stream( gles3Stream_t &stream, const void *data, int bytes ) 
 		// fresh storage: the draws of the old one keep it until they are done
 		glBufferData( stream.target, GLES3_STREAM_BYTES, NULL, GL_STREAM_DRAW );
 		stream.used = 0;
-		return R_GLES3_Stream( stream, data, bytes );
+		return R_GLES3_Stream( stream, data, bytes, alignment, reserve );
 	}
 	void *mapped = glMapBufferRange( stream.target, offset, bytes, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT );
 	if ( mapped == NULL ) {
@@ -131,7 +133,7 @@ static int R_GLES3_Stream( gles3Stream_t &stream, const void *data, int bytes ) 
 		memcpy( mapped, data, bytes );
 		glUnmapBuffer( stream.target );
 	}
-	stream.used = offset + bytes;
+	stream.used = offset + reserve;
 	return offset;
 }
 
@@ -154,9 +156,14 @@ static idCVar r_gles3MultiDrawIndirect( "r_gles3MultiDrawIndirect", "1", CVAR_RE
 	"GL_EXT_multi_draw_indirect and it drew its test right when the context was made" );
 
 static bool gles3MultiDrawIndirect = false;	// the driver has it and it passed the test (this context)
+static bool gles3BaseInstances = false;		// and GL_EXT_base_instance, with its own test
 
 bool RB_GLES3_MultiDrawIndirect( void ) {
 	return gles3MultiDrawIndirect && r_gles3MultiDrawIndirect.GetBool();
+}
+
+bool RB_GLES3_MultiDrawBaseInstances( void ) {
+	return gles3BaseInstances && RB_GLES3_MultiDrawIndirect();
 }
 
 // several ranges of an index buffer in one draw (RB_GLES3_DrawIndexRanges): indirect, or EXT_multi_draw_arrays
@@ -199,15 +206,21 @@ quads over columns 0, 2 and 4, the first from the start of the indexes, the
 second from its own (firstIndex 6), the third from the first's indexes with
 base vertex 8. Columns 0, 2, 4 white and 1, 3, 5 black, no GL error: NULL;
 else what went wrong. Its objects are its own, made and deleted here.
+
+baseInstances: the colour is an instance's (an attribute with divisor 1:
+black, red, green, red, blue, white), the first command's base instance 1, the
+second's 2 with two instances (green, then red over it), the third's 4: the
+columns red, red, blue. A driver that ignores the base instance draws them
+from black on.
 ====================
 */
-static const char *R_GLES3_RunMultiDrawIndirectTest( void ) {
+static const char *R_GLES3_RunMultiDrawIndirectTest( bool baseInstances ) {
 	static char failure[128];
 	static const int WIDTH = 6;
-	static const char *const vsSource = "#version 320 es\nlayout(location = 0) in vec4 a_position;\n"
-		"void main() { gl_Position = a_position; }\n";
-	static const char *const fsSource = "#version 320 es\nprecision mediump float;\nlayout(location = 0) out vec4 fragColor;\n"
-		"void main() { fragColor = vec4( 1.0 ); }\n";
+	static const char *const vsSource = "#version 320 es\nlayout(location = 0) in vec4 a_position;\nlayout(location = 1) in vec4 a_color;\n"
+		"flat out mediump vec4 v_color;\nvoid main() { gl_Position = a_position; v_color = a_color; }\n";
+	static const char *const fsSource = "#version 320 es\nprecision mediump float;\nflat in mediump vec4 v_color;\n"
+		"layout(location = 0) out vec4 fragColor;\nvoid main() { fragColor = v_color; }\n";
 
 	const GLuint vs = R_GLES3_TestShader( GL_VERTEX_SHADER, vsSource );
 	const GLuint fs = R_GLES3_TestShader( GL_FRAGMENT_SHADER, fsSource );
@@ -248,23 +261,35 @@ static const char *R_GLES3_RunMultiDrawIndirectTest( void ) {
 		}
 	}
 	static const glIndex_t indexes[18] = { 0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 0, 1, 2, 0, 2, 3 };
-	static const gles3DrawCommand_t commands[3] = { { 6, 1, 0, 0, 0 }, { 6, 1, 6, 0, 0 }, { 6, 1, 12, 8, 0 } };
+	static const gles3DrawCommand_t plainCommands[3] = { { 6, 1, 0, 0, 0 }, { 6, 1, 6, 0, 0 }, { 6, 1, 12, 8, 0 } };
+	static const gles3DrawCommand_t instanceCommands[3] = { { 6, 1, 0, 0, 1 }, { 6, 2, 6, 0, 2 }, { 6, 1, 12, 8, 4 } };
+	static const float colors[6][4] = { { 0.0f, 0.0f, 0.0f, 1.0f }, { 1.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 1.0f, 0.0f, 1.0f },
+		{ 1.0f, 0.0f, 0.0f, 1.0f }, { 0.0f, 0.0f, 1.0f, 1.0f }, { 1.0f, 1.0f, 1.0f, 1.0f } };
 
 	GLuint vao = 0;
-	GLuint buffers[3] = { 0, 0, 0 };
+	GLuint buffers[4] = { 0, 0, 0, 0 };
 	GLuint renderbuffer = 0;
 	GLuint framebuffer = 0;
 	glGenVertexArrays( 1, &vao );
 	glBindVertexArray( vao );
-	glGenBuffers( 3, buffers );
+	glGenBuffers( 4, buffers );
 	glBindBuffer( GL_ARRAY_BUFFER, buffers[0] );
 	glBufferData( GL_ARRAY_BUFFER, sizeof( verts ), verts, GL_STATIC_DRAW );
 	glVertexAttribPointer( 0, 4, GL_FLOAT, GL_FALSE, 0, NULL );
 	glEnableVertexAttribArray( 0 );
+	if ( baseInstances ) {
+		glBindBuffer( GL_ARRAY_BUFFER, buffers[3] );
+		glBufferData( GL_ARRAY_BUFFER, sizeof( colors ), colors, GL_STATIC_DRAW );
+		glVertexAttribPointer( 1, 4, GL_FLOAT, GL_FALSE, 0, NULL );
+		glVertexAttribDivisor( 1, 1 );
+		glEnableVertexAttribArray( 1 );
+	} else {
+		glVertexAttrib4f( 1, 1.0f, 1.0f, 1.0f, 1.0f );
+	}
 	glBindBuffer( GL_ELEMENT_ARRAY_BUFFER, buffers[1] );
 	glBufferData( GL_ELEMENT_ARRAY_BUFFER, sizeof( indexes ), indexes, GL_STATIC_DRAW );
 	glBindBuffer( GL_DRAW_INDIRECT_BUFFER, buffers[2] );
-	glBufferData( GL_DRAW_INDIRECT_BUFFER, sizeof( commands ), commands, GL_STATIC_DRAW );
+	glBufferData( GL_DRAW_INDIRECT_BUFFER, sizeof( plainCommands ), baseInstances ? instanceCommands : plainCommands, GL_STATIC_DRAW );
 	glGenRenderbuffers( 1, &renderbuffer );
 	glBindRenderbuffer( GL_RENDERBUFFER, renderbuffer );
 	glRenderbufferStorage( GL_RENDERBUFFER, GL_RGBA8, WIDTH, 1 );
@@ -297,9 +322,10 @@ static const char *R_GLES3_RunMultiDrawIndirectTest( void ) {
 			idStr::snPrintf( failure, sizeof( failure ), "its test draw raised GL error 0x%04x", error );
 			result = failure;
 		} else {
+			static const int instanceWanted[WIDTH][3] = { { 255, 0, 0 }, { 0, 0, 0 }, { 255, 0, 0 }, { 0, 0, 0 }, { 0, 0, 255 }, { 0, 0, 0 } };
 			for ( int x = 0; x < WIDTH && result == NULL; x++ ) {
-				const int wanted = ( x & 1 ) == 0 ? 255 : 0;
 				for ( int c = 0; c < 3; c++ ) {
+					const int wanted = baseInstances ? instanceWanted[x][c] : ( x & 1 ) == 0 ? 255 : 0;
 					if ( abs( pixels[x * 4 + c] - wanted ) > 16 ) {
 						idStr::snPrintf( failure, sizeof( failure ), "its test drew column %d wrong (%d %d %d)", x,
 							pixels[x * 4 + 0], pixels[x * 4 + 1], pixels[x * 4 + 2] );
@@ -320,7 +346,7 @@ static const char *R_GLES3_RunMultiDrawIndirectTest( void ) {
 	glBindBuffer( GL_ARRAY_BUFFER, 0 );
 	glBindVertexArray( 0 );
 	glDeleteVertexArrays( 1, &vao );
-	glDeleteBuffers( 3, buffers );
+	glDeleteBuffers( 4, buffers );
 	glDeleteProgram( program );
 	return result;
 }
@@ -335,12 +361,15 @@ little - a driver, or ANGLE over a Vulkan device, may list the extension
 and draw it wrong (the BFG port turned its batching off on a Snapdragon 8+
 Gen 1 for that) - so it has to be in the context's own list, ES 3.1 or more
 (ES draws indirect only there), its entry point loaded, and a test of
-three commands drawn right. The state the test touched is the caches' to set
-again.
+three commands drawn right; then, the same way, whether its commands' base
+instances draw their own instances (GL_EXT_base_instance: the batches of
+different geometry, gles3_GeometryPool.cpp). The state the test touched is
+the caches' to set again.
 ====================
 */
 static void R_GLES3_TestMultiDrawIndirect( void ) {
 	gles3MultiDrawIndirect = false;
+	gles3BaseInstances = false;
 	const char *failure = NULL;
 	if ( !GLAD_GL_ES_VERSION_3_1 ) {
 		failure = "the context is below OpenGL ES 3.1";
@@ -349,7 +378,15 @@ static void R_GLES3_TestMultiDrawIndirect( void ) {
 	} else if ( !GLAD_GL_EXT_multi_draw_indirect || glMultiDrawElementsIndirectEXT == NULL ) {
 		failure = "listed, but glMultiDrawElementsIndirectEXT did not load";
 	} else {
-		failure = R_GLES3_RunMultiDrawIndirectTest();
+		failure = R_GLES3_RunMultiDrawIndirectTest( false );
+		gles3MultiDrawIndirect = failure == NULL;
+		if ( gles3MultiDrawIndirect ) {
+			const char *baseFailure = !GLAD_GL_EXT_base_instance || !R_GLES3_ContextListsExtension( "GL_EXT_base_instance" )
+				? "not listed by the driver" : R_GLES3_RunMultiDrawIndirectTest( true );
+			gles3BaseInstances = baseFailure == NULL;
+			common->Printf( "GLES3: GL_EXT_base_instance %s%s\n", gles3BaseInstances ? "used" : "not used: ",
+				baseFailure != NULL ? baseFailure : "" );
+		}
 		// the test's binds went past the caches: the array object, the buffers, the program, the state bits
 		if ( gles3Vao != 0 ) {
 			glBindVertexArray( gles3Vao );
@@ -359,7 +396,6 @@ static void R_GLES3_TestMultiDrawIndirect( void ) {
 		backEnd.glState.forceGlState = true;
 		backEnd.glState.faceCulling = -1;
 	}
-	gles3MultiDrawIndirect = failure == NULL;
 	common->Printf( "GLES3: GL_EXT_multi_draw_indirect %s%s\n", gles3MultiDrawIndirect ? "used" : "not used: ",
 		failure != NULL ? failure : "" );
 }
@@ -395,6 +431,7 @@ void R_GLES3_Geometry_Shutdown( void ) {
 	}
 	memset( &gles3Bound, 0, sizeof( gles3Bound ) );
 	gles3MultiDrawIndirect = false;
+	gles3BaseInstances = false;
 }
 
 void RB_GLES3_InvalidateGeometryState( void ) {
@@ -687,6 +724,8 @@ static const drawSurf_t *const *	gles3GroupSurfs = NULL;		// merged world surfac
 static int							gles3GroupNumSurfs = 0;
 static const float *				gles3GroupRows = NULL;		// instances' model rows
 static int							gles3GroupInstances = 0;
+static const gles3GeoPlace_t *		gles3GroupPlaces = NULL;	// a mixed group: gles3GroupSurfs of different geometry, each an instance
+static bool							gles3GroupOrdered = false;
 
 void RB_GLES3_BeginMergedGroup( const srfTriangles_t *tri, const drawSurf_t *const *surfs, int count ) {
 	gles3GroupTri = tri;
@@ -704,7 +743,36 @@ void RB_GLES3_BeginInstancedGroup( const srfTriangles_t *tri, const float *rows,
 	gles3GroupInstances = count;
 }
 
+void RB_GLES3_BeginMixedGroup( const srfTriangles_t *tri, const drawSurf_t *const *surfs, const gles3GeoPlace_t *places, const float *rows,
+		int count, bool ordered ) {
+	gles3GroupTri = tri;
+	gles3GroupSurfs = surfs;
+	gles3GroupNumSurfs = count;
+	gles3GroupRows = rows;
+	gles3GroupInstances = count;
+	gles3GroupPlaces = places;
+	gles3GroupOrdered = ordered;
+}
+
+// the mixed group's surfaces: those of one geometry that follow each other one command's instances
+static void RB_GLES3_DrawMixedGroup( void ) {
+	RB_GLES3_BeginBatch( gles3GroupPlaces[0], 3, gles3GroupOrdered );
+	for ( int first = 0; first < gles3GroupNumSurfs; ) {
+		const srfTriangles_t *tri = gles3GroupSurfs[first]->geo;
+		int run = 1;
+		while ( first + run < gles3GroupNumSurfs
+				&& R_GLES3_SameTriangles( tri, gles3GroupPlaces[first], gles3GroupSurfs[ first + run ]->geo, gles3GroupPlaces[ first + run ] ) ) {
+			run++;
+		}
+		memcpy( RB_GLES3_BatchInstances( run ), gles3GroupRows + first * 12, run * 12 * sizeof( float ) );
+		RB_GLES3_BatchCommand( tri, gles3GroupPlaces[first] );
+		first += run;
+	}
+	RB_GLES3_EndBatch();
+}
+
 void RB_GLES3_EndGroup( void ) {
+	gles3GroupPlaces = NULL;
 	gles3GroupTri = NULL;
 	gles3GroupSurfs = NULL;
 	gles3GroupNumSurfs = 0;
@@ -720,6 +788,10 @@ bool RB_GLES3_GroupInstanced( void ) {
 static bool RB_GLES3_DrawGroup( const srfTriangles_t *tri, int numIndexes ) {
 	if ( gles3GroupTri == NULL || tri != gles3GroupTri ) {
 		return false;
+	}
+	if ( gles3GroupPlaces != NULL ) {
+		RB_GLES3_DrawMixedGroup();
+		return true;
 	}
 	if ( gles3GroupRows != NULL ) {
 		if ( RB_GLES3_DrawElementsInstanced( tri, gles3GroupRows, gles3GroupInstances, numIndexes ) ) {
@@ -912,9 +984,96 @@ bool RB_GLES3_DrawIndexesInstanced( const glIndex_t *indexes, int numIndexes, co
 	return true;
 }
 
-// the idDrawVerts of the buffer from its start: the merged world (gles3_WorldMerge.cpp), base vertex 0
-void RB_GLES3_PointDrawVertsBuffer( GLuint vbo ) {
-	RB_GLES3_BindVerts( GLES3_LAYOUT_DRAWVERT, vbo, 0, sizeof( idDrawVert ) );
+// the idDrawVerts of the buffer from its start (the merged world, gles3_WorldMerge.cpp), or from their phase on (a batch's,
+// gles3_GeometryPool.cpp): base vertex 0
+void RB_GLES3_PointDrawVertsBuffer( GLuint vbo, int phase ) {
+	RB_GLES3_BindVerts( GLES3_LAYOUT_DRAWVERT, vbo, static_cast<uintptr_t>( phase ), sizeof( idDrawVert ) );
+}
+
+int RB_GLES3_StreamInstances( const float *rows, int bytes ) {
+	return R_GLES3_Stream( gles3Streams[0], rows, bytes );
+}
+
+int RB_GLES3_StreamIndexes( const glIndex_t *indexes, int numIndexes, GLuint &ibo ) {
+	const int offset = R_GLES3_Stream( gles3Streams[1], indexes, numIndexes * static_cast<int>( sizeof( glIndex_t ) ) );
+	ibo = gles3Streams[1].buffer;
+	return offset;
+}
+
+// the lights of the light instances' next draws at the uniform block binding 0 (the block's whole size bound: less is
+// undefined)
+bool RB_GLES3_BindLightData( const float *data, int vec4s ) {
+	static const int BLOCK_BYTES = GLES3_LIGHT_DATA_VEC4S * 4 * static_cast<int>( sizeof( float ) );
+	static const int BLOCK_ALIGNMENT = 256;		// GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT is at most this in ES 3
+	if ( vec4s <= 0 || vec4s > GLES3_LIGHT_DATA_VEC4S ) {
+		return false;
+	}
+	const int offset = R_GLES3_Stream( gles3Streams[3], data, vec4s * 4 * static_cast<int>( sizeof( float ) ), BLOCK_ALIGNMENT, BLOCK_BYTES );
+	if ( offset < 0 ) {
+		return false;
+	}
+	glBindBufferRange( GL_UNIFORM_BUFFER, 0, gles3Streams[3].buffer, offset, BLOCK_BYTES );
+	return true;
+}
+
+/*
+====================
+RB_GLES3_DrawInstanceCommands
+
+The commands over the bound vertices and the indexes of ibo, each command's
+instances those of the streamed rows (vec4s vec4 each, from rowsOffset on) its
+base instance starts at: one glMultiDrawElementsIndirectEXT. A lone command is
+a direct draw with its instances bound where they start (and so is every one
+where the base instance is not to be used).
+====================
+*/
+void RB_GLES3_DrawInstanceCommands( GLuint ibo, const gles3DrawCommand_t *commands, int numCommands, int rowsOffset, int vec4s ) {
+	if ( numCommands <= 0 || ibo == 0 ) {
+		return;
+	}
+	const GLsizei stride = static_cast<GLsizei>( vec4s * 4 * sizeof( float ) );
+	for ( int i = 0; i < vec4s; i++ ) {
+		glEnableVertexAttribArray( GLES3_ATTRIB_INSTANCE0 + i );
+	}
+	int instances = 0;
+	int total = 0;
+	for ( int i = 0; i < numCommands; i++ ) {
+		instances += static_cast<int>( commands[i].instanceCount );
+		total += static_cast<int>( commands[i].count * commands[i].instanceCount );
+	}
+	backEnd.pc.c_drawElements++;
+	backEnd.pc.c_drawIndexes += total;
+	gles3FrameStats.instancedDraws++;
+	gles3FrameStats.instances += instances;
+	gles3FrameStats.mixedDraws++;
+	gles3FrameStats.mixedCommands += numCommands;
+	gles3FrameStats.mixedInstances += instances;
+	const int offset = numCommands > 1 && RB_GLES3_MultiDrawBaseInstances()
+		? R_GLES3_Stream( gles3Streams[2], commands, numCommands * static_cast<int>( sizeof( gles3DrawCommand_t ) ) ) : -1;
+	idVertexCache::BindIndexBuffer( ibo );
+	if ( offset >= 0 ) {
+		glBindVertexBuffer( GLES3_BINDING_INSTANCE, gles3Streams[0].buffer, static_cast<GLintptr>( rowsOffset ), stride );
+		RB_GLES3_CountDraw( total );
+		gles3FrameStats.multiDrawCommands += numCommands;
+		glMultiDrawElementsIndirectEXT( GL_TRIANGLES, GL_INDEX_TYPE, reinterpret_cast<const void *>( static_cast<uintptr_t>( offset ) ),
+			numCommands, sizeof( gles3DrawCommand_t ) );
+		// (as RB_GLES3_DrawIndexRanges: ANGLE forgets the last direct draw's index offset with the buffer)
+		glBindBuffer( GL_ELEMENT_ARRAY_BUFFER, 0 );
+		glBindBuffer( GL_ELEMENT_ARRAY_BUFFER, ibo );
+	} else {
+		for ( int i = 0; i < numCommands; i++ ) {
+			const gles3DrawCommand_t &command = commands[i];
+			glBindVertexBuffer( GLES3_BINDING_INSTANCE, gles3Streams[0].buffer,
+				static_cast<GLintptr>( rowsOffset ) + static_cast<GLintptr>( command.baseInstance ) * stride, stride );
+			RB_GLES3_CountDraw( static_cast<int>( command.count * command.instanceCount ) );
+			glDrawElementsInstancedBaseVertex( GL_TRIANGLES, static_cast<GLsizei>( command.count ), GL_INDEX_TYPE,
+				reinterpret_cast<const void *>( static_cast<uintptr_t>( command.firstIndex ) * sizeof( glIndex_t ) ),
+				static_cast<GLsizei>( command.instanceCount ), command.baseVertex );
+		}
+	}
+	for ( int i = 0; i < vec4s; i++ ) {
+		glDisableVertexAttribArray( GLES3_ATTRIB_INSTANCE0 + i );
+	}
 }
 
 // the indexes through the backend's stream, over the bound vertices; false: they did not fit
@@ -953,7 +1112,7 @@ void RB_GLES3_DrawIndexRanges( GLuint ibo, const GLsizei *counts, const void *co
 			commands[i].instanceCount = 1;
 			commands[i].firstIndex = static_cast<GLuint>( reinterpret_cast<uintptr_t>( offsets[i] ) / sizeof( glIndex_t ) );
 			commands[i].baseVertex = gles3Bound.baseVertex;
-			commands[i].reservedMustBeZero = 0;	// a base instance needs EXT_base_instance
+			commands[i].baseInstance = 0;
 			total += counts[i];
 		}
 		const int offset = R_GLES3_Stream( gles3Streams[2], commands, numRanges * static_cast<int>( sizeof( gles3DrawCommand_t ) ) );

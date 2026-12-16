@@ -191,7 +191,6 @@ enum gles3ProgramId_t {
 	GLES3_PROG_INT_LIQUID,
 	GLES3_PROG_GLOW_BLUR,			// PREY's glow blur along one axis (gles3_Glow.cpp)
 	GLES3_PROG_SHADOW_CASTER,		// a shadow map's caster; PROGRAM_B a point light's (gles3_Shadows.cpp)
-	GLES3_PROG_INTERACTION_MULTI,	// up to four light stages of lights without stencil (gles3_LightBatch.cpp)
 	GLES3_PROG_SHADOW_CACHE_COPY,	// the shadow cache's depth into a frame atlas tile (gles3_Shadows.cpp)
 	// the scene's post process (gles3_Post.cpp)
 	GLES3_PROG_POST_BLOOM_EXTRACT,	// the scene into the first bloom level
@@ -247,9 +246,11 @@ enum {
 	GLES3_VAR_SHADOW_FACES = 1 << 22,	// INSTANCED shadow casters: an instance a caster, light and tile (a point face, a
 										// projected cascade), mapped into the tile and clipped to it (gl_ClipDistance,
 										// EXT_clip_cull_distance; gles3_Shadows.cpp's RB_GLES3_DrawInstancedCasters)
-	GLES3_VAR_LIGHT_INSTANCES = 1 << 23,	// INSTANCED interactions: an instance a light stage and space, the light from
-											// u_slots, clipped to its scissor (gles3_Passes.cpp's RB_GLES3_DrawLightInstances)
+	GLES3_VAR_LIGHT_INSTANCES = 1 << 23,	// INSTANCED interactions: an instance a light stage and space, the light and its
+											// shadow map from u_lights (gles3_Passes.cpp's RB_GLES3_DrawLightInstances)
 	GLES3_VAR_TRIANGLE_MASK = 1 << 24,		// LIGHT_INSTANCES: each triangle drawn for the instances its mask holds (u_tex7)
+	GLES3_VAR_LIGHT_ARRAY = 1 << 26,		// LIGHT_INSTANCES: the light's images layers of the arrays on units 2 and 3
+											// (gles3_LightImages.cpp), the instance names them
 	GLES3_VAR_SHADOW_EVERY = 1 << 25,		// r_gles3ShadowSkipDark 0: the receivers look their map up where the light leaves them dark too
 };
 
@@ -319,7 +320,7 @@ bool			RB_GLES3_DrawIndexesInstanced( const glIndex_t *indexes, int numIndexes, 
 // the context lists EXT_clip_cull_distance with four clip distances or more (asked once a context, gles3_Shadows.cpp)
 bool			R_GLES3_ClipDistancesAvailable( void );
 // a buffer of idDrawVerts from its start as the vertex attributes (the merged world)
-void			RB_GLES3_PointDrawVertsBuffer( GLuint vbo );
+void			RB_GLES3_PointDrawVertsBuffer( GLuint vbo, int phase = 0 );
 bool			RB_GLES3_DrawStreamIndexes( const glIndex_t *indexes, int numIndexes );
 // ranges of an index buffer over the bound vertices: one multi draw where the context has one
 void			RB_GLES3_DrawIndexRanges( GLuint ibo, const GLsizei *counts, const void *const *offsets, int numRanges );
@@ -329,12 +330,23 @@ struct gles3DrawCommand_t {
 	GLuint	instanceCount;
 	GLuint	firstIndex;
 	GLint	baseVertex;
-	GLuint	reservedMustBeZero;		// the base instance: EXT_base_instance's
+	GLuint	baseInstance;			// GL_EXT_base_instance's: 0 without it
 };
 // GL_EXT_multi_draw_indirect listed, loaded and drawn right by its test when the context was made (r_gles3MultiDrawIndirect)
 bool			RB_GLES3_MultiDrawIndirect( void );
+// and its commands' base instances drew their own instances by their test (GL_EXT_base_instance)
+bool			RB_GLES3_MultiDrawBaseInstances( void );
 // whether RB_GLES3_DrawIndexRanges draws several ranges in one call: indirect, or EXT_multi_draw_arrays
 bool			RB_GLES3_MultiDrawRanges( void );
+// the batches' pieces (gles3_GeometryPool.cpp): instances' rows, indexes through the streams (their offset, -1 if they do
+// not fit; ibo: the stream's buffer), and commands over the bound vertices, each its instances by its base instance
+int				RB_GLES3_StreamInstances( const float *rows, int bytes );
+int				RB_GLES3_StreamIndexes( const glIndex_t *indexes, int numIndexes, GLuint &ibo );
+// the light instances' lights (u_lights, uniform block binding 0): GLES3_LIGHT_DATA_VEC4S vec4 at most, the block's 16 KB,
+// what every ES 3 driver takes
+static const int GLES3_LIGHT_DATA_VEC4S = 1024;
+bool			RB_GLES3_BindLightData( const float *data, int vec4s );
+void			RB_GLES3_DrawInstanceCommands( GLuint ibo, const gles3DrawCommand_t *commands, int numCommands, int rowsOffset, int vec4s );
 
 /*
 A group draw (gles3_Passes.cpp, gles3_LightBatch.cpp): while one is begun, a draw of the group's triangles (its first
@@ -344,12 +356,62 @@ surface draws with draws the group. The programs take their INSTANCED variant wh
 */
 void			RB_GLES3_BeginMergedGroup( const srfTriangles_t *tri, const drawSurf_t *const *surfs, int count );
 void			RB_GLES3_BeginInstancedGroup( const srfTriangles_t *tri, const float *rows, int count );
+// surfaces of different geometry over one vertex buffer (gles3_GeometryPool.cpp): INSTANCED programs as for instances;
+// ordered: drawn in their order
+struct gles3GeoPlace_t;
+void			RB_GLES3_BeginMixedGroup( const srfTriangles_t *tri, const drawSurf_t *const *surfs, const gles3GeoPlace_t *places,
+					const float *rows, int count, bool ordered );
 void			RB_GLES3_EndGroup( void );
 // r_gles3ShowGroups: the view's merged and instanced draws (gles3_Passes.cpp)
 void			RB_GLES3_ShowGroups( void );
 bool			RB_GLES3_GroupInstanced( void );
 // GLES3_VAR_INSTANCED while an instanced group is drawn
 ID_INLINE int	RB_GLES3_GroupVariant( void ) { return RB_GLES3_GroupInstanced() ? GLES3_VAR_INSTANCED : 0; }
+
+// the geometry pool and the batches of different geometry (gles3_GeometryPool.cpp): where a surface's vertexes and indexes
+// are for a command of a multi draw
+struct gles3GeoPlace_t {
+	GLuint	vbo;
+	int		phase;			// the binding's offset
+	int		baseVertex;
+	GLuint	ibo;			// 0: in CPU memory alone
+	int		firstIndex;
+};
+// multi draws of different geometry can be made here (the driver's test, r_gles3GeometryPool, r_gles3Instancing)
+bool			RB_GLES3_MixedBatches( void );
+// before a view's first pass: its static geometry into the pool
+void			RB_GLES3_PoolView( const viewDef_t *view );
+bool			RB_GLES3_GeoPlace( const srfTriangles_t *tri, gles3GeoPlace_t &place );
+// lists of the back end's own in the pool, till the epoch is another: the first index, -1 when there is no room yet
+int				RB_GLES3_PoolIndexes( const glIndex_t *indexes, int numIndexes );
+GLuint			RB_GLES3_PoolIndexBuffer( void );
+int				RB_GLES3_PoolEpoch( void );
+void			RB_GLES3_BeginBatch( const gles3GeoPlace_t &place, int vec4s, bool ordered = false );
+float *			RB_GLES3_BatchInstances( int count );
+void			RB_GLES3_BatchCommand( const srfTriangles_t *tri, const gles3GeoPlace_t &place );
+void			RB_GLES3_BatchList( const gles3GeoPlace_t &place, const glIndex_t *indexes, int numIndexes );
+void			RB_GLES3_EndBatch( void );
+// the lights' images as layers of arrays (gles3_LightImages.cpp): the view's before its first pass, where one is
+void			RB_GLES3_PoolLightImages( const viewDef_t *view );
+bool			RB_GLES3_LightImageLayer( const idImage *image, GLuint &array, int &layer );
+void			R_GLES3_LightImages_PurgeGL( void );
+void			R_GLES3_LightImages_Shutdown( void );
+void			R_GLES3_GeometryPool_PurgeGL( void );
+void			R_GLES3_GeometryPool_Shutdown( void );
+// surfaces over the same vertex buffer: one batch's
+ID_INLINE int	R_GLES3_ComparePlaceBuffers( const gles3GeoPlace_t &a, const gles3GeoPlace_t &b ) {
+	return a.vbo != b.vbo ? ( a.vbo < b.vbo ? -1 : 1 ) : a.phase - b.phase;
+}
+// the same vertexes and indexes: one command's instances
+ID_INLINE int	R_GLES3_ComparePlaces( const gles3GeoPlace_t &a, const gles3GeoPlace_t &b ) {
+	const int c = R_GLES3_ComparePlaceBuffers( a, b );
+	return c != 0 ? c : a.baseVertex != b.baseVertex ? ( a.baseVertex < b.baseVertex ? -1 : 1 )
+		: a.ibo != b.ibo ? ( a.ibo < b.ibo ? -1 : 1 ) : a.firstIndex != b.firstIndex ? ( a.firstIndex < b.firstIndex ? -1 : 1 ) : 0;
+}
+// and as many of them: what a command draws once for every instance
+ID_INLINE bool	R_GLES3_SameTriangles( const srfTriangles_t *ta, const gles3GeoPlace_t &a, const srfTriangles_t *tb, const gles3GeoPlace_t &b ) {
+	return ta->numIndexes == tb->numIndexes && R_GLES3_ComparePlaces( a, b ) == 0 && ( a.ibo != 0 || ta->indexes == tb->indexes );
+}
 
 // what the back end knows triangles by from frame to frame: the render thread's snapshot copies them anew every frame
 ID_INLINE const srfTriangles_t *R_GLES3_SourceTri( const srfTriangles_t *tri ) {
@@ -429,10 +491,14 @@ struct gles3FrameStats_t {
 	int		programBinds;
 	int		views;
 	int		lights;			// lights with surfaces to light
-	int		batchedLights;	// lights the multi light draws took
-	int		batchModelDraws;
-	int		batchPairs;		// light stage / surface pairs the multi light draws lit
+	int		batchedLights;	// lights the multi light draws might take (gles3_LightBatch.cpp)
+	int		batchModelDraws;	// the multi light draws
+	int		batchPairs;		// light stage / surface pairs they lit
 	int		multiDrawCommands;	// ranges drawn by glMultiDrawElementsIndirectEXT
+	int		mixedDraws;		// multi draws of different geometry (gles3_GeometryPool.cpp), their geometries and instances
+	int		mixedCommands;
+	int		mixedInstances;
+	int		poolCopies;		// static blocks copied into the pool
 	int		shadowLights;
 	int		shadowMaps;
 	int		shadowCasterDraws;
@@ -445,7 +511,7 @@ struct gles3FrameStats_t {
 	int		shadowFaceCulls;
 	int		stencilLights;
 	int		lightDepthBounds;		// of them those whose depth bounds went into the stencil (RB_GLES3_StencilClearLight)
-	int		lightInstanceLights;	// lights without shadows the light instances drew (gles3_Passes.cpp)
+	int		lightInstanceLights;	// lights the light instances drew (gles3_LightBatch.cpp)
 	int		lightInstancePairs;		// their light / surface pairs
 	int		lightInstanceDraws;
 	int		lightInstanceMasked;	// draws with triangle masks
@@ -642,6 +708,19 @@ void			RB_GLES3_ShadowStashesEnd( void );
 bool			RB_GLES3_LightShadowMapped( const viewLight_t *vLight );
 // the map of the light's receivers of that ownership bound (unit 8) and its parms set; the program variant bits
 int				RB_GLES3_BindLightShadowMap( const viewLight_t *vLight, bool localReceivers );
+// the light instances' (gles3_Passes.cpp): a mapped light whose receivers they can draw, its maps (2: the local receivers
+// have one of their own), and what RB_GLES3_BindLightShadowMap sets as parms, as vec4s after the light's own in u_lights
+// (gles3_ShadowGLSL.h's order), the world's rows among them; its variant bits, its atlas
+static const int GLES3_LIGHT_SHADOW_DATA_MAX = 30;
+struct gles3LightShadowTextures_t {
+	GLuint	atlas;			// unit 8, compared
+	int		raw;			// unit 15 the same atlas without the compare (PCSS)
+};
+bool			RB_GLES3_LightShadowInstanceable( const viewLight_t *vLight );
+int				RB_GLES3_LightShadowMaps( const viewLight_t *vLight );
+int				RB_GLES3_LightShadowData( const viewLight_t *vLight, bool localReceivers, float *data, int &vec4s,
+					gles3LightShadowTextures_t &textures );
+void			RB_GLES3_BindLightShadowTextures( const gles3LightShadowTextures_t &textures );
 int				RB_GLES3_ShadowDebugMode( void );
 // r_shadowMapDebugOverlay (draw_arb2.cpp's RB_ShadowMapDebugOverlayDraw): the light the overlay shows, r_singleLight's
 // or the view's largest mapped one, its tiles in its atlas and the stats lines
@@ -662,24 +741,33 @@ int				RB_GLES3_ShadowDebugReason( float reason );
 void			RB_GLES3_SetSurfaceShadowRows( const viewEntity_t *space );
 // the shadow variant bits of the interaction being drawn, its rows set for the space (gles3_Passes.cpp)
 int				RB_GLES3_InteractionShadowVariant( const viewEntity_t *space );
-// a light slot's shadow for the multi light interactions: 0 none, 1 projected, 2 point; slot[0..11] are its vec4s 6..17
-int				RB_GLES3_ShadowSlot( const viewLight_t *vLight, bool localReceivers, const viewEntity_t *space, idVec4 *slot );
-bool			RB_GLES3_LightShadowSlotCompatible( const viewLight_t *vLight );		// mapped in one cascade, or point
 // the projected rows of the bound map unlocalized (an instanced interaction draw's)
 void			RB_GLES3_SetWorldShadowRows( void );
 // an instanced interaction's light and view parms, the world's (gles3_Passes.cpp)
 void			RB_GLES3_SetInstancedInteractionParms( const drawInteraction_t *din );
-// the frame's projected atlas, its point atlas, the shadow cache: 0, 1, 2
-GLuint			RB_GLES3_ShadowAtlasTexture( int atlas );
-float			RB_GLES3_ShadowAtlasTexel( int atlas );
 void			R_GLES3_Shadows_PurgeGL( void );
 void			R_GLES3_Shadows_Shutdown( void );
 
-// forward multi light interactions (gles3_LightBatch.cpp)
-void			RB_GLES3_DrawLightBatches( void );
-bool			RB_GLES3_LightIsBatched( const viewLight_t *vLight );
-bool			RB_GLES3_SurfaceDrawnByBatch( const viewLight_t *vLight, const drawSurf_t *surf );
+// the interactions of the lights without stencil shadows, many lights and surfaces a draw (gles3_LightBatch.cpp), and
+// whether one of a light's surfaces was drawn there
+void			RB_GLES3_DrawLightInstances( void );
+bool			RB_GLES3_SurfaceDrawnByLightInstances( const drawSurf_t *surf );
 void			R_GLES3_LightBatch_Shutdown( void );
+// what they share with the per light draws (gles3_Passes.cpp)
+bool			RB_GLES3_OffscreenView( void );
+void			RB_GLES3_LightScissorRect( const idScreenRect &rect, float out[4] );
+bool			RB_GLES3_GroupableSurf( const drawSurf_t *surf, bool polygonOffset = false );
+bool			RB_GLES3_MaterialHasInteractionPrograms( const idMaterial *material );
+int				RB_GLES3_ComparePointers( const void *a, const void *b );
+void			RB_GLES3_SetInstancesSpace( void );
+void			RB_GLES3_SetInteractionShadows( const viewLight_t *vLight, bool localReceivers, bool mapped, float reason );
+void			RB_GLES3_BindInteractionImage( int unit, idImage *image );
+void			RB_GLES3_DrawInteraction( const drawInteraction_t *din );
+extern const shaderStage_t *	gles3DecomposedLightStage;
+extern float	gles3DecomposedDiffuse[3];
+extern float	gles3DecomposedSpecular[3];
+void			RB_GLES3_DecomposeInteractions( const drawSurf_t *surf, const viewLight_t *vLight,
+					void ( *DrawInteraction )( const drawInteraction_t * ) );
 void			RB_GLES3_BakeTextureMatrixIntoTexgen( idPlane lightProject[3], const float *textureMatrix );
 // the location of a program's u_slots array, -1 without one
 GLint			R_GLES3_ProgramSlotsLocation( gles3Program_t *program );

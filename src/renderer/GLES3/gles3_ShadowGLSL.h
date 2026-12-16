@@ -40,14 +40,14 @@
 
 // the vertex shader's part: ShadowVertex( position, normal ) once in main()
 #define GLES3_GLSL_SHADOW_VS \
-	"#if defined( PROGRAM_A ) || defined( PROGRAM_B )\n" \
+	"#if ( defined( PROGRAM_A ) || defined( PROGRAM_B ) ) && !defined( LIGHT_SLOTS )\n" \
 	"out vec4 v_shadowPosition;\n" \
 	"out vec3 v_shadowNormal;\n" \
 	"out float v_viewDepth;\n" \
 	"uniform vec4 rp_modelViewZ;\n" \
 	"#endif\n" \
 	"void ShadowVertex( vec4 position, vec3 normal ) {\n" \
-	"#if defined( PROGRAM_A ) || defined( PROGRAM_B )\n" \
+	"#if ( defined( PROGRAM_A ) || defined( PROGRAM_B ) ) && !defined( LIGHT_SLOTS )\n" \
 	"	v_shadowPosition = position;\n" \
 	"	v_shadowNormal = normal;\n" \
 	"	v_viewDepth = -dot( position, rp_modelViewZ );\n" \
@@ -236,18 +236,90 @@
 	"	}\n" \
 	"#endif\n" \
 	"}\n" \
+	"#if defined( LIGHT_INSTANCES ) && ( defined( PROGRAM_A ) || defined( PROGRAM_B ) )\n" \
+	"// the light instances (RB_GLES3_DrawLightInstances): each light's shadow map out of the view's lights' data, from the\n" \
+	"// instance's light on (GLES3_LIGHT_DATA_*, gles3_local.h; RB_GLES3_LightShadowData fills it) -- what its own draw has as\n" \
+	"// uniforms. A light with translucent moments draws alone.\n" \
+	"layout(std140, binding = 0) uniform LightData { highp vec4 u_lights[1024]; };\n" \
+	"#if defined( LIGHT_SLOTS )\n" \
+	"// the multi light draws: the light of the slot being lit, the receiver out of the program's packed varyings\n" \
+	"highp int g_light;\n" \
+	"#define v_light g_light\n" \
+	"in vec4 v_worldPosition;\n" \
+	"in vec4 v_worldNormal;\n" \
+	"#define v_shadowPosition vec4( v_worldPosition.xyz, 1.0 )\n" \
+	"#define v_shadowNormal v_worldNormal.xyz\n" \
+	"#define v_viewDepth v_worldNormal.w\n" \
+	"#else\n" \
+	"flat in highp int v_light;\n" \
+	"#endif\n" \
+	"#define rp_localLightOrigin u_lights[v_light]\n" \
+	"#define rp_shadowParms u_lights[v_light + 7]\n" \
+	"#define rp_shadowFilter u_lights[v_light + 8]\n" \
+	"#define rp_shadowMoment vec4( 0.0 )\n" \
+	"#define rp_shadowMoment2 vec4( 0.0 )\n" \
+	"#define rp_shadowMomentRect0 vec4( 0.0 )\n" \
+	"#define rp_shadowMomentRect1 vec4( 0.0 )\n" \
+	"#define rp_shadowMomentRect2 vec4( 0.0 )\n" \
+	"#define rp_shadowMomentRect3 vec4( 0.0 )\n" \
+	"#define rp_shadowMomentRect4 vec4( 0.0 )\n" \
+	"#define rp_shadowMomentRect5 vec4( 0.0 )\n" \
+	"#if defined( PROGRAM_A )\n" \
+	"#define rp_shadowSplits u_lights[v_light + 9]\n" \
+	"#define rp_shadowBias u_lights[v_light + 10]\n" \
+	"#define rp_shadowNormalOffset u_lights[v_light + 11]\n" \
+	"#define rp_shadowFilter2 u_lights[v_light + 12]\n" \
+	"#define rp_shadowScalarBias u_lights[v_light + 13]\n" \
+	"#define rp_shadowBiasScale u_lights[v_light + 14]\n" \
+	"#define rp_shadowStep u_lights[v_light + 15]\n" \
+	"#define rp_shadowSun u_lights[v_light + 16]\n" \
+	"#define rp_shadowRect0 u_lights[v_light + 17]\n" \
+	"#define rp_shadowRect1 u_lights[v_light + 18]\n" \
+	"#define rp_shadowRect2 u_lights[v_light + 19]\n" \
+	"#define rp_shadowRect3 u_lights[v_light + 20]\n" \
+	"#define rp_shadowProj0 u_lights[v_light + 21]\n" \
+	"#define rp_shadowProj1 u_lights[v_light + 22]\n" \
+	"#define rp_shadowProj2 u_lights[v_light + 23]\n" \
+	"#define rp_shadowProj3 u_lights[v_light + 24]\n" \
+	"#define rp_shadowProj4 u_lights[v_light + 25]\n" \
+	"#define rp_shadowProj5 u_lights[v_light + 26]\n" \
+	"#define rp_shadowProj6 u_lights[v_light + 27]\n" \
+	"#define rp_shadowProj7 u_lights[v_light + 28]\n" \
+	"#define rp_shadowProj8 u_lights[v_light + 29]\n" \
+	"#define rp_shadowProj9 u_lights[v_light + 30]\n" \
+	"#define rp_shadowProj10 u_lights[v_light + 31]\n" \
+	"#define rp_shadowProj11 u_lights[v_light + 32]\n" \
+	"#define rp_shadowProj12 u_lights[v_light + 33]\n" \
+	"#define rp_shadowProj13 u_lights[v_light + 34]\n" \
+	"#define rp_shadowProj14 u_lights[v_light + 35]\n" \
+	"#define rp_shadowProj15 u_lights[v_light + 36]\n" \
+	"#else\n" \
+	"#define rp_shadowPoint u_lights[v_light + 9]\n" \
+	"#define rp_shadowFace0 u_lights[v_light + 10]\n" \
+	"#define rp_shadowFace1 u_lights[v_light + 11]\n" \
+	"#define rp_shadowFace2 u_lights[v_light + 12]\n" \
+	"#define rp_shadowFace3 u_lights[v_light + 13]\n" \
+	"#define rp_shadowFace4 u_lights[v_light + 14]\n" \
+	"#define rp_shadowFace5 u_lights[v_light + 15]\n" \
+	"#endif\n" \
+	"#endif\n" \
 	"#if defined( PROGRAM_A ) || defined( PROGRAM_B )\n" \
 	"uniform highp sampler2DShadow u_tex8;\n" \
 	"uniform highp sampler2D u_tex15;	// the same atlas without the compare (a sampler object): PCSS's blocker search, the debug views\n" \
+	"#if !defined( LIGHT_SLOTS )\n" \
 	"in vec4 v_shadowPosition;\n" \
 	"in vec3 v_shadowNormal;\n" \
 	"in float v_viewDepth;\n" \
+	"#endif\n" \
+	"#if !defined( LIGHT_INSTANCES )\n" \
 	"uniform vec4 rp_localLightOrigin;\n" \
 	"uniform vec4 rp_shadowParms;		// x cascades, y one atlas texel (uv), z 1 when unit 15 reads the atlas raw (PCSS), w a point light's constant bias\n" \
 	"uniform vec4 rp_shadowFilter;		// projected: x mode, y taps, z radius in texels, w PCSS light radius; point: x mode, y taps, z radius, w one face texel (2 / face size)\n" \
+	"#endif\n" \
 	"uniform highp sampler2D u_tex9;		// r_shadowMapTranslucentMoments: the red channel's moments (tau, tau z, tau z^2, tau z^3)\n" \
 	"uniform highp sampler2D u_tex10;	// the green channel's\n" \
 	"uniform highp sampler2D u_tex11;	// the blue channel's\n" \
+	"#if !defined( LIGHT_INSTANCES )\n" \
 	"uniform vec4 rp_shadowMoment;		// x 1 with moments, y density, z the filter's reach in moment uv (0 one fetch), w the least variance\n" \
 	"uniform vec4 rp_shadowMoment2;		// x bleed reduction, y one moment texel (uv)\n" \
 	"uniform vec4 rp_shadowMomentRect0;	// projected: each cascade's rectangle of the moments atlas; point: each face's\n" \
@@ -256,6 +328,7 @@
 	"uniform vec4 rp_shadowMomentRect3;\n" \
 	"uniform vec4 rp_shadowMomentRect4;\n" \
 	"uniform vec4 rp_shadowMomentRect5;\n" \
+	"#endif\n" \
 	GLES3_GLSL_SHADOW_FILTER \
 	"float ApproxErf( float x ) {\n" \
 	"	float ax = abs( x );\n" \
@@ -304,6 +377,7 @@
 	"}\n" \
 	"#endif\n" \
 	"#if defined( PROGRAM_A )\n" \
+	"#if !defined( LIGHT_INSTANCES )\n" \
 	"uniform vec4 rp_shadowProj0;\n" \
 	"uniform vec4 rp_shadowProj1;\n" \
 	"uniform vec4 rp_shadowProj2;\n" \
@@ -332,6 +406,7 @@
 	"uniform vec4 rp_shadowBiasScale;	// each cascade's scale of the scalar bias\n" \
 	"uniform vec4 rp_shadowStep;			// each cascade's texel depth step: the taps' footprint bias per unit of slope\n" \
 	"uniform vec4 rp_shadowSun;			// each cascade's sun penumbra scale (PCSS of a sun-like light), 0 for a point source\n" \
+	"#endif\n" \
 	"vec4 g_shadowDx;\n" \
 	"vec4 g_shadowDy;\n" \
 	"// the receiver plane's gradients, before any branch: SHADOW_APPLY skips the lookups of a receiver the light leaves dark\n" \
@@ -594,6 +669,7 @@
 	"uniform vec4 rp_modelX;\n" \
 	"uniform vec4 rp_modelY;\n" \
 	"uniform vec4 rp_modelZ;\n" \
+	"#if !defined( LIGHT_INSTANCES )\n" \
 	"uniform vec4 rp_shadowPoint;		// x one over the far distance, y the texel depth bias, z the normal offset per distance, w the normal bias\n" \
 	"uniform vec4 rp_shadowFace0;\n" \
 	"uniform vec4 rp_shadowFace1;\n" \
@@ -601,6 +677,7 @@
 	"uniform vec4 rp_shadowFace3;\n" \
 	"uniform vec4 rp_shadowFace4;\n" \
 	"uniform vec4 rp_shadowFace5;\n" \
+	"#endif\n" \
 	"vec3 g_shadowPlaneNormal;\n" \
 	"// the receiver's own plane, the triangle's (not the smooth normal's), from the ray's gradients before any branch:\n" \
 	"// SHADOW_APPLY skips the lookups of a receiver the light leaves dark\n" \

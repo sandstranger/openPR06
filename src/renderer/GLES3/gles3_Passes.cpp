@@ -35,6 +35,10 @@ static bool gles3ProjectionHacked = false;
 static bool gles3OffscreenView = false;		// a view drawn into a target of its own: no view scissors
 static bool gles3OffscreenBatched = false;	// and its depth fill takes the instances and the merged world
 
+bool RB_GLES3_OffscreenView( void ) {
+	return gles3OffscreenView;
+}
+
 // A 2D view (idGuiModel::EmitFullScreen: menus, HUD, console, text, the retained interface) sets only its world
 // space's model view matrix, an identity; the model matrices of its spaces stay zero (R_ClearedFrameAlloc). Its
 // vertices are in view space already: the projection alone is its view projection, and a space's model view
@@ -84,6 +88,23 @@ void RB_GLES3_SetScissor( const idScreenRect &rect ) {
 			RB_TileOffsetY() + backEnd.viewDef->viewport.y1 + rect.y1,
 			rect.x2 + 1 - rect.x1, rect.y2 + 1 - rect.y1 );
 	}
+}
+
+// The surface's scissor in the target's pixels, as RB_GLES3_SetScissor's glScissor (x0, y0, x1, y1: the pixels from
+// x0 up to x1, not x1); none where no scissor is (an offscreen view, r_useScissor 0). The fragment program tests
+// gl_FragCoord against it. Clip distances cut the triangles, and a cut triangle's depth, interpolated from the new
+// vertices, is not the depth pass's to the last bit: the equal depth test failed in stripes over the lit surfaces.
+void RB_GLES3_LightScissorRect( const idScreenRect &rect, float out[4] ) {
+	if ( gles3OffscreenView || !r_useScissor.GetBool() ) {
+		out[0] = out[1] = -1.0e9f;
+		out[2] = out[3] = 1.0e9f;
+		return;
+	}
+	const idScreenRect &viewport = backEnd.viewDef->viewport;
+	out[0] = static_cast<float>( RB_TileOffsetX() + viewport.x1 + rect.x1 );
+	out[1] = static_cast<float>( RB_TileOffsetY() + viewport.y1 + rect.y1 );
+	out[2] = static_cast<float>( RB_TileOffsetX() + viewport.x1 + rect.x2 + 1 );
+	out[3] = static_cast<float>( RB_TileOffsetY() + viewport.y1 + rect.y2 + 1 );
 }
 
 void RB_GLES3_EnterDepthHack( const viewEntity_t *space ) {
@@ -317,6 +338,8 @@ static const int GLES3_MAX_GROUP_INSTANCES = 256;
 
 struct gles3PassGroup_t {
 	bool			merged;			// world surfaces over the world's vertexes; else instances
+	bool			mixed;			// instances of different geometry (gles3_GeometryPool.cpp)
+	bool			ordered;		// drawn in the list's order (blended surfaces)
 	bool			drawn;
 	int				count;
 	int				firstMember;	// into gles3PassMembers, and its rows (instances)
@@ -330,8 +353,11 @@ static int						gles3PassGroupCapacity = 0;
 static int *					gles3PassGroupOf = NULL;	// per surface of the list: its group, -1 none
 static int *					gles3PassOrder = NULL;
 static int *					gles3PassAux = NULL;		// per surface: the stencil volume's indexes and caps
+static gles3GeoPlace_t *		gles3PassSurfPlaces = NULL;	// per surface, for the mixed groups' candidates
+static bool *					gles3PassSurfMirrored = NULL;
 static int						gles3PassSurfCapacity = 0;
 static const drawSurf_t **		gles3PassMembers = NULL;
+static gles3GeoPlace_t *		gles3PassPlaces = NULL;		// the mixed groups' members'
 static float *					gles3PassRows = NULL;
 static int						gles3NumPassMembers = 0;
 static int						gles3PassMemberCapacity = 0;
@@ -356,11 +382,15 @@ static void RB_GLES3_ReservePassSurfs( int count ) {
 		Mem_Free( gles3PassGroupOf );
 		Mem_Free( gles3PassOrder );
 		Mem_Free( gles3PassAux );
+		Mem_Free( gles3PassSurfPlaces );
+		Mem_Free( gles3PassSurfMirrored );
 	}
 	gles3PassSurfCapacity = Max( count, Max( 1024, gles3PassSurfCapacity * 2 ) );
 	gles3PassGroupOf = static_cast<int *>( Mem_Alloc( gles3PassSurfCapacity * sizeof( int ), MA_RENDER ) );
 	gles3PassOrder = static_cast<int *>( Mem_Alloc( gles3PassSurfCapacity * sizeof( int ), MA_RENDER ) );
 	gles3PassAux = static_cast<int *>( Mem_Alloc( gles3PassSurfCapacity * sizeof( int ), MA_RENDER ) );
+	gles3PassSurfPlaces = static_cast<gles3GeoPlace_t *>( Mem_Alloc( gles3PassSurfCapacity * sizeof( gles3GeoPlace_t ), MA_RENDER ) );
+	gles3PassSurfMirrored = static_cast<bool *>( Mem_Alloc( gles3PassSurfCapacity * sizeof( bool ), MA_RENDER ) );
 }
 
 // a light's chain as a list (gles3PassList)
@@ -386,7 +416,7 @@ static int RB_GLES3_ChainToList( const drawSurf_t *chain, const drawSurf_t *chai
 
 static bool R_GLES3_ModelMirrored( const float m[16] );
 
-static bool RB_GLES3_MaterialHasInteractionPrograms( const idMaterial *material ) {
+bool RB_GLES3_MaterialHasInteractionPrograms( const idMaterial *material ) {
 	for ( int stage = 0; stage < material->GetNumStages(); stage++ ) {
 		const shaderStage_t *pStage = material->GetStage( stage );
 		if ( pStage->lighting == SL_INTERACTION || pStage->newStage != NULL ) {
@@ -402,6 +432,23 @@ static bool RB_GLES3_MaterialHasInteractionPrograms( const idMaterial *material 
 // mapped reflection's program, the glass warp's, the sky's or the potential correction's streams), blended only
 // against the depth: an opaque or perforated material's stages reach a pixel for the nearest surface alone, so
 // drawing them stage by stage for all the instances changes nothing (but where a stage ignores the depth)
+static bool RB_GLES3_StageInstanceable( const idMaterial *material, const shaderStage_t *pStage ) {
+	if ( pStage->newStage != NULL || pStage->texture.cinematic != NULL || pStage->texture.dynamic != DI_STATIC ) {
+		return false;
+	}
+	switch ( pStage->texture.texgen ) {
+		case TG_EXPLICIT:
+		case TG_SCREEN:
+		case TG_SCREEN2:
+		case TG_DIFFUSE_CUBE:
+			return true;
+		case TG_REFLECT_CUBE:
+			return material->GetBumpStage() == NULL;	// (else bumpyEnvironment.vfp's)
+		default:
+			return false;
+	}
+}
+
 static bool RB_GLES3_StagesInstanceable( const idMaterial *material ) {
 	if ( material->GetSort() >= SS_POST_PROCESS || material->HasSubview()
 			|| ( material->Coverage() != MC_OPAQUE && material->Coverage() != MC_PERFORATED ) ) {
@@ -409,23 +456,8 @@ static bool RB_GLES3_StagesInstanceable( const idMaterial *material ) {
 	}
 	for ( int stage = 0; stage < material->GetNumStages(); stage++ ) {
 		const shaderStage_t *pStage = material->GetStage( stage );
-		if ( pStage->newStage != NULL || pStage->texture.cinematic != NULL || pStage->texture.dynamic != DI_STATIC
-				|| ( pStage->drawStateBits & GLS_DEPTHFUNC_ALWAYS ) != 0 ) {
+		if ( !RB_GLES3_StageInstanceable( material, pStage ) || ( pStage->drawStateBits & GLS_DEPTHFUNC_ALWAYS ) != 0 ) {
 			return false;
-		}
-		switch ( pStage->texture.texgen ) {
-			case TG_EXPLICIT:
-			case TG_SCREEN:
-			case TG_SCREEN2:
-			case TG_DIFFUSE_CUBE:
-				break;
-			case TG_REFLECT_CUBE:
-				if ( material->GetBumpStage() != NULL ) {
-					return false;	// bumpyEnvironment.vfp's
-				}
-				break;
-			default:
-				return false;
 		}
 	}
 	return material->GetNumStages() > 0;
@@ -433,12 +465,13 @@ static bool RB_GLES3_StagesInstanceable( const idMaterial *material ) {
 
 static bool RB_GLES3_MaterialUsesImage( const idMaterial *material, const idImage *image );
 
-// what every surface of a group must be: drawn as it is, no depth hack, no stream of its own
-static bool RB_GLES3_GroupableSurf( const drawSurf_t *surf ) {
+// what every surface of a group must be: drawn as it is, no depth hack, no stream of its own; a polygon offset only where
+// the group is one material's (its draws set it once)
+bool RB_GLES3_GroupableSurf( const drawSurf_t *surf, bool polygonOffset ) {
 	const idMaterial *material = surf->material;
 	return surf->geo != NULL && surf->geo->numIndexes > 0 && surf->space != NULL && material != NULL
 		&& !surf->space->weaponDepthHack && surf->space->modelDepthHack == 0.0f
-		&& !material->TestMaterialFlag( MF_POLYGONOFFSET ) && material->Deform() == DFRM_NONE
+		&& ( polygonOffset || !material->TestMaterialFlag( MF_POLYGONOFFSET ) ) && material->Deform() == DFRM_NONE
 		&& surf->decalColorCache == NULL && surf->dynamicTexCoords == NULL;
 }
 
@@ -509,7 +542,7 @@ static bool RB_GLES3_InstanceCandidate( const drawSurf_t *surf, gles3PassKind_t 
 	}
 }
 
-static int RB_GLES3_ComparePointers( const void *a, const void *b ) {
+int RB_GLES3_ComparePointers( const void *a, const void *b ) {
 	return a == b ? 0 : ( reinterpret_cast<uintptr_t>( a ) < reinterpret_cast<uintptr_t>( b ) ? -1 : 1 );
 }
 
@@ -607,18 +640,22 @@ static void RB_GLES3_ReserveMembers( int count ) {
 	const int capacity = Max( count, Max( 1024, gles3PassMemberCapacity * 2 ) );
 	const drawSurf_t **members = static_cast<const drawSurf_t **>( Mem_Alloc( capacity * sizeof( drawSurf_t * ), MA_RENDER ) );
 	float *rows = static_cast<float *>( Mem_Alloc( capacity * 12 * sizeof( float ), MA_RENDER ) );
+	gles3GeoPlace_t *places = static_cast<gles3GeoPlace_t *>( Mem_Alloc( capacity * sizeof( gles3GeoPlace_t ), MA_RENDER ) );
 	if ( gles3PassMembers != NULL ) {
 		memcpy( members, gles3PassMembers, gles3NumPassMembers * sizeof( drawSurf_t * ) );
 		memcpy( rows, gles3PassRows, gles3NumPassMembers * 12 * sizeof( float ) );
+		memcpy( places, gles3PassPlaces, gles3NumPassMembers * sizeof( gles3GeoPlace_t ) );
 		Mem_Free( gles3PassMembers );
 		Mem_Free( gles3PassRows );
+		Mem_Free( gles3PassPlaces );
 	}
 	gles3PassMembers = members;
 	gles3PassRows = rows;
+	gles3PassPlaces = places;
 	gles3PassMemberCapacity = capacity;
 }
 
-static void RB_GLES3_AddPassGroup( const int *indexes, int count, bool merged ) {
+static void RB_GLES3_ReserveGroup( void ) {
 	if ( gles3NumPassGroups == gles3PassGroupCapacity ) {
 		const int capacity = Max( 256, gles3PassGroupCapacity * 2 );
 		gles3PassGroup_t *groups = static_cast<gles3PassGroup_t *>( Mem_Alloc( capacity * sizeof( gles3PassGroup_t ), MA_RENDER ) );
@@ -629,9 +666,15 @@ static void RB_GLES3_AddPassGroup( const int *indexes, int count, bool merged ) 
 		gles3PassGroups = groups;
 		gles3PassGroupCapacity = capacity;
 	}
+}
+
+static void RB_GLES3_AddPassGroup( const int *indexes, int count, bool merged ) {
+	RB_GLES3_ReserveGroup();
 	RB_GLES3_ReserveMembers( gles3NumPassMembers + count );
 	gles3PassGroup_t &group = gles3PassGroups[ gles3NumPassGroups ];
 	group.merged = merged;
+	group.mixed = false;
+	group.ordered = false;
 	group.drawn = false;
 	group.count = count;
 	group.firstMember = gles3NumPassMembers;
@@ -669,11 +712,187 @@ static void RB_GLES3_AddPassGroup( const int *indexes, int count, bool merged ) 
 
 /*
 ====================
+The mixed groups
+
+Surfaces of one material state, winding and vertex buffer, whatever their
+geometry and wherever they are: one multi draw, an instance a surface
+(gles3_GeometryPool.cpp). They take the world's surfaces of a material with
+its models'. Besides those whose order does not matter, the blended ones that
+follow each other in the list with one material state and one stage to draw:
+a multi draw draws its commands in their order.
+====================
+*/
+static bool RB_GLES3_MixedCandidate( const drawSurf_t *surf, gles3PassKind_t kind ) {
+	if ( !RB_GLES3_GroupableSurf( surf, kind != GLES3_PASS_FOG ) ) {
+		return false;
+	}
+	const idMaterial *material = surf->material;
+	switch ( kind ) {
+		case GLES3_PASS_DEPTH_PERFORATED:
+			return material->Coverage() == MC_PERFORATED && material->GetSort() != SS_SUBVIEW;
+		case GLES3_PASS_STAGES:
+			return RB_GLES3_StagesInstanceable( material );
+		case GLES3_PASS_INTERACTIONS:
+			return true;
+		case GLES3_PASS_FOG:
+			return !surf->scissorRect.IsEmpty();
+		default:
+			return false;
+	}
+}
+
+static bool RB_GLES3_StageReadsDestinationAlpha( int stateBits );
+
+// a blended surface a mixed group may draw in its place among the others of its state: one stage of it draws
+static bool RB_GLES3_OrderedCandidate( const drawSurf_t *surf ) {
+	if ( !RB_GLES3_GroupableSurf( surf, true ) || surf->shaderRegisters == NULL ) {
+		return false;
+	}
+	const idMaterial *material = surf->material;
+	if ( material->Coverage() != MC_TRANSLUCENT || material->GetSort() >= SS_POST_PROCESS || material->GetSort() == SS_SUBVIEW
+			|| material->HasSubview() || material->IsPortalSky() || material->SuppressInSubview()
+			|| material->TestMaterialFlag( MF_NEED_CURRENT_RENDER ) ) {
+		return false;
+	}
+	int drawn = 0;
+	for ( int stage = 0; stage < material->GetNumStages(); stage++ ) {
+		const shaderStage_t *pStage = material->GetStage( stage );
+		if ( surf->shaderRegisters[ pStage->conditionRegister ] == 0 || pStage->lighting != SL_AMBIENT ) {
+			continue;
+		}
+		if ( ++drawn > 1 || !RB_GLES3_StageInstanceable( material, pStage ) || RB_GLES3_StageReadsDestinationAlpha( pStage->drawStateBits )
+				|| pStage->texture.image == globalImages->currentRenderImage || pStage->texture.image == globalImages->currentDepthImage ) {
+			return false;
+		}
+	}
+	return drawn == 1;
+}
+
+// what a mixed group's draws share
+static int RB_GLES3_MixedKey( int ia, int ib ) {
+	int c = 0;
+	if ( gles3PassKind != GLES3_PASS_FOG ) {
+		c = RB_GLES3_CompareMaterialState( gles3PassSurfs[ia], gles3PassSurfs[ib] );
+	}
+	if ( c == 0 && gles3PassSurfMirrored[ia] != gles3PassSurfMirrored[ib] ) {
+		c = gles3PassSurfMirrored[ia] ? 1 : -1;
+	}
+	return c != 0 ? c : R_GLES3_ComparePlaceBuffers( gles3PassSurfPlaces[ia], gles3PassSurfPlaces[ib] );
+}
+
+static int RB_GLES3_CompareMixed( const void *pa, const void *pb ) {
+	const int ia = *static_cast<const int *>( pa );
+	const int ib = *static_cast<const int *>( pb );
+	int c = RB_GLES3_MixedKey( ia, ib );
+	if ( c == 0 ) {
+		c = R_GLES3_ComparePlaces( gles3PassSurfPlaces[ia], gles3PassSurfPlaces[ib] );
+	}
+	if ( c == 0 ) {
+		c = gles3PassSurfs[ia]->geo->numIndexes - gles3PassSurfs[ib]->geo->numIndexes;
+	}
+	return c != 0 ? c : ia - ib;
+}
+
+static void RB_GLES3_AddMixedGroup( const int *indexes, int count, bool ordered ) {
+	RB_GLES3_ReserveGroup();
+	RB_GLES3_ReserveMembers( gles3NumPassMembers + count );
+	gles3PassGroup_t &group = gles3PassGroups[ gles3NumPassGroups ];
+	group.merged = false;
+	group.mixed = true;
+	group.ordered = ordered;
+	group.drawn = false;
+	group.count = count;
+	group.firstMember = gles3NumPassMembers;
+	group.scissor.Clear();
+	for ( int k = 0; k < count; k++ ) {
+		const drawSurf_t *surf = gles3PassSurfs[ indexes[k] ];
+		gles3PassMembers[ gles3NumPassMembers + k ] = surf;
+		gles3PassPlaces[ gles3NumPassMembers + k ] = gles3PassSurfPlaces[ indexes[k] ];
+		R_GLES3_InstanceRows( surf->space->modelMatrix, &gles3PassRows[ ( gles3NumPassMembers + k ) * 12 ] );
+		group.scissor.Union( surf->scissorRect );
+		gles3PassGroupOf[ indexes[k] ] = gles3NumPassGroups;
+	}
+	gles3NumPassMembers += count;
+	gles3NumPassGroups++;
+	gles3GroupStats.instancedGroups++;
+	gles3GroupStats.instances += count;
+}
+
+static bool R_GLES3_ModelMirrored( const float m[16] );
+
+static void RB_GLES3_BuildMixedGroups( const drawSurf_t *const *surfs, int count, gles3PassKind_t kind, const bool *skip ) {
+	const int minimum = Max( 2, r_gles3InstancingMin.GetInteger() );
+	int candidates = 0;
+	for ( int i = 0; i < count; i++ ) {
+		if ( ( skip == NULL || !skip[i] ) && RB_GLES3_MixedCandidate( surfs[i], kind )
+				&& RB_GLES3_GeoPlace( surfs[i]->geo, gles3PassSurfPlaces[i] ) ) {
+			gles3PassSurfMirrored[i] = R_GLES3_ModelMirrored( surfs[i]->space->modelMatrix );
+			gles3PassOrder[ candidates++ ] = i;
+		}
+	}
+	if ( candidates >= minimum ) {
+		qsort( gles3PassOrder, candidates, sizeof( int ), RB_GLES3_CompareMixed );
+		for ( int first = 0; first < candidates; ) {
+			int run = 1;
+			while ( first + run < candidates && RB_GLES3_MixedKey( gles3PassOrder[first], gles3PassOrder[ first + run ] ) == 0 ) {
+				run++;
+			}
+			if ( run >= minimum ) {
+				RB_GLES3_AddMixedGroup( gles3PassOrder + first, run, false );
+			}
+			first += run;
+		}
+	}
+	if ( kind != GLES3_PASS_STAGES ) {
+		return;
+	}
+	// the blended surfaces of one state in a row: whatever draws between two of them ends the row (a group of the others
+	// draws where its first surface is, the others of it nowhere)
+	int groupsMet = 0;
+	const int groups = gles3NumPassGroups;
+	for ( int g = 0; g < groups; g++ ) {
+		gles3PassGroups[g].drawn = false;
+	}
+	int run = 0;
+	for ( int i = 0; i <= count; i++ ) {
+		if ( i < count && gles3PassGroupOf[i] >= 0 ) {
+			gles3PassGroup_t &group = gles3PassGroups[ gles3PassGroupOf[i] ];
+			if ( group.drawn ) {
+				continue;
+			}
+			group.drawn = true;		// (met: cleared below)
+			groupsMet++;
+		}
+		const bool candidate = i < count && gles3PassGroupOf[i] < 0 && ( skip == NULL || !skip[i] ) && RB_GLES3_OrderedCandidate( surfs[i] )
+			&& RB_GLES3_GeoPlace( surfs[i]->geo, gles3PassSurfPlaces[i] );
+		if ( candidate ) {
+			gles3PassSurfMirrored[i] = R_GLES3_ModelMirrored( surfs[i]->space->modelMatrix );
+		}
+		if ( candidate && run > 0 && RB_GLES3_MixedKey( gles3PassOrder[0], i ) == 0
+				&& ( ( surfs[i]->geo->surfaceFlags ^ surfs[ gles3PassOrder[0] ]->geo->surfaceFlags ) & STF_SOFT_PARTICLE_CANDIDATE ) == 0 ) {
+			gles3PassOrder[ run++ ] = i;
+			continue;
+		}
+		if ( run >= minimum ) {
+			RB_GLES3_AddMixedGroup( gles3PassOrder, run, true );
+		}
+		run = 0;
+		if ( candidate ) {
+			gles3PassOrder[ run++ ] = i;
+		}
+	}
+	for ( int g = 0; g < groups && groupsMet > 0; g++ ) {
+		gles3PassGroups[g].drawn = false;
+	}
+}
+
+/*
+====================
 RB_GLES3_BuildPassGroups
 
-The groups of the list's surfaces for the pass (those skip[] leaves): the
-world's first, then the instances of what is left. gles3PassGroupOf holds
-every surface's group.
+The groups of the list's surfaces for the pass (those skip[] leaves): where
+multi draws take different geometry the mixed ones, then the world's of what
+is left, then its instances. gles3PassGroupOf holds every surface's group.
 ====================
 */
 static void RB_GLES3_BuildPassGroups( const drawSurf_t *const *surfs, int count, gles3PassKind_t kind, const bool *skip ) {
@@ -688,11 +907,15 @@ static void RB_GLES3_BuildPassGroups( const drawSurf_t *const *surfs, int count,
 	}
 	gles3PassSurfs = surfs;
 	gles3PassKind = kind;
+	// (a 2D view's spaces have no model matrix)
+	if ( kind != GLES3_PASS_SHADOW_VOLUMES && !gles3OffscreenView && !RB_GLES3_ViewIs2D() && RB_GLES3_MixedBatches() ) {
+		RB_GLES3_BuildMixedGroups( surfs, count, kind, skip );
+	}
 	// the world surfaces, merged
 	if ( kind != GLES3_PASS_SHADOW_VOLUMES && !gles3OffscreenView && RB_GLES3_BeginWorldMerge() ) {
 		int candidates = 0;
 		for ( int i = 0; i < count; i++ ) {
-			if ( ( skip == NULL || !skip[i] ) && RB_GLES3_MergeCandidate( surfs[i], kind ) ) {
+			if ( gles3PassGroupOf[i] < 0 && ( skip == NULL || !skip[i] ) && RB_GLES3_MergeCandidate( surfs[i], kind ) ) {
 				gles3PassOrder[ candidates++ ] = i;
 			}
 		}
@@ -760,7 +983,10 @@ static bool RB_GLES3_PassGroupBegin( int i, const drawSurf_t *&surf, drawSurf_t 
 	copy = *surf;
 	copy.scissorRect = group.scissor;
 	surf = &copy;
-	if ( group.merged ) {
+	if ( group.mixed ) {
+		RB_GLES3_BeginMixedGroup( copy.geo, gles3PassMembers + group.firstMember, gles3PassPlaces + group.firstMember,
+			gles3PassRows + group.firstMember * 12, group.count, group.ordered );
+	} else if ( group.merged ) {
 		RB_GLES3_BeginMergedGroup( copy.geo, gles3PassMembers + group.firstMember, group.count );
 	} else {
 		RB_GLES3_BeginInstancedGroup( copy.geo, gles3PassRows + group.firstMember * 12, group.count );
@@ -777,7 +1003,7 @@ static void RB_GLES3_PassGroupEnd( bool began ) {
 }
 
 // the parms of the space every instanced program works in: the world's (the instances bring them into theirs)
-static void RB_GLES3_SetInstancesSpace( void ) {
+void RB_GLES3_SetInstancesSpace( void ) {
 	static const float identity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
 	R_GLES3_SetMatrixRows( RP_MODEL_X, identity, 3 );
 	R_GLES3_SetMatrixRows( RP_MODELVIEW_X, backEnd.viewDef->worldSpace.modelViewMatrix );
@@ -931,10 +1157,10 @@ static int						gles3DepthHandledCapacity = 0;
 static float *					gles3DepthRows = NULL;
 static int						gles3DepthRowsCapacity = 0;
 
-static bool RB_GLES3_DepthInstanceable( const drawSurf_t *surf ) {
+static bool RB_GLES3_DepthInstanceable( const drawSurf_t *surf, bool polygonOffset = false ) {
 	const idMaterial *shader = surf->material;
-	if ( shader == NULL || !shader->IsDrawn() || shader->Coverage() != MC_OPAQUE || shader->TestMaterialFlag( MF_POLYGONOFFSET )
-			|| shader->GetSort() == SS_SUBVIEW ) {
+	if ( shader == NULL || !shader->IsDrawn() || shader->Coverage() != MC_OPAQUE
+			|| ( !polygonOffset && shader->TestMaterialFlag( MF_POLYGONOFFSET ) ) || shader->GetSort() == SS_SUBVIEW ) {
 		return false;
 	}
 	if ( surf->space == NULL || surf->space->weaponDepthHack || surf->space->modelDepthHack != 0.0f
@@ -1034,10 +1260,129 @@ static void RB_GLES3_FillDepthInstances( drawSurf_t **drawSurfs, int numDrawSurf
 
 /*
 ====================
+RB_GLES3_FillDepthMixed
+
+Where multi draws take different geometry (gles3_GeometryPool.cpp) the opaque
+surfaces, world and models, whatever their materials: one draw for each
+culling, polygon offset, winding and vertex buffer.
+====================
+*/
+struct gles3DepthMixed_t {
+	const drawSurf_t *	surf;
+	gles3GeoPlace_t		place;
+	int					index;
+	int					cull;
+	bool				mirrored;
+	bool				hasOffset;
+	float				offset;
+};
+static gles3DepthMixed_t *	gles3DepthMixed = NULL;		// grown, never freed
+static int					gles3DepthMixedCapacity = 0;
+
+static int RB_GLES3_DepthMixedKey( const gles3DepthMixed_t &a, const gles3DepthMixed_t &b ) {
+	if ( a.hasOffset != b.hasOffset ) {
+		return a.hasOffset ? 1 : -1;
+	}
+	if ( a.offset != b.offset ) {
+		return a.offset < b.offset ? -1 : 1;
+	}
+	if ( a.cull != b.cull ) {
+		return a.cull - b.cull;
+	}
+	if ( a.mirrored != b.mirrored ) {
+		return a.mirrored ? 1 : -1;
+	}
+	return R_GLES3_ComparePlaceBuffers( a.place, b.place );
+}
+
+static int RB_GLES3_CompareDepthMixed( const void *x, const void *y ) {
+	const gles3DepthMixed_t &a = *static_cast<const gles3DepthMixed_t *>( x );
+	const gles3DepthMixed_t &b = *static_cast<const gles3DepthMixed_t *>( y );
+	int c = RB_GLES3_DepthMixedKey( a, b );
+	if ( c == 0 ) {
+		c = R_GLES3_ComparePlaces( a.place, b.place );
+	}
+	if ( c == 0 ) {
+		c = a.surf->geo->numIndexes - b.surf->geo->numIndexes;
+	}
+	return c != 0 ? c : a.index - b.index;
+}
+
+static void RB_GLES3_FillDepthMixed( drawSurf_t **drawSurfs, int numDrawSurfs, bool *handled ) {
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_DEPTH, GLES3_VAR_INSTANCED );
+	if ( program == NULL ) {
+		return;
+	}
+	if ( gles3DepthMixedCapacity < numDrawSurfs ) {
+		if ( gles3DepthMixed != NULL ) {
+			Mem_Free( gles3DepthMixed );
+		}
+		gles3DepthMixedCapacity = Max( numDrawSurfs, Max( 1024, gles3DepthMixedCapacity * 2 ) );
+		gles3DepthMixed = static_cast<gles3DepthMixed_t *>( Mem_Alloc( gles3DepthMixedCapacity * sizeof( gles3DepthMixed_t ), MA_RENDER ) );
+	}
+	int count = 0;
+	for ( int i = 0; i < numDrawSurfs; i++ ) {
+		gles3DepthMixed_t &item = gles3DepthMixed[count];
+		const drawSurf_t *surf = drawSurfs[i];
+		if ( handled[i] || !RB_GLES3_DepthInstanceable( surf, true ) || !RB_GLES3_GeoPlace( surf->geo, item.place ) ) {
+			continue;
+		}
+		item.surf = surf;
+		item.index = i;
+		item.cull = static_cast<int>( surf->material->GetCullType() );
+		item.mirrored = R_GLES3_ModelMirrored( surf->space->modelMatrix );
+		item.hasOffset = surf->material->TestMaterialFlag( MF_POLYGONOFFSET );
+		item.offset = item.hasOffset ? surf->material->GetPolygonOffset() : 0.0f;
+		handled[i] = true;
+		count++;
+	}
+	if ( count == 0 ) {
+		return;
+	}
+	qsort( gles3DepthMixed, count, sizeof( gles3DepthMixed_t ), RB_GLES3_CompareDepthMixed );
+	RB_GLES3_SetScissor( backEnd.viewDef->scissor );
+	R_GLES3_SetParm( RP_COLOR, 0.0f, 0.0f, 0.0f, 1.0f );
+	for ( int first = 0; first < count; ) {
+		const gles3DepthMixed_t &head = gles3DepthMixed[first];
+		RB_GLES3_SetSurfaceSpace( head.surf );		// the winding of the run
+		GL_Cull( head.surf->material->GetCullType() );
+		if ( head.hasOffset ) {
+			glEnable( GL_POLYGON_OFFSET_FILL );
+			glPolygonOffset( r_offsetFactor.GetFloat(), r_offsetUnits.GetFloat() * head.offset );
+		}
+		RB_GLES3_BeginBatch( head.place, 3 );
+		int last = first;
+		while ( last < count && RB_GLES3_DepthMixedKey( head, gles3DepthMixed[last] ) == 0 ) {
+			const gles3DepthMixed_t &item = gles3DepthMixed[last];
+			int run = 1;
+			while ( last + run < count && RB_GLES3_DepthMixedKey( head, gles3DepthMixed[ last + run ] ) == 0
+					&& R_GLES3_SameTriangles( item.surf->geo, item.place, gles3DepthMixed[ last + run ].surf->geo, gles3DepthMixed[ last + run ].place ) ) {
+				run++;
+			}
+			float *rows = RB_GLES3_BatchInstances( run );
+			for ( int k = 0; k < run; k++ ) {
+				R_GLES3_InstanceRows( gles3DepthMixed[ last + k ].surf->space->modelMatrix, rows + k * 12 );
+			}
+			RB_GLES3_BatchCommand( item.surf->geo, item.place );
+			last += run;
+		}
+		R_GLES3_UseProgram( program );
+		RB_GLES3_EndBatch();
+		if ( head.hasOffset ) {
+			glDisable( GL_POLYGON_OFFSET_FILL );
+		}
+		first = last;
+	}
+}
+
+/*
+====================
 The depth pre-pass's merged world
 
 The opaque world surfaces left after the instances, a few draws of the world's
-positions (gles3_WorldMerge.cpp): one for each culling of each space.
+positions (gles3_WorldMerge.cpp): one for each culling. (The world's surfaces
+come in a space an area, all of them the identity: the matrices are compared,
+not the spaces -- every area was a draw of its own.)
 ====================
 */
 static const drawSurf_t **	gles3MergeSurfs = NULL;
@@ -1065,10 +1410,8 @@ static bool RB_GLES3_DepthMergeable( const drawSurf_t *surf ) {
 static int RB_GLES3_CompareMergeSurfs( const void *a, const void *b ) {
 	const drawSurf_t *sa = *static_cast<const drawSurf_t *const *>( a );
 	const drawSurf_t *sb = *static_cast<const drawSurf_t *const *>( b );
-	if ( sa->space != sb->space ) {
-		return reinterpret_cast<uintptr_t>( sa->space ) < reinterpret_cast<uintptr_t>( sb->space ) ? -1 : 1;
-	}
-	return static_cast<int>( sa->material->GetCullType() ) - static_cast<int>( sb->material->GetCullType() );
+	const int c = sa->space != sb->space ? memcmp( sa->space->modelMatrix, sb->space->modelMatrix, sizeof( sa->space->modelMatrix ) ) : 0;
+	return c != 0 ? c : static_cast<int>( sa->material->GetCullType() ) - static_cast<int>( sb->material->GetCullType() );
 }
 
 static void RB_GLES3_FillDepthWorld( drawSurf_t **drawSurfs, int numDrawSurfs, bool *handled ) {
@@ -1093,8 +1436,7 @@ static void RB_GLES3_FillDepthWorld( drawSurf_t **drawSurfs, int numDrawSurfs, b
 	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_DEPTH, 0 );
 	for ( int first = 0; first < count; ) {
 		int run = 1;
-		while ( first + run < count && gles3MergeSurfs[ first + run ]->space == gles3MergeSurfs[first]->space
-				&& gles3MergeSurfs[ first + run ]->material->GetCullType() == gles3MergeSurfs[first]->material->GetCullType() ) {
+		while ( first + run < count && RB_GLES3_CompareMergeSurfs( &gles3MergeSurfs[first], &gles3MergeSurfs[ first + run ] ) == 0 ) {
 			run++;
 		}
 		bool drawn = false;
@@ -1144,7 +1486,9 @@ void RB_GLES3_FillDepthBuffer( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 		RB_GLES3_T_FillDepthBuffer( drawSurfs[i] );
 		gles3DepthHandled[i] = true;
 	}
-	if ( r_gles3Instancing.GetBool() && ( !gles3OffscreenView || gles3OffscreenBatched ) ) {
+	if ( ( !gles3OffscreenView || gles3OffscreenBatched ) && RB_GLES3_MixedBatches() ) {
+		RB_GLES3_FillDepthMixed( drawSurfs, numDrawSurfs, gles3DepthHandled );
+	} else if ( r_gles3Instancing.GetBool() && ( !gles3OffscreenView || gles3OffscreenBatched ) ) {
 		RB_GLES3_FillDepthInstances( drawSurfs, numDrawSurfs, gles3DepthHandled );
 	}
 	if ( ( !gles3OffscreenView || gles3OffscreenBatched ) && RB_GLES3_BeginWorldMerge() ) {
@@ -1663,11 +2007,14 @@ their own (SL_INTERACTION) draw through their GLSL rewrites
 (gles3_MaterialPrograms.cpp).
 ====================
 */
-// the light stage of the interaction RB_GLES3_DecomposeInteractions gives its callback
-static const shaderStage_t *gles3DecomposedLightStage = NULL;
+// the light stage of the interaction RB_GLES3_DecomposeInteractions gives its callback, its surface stages' colours
+// before the light's
+const shaderStage_t *	gles3DecomposedLightStage = NULL;
+float					gles3DecomposedDiffuse[3];
+float					gles3DecomposedSpecular[3];
 
 // RB_CreateSingleDrawInteractions' decomposition, no GL call of its own (but an interaction stage's own program's draw)
-static void RB_GLES3_DecomposeInteractions( const drawSurf_t *surf, const viewLight_t *vLight,
+void RB_GLES3_DecomposeInteractions( const drawSurf_t *surf, const viewLight_t *vLight,
 		void ( *DrawInteraction )( const drawInteraction_t * ) ) {
 	const idMaterial *surfaceShader = surf->material;
 	const float *surfaceRegs = surf->shaderRegisters;
@@ -1698,6 +2045,8 @@ static void RB_GLES3_DecomposeInteractions( const drawSurf_t *surf, const viewLi
 			continue;
 		}
 		gles3DecomposedLightStage = lightStage;
+		memset( gles3DecomposedDiffuse, 0, sizeof( gles3DecomposedDiffuse ) );
+		memset( gles3DecomposedSpecular, 0, sizeof( gles3DecomposedSpecular ) );
 		inter.lightImage = lightStage->texture.image;
 		memcpy( inter.lightProjection, lightProject, sizeof( inter.lightProjection ) );
 		if ( lightStage->texture.hasMatrix ) {
@@ -1746,6 +2095,7 @@ static void RB_GLES3_DecomposeInteractions( const drawSurf_t *surf, const viewLi
 					R_SetDrawInteraction( surfaceStage, surfaceRegs, &inter.diffuseImage, inter.diffuseMatrix,
 						inter.diffuseColor.ToFloatPtr() );
 					RB_ApplyFlatDiffuseStage( surf, &inter.diffuseImage, inter.diffuseColor.ToFloatPtr(), inter.flatDiffuseParams );
+					memcpy( gles3DecomposedDiffuse, inter.diffuseColor.ToFloatPtr(), sizeof( gles3DecomposedDiffuse ) );
 					inter.diffuseColor[0] *= lightColor[0];
 					inter.diffuseColor[1] *= lightColor[1];
 					inter.diffuseColor[2] *= lightColor[2];
@@ -1765,6 +2115,7 @@ static void RB_GLES3_DecomposeInteractions( const drawSurf_t *surf, const viewLi
 					R_SetDrawInteraction( surfaceStage, surfaceRegs, &inter.specularImage, inter.specularMatrix,
 						inter.specularColor.ToFloatPtr() );
 					R_SetInteractionSpecularStage( &inter, surfaceStage );
+					memcpy( gles3DecomposedSpecular, inter.specularColor.ToFloatPtr(), sizeof( gles3DecomposedSpecular ) );
 					inter.specularColor[0] *= lightColor[0];
 					inter.specularColor[1] *= lightColor[1];
 					inter.specularColor[2] *= lightColor[2];
@@ -1782,6 +2133,8 @@ static void RB_GLES3_DecomposeInteractions( const drawSurf_t *surf, const viewLi
 					inter.alphaTestThreshold = -1.0f;
 					inter.diffuseColor.Zero();
 					inter.specularColor.Zero();
+					memset( gles3DecomposedDiffuse, 0, sizeof( gles3DecomposedDiffuse ) );
+					memset( gles3DecomposedSpecular, 0, sizeof( gles3DecomposedSpecular ) );
 					inter.flatDiffuseParams.Zero();
 					R_ResetInteractionSpecular( &inter );
 					if ( surfaceStage->newStage != NULL ) {
@@ -1840,7 +2193,7 @@ int RB_GLES3_InteractionShadowVariant( const viewEntity_t *space ) {
 }
 
 // unmapped: the reason r_shadowMapDebugMode 13 and 14 show (2 stencil volumes, 3 no shadow, 4 an unshadowed translucent)
-static void RB_GLES3_SetInteractionShadows( const viewLight_t *vLight, bool localReceivers, bool mapped, float reason ) {
+void RB_GLES3_SetInteractionShadows( const viewLight_t *vLight, bool localReceivers, bool mapped, float reason ) {
 	gles3InteractionShadowVariant = mapped ? RB_GLES3_BindLightShadowMap( vLight, localReceivers )
 		: ( RB_GLES3_ShadowDebugMode() >= SHADOWMAP_DEBUGMODE_RECEIVER_ELIGIBILITY ? RB_GLES3_ShadowDebugReason( reason ) : 0 );
 	gles3ShadowRowsSpace = NULL;
@@ -1872,12 +2225,12 @@ void RB_GLES3_SetInstancedInteractionParms( const drawInteraction_t *din ) {
 	}
 }
 
-static void RB_GLES3_BindInteractionImage( int unit, idImage *image ) {
+void RB_GLES3_BindInteractionImage( int unit, idImage *image ) {
 	GL_SelectTexture( unit );
 	( image != NULL ? image : globalImages->blackImage )->Bind();
 }
 
-static void RB_GLES3_DrawInteraction( const drawInteraction_t *din ) {
+void RB_GLES3_DrawInteraction( const drawInteraction_t *din ) {
 	// blend the lighting over what is there, only where the depth pass put the nearest surface (an interaction
 	// stage's own program may have drawn with its own blend before)
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | backEnd.depthFunc );
@@ -1938,819 +2291,6 @@ static void RB_GLES3_DrawInteraction( const drawInteraction_t *din ) {
 	RB_GLES3_DrawElements( din->surf->geo );
 }
 
-/*
-===============================================================================
-
-	Light instances: the lights without shadows, a draw a surface state for
-	all of them
-
-	A light without shadows (no shadow map, no stencil volume) draws its
-	surfaces one draw after the other (a model surface, the instances of one
-	geometry, a merged world material): a model lit by five such lights is
-	five draws. Here every interaction of those lights is recorded first
-	(RB_GLES3_DecomposeInteractions, the per light draws' own), and those of
-	one surface state -- the vertices (a model surface's, or the merged
-	world's), the winding, the images, matrices, specular and vertex colour,
-	the light's images -- are one draw, an instance a light stage and space
-	(32 at most): its model rows, its colours, its scissor (the per light
-	draw's glScissor rectangle in the target's pixels, which the fragment
-	program keeps: clip distances would cut the triangles, and the equal
-	depth test fails where a cut triangle's depth is not the depth pass's)
-	and its light stage's slot of u_slots (its origin and planes, the
-	world's).
-
-	A light lights only its own triangles of a surface (R_CreateLightTris
-	leaves out those facing away from it and those out of its volume, and
-	keeps the others in the surface's order): a draw's triangles are those of
-	all its instances, and when an instance lacks some of them, each
-	triangle's mask (a uint of a texture buffer, read with gl_PrimitiveID:
-	both core in ES 3.2) holds the instances that light it, and the others
-	discard it. Every pixel gets the light it got one light at a time, added
-	in another order. A draw that cannot be made draws its interactions one
-	at a time, as the per light draws would have.
-
-	One light at a time as before: lights with shadows, fog and blend
-	lights, lights of an invisible ink spectrum, the multi light draws'
-	lights, translucent surfaces, surfaces with interaction programs of
-	their own, cel shaded ones, and those with a depth hack, polygon offset,
-	a deform, decal colours or coordinates of their own.
-
-===============================================================================
-*/
-static idCVar r_gles3LightInstancing( "r_gles3LightInstancing", "1", CVAR_RENDERER | CVAR_BOOL,
-	"OpenGL ES 3.2 renderer: the interactions of the lights without shadows drawn a draw a surface state for all of "
-	"them, an instance a light stage and space" );
-
-static const int GLES3_LIGHT_SLOTS = 32;			// u_slots: five vec4 a light stage
-static const int GLES3_LIGHT_SLOT_FLOATS = 20;
-static const int GLES3_LIGHT_INSTANCE_VEC4S = 7;	// model rows, diffuse, specular, scissor, slot
-static const int GLES3_LIGHT_DRAW_INSTANCES = 32;	// a bit of a triangle's mask an instance
-static const int GLES3_LIGHT_MASK_TEXELS = 65536;	// GL_MAX_TEXTURE_BUFFER_SIZE's floor in ES 3.2: a draw's triangles at most
-
-struct gles3LightPair_t {
-	const drawSurf_t *		surf;		// NULL: left to the per light draws
-	const viewLight_t *		vLight;
-	const srfTriangles_t *	source;		// what its triangles' indexes index: its model surface, or its world surface
-	int						worldBase;	// a world surface's first vertex in the world's vertexes; -1: a model surface
-	int						firstId;	// its source's first triangle among its group's: the world's index buffer's
-	int						firstTri;	// its triangles' positions in source's (gles3LightPairTris); -1: all of them
-	int						numTris;
-};
-
-struct gles3LightRecord_t {
-	drawInteraction_t		din;		// as RB_GLES3_DrawInteraction would draw it
-	int						pair;
-	int						slot;
-};
-
-struct gles3LightSlot_t {
-	const viewLight_t *		vLight;
-	const shaderStage_t *	stage;
-};
-
-// a triangle of the draw being built: its id (its place in its source), its indexes, its source's first vertex
-struct gles3LightTri_t {
-	int						id;
-	const glIndex_t *		indexes;
-	int						base;
-};
-
-// grown, never freed: nothing here may run a destructor at exit()
-template<typename T>
-static void R_GLES3_GrowArray( T *&array, int &capacity, int used, int needed ) {
-	if ( needed <= capacity ) {
-		return;
-	}
-	const int grown = Max( needed, Max( 1024, capacity * 2 ) );
-	T *fresh = static_cast<T *>( Mem_Alloc( grown * sizeof( T ), MA_RENDER ) );
-	if ( array != NULL ) {
-		if ( used > 0 ) {
-			memcpy( fresh, array, used * sizeof( T ) );
-		}
-		Mem_Free( array );
-	}
-	array = fresh;
-	capacity = grown;
-}
-
-static gles3LightPair_t *	gles3LightPairs = NULL;
-static int					gles3LightPairCapacity = 0;
-static int					gles3NumLightPairs = 0;
-static int *				gles3LightPairTris = NULL;
-static int					gles3LightPairTriCapacity = 0;
-static int					gles3NumLightPairTris = 0;
-static gles3LightRecord_t *	gles3LightRecords = NULL;
-static int					gles3LightRecordCapacity = 0;
-static int					gles3NumLightRecords = 0;
-static int *				gles3LightOrder = NULL;
-static int					gles3LightOrderCapacity = 0;
-static gles3LightSlot_t		gles3LightSlots[GLES3_LIGHT_SLOTS];
-static float				gles3LightSlotData[GLES3_LIGHT_SLOTS * GLES3_LIGHT_SLOT_FLOATS];
-static int					gles3NumLightSlots = 0;
-static int					gles3LightMaxId = 0;		// past the page's triangle ids
-// the view's pairs' surfaces, sorted: RB_GLES3_CreateDrawInteractions leaves them
-static const drawSurf_t **	gles3LightDrawn = NULL;
-static int					gles3LightDrawnCapacity = 0;
-static int					gles3NumLightDrawn = 0;
-static const viewDef_t *	gles3LightDrawnView = NULL;
-// the draw being built: the masks by triangle id (0 but for its triangles), its triangles, records and instances
-static unsigned int *		gles3LightTriMasks = NULL;
-static int					gles3LightTriMaskCapacity = 0;
-static gles3LightTri_t *	gles3LightTris = NULL;
-static int					gles3LightTriCapacity = 0;
-static int					gles3NumLightTris = 0;
-static int *				gles3LightDrawRecords = NULL;
-static int					gles3LightDrawRecordCapacity = 0;
-static int					gles3NumLightDrawRecords = 0;
-static int					gles3LightInstanceRecord[GLES3_LIGHT_DRAW_INSTANCES];	// each instance's first record
-static int					gles3NumLightInstances = 0;
-static float				gles3LightInstanceRows[GLES3_LIGHT_DRAW_INSTANCES * GLES3_LIGHT_INSTANCE_VEC4S * 4];
-static glIndex_t *			gles3LightIndexes = NULL;
-static int					gles3LightIndexCapacity = 0;
-static unsigned int *		gles3LightMasks = NULL;
-static int					gles3LightMaskCapacity = 0;
-
-static int R_GLES3_CompareInts( int a, int b ) {
-	return a < b ? -1 : ( a > b ? 1 : 0 );
-}
-
-static int R_GLES3_CompareFloats( float a, float b ) {
-	return a < b ? -1 : ( a > b ? 1 : 0 );
-}
-
-/*
-====================
-The masks: a texture buffer of GLES3_LIGHT_MASK_TEXELS uints on unit 7, written
-past the last draw's (unsynchronized; Mali's rule, no write where the GPU may
-be reading) and orphaned when full, as the backend's stream
-====================
-*/
-static GLuint	gles3LightMaskBuffer = 0;
-static GLuint	gles3LightMaskTexture = 0;
-static int		gles3LightMaskUsed = 0;
-static int		gles3LightMaskGeneration = -1;
-
-// the masks in the texture buffer, bound on unit 7: their first texel; -1 if they do not fit
-static int RB_GLES3_StreamLightMasks( const unsigned int *masks, int count ) {
-	if ( count <= 0 || count > GLES3_LIGHT_MASK_TEXELS ) {
-		return -1;
-	}
-	if ( gles3LightMaskGeneration != tr.glContextGeneration ) {
-		// a new context: the old one's names went with it
-		gles3LightMaskGeneration = tr.glContextGeneration;
-		gles3LightMaskBuffer = 0;
-		gles3LightMaskTexture = 0;
-	}
-	const GLsizeiptr bytes = GLES3_LIGHT_MASK_TEXELS * sizeof( unsigned int );
-	GL_SelectTexture( 7 );
-	if ( gles3LightMaskBuffer == 0 ) {
-		glGenBuffers( 1, &gles3LightMaskBuffer );
-		glGenTextures( 1, &gles3LightMaskTexture );
-		glBindBuffer( GL_TEXTURE_BUFFER, gles3LightMaskBuffer );
-		glBufferData( GL_TEXTURE_BUFFER, bytes, NULL, GL_STREAM_DRAW );
-		glBindTexture( GL_TEXTURE_BUFFER, gles3LightMaskTexture );
-		glTexBuffer( GL_TEXTURE_BUFFER, GL_R32UI, gles3LightMaskBuffer );
-		gles3LightMaskUsed = 0;
-	} else {
-		glBindBuffer( GL_TEXTURE_BUFFER, gles3LightMaskBuffer );
-		glBindTexture( GL_TEXTURE_BUFFER, gles3LightMaskTexture );
-	}
-	if ( gles3LightMaskUsed + count > GLES3_LIGHT_MASK_TEXELS ) {
-		// fresh storage: the draws of the old one keep it until they are done
-		glBufferData( GL_TEXTURE_BUFFER, bytes, NULL, GL_STREAM_DRAW );
-		glTexBuffer( GL_TEXTURE_BUFFER, GL_R32UI, gles3LightMaskBuffer );
-		gles3LightMaskUsed = 0;
-	}
-	const int first = gles3LightMaskUsed;
-	const GLintptr offset = static_cast<GLintptr>( first ) * static_cast<GLintptr>( sizeof( unsigned int ) );
-	const GLsizeiptr size = static_cast<GLsizeiptr>( count ) * static_cast<GLsizeiptr>( sizeof( unsigned int ) );
-	void *mapped = glMapBufferRange( GL_TEXTURE_BUFFER, offset, size, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT );
-	if ( mapped == NULL ) {
-		glBufferSubData( GL_TEXTURE_BUFFER, offset, size, masks );
-	} else {
-		memcpy( mapped, masks, size );
-		glUnmapBuffer( GL_TEXTURE_BUFFER );
-	}
-	gles3LightMaskUsed += count;
-	return first;
-}
-
-/*
-====================
-Which lights, which surfaces
-====================
-*/
-static bool RB_GLES3_LightInstanceable( const viewLight_t *vLight ) {
-	const idMaterial *lightShader = vLight->lightShader;
-	if ( lightShader == NULL || lightShader->IsFogLight() || lightShader->IsBlendLight() || lightShader->Spectrum() != 0 ) {
-		return false;
-	}
-	if ( vLight->localInteractions == NULL && vLight->globalInteractions == NULL ) {
-		return false;
-	}
-	if ( RB_GLES3_LightIsBatched( vLight ) || RB_GLES3_LightShadowMapped( vLight ) ) {
-		return false;
-	}
-	return !r_shadows.GetBool() || ( vLight->globalShadows == NULL && vLight->localShadows == NULL );
-}
-
-// the light's stages that light now: a slot each
-static int RB_GLES3_LightStagesOn( const viewLight_t *vLight ) {
-	const idMaterial *lightShader = vLight->lightShader;
-	int count = 0;
-	for ( int i = 0; i < lightShader->GetNumStages(); i++ ) {
-		if ( vLight->shaderRegisters[ lightShader->GetStage( i )->conditionRegister ] ) {
-			count++;
-		}
-	}
-	return count;
-}
-
-// the slot of a light stage: its origin and its S, T, Q and falloff planes, the world's, its texture matrix baked in
-static void RB_GLES3_AddLightSlot( const viewLight_t *vLight, const shaderStage_t *stage ) {
-	gles3LightSlot_t &slot = gles3LightSlots[ gles3NumLightSlots ];
-	slot.vLight = vLight;
-	slot.stage = stage;
-	idPlane planes[4];
-	for ( int i = 0; i < 4; i++ ) {
-		planes[i] = vLight->lightProject[i];
-	}
-	if ( stage->texture.hasMatrix ) {
-		float matrix[16];
-		RB_GetShaderTextureMatrix( vLight->shaderRegisters, &stage->texture, matrix );
-		RB_GLES3_BakeTextureMatrixIntoTexgen( planes, matrix );
-	}
-	float *data = &gles3LightSlotData[ gles3NumLightSlots * GLES3_LIGHT_SLOT_FLOATS ];
-	data[0] = vLight->globalLightOrigin.x;
-	data[1] = vLight->globalLightOrigin.y;
-	data[2] = vLight->globalLightOrigin.z;
-	data[3] = 0.0f;
-	for ( int i = 0; i < 4; i++ ) {
-		memcpy( &data[ 4 + i * 4 ], planes[i].ToFloatPtr(), 4 * sizeof( float ) );
-	}
-	gles3NumLightSlots++;
-}
-
-// The positions in source's triangles of geo's: R_CreateLightTris keeps a light's triangles in the surface's order,
-// so one walk finds them. False if they are not source's.
-static bool RB_GLES3_PairTriangles( const srfTriangles_t *geo, gles3LightPair_t &pair ) {
-	const srfTriangles_t *source = pair.source;
-	const int sourceTris = source->numIndexes / 3;
-	const int geoTris = geo->numIndexes / 3;
-	pair.firstTri = -1;
-	pair.numTris = sourceTris;
-	if ( geo == source || ( geo->indexes == source->indexes && geo->numIndexes == source->numIndexes ) ) {
-		return sourceTris > 0;
-	}
-	if ( geoTris <= 0 || geoTris > sourceTris || geo->indexes == NULL || source->indexes == NULL ) {
-		return false;
-	}
-	R_GLES3_GrowArray( gles3LightPairTris, gles3LightPairTriCapacity, gles3NumLightPairTris, gles3NumLightPairTris + geoTris );
-	int *out = gles3LightPairTris + gles3NumLightPairTris;
-	const glIndex_t *s = source->indexes;
-	int t = 0;
-	for ( int k = 0; k < geoTris; k++ ) {
-		const glIndex_t *g = geo->indexes + k * 3;
-		while ( t < sourceTris && ( s[ t * 3 ] != g[0] || s[ t * 3 + 1 ] != g[1] || s[ t * 3 + 2 ] != g[2] ) ) {
-			t++;
-		}
-		if ( t == sourceTris ) {
-			return false;
-		}
-		out[k] = t++;
-	}
-	if ( geoTris < sourceTris ) {
-		pair.firstTri = gles3NumLightPairTris;
-		pair.numTris = geoTris;
-		gles3NumLightPairTris += geoTris;
-	}
-	return true;
-}
-
-// the light / surface pair, if a light instance can draw it: its vertices in the merged world's buffer or in a
-// vertex buffer of the cache, its triangles its source's
-static bool RB_GLES3_AddLightPair( const drawSurf_t *surf, const viewLight_t *vLight, bool worldMerge ) {
-	if ( !RB_GLES3_GroupableSurf( surf ) || surf->geo->indexes == NULL
-			|| RB_GLES3_MaterialHasInteractionPrograms( surf->material ) || R_CelShadingSurfaceActive( surf ) ) {
-		return false;
-	}
-	const srfTriangles_t *geo = surf->geo;
-	gles3LightPair_t pair;
-	pair.surf = surf;
-	pair.vLight = vLight;
-	pair.worldBase = -1;
-	pair.firstId = 0;
-	const srfTriangles_t *worldTri = NULL;
-	int base = 0;
-	int firstIndex = 0;
-	if ( worldMerge && RB_GLES3_WorldSurfPlace( geo, worldTri, base, firstIndex ) && worldTri->indexes != NULL ) {
-		pair.source = worldTri;
-		pair.worldBase = base;
-		pair.firstId = firstIndex / 3;
-	} else if ( RB_GLES3_GeometryInstanceable( geo ) ) {
-		const srfTriangles_t *ambient = geo->ambientSurface;
-		pair.source = ambient != NULL && ambient != geo && ambient->numVerts == geo->numVerts
-			&& ambient->ambientCache == geo->ambientCache && ambient->indexes != NULL ? ambient : geo;
-	} else {
-		return false;
-	}
-	const int pairTris = gles3NumLightPairTris;
-	if ( !RB_GLES3_PairTriangles( geo, pair ) ) {
-		gles3NumLightPairTris = pairTris;
-		return false;
-	}
-	R_GLES3_GrowArray( gles3LightPairs, gles3LightPairCapacity, gles3NumLightPairs, gles3NumLightPairs + 1 );
-	gles3LightPairs[ gles3NumLightPairs++ ] = pair;
-	gles3LightMaxId = Max( gles3LightMaxId, pair.firstId + pair.source->numIndexes / 3 );
-	return true;
-}
-
-/*
-====================
-The records
-====================
-*/
-static int	gles3LightRecordingPair = -1;
-static bool	gles3LightRecordingFailed = false;
-
-static void RB_GLES3_RecordLightInteraction( const drawInteraction_t *din ) {
-	const gles3LightPair_t &pair = gles3LightPairs[ gles3LightRecordingPair ];
-	int slot = -1;
-	for ( int i = 0; i < gles3NumLightSlots; i++ ) {
-		if ( gles3LightSlots[i].vLight == pair.vLight && gles3LightSlots[i].stage == gles3DecomposedLightStage ) {
-			slot = i;
-			break;
-		}
-	}
-	if ( slot < 0 ) {
-		gles3LightRecordingFailed = true;
-		return;
-	}
-	R_GLES3_GrowArray( gles3LightRecords, gles3LightRecordCapacity, gles3NumLightRecords, gles3NumLightRecords + 1 );
-	gles3LightRecord_t &record = gles3LightRecords[ gles3NumLightRecords++ ];
-	record.din = *din;
-	record.pair = gles3LightRecordingPair;
-	record.slot = slot;
-}
-
-// what a draw draws with: the vertices, the winding, the interaction's images, matrices, specular and vertex colour
-static int RB_GLES3_LightDrawKey( const gles3LightRecord_t &a, const gles3LightRecord_t &b ) {
-	const gles3LightPair_t &pa = gles3LightPairs[ a.pair ];
-	const gles3LightPair_t &pb = gles3LightPairs[ b.pair ];
-	int c = R_GLES3_CompareInts( pa.worldBase >= 0 ? 0 : 1, pb.worldBase >= 0 ? 0 : 1 );
-	if ( c == 0 && pa.worldBase < 0 ) {
-		// a model surface (the render thread's copies of it known by what they copy)
-		c = RB_GLES3_ComparePointers( pa.source->ambientCache, pb.source->ambientCache );
-		if ( c == 0 ) {
-			c = RB_GLES3_ComparePointers( R_GLES3_SourceTri( pa.source ), R_GLES3_SourceTri( pb.source ) );
-		}
-		if ( c == 0 ) {
-			c = R_GLES3_CompareInts( pa.source->numIndexes, pb.source->numIndexes );
-		}
-	}
-	if ( c == 0 ) {
-		const bool ra = R_SpaceWindsReflected( pa.surf->space );
-		const bool rb = R_SpaceWindsReflected( pb.surf->space );
-		c = ra == rb ? 0 : ( ra ? 1 : -1 );
-	}
-	const drawInteraction_t &da = a.din;
-	const drawInteraction_t &db = b.din;
-	const void *const ia[5] = { da.bumpImage, da.lightFalloffImage, da.lightImage, da.diffuseImage, da.specularImage };
-	const void *const ib[5] = { db.bumpImage, db.lightFalloffImage, db.lightImage, db.diffuseImage, db.specularImage };
-	for ( int i = 0; i < 5 && c == 0; i++ ) {
-		c = RB_GLES3_ComparePointers( ia[i], ib[i] );
-	}
-	if ( c == 0 ) {
-		c = memcmp( da.bumpMatrix, db.bumpMatrix, sizeof( da.bumpMatrix ) );
-	}
-	if ( c == 0 ) {
-		c = memcmp( da.diffuseMatrix, db.diffuseMatrix, sizeof( da.diffuseMatrix ) );
-	}
-	if ( c == 0 ) {
-		c = memcmp( da.specularMatrix, db.specularMatrix, sizeof( da.specularMatrix ) );
-	}
-	if ( c == 0 ) {
-		c = R_GLES3_CompareInts( da.vertexColor, db.vertexColor );
-	}
-	if ( c == 0 ) {
-		c = R_GLES3_CompareFloats( da.specularExponent, db.specularExponent );
-	}
-	if ( c == 0 ) {
-		c = R_GLES3_CompareFloats( da.specularBrightness, db.specularBrightness );
-	}
-	if ( c == 0 ) {
-		c = R_GLES3_CompareFloats( da.alphaTestThreshold, db.alphaTestThreshold );
-	}
-	return c;
-}
-
-// an instance: the light stage, the space, the colours, the scissor
-static int RB_GLES3_LightInstanceKey( const gles3LightRecord_t &a, const gles3LightRecord_t &b ) {
-	const drawSurf_t *sa = gles3LightPairs[ a.pair ].surf;
-	const drawSurf_t *sb = gles3LightPairs[ b.pair ].surf;
-	int c = R_GLES3_CompareInts( a.slot, b.slot );
-	if ( c == 0 && sa->space != sb->space ) {
-		c = memcmp( sa->space->modelMatrix, sb->space->modelMatrix, sizeof( sa->space->modelMatrix ) );
-	}
-	if ( c == 0 ) {
-		c = memcmp( a.din.diffuseColor.ToFloatPtr(), b.din.diffuseColor.ToFloatPtr(), 4 * sizeof( float ) );
-	}
-	if ( c == 0 ) {
-		c = memcmp( a.din.specularColor.ToFloatPtr(), b.din.specularColor.ToFloatPtr(), 4 * sizeof( float ) );
-	}
-	if ( c == 0 ) {
-		const int ra[4] = { sa->scissorRect.x1, sa->scissorRect.y1, sa->scissorRect.x2, sa->scissorRect.y2 };
-		const int rb[4] = { sb->scissorRect.x1, sb->scissorRect.y1, sb->scissorRect.x2, sb->scissorRect.y2 };
-		for ( int k = 0; k < 4 && c == 0; k++ ) {
-			c = R_GLES3_CompareInts( ra[k], rb[k] );
-		}
-	}
-	return c;
-}
-
-static int RB_GLES3_CompareLightRecords( const void *x, const void *y ) {
-	const int ia = *static_cast<const int *>( x );
-	const int ib = *static_cast<const int *>( y );
-	int c = RB_GLES3_LightDrawKey( gles3LightRecords[ia], gles3LightRecords[ib] );
-	if ( c == 0 ) {
-		c = RB_GLES3_LightInstanceKey( gles3LightRecords[ia], gles3LightRecords[ib] );
-	}
-	return c != 0 ? c : ia - ib;
-}
-
-/*
-====================
-A draw
-====================
-*/
-
-// the pair's k-th triangle's id: its place in its source, past the source's first
-static ID_INLINE int RB_GLES3_LightTriId( const gles3LightPair_t &pair, int k ) {
-	return pair.firstId + ( pair.firstTri < 0 ? k : gles3LightPairTris[ pair.firstTri + k ] );
-}
-
-// whether the instance has a triangle of the record already (a stage set drawn twice: an instance of its own)
-static bool RB_GLES3_LightRecordOverlaps( int record, int instance ) {
-	const gles3LightPair_t &pair = gles3LightPairs[ gles3LightRecords[record].pair ];
-	const unsigned int bit = 1u << instance;
-	for ( int k = 0; k < pair.numTris; k++ ) {
-		if ( gles3LightTriMasks[ RB_GLES3_LightTriId( pair, k ) ] & bit ) {
-			return true;
-		}
-	}
-	return false;
-}
-
-static void RB_GLES3_AddLightRecordTriangles( int record, int instance ) {
-	const gles3LightPair_t &pair = gles3LightPairs[ gles3LightRecords[record].pair ];
-	const unsigned int bit = 1u << instance;
-	R_GLES3_GrowArray( gles3LightTris, gles3LightTriCapacity, gles3NumLightTris, gles3NumLightTris + pair.numTris );
-	const int base = Max( pair.worldBase, 0 );
-	for ( int k = 0; k < pair.numTris; k++ ) {
-		const int t = pair.firstTri < 0 ? k : gles3LightPairTris[ pair.firstTri + k ];
-		const int id = pair.firstId + t;
-		if ( gles3LightTriMasks[id] == 0 ) {
-			gles3LightTri_t &tri = gles3LightTris[ gles3NumLightTris++ ];
-			tri.id = id;
-			tri.indexes = pair.source->indexes + t * 3;
-			tri.base = base;
-		}
-		gles3LightTriMasks[id] |= bit;
-	}
-}
-
-// The surface's scissor in the target's pixels, as RB_GLES3_SetScissor's glScissor (x0, y0, x1, y1: the pixels from
-// x0 up to x1, not x1); none where no scissor is (an offscreen view, r_useScissor 0). The fragment program tests
-// gl_FragCoord against it. Clip distances cut the triangles, and a cut triangle's depth, interpolated from the new
-// vertices, is not the depth pass's to the last bit: the equal depth test failed in stripes over the lit surfaces.
-static void RB_GLES3_LightScissorRect( const idScreenRect &rect, float out[4] ) {
-	if ( gles3OffscreenView || !r_useScissor.GetBool() ) {
-		out[0] = out[1] = -1.0e9f;
-		out[2] = out[3] = 1.0e9f;
-		return;
-	}
-	const idScreenRect &viewport = backEnd.viewDef->viewport;
-	out[0] = static_cast<float>( RB_TileOffsetX() + viewport.x1 + rect.x1 );
-	out[1] = static_cast<float>( RB_TileOffsetY() + viewport.y1 + rect.y1 );
-	out[2] = static_cast<float>( RB_TileOffsetX() + viewport.x1 + rect.x2 + 1 );
-	out[3] = static_cast<float>( RB_TileOffsetY() + viewport.y1 + rect.y2 + 1 );
-}
-
-static int RB_GLES3_LightTriOrder( const void *x, const void *y ) {
-	return R_GLES3_CompareInts( static_cast<const gles3LightTri_t *>( x )->id, static_cast<const gles3LightTri_t *>( y )->id );
-}
-
-// the draw's records one at a time, as the per light draws would have drawn them
-static void RB_GLES3_DrawLightRecordsAlone( void ) {
-	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | backEnd.depthFunc );
-	for ( int i = 0; i < gles3NumLightDrawRecords; i++ ) {
-		const gles3LightRecord_t &record = gles3LightRecords[ gles3LightDrawRecords[i] ];
-		const gles3LightPair_t &pair = gles3LightPairs[ record.pair ];
-		if ( !RB_GLES3_BindDrawVerts( pair.surf->geo, true ) ) {
-			continue;
-		}
-		backEnd.vLight = const_cast<viewLight_t *>( pair.vLight );
-		RB_GLES3_SetSurfaceSpace( pair.surf );
-		RB_GLES3_SetScissor( pair.surf->scissorRect );
-		RB_GLES3_DrawInteraction( &record.din );
-	}
-	RB_GLES3_SetScissor( backEnd.viewDef->scissor );
-}
-
-// the instances of the draw being built in one draw (their triangles, the masks where an instance lacks some);
-// false: nothing drawn
-static bool RB_GLES3_DrawLightInstanceSet( void ) {
-	const int instances = gles3NumLightInstances;
-	const gles3LightRecord_t &head = gles3LightRecords[ gles3LightInstanceRecord[0] ];
-	const gles3LightPair_t &headPair = gles3LightPairs[ head.pair ];
-	const drawInteraction_t &din = head.din;
-	const unsigned int full = instances >= 32 ? 0xffffffffu : ( 1u << instances ) - 1u;
-	bool masked = false;
-	for ( int i = 0; i < gles3NumLightTris && !masked; i++ ) {
-		masked = gles3LightTriMasks[ gles3LightTris[i].id ] != full;
-	}
-	const bool world = headPair.worldBase >= 0;
-	const bool alphaTest = din.alphaTestThreshold > 0.0f;
-	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_INTERACTION, GLES3_VAR_INSTANCED | GLES3_VAR_LIGHT_INSTANCES
-		| ( masked ? GLES3_VAR_TRIANGLE_MASK : 0 ) | ( alphaTest ? GLES3_VAR_ALPHA_TEST : 0 )
-		| R_GLES3_NormalMapVariant( din.bumpImage ) | RB_GLES3_EnhancedVariant() );
-	if ( program == NULL ) {
-		return false;
-	}
-	if ( world ? !RB_GLES3_BindWorldVerts() : !RB_GLES3_BindDrawVerts( headPair.source, true ) ) {
-		return false;
-	}
-
-	// every instance: its model rows, its colours (the specular doubled, as RB_GLES3_DrawInteraction has it), its
-	// scissor, its light stage's slot
-	for ( int i = 0; i < instances; i++ ) {
-		const gles3LightRecord_t &record = gles3LightRecords[ gles3LightInstanceRecord[i] ];
-		const drawSurf_t *surf = gles3LightPairs[ record.pair ].surf;
-		float *row = &gles3LightInstanceRows[ i * GLES3_LIGHT_INSTANCE_VEC4S * 4 ];
-		R_GLES3_InstanceRows( surf->space->modelMatrix, row );
-		memcpy( &row[12], record.din.diffuseColor.ToFloatPtr(), 4 * sizeof( float ) );
-		for ( int k = 0; k < 4; k++ ) {
-			row[ 16 + k ] = record.din.specularColor[k] * 2.0f;
-		}
-		RB_GLES3_LightScissorRect( surf->scissorRect, &row[20] );
-		row[24] = static_cast<float>( record.slot );
-		row[25] = row[26] = row[27] = 0.0f;
-	}
-
-	// the world's space, the interaction's parms and images
-	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ONE | GLS_DEPTHMASK | backEnd.depthFunc );
-	RB_SetSurfaceWinding( headPair.surf->space );
-	RB_GLES3_SetInstancesSpace();
-	backEnd.currentSpace = NULL;
-	const idVec3 &viewOrigin = backEnd.viewDef->renderView.vieworg;
-	R_GLES3_SetParm( RP_LOCAL_VIEW_ORIGIN, viewOrigin.x, viewOrigin.y, viewOrigin.z, 1.0f );
-	R_GLES3_SetParm( RP_BUMP_MATRIX_S, din.bumpMatrix[0].ToFloatPtr() );
-	R_GLES3_SetParm( RP_BUMP_MATRIX_T, din.bumpMatrix[1].ToFloatPtr() );
-	R_GLES3_SetParm( RP_DIFFUSE_MATRIX_S, din.diffuseMatrix[0].ToFloatPtr() );
-	R_GLES3_SetParm( RP_DIFFUSE_MATRIX_T, din.diffuseMatrix[1].ToFloatPtr() );
-	R_GLES3_SetParm( RP_SPECULAR_MATRIX_S, din.specularMatrix[0].ToFloatPtr() );
-	R_GLES3_SetParm( RP_SPECULAR_MATRIX_T, din.specularMatrix[1].ToFloatPtr() );
-	float specularParms[4];
-	R_InteractionSpecularParms( din.specularExponent, din.specularBrightness, specularParms );
-	R_GLES3_SetParm( RP_SPECULAR_PARMS, specularParms );
-	R_GLES3_SetParm( RP_ALPHA_TEST, din.alphaTestThreshold, 0.0f, 0.0f, 0.0f );
-	switch ( din.vertexColor ) {
-		case SVC_MODULATE:
-			R_GLES3_SetParm( RP_VERTEX_COLOR_MODULATE, 1.0f, 1.0f, 1.0f, 1.0f );
-			R_GLES3_SetParm( RP_VERTEX_COLOR_ADD, 0.0f, 0.0f, 0.0f, 0.0f );
-			break;
-		case SVC_INVERSE_MODULATE:
-			R_GLES3_SetParm( RP_VERTEX_COLOR_MODULATE, -1.0f, -1.0f, -1.0f, -1.0f );
-			R_GLES3_SetParm( RP_VERTEX_COLOR_ADD, 1.0f, 1.0f, 1.0f, 1.0f );
-			break;
-		default:
-			R_GLES3_SetParm( RP_VERTEX_COLOR_MODULATE, 0.0f, 0.0f, 0.0f, 0.0f );
-			R_GLES3_SetParm( RP_VERTEX_COLOR_ADD, 1.0f, 1.0f, 1.0f, 1.0f );
-			break;
-	}
-	RB_GLES3_BindInteractionImage( 1, din.bumpImage );
-	RB_GLES3_BindInteractionImage( 2, din.lightFalloffImage );
-	RB_GLES3_BindInteractionImage( 3, din.lightImage );
-	RB_GLES3_BindInteractionImage( 4, din.diffuseImage );
-	RB_GLES3_BindInteractionImage( 5, din.specularImage );
-	RB_GLES3_BindInteractionImage( 6, globalImages->specularTableImage );
-	R_GLES3_UseProgram( program );
-	R_GLES3_UploadSlots( program, gles3LightSlotData, gles3NumLightSlots * ( GLES3_LIGHT_SLOT_FLOATS / 4 ) );
-	// (no glScissor: each instance's scissor is the fragment program's, RB_GLES3_LightScissorRect)
-
-	// a model surface every instance lights whole: its own indexes
-	const int sourceTris = headPair.source->numIndexes / 3;
-	if ( !world && !masked && gles3NumLightTris == sourceTris ) {
-		RB_GLES3_DrawElementsInstanced( headPair.source, gles3LightInstanceRows, instances, -1, GLES3_LIGHT_INSTANCE_VEC4S );
-		gles3FrameStats.lightInstanceDraws++;
-		return true;
-	}
-	// the triangles in their source's order (a model surface's, or the world's index buffer's), in draws of at most
-	// GLES3_LIGHT_MASK_TEXELS (gl_PrimitiveID counts each draw's from 0)
-	qsort( gles3LightTris, gles3NumLightTris, sizeof( gles3LightTri_t ), RB_GLES3_LightTriOrder );
-	for ( int first = 0; first < gles3NumLightTris; first += GLES3_LIGHT_MASK_TEXELS ) {
-		const int count = Min( GLES3_LIGHT_MASK_TEXELS, gles3NumLightTris - first );
-		R_GLES3_GrowArray( gles3LightIndexes, gles3LightIndexCapacity, 0, count * 3 );
-		for ( int i = 0; i < count; i++ ) {
-			const gles3LightTri_t &tri = gles3LightTris[ first + i ];
-			const glIndex_t base = static_cast<glIndex_t>( tri.base );
-			gles3LightIndexes[ i * 3 + 0 ] = tri.indexes[0] + base;
-			gles3LightIndexes[ i * 3 + 1 ] = tri.indexes[1] + base;
-			gles3LightIndexes[ i * 3 + 2 ] = tri.indexes[2] + base;
-		}
-		if ( masked ) {
-			R_GLES3_GrowArray( gles3LightMasks, gles3LightMaskCapacity, 0, count );
-			for ( int i = 0; i < count; i++ ) {
-				gles3LightMasks[i] = gles3LightTriMasks[ gles3LightTris[ first + i ].id ];
-			}
-			const int texel = RB_GLES3_StreamLightMasks( gles3LightMasks, count );
-			if ( texel < 0 ) {
-				continue;	// (cannot be: count is at most the buffer)
-			}
-			R_GLES3_SetParm( RP_USER_0, static_cast<float>( texel ), 0.0f, 0.0f, 0.0f );
-			gles3FrameStats.lightInstanceMasked++;
-		}
-		RB_GLES3_DrawIndexesInstanced( gles3LightIndexes, count * 3, gles3LightInstanceRows, instances, GLES3_LIGHT_INSTANCE_VEC4S );
-		gles3FrameStats.lightInstanceDraws++;
-	}
-	return true;
-}
-
-// the draw being built: drawn, then emptied
-static void RB_GLES3_FlushLightInstanceSet( void ) {
-	if ( gles3NumLightInstances > 0 && !RB_GLES3_DrawLightInstanceSet() ) {
-		RB_GLES3_DrawLightRecordsAlone();
-	}
-	for ( int i = 0; i < gles3NumLightTris; i++ ) {
-		gles3LightTriMasks[ gles3LightTris[i].id ] = 0;
-	}
-	gles3NumLightTris = 0;
-	gles3NumLightDrawRecords = 0;
-	gles3NumLightInstances = 0;
-}
-
-// the records order[first, last) of one draw key: their instances, 32 a draw
-static void RB_GLES3_DrawLightGroup( int first, int last ) {
-	for ( int i = first; i < last; i++ ) {
-		const int record = gles3LightOrder[i];
-		// the instance of the record before, unless the record's own differs or that one has triangles of it
-		const bool joins = i > first && gles3NumLightInstances > 0
-			&& RB_GLES3_LightInstanceKey( gles3LightRecords[ gles3LightOrder[ i - 1 ] ], gles3LightRecords[record] ) == 0
-			&& !RB_GLES3_LightRecordOverlaps( record, gles3NumLightInstances - 1 );
-		if ( !joins ) {
-			if ( gles3NumLightInstances == GLES3_LIGHT_DRAW_INSTANCES ) {
-				RB_GLES3_FlushLightInstanceSet();
-			}
-			gles3LightInstanceRecord[ gles3NumLightInstances++ ] = record;
-		}
-		RB_GLES3_AddLightRecordTriangles( record, gles3NumLightInstances - 1 );
-		R_GLES3_GrowArray( gles3LightDrawRecords, gles3LightDrawRecordCapacity, gles3NumLightDrawRecords, gles3NumLightDrawRecords + 1 );
-		gles3LightDrawRecords[ gles3NumLightDrawRecords++ ] = record;
-	}
-	RB_GLES3_FlushLightInstanceSet();
-}
-
-// a page of lights (their stages' slots fit u_slots): their pairs recorded, sorted and drawn
-static void RB_GLES3_DrawLightPage( int firstPair ) {
-	gles3NumLightRecords = 0;
-	for ( int p = firstPair; p < gles3NumLightPairs; p++ ) {
-		const int records = gles3NumLightRecords;
-		gles3LightRecordingPair = p;
-		gles3LightRecordingFailed = false;
-		RB_GLES3_DecomposeInteractions( gles3LightPairs[p].surf, gles3LightPairs[p].vLight, RB_GLES3_RecordLightInteraction );
-		if ( gles3LightRecordingFailed ) {
-			// a light stage without a slot (cannot be): the per light draws draw the pair whole
-			gles3NumLightRecords = records;
-			gles3LightPairs[p].surf = NULL;
-		}
-	}
-	if ( gles3NumLightRecords > 0 ) {
-		R_GLES3_GrowArray( gles3LightOrder, gles3LightOrderCapacity, 0, gles3NumLightRecords );
-		for ( int i = 0; i < gles3NumLightRecords; i++ ) {
-			gles3LightOrder[i] = i;
-		}
-		qsort( gles3LightOrder, gles3NumLightRecords, sizeof( int ), RB_GLES3_CompareLightRecords );
-		if ( gles3LightTriMaskCapacity < gles3LightMaxId ) {
-			// every flush leaves the masks 0: only grown ones need clearing
-			R_GLES3_GrowArray( gles3LightTriMasks, gles3LightTriMaskCapacity, 0, gles3LightMaxId );
-			memset( gles3LightTriMasks, 0, gles3LightTriMaskCapacity * sizeof( unsigned int ) );
-		}
-		for ( int first = 0; first < gles3NumLightRecords; ) {
-			int last = first + 1;
-			while ( last < gles3NumLightRecords
-					&& RB_GLES3_LightDrawKey( gles3LightRecords[ gles3LightOrder[first] ], gles3LightRecords[ gles3LightOrder[last] ] ) == 0 ) {
-				last++;
-			}
-			RB_GLES3_DrawLightGroup( first, last );
-			first = last;
-		}
-	}
-	// the pairs drawn, for the per light draws to leave
-	for ( int p = firstPair; p < gles3NumLightPairs; p++ ) {
-		if ( gles3LightPairs[p].surf != NULL ) {
-			R_GLES3_GrowArray( gles3LightDrawn, gles3LightDrawnCapacity, gles3NumLightDrawn, gles3NumLightDrawn + 1 );
-			gles3LightDrawn[ gles3NumLightDrawn++ ] = gles3LightPairs[p].surf;
-		}
-	}
-}
-
-static int RB_GLES3_CompareSurfPointers( const void *x, const void *y ) {
-	return RB_GLES3_ComparePointers( *static_cast<const drawSurf_t *const *>( x ), *static_cast<const drawSurf_t *const *>( y ) );
-}
-
-/*
-====================
-RB_GLES3_DrawLightInstances
-
-Before the per light interactions: what the lights without shadows light,
-as light instances (the per light draws leave those surfaces).
-====================
-*/
-static void RB_GLES3_DrawLightInstances( void ) {
-	gles3NumLightDrawn = 0;
-	gles3LightDrawnView = backEnd.viewDef;
-	// (no clip distances needed: the instances' scissors are the fragment program's)
-	if ( !r_gles3LightInstancing.GetBool() || r_skipInteractions.GetBool() || RB_GLES3_ShadowDebugMode() != 0 ) {
-		return;
-	}
-	const bool worldMerge = RB_GLES3_BeginWorldMerge();
-	gles3NumLightPairs = 0;
-	gles3NumLightPairTris = 0;
-	gles3NumLightSlots = 0;
-	gles3LightMaxId = 0;
-	gles3InteractionShadowVariant = 0;		// no shadow: what RB_GLES3_DrawLightRecordsAlone draws reads no map
-	glStencilFunc( GL_ALWAYS, 128, 255 );	// as for a light without shadows
-	RB_GLES3_SetScissor( backEnd.viewDef->scissor );
-	int pageFirstPair = 0;
-	int lights = 0;
-	for ( viewLight_t *vLight = backEnd.viewDef->viewLights; vLight != NULL; vLight = vLight->next ) {
-		if ( !RB_GLES3_LightInstanceable( vLight ) ) {
-			continue;
-		}
-		const int stages = RB_GLES3_LightStagesOn( vLight );
-		if ( stages <= 0 || stages > GLES3_LIGHT_SLOTS ) {
-			continue;
-		}
-		if ( gles3NumLightSlots + stages > GLES3_LIGHT_SLOTS ) {
-			// u_slots full: the page so far drawn, the next one begun
-			RB_GLES3_DrawLightPage( pageFirstPair );
-			pageFirstPair = gles3NumLightPairs;
-			gles3NumLightSlots = 0;
-			gles3LightMaxId = 0;
-		}
-		const int pairs = gles3NumLightPairs;
-		for ( int list = 0; list < 2; list++ ) {
-			for ( const drawSurf_t *surf = list == 0 ? vLight->localInteractions : vLight->globalInteractions; surf != NULL;
-					surf = surf->nextOnLight ) {
-				RB_GLES3_AddLightPair( surf, vLight, worldMerge );
-			}
-		}
-		if ( gles3NumLightPairs == pairs ) {
-			continue;
-		}
-		const idMaterial *lightShader = vLight->lightShader;
-		for ( int i = 0; i < lightShader->GetNumStages(); i++ ) {
-			const shaderStage_t *stage = lightShader->GetStage( i );
-			if ( vLight->shaderRegisters[ stage->conditionRegister ] ) {
-				RB_GLES3_AddLightSlot( vLight, stage );
-			}
-		}
-		lights++;
-	}
-	if ( gles3NumLightPairs > pageFirstPair ) {
-		RB_GLES3_DrawLightPage( pageFirstPair );
-	}
-	backEnd.currentSpace = NULL;	// the instances set the world's parms
-	GL_SelectTexture( 0 );
-	if ( gles3NumLightDrawn > 1 ) {
-		qsort( gles3LightDrawn, gles3NumLightDrawn, sizeof( const drawSurf_t * ), RB_GLES3_CompareSurfPointers );
-	}
-	gles3FrameStats.lightInstanceLights += lights;
-	gles3FrameStats.lightInstancePairs += gles3NumLightDrawn;
-}
-
-// whether the light instances drew the surface (a light's surface: each pair's own)
-static bool RB_GLES3_SurfaceDrawnByLightInstances( const drawSurf_t *surf ) {
-	if ( gles3LightDrawnView != backEnd.viewDef || gles3NumLightDrawn == 0 ) {
-		return false;
-	}
-	int low = 0;
-	int high = gles3NumLightDrawn - 1;
-	while ( low <= high ) {
-		const int mid = ( low + high ) >> 1;
-		const int c = RB_GLES3_ComparePointers( gles3LightDrawn[mid], surf );
-		if ( c == 0 ) {
-			return true;
-		}
-		if ( c < 0 ) {
-			low = mid + 1;
-		} else {
-			high = mid - 1;
-		}
-	}
-	return false;
-}
-
 // grown, never freed
 static bool *	gles3InteractionSkip = NULL;
 static int		gles3InteractionSkipCapacity = 0;
@@ -2770,9 +2310,8 @@ static void RB_GLES3_CreateDrawInteractions( const viewLight_t *vLight, const dr
 		gles3InteractionSkip = static_cast<bool *>( Mem_Alloc( gles3InteractionSkipCapacity * sizeof( bool ), MA_RENDER ) );
 	}
 	for ( int i = 0; i < count; i++ ) {
-		// the multi light interactions drew it with the light (gles3_LightBatch.cpp), or the light instances did
-		gles3InteractionSkip[i] = vLight != NULL && ( RB_GLES3_SurfaceDrawnByBatch( vLight, gles3PassList[i] )
-			|| RB_GLES3_SurfaceDrawnByLightInstances( gles3PassList[i] ) );
+		// the light instances drew it (gles3_LightBatch.cpp)
+		gles3InteractionSkip[i] = vLight != NULL && RB_GLES3_SurfaceDrawnByLightInstances( gles3PassList[i] );
 	}
 	// the world's surfaces of a material merged, the surfaces of one geometry and material as instances
 	RB_GLES3_BuildPassGroups( gles3PassList, count, GLES3_PASS_INTERACTIONS, gles3InteractionSkip );
@@ -3337,7 +2876,7 @@ static bool RB_GLES3_LightDrawnAlone( const viewLight_t *vLight ) {
 	const drawSurf_t *const chains[2] = { vLight->localInteractions, vLight->globalInteractions };
 	for ( int i = 0; i < 2; i++ ) {
 		for ( const drawSurf_t *surf = chains[i]; surf != NULL; surf = surf->nextOnLight ) {
-			if ( !RB_GLES3_SurfaceDrawnByBatch( vLight, surf ) && !RB_GLES3_SurfaceDrawnByLightInstances( surf ) ) {
+			if ( !RB_GLES3_SurfaceDrawnByLightInstances( surf ) ) {
 				return true;
 			}
 		}
@@ -3348,9 +2887,8 @@ static bool RB_GLES3_LightDrawnAlone( const viewLight_t *vLight ) {
 void RB_GLES3_DrawInteractions( void ) {
 	const int category = RB_GLES3_DrawCategory( GLES3_DRAW_LIGHTING );
 	GL_SelectTexture( 0 );
-	// the lights without stencil shadows, several at a time; what they leave is drawn one light at a time below
-	RB_GLES3_DrawLightBatches();
-	// the lights without shadows, a draw a surface state for all of them
+	// the lights without stencil shadows, a draw a surface state for all of them (gles3_LightBatch.cpp); what they leave is
+	// drawn one light at a time below
 	RB_GLES3_DrawLightInstances();
 	for ( viewLight_t *vLight = backEnd.viewDef->viewLights; vLight != NULL; vLight = vLight->next ) {
 		backEnd.vLight = vLight;
@@ -3368,6 +2906,8 @@ void RB_GLES3_DrawInteractions( void ) {
 		gles3FrameStats.lights++;
 		if ( ( globalVolumes != NULL || localVolumes != NULL ) && r_shadows.GetBool() ) {
 			gles3FrameStats.stencilLights++;
+		} else if ( !RB_GLES3_LightDrawnAlone( vLight ) && ( vLight->translucentInteractions == NULL || r_skipTranslucent.GetBool() ) ) {
+			continue;	// the light instances drew all of it: none of its maps and parms are set for nothing
 		}
 
 		// the stencil to 128 inside the light's scissor where shadows will be drawn, its depth bounds in it

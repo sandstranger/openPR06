@@ -948,9 +948,11 @@ struct gles3Caster_t {
 	bool					instanceable;
 	bool					faceInstanced;	// point: an instance of a draw for every light and face (RB_GLES3_DrawPointCastersInstanced)
 	bool					world;			// a static world surface: merged (gles3_WorldMerge.cpp)
+	gles3GeoPlace_t			place;			// faceInstanced, gles3CasterMixed: its place for the multi draws
 };
 
 static bool gles3CasterWorldMerge = false;	// the view's world vertexes are ready
+static bool gles3CasterMixed = false;		// multi draws take casters of different geometry, the world's too (gles3_GeometryPool.cpp)
 
 // grown, never freed: nothing here may run a destructor at exit()
 static gles3Caster_t *	gles3Casters = NULL;
@@ -976,8 +978,12 @@ static int RB_GLES3_CompareCasters( const void *a, const void *b ) {
 		return kindA - kindB;
 	}
 	if ( ca->world ) {
+		// (the world's surfaces come in a space an area, all the identity: the matrices, not the spaces)
 		if ( ca->surf->space != cb->surf->space ) {
-			return reinterpret_cast<uintptr_t>( ca->surf->space ) < reinterpret_cast<uintptr_t>( cb->surf->space ) ? -1 : 1;
+			const int c = memcmp( ca->surf->space->modelMatrix, cb->surf->space->modelMatrix, sizeof( ca->surf->space->modelMatrix ) );
+			if ( c != 0 ) {
+				return c;
+			}
 		}
 		if ( ca->cull != cb->cull ) {
 			return ca->cull - cb->cull;
@@ -998,6 +1004,10 @@ static int RB_GLES3_CompareCasters( const void *a, const void *b ) {
 		return reinterpret_cast<uintptr_t>( ca->alphaStage ) < reinterpret_cast<uintptr_t>( cb->alphaStage ) ? -1 : 1;
 	}
 	return ca->cull - cb->cull;
+}
+
+static bool RB_GLES3_SameCasterSpace( const drawSurf_t *a, const drawSurf_t *b ) {
+	return a->space == b->space || memcmp( a->space->modelMatrix, b->space->modelMatrix, sizeof( a->space->modelMatrix ) ) == 0;
 }
 
 // an alpha tested caster of another surface drawn as an instance of the first: the same material registers
@@ -1032,7 +1042,9 @@ static void RB_GLES3_AddCaster( const drawSurf_t *surf, bool point, const idVec3
 	caster.culledFaces = point ? RB_GLES3_PointCulledFaces( surf, lightOrigin ) : 0;
 	const bool solid = caster.alphaStage == NULL;
 	// the world's casters merged, the alpha tested ones too (a draw a material state: RB_GLES3_DrawCasters)
-	caster.world = gles3CasterWorldMerge && RB_GLES3_WorldBase( surf->geo ) >= 0;
+	// (multi draws of different geometry take the world's casters with the models', one draw for every tile and light)
+	const bool mixed = faces && gles3CasterMixed && RB_GLES3_GeoPlace( surf->geo, caster.place );
+	caster.world = !mixed && gles3CasterWorldMerge && RB_GLES3_WorldBase( surf->geo ) >= 0;
 	caster.instanceable = !caster.world && r_gles3Instancing.GetBool() && RB_GLES3_GeometryInstanceable( surf->geo )
 		&& ( solid || !caster.alphaStage->texture.hasMatrix );
 	// the world's merged draws stay one per face: an instance per face of the union of their faces would run every
@@ -1084,7 +1096,7 @@ static void RB_GLES3_GatherCasters( const viewLight_t *vLight, bool localCasters
 			int run = 1;
 			while ( head.world && first + run < gles3NumCasters ) {
 				const gles3Caster_t &next = gles3Casters[ first + run ];
-				if ( !next.world || next.surf->space != head.surf->space || next.cull != head.cull || next.alphaStage != head.alphaStage
+				if ( !next.world || !RB_GLES3_SameCasterSpace( next.surf, head.surf ) || next.cull != head.cull || next.alphaStage != head.alphaStage
 						|| ( head.alphaStage != NULL && !RB_GLES3_SameAlphaState( head.surf, next.surf ) ) ) {
 					break;
 				}
@@ -1100,7 +1112,7 @@ static void RB_GLES3_GatherCasters( const viewLight_t *vLight, bool localCasters
 				}
 				for ( int k = 0; k < run; k++ ) {
 					gles3Caster_t &caster = gles3Casters[ first + k ];
-					if ( !RB_GLES3_GeometryInstanceable( caster.surf->geo ) ) {
+					if ( gles3CasterMixed || !RB_GLES3_GeometryInstanceable( caster.surf->geo ) ) {
 						continue;
 					}
 					bool alone = true;
@@ -1200,7 +1212,7 @@ static void RB_GLES3_DrawCasters( const float worldClip[16], const idPlane *dept
 			// the world's casters of one space, culling and alpha state, merged
 			while ( i + run < count ) {
 				const gles3Caster_t &next = gles3Casters[ gles3FaceCasters[ i + run ] ];
-				if ( !next.world || next.surf->space != first.surf->space || next.cull != first.cull
+				if ( !next.world || !RB_GLES3_SameCasterSpace( next.surf, first.surf ) || next.cull != first.cull
 						|| next.alphaStage != first.alphaStage
 						|| ( first.alphaStage != NULL && !RB_GLES3_SameAlphaState( first.surf, next.surf ) ) ) {
 					break;
@@ -1832,6 +1844,10 @@ are gathered as the map is drawn (RB_GLES3_CollectInstancedCasters) and drawn wh
 caster program's SHADOW_FACES variant reads the light and tile from the instance, maps the tile's clip space into it
 and clips it to the tile (gl_ClipDistance). A character in reach of five lights was five draws a face before, the same
 props of a room under several lights as many draws as lights (ANGLE's per draw cost on the render thread).
+
+Where multi draws take different geometry (gles3CasterMixed, gles3_GeometryPool.cpp) every caster of one culling and
+alpha state goes into one draw, the world's with the models': a solid caster's material plays no part in its depth. A
+command a geometry, its instances the tiles it reaches: no tile gets a triangle its own draw would not have given it.
 ====================
 */
 struct gles3CasterTileSet_t {
@@ -1849,6 +1865,7 @@ struct gles3InstancedCasterRef_t {
 	int						tiles;		// the tiles of its set it reaches
 	short					set;
 	bool					point;
+	gles3GeoPlace_t			place;		// gles3CasterMixed
 };
 
 static gles3CasterTileSet_t		gles3TileSets[ GLES3_MAX_SHADOW_LIGHTS * 2 ];
@@ -1920,7 +1937,48 @@ static void RB_GLES3_CollectInstancedCasters( int set ) {
 		ref.tiles = reach;
 		ref.set = static_cast<short>( set );
 		ref.point = point;
+		ref.place = caster.place;
 	}
+}
+
+// what the casters of one multi draw share
+static int RB_GLES3_MixedCasterKey( const gles3InstancedCasterRef_t &a, const gles3InstancedCasterRef_t &b ) {
+	if ( a.point != b.point ) {
+		return a.point ? 1 : -1;
+	}
+	if ( a.alphaStage != b.alphaStage ) {
+		return reinterpret_cast<uintptr_t>( a.alphaStage ) < reinterpret_cast<uintptr_t>( b.alphaStage ) ? -1 : 1;
+	}
+	if ( a.cull != b.cull ) {
+		return a.cull - b.cull;
+	}
+	if ( a.alphaStage != NULL && a.surf->shaderRegisters != b.surf->shaderRegisters ) {
+		if ( a.surf->material != b.surf->material ) {
+			return reinterpret_cast<uintptr_t>( a.surf->material ) < reinterpret_cast<uintptr_t>( b.surf->material ) ? -1 : 1;
+		}
+		if ( a.surf->shaderRegisters == NULL || b.surf->shaderRegisters == NULL ) {
+			return a.surf->shaderRegisters == NULL ? -1 : 1;
+		}
+		const int c = memcmp( a.surf->shaderRegisters, b.surf->shaderRegisters, a.surf->material->GetNumRegisters() * sizeof( float ) );
+		if ( c != 0 ) {
+			return c;
+		}
+	}
+	return R_GLES3_ComparePlaceBuffers( a.place, b.place );
+}
+
+static int RB_GLES3_CompareMixedCasters( const void *x, const void *y ) {
+	const gles3InstancedCasterRef_t &a = *static_cast<const gles3InstancedCasterRef_t *>( x );
+	const gles3InstancedCasterRef_t &b = *static_cast<const gles3InstancedCasterRef_t *>( y );
+	int c = RB_GLES3_MixedCasterKey( a, b );
+	if ( c == 0 ) {
+		c = R_GLES3_ComparePlaces( a.place, b.place );
+	}
+	if ( c == 0 ) {
+		c = a.surf->geo->numIndexes - b.surf->geo->numIndexes;
+	}
+	// (the set keeps the order of a run steady from frame to frame)
+	return c != 0 ? c : a.set - b.set;
 }
 
 static int RB_GLES3_CompareInstancedRefs( const void *a, const void *b ) {
@@ -1967,6 +2025,57 @@ static void RB_GLES3_DrawCasterInTile( const gles3InstancedCasterRef_t &ref, int
 	RB_GLES3_DrawCaster( caster, ref.point );
 }
 
+static int RB_GLES3_CasterTiles( const gles3InstancedCasterRef_t &ref ) {
+	int tiles = 0;
+	for ( int t = 0; t < 6; t++ ) {
+		tiles += ( ref.tiles >> t ) & 1;
+	}
+	return tiles;
+}
+
+// the caster's instances, one for every tile it reaches, in a target the scales take to clip space; past the last one
+static float *RB_GLES3_CasterInstances( const gles3InstancedCasterRef_t &ref, int width, int height, float *out ) {
+	const float toClipX = 2.0f / static_cast<float>( width );
+	const float toClipY = 2.0f / static_cast<float>( height );
+	const gles3CasterTileSet_t &tiles = gles3TileSets[ ref.set ];
+	const gles3ShadowLight_t &light = gles3ShadowLights[ tiles.light ];
+	const int vec4s = ref.point ? GLES3_POINT_INSTANCE_VEC4S : GLES3_PROJECTED_INSTANCE_VEC4S;
+	float rows[12];
+	R_GLES3_InstanceRows( ref.surf->space->modelMatrix, rows );
+	for ( int t = 0; t < 6; t++ ) {
+		if ( ( ref.tiles & ( 1 << t ) ) == 0 ) {
+			continue;
+		}
+		memcpy( out, rows, sizeof( rows ) );
+		float *extra = out + 12;
+		if ( ref.point ) {
+			const idVec3 &origin = light.vLight->globalLightOrigin;
+			extra[0] = origin.x;
+			extra[1] = origin.y;
+			extra[2] = origin.z;
+			extra[3] = 1.0f / light.pointFar;
+			extra += 4;
+		} else {
+			const idPlane *planes = gles3ShadowStates[ tiles.light ].clipPlanes[t];
+			memcpy( extra + 0, planes[0].ToFloatPtr(), 4 * sizeof( float ) );
+			memcpy( extra + 4, planes[1].ToFloatPtr(), 4 * sizeof( float ) );
+			memcpy( extra + 8, planes[3].ToFloatPtr(), 4 * sizeof( float ) );
+			memcpy( extra + 12, planes[2].ToFloatPtr(), 4 * sizeof( float ) );
+			extra += 16;
+		}
+		extra[0] = tiles.size[t] * toClipX * 0.5f;
+		extra[1] = tiles.size[t] * toClipY * 0.5f;
+		extra[2] = ( tiles.x[t] * 2.0f + tiles.size[t] ) / width - 1.0f;
+		extra[3] = ( tiles.y[t] * 2.0f + tiles.size[t] ) / height - 1.0f;
+		if ( ref.point ) {
+			extra[4] = static_cast<float>( t );
+			extra[5] = extra[6] = extra[7] = 0.0f;
+		}
+		out += vec4s * 4;
+	}
+	return out;
+}
+
 // the collected casters into the bound target, width x height; the sets and refs start over
 static void RB_GLES3_DrawInstancedCasters( int width, int height ) {
 	const int count = gles3NumInstancedRefs;
@@ -1976,10 +2085,8 @@ static void RB_GLES3_DrawInstancedCasters( int width, int height ) {
 		return;
 	}
 	if ( count > 1 ) {
-		qsort( gles3InstancedRefs, count, sizeof( gles3InstancedCasterRef_t ), RB_GLES3_CompareInstancedRefs );
+		qsort( gles3InstancedRefs, count, sizeof( gles3InstancedCasterRef_t ), gles3CasterMixed ? RB_GLES3_CompareMixedCasters : RB_GLES3_CompareInstancedRefs );
 	}
-	const float toClipX = 2.0f / static_cast<float>( width );
-	const float toClipY = 2.0f / static_cast<float>( height );
 	glViewport( 0, 0, width, height );
 	glScissor( 0, 0, width, height );
 	for ( int c = 0; c < 4; c++ ) {
@@ -1991,6 +2098,13 @@ static void RB_GLES3_DrawInstancedCasters( int width, int height ) {
 		int run = 1;
 		while ( i + run < count ) {
 			const gles3InstancedCasterRef_t &next = gles3InstancedRefs[ i + run ];
+			if ( gles3CasterMixed ) {
+				if ( RB_GLES3_MixedCasterKey( first, next ) != 0 ) {
+					break;
+				}
+				run++;
+				continue;
+			}
 			if ( next.point != first.point || next.surf->geo != first.surf->geo || next.alphaStage != first.alphaStage
 					|| next.cull != first.cull || ( first.alphaStage != NULL && !RB_GLES3_SameAlphaState( first.surf, next.surf ) ) ) {
 				break;
@@ -1999,59 +2113,38 @@ static void RB_GLES3_DrawInstancedCasters( int width, int height ) {
 		}
 		const int vec4s = first.point ? GLES3_POINT_INSTANCE_VEC4S : GLES3_PROJECTED_INSTANCE_VEC4S;
 		int instances = 0;
-		for ( int k = 0; k < run; k++ ) {
-			for ( int t = 0; t < 6; t++ ) {
-				instances += ( gles3InstancedRefs[ i + k ].tiles >> t ) & 1;
+		if ( gles3CasterMixed ) {
+			RB_GLES3_BeginBatch( first.place, vec4s );
+			for ( int k = 0; k < run; ) {
+				const gles3InstancedCasterRef_t &head = gles3InstancedRefs[ i + k ];
+				int same = 0;
+				do {
+					const gles3InstancedCasterRef_t &ref = gles3InstancedRefs[ i + k + same ];
+					RB_GLES3_CasterInstances( ref, width, height, RB_GLES3_BatchInstances( RB_GLES3_CasterTiles( ref ) ) );
+					same++;
+				} while ( k + same < run && R_GLES3_SameTriangles( head.surf->geo, head.place,
+					gles3InstancedRefs[ i + k + same ].surf->geo, gles3InstancedRefs[ i + k + same ].place ) );
+				RB_GLES3_BatchCommand( head.surf->geo, head.place );
+				k += same;
 			}
-		}
-		if ( gles3CasterInstanceCapacity < instances * vec4s * 4 ) {
-			if ( gles3CasterInstances != NULL ) {
-				Mem_Free( gles3CasterInstances );
+		} else {
+			for ( int k = 0; k < run; k++ ) {
+				instances += RB_GLES3_CasterTiles( gles3InstancedRefs[ i + k ] );
 			}
-			gles3CasterInstanceCapacity = Max( instances * vec4s * 4, Max( 8192, gles3CasterInstanceCapacity * 2 ) );
-			gles3CasterInstances = static_cast<float *>( Mem_Alloc( gles3CasterInstanceCapacity * sizeof( float ), MA_RENDER ) );
-		}
-		float *out = gles3CasterInstances;
-		for ( int k = 0; k < run; k++ ) {
-			const gles3InstancedCasterRef_t &ref = gles3InstancedRefs[ i + k ];
-			const gles3CasterTileSet_t &tiles = gles3TileSets[ ref.set ];
-			const gles3ShadowLight_t &light = gles3ShadowLights[ tiles.light ];
-			float rows[12];
-			R_GLES3_InstanceRows( ref.surf->space->modelMatrix, rows );
-			for ( int t = 0; t < 6; t++ ) {
-				if ( ( ref.tiles & ( 1 << t ) ) == 0 ) {
-					continue;
+			if ( gles3CasterInstanceCapacity < instances * vec4s * 4 ) {
+				if ( gles3CasterInstances != NULL ) {
+					Mem_Free( gles3CasterInstances );
 				}
-				memcpy( out, rows, sizeof( rows ) );
-				float *extra = out + 12;
-				if ( ref.point ) {
-					const idVec3 &origin = light.vLight->globalLightOrigin;
-					extra[0] = origin.x;
-					extra[1] = origin.y;
-					extra[2] = origin.z;
-					extra[3] = 1.0f / light.pointFar;
-					extra += 4;
-				} else {
-					const idPlane *planes = gles3ShadowStates[ tiles.light ].clipPlanes[t];
-					memcpy( extra + 0, planes[0].ToFloatPtr(), 4 * sizeof( float ) );
-					memcpy( extra + 4, planes[1].ToFloatPtr(), 4 * sizeof( float ) );
-					memcpy( extra + 8, planes[3].ToFloatPtr(), 4 * sizeof( float ) );
-					memcpy( extra + 12, planes[2].ToFloatPtr(), 4 * sizeof( float ) );
-					extra += 16;
-				}
-				extra[0] = tiles.size[t] * toClipX * 0.5f;
-				extra[1] = tiles.size[t] * toClipY * 0.5f;
-				extra[2] = ( tiles.x[t] * 2.0f + tiles.size[t] ) / width - 1.0f;
-				extra[3] = ( tiles.y[t] * 2.0f + tiles.size[t] ) / height - 1.0f;
-				if ( ref.point ) {
-					extra[4] = static_cast<float>( t );
-					extra[5] = extra[6] = extra[7] = 0.0f;
-				}
-				out += vec4s * 4;
+				gles3CasterInstanceCapacity = Max( instances * vec4s * 4, Max( 8192, gles3CasterInstanceCapacity * 2 ) );
+				gles3CasterInstances = static_cast<float *>( Mem_Alloc( gles3CasterInstanceCapacity * sizeof( float ), MA_RENDER ) );
+			}
+			float *out = gles3CasterInstances;
+			for ( int k = 0; k < run; k++ ) {
+				out = RB_GLES3_CasterInstances( gles3InstancedRefs[ i + k ], width, height, out );
 			}
 		}
 		bool drawn = false;
-		if ( RB_GLES3_BindDrawVerts( first.surf->geo, false ) ) {
+		if ( gles3CasterMixed || RB_GLES3_BindDrawVerts( first.surf->geo, false ) ) {
 			int variant = GLES3_VAR_INSTANCED | GLES3_VAR_SHADOW_FACES | ( first.point ? GLES3_VAR_PROGRAM_B : 0 );
 			if ( first.alphaStage != NULL ) {
 				variant |= RB_GLES3_SetCasterAlphaStage( first.surf, first.alphaStage );
@@ -2060,7 +2153,12 @@ static void RB_GLES3_DrawInstancedCasters( int width, int height ) {
 			if ( program != NULL ) {
 				RB_GLES3_SetCasterCull( first.cull );
 				R_GLES3_UseProgram( program );
-				drawn = RB_GLES3_DrawElementsInstanced( first.surf->geo, gles3CasterInstances, instances, -1, vec4s );
+				if ( gles3CasterMixed ) {
+					RB_GLES3_EndBatch();
+					drawn = true;
+				} else {
+					drawn = RB_GLES3_DrawElementsInstanced( first.surf->geo, gles3CasterInstances, instances, -1, vec4s );
+				}
 				gles3ShadowStats.casterDraws += drawn ? 1 : 0;
 				gles3FrameStats.casterInstancedDraws += drawn ? 1 : 0;
 			}
@@ -2965,6 +3063,7 @@ void RB_GLES3_ShadowAtlasPass( void ) {
 	}
 	const int cacheFaceSize = cacheSize > 0 ? Min( R_GLES3_PointFaceSize(), cacheSize / 4 ) : R_GLES3_PointFaceSize();
 	gles3CasterWorldMerge = RB_GLES3_BeginWorldMerge();
+	gles3CasterMixed = RB_GLES3_ShadowFacesAvailable() && RB_GLES3_MixedBatches();
 	RB_GLES3_PlanCache( cacheFaceSize );
 
 	// the frame atlases, as big as the maps the view draws
@@ -3206,7 +3305,8 @@ static void RB_GLES3_BindMoments( const gles3ShadowLight_t *light, const gles3Sh
 	}
 }
 
-int RB_GLES3_BindLightShadowMap( const viewLight_t *vLight, bool localReceivers ) {
+// the light's map as the receivers' parms, its atlas bound with them (textures NULL) or left to the caller
+static int RB_GLES3_SetLightShadowMap( const viewLight_t *vLight, bool localReceivers, gles3LightShadowTextures_t *textures ) {
 	const gles3ShadowLight_t *light = RB_GLES3_FindShadowLight( vLight );
 	gles3BoundShadowLight = light;
 	if ( light == NULL ) {
@@ -3216,7 +3316,14 @@ int RB_GLES3_BindLightShadowMap( const viewLight_t *vLight, bool localReceivers 
 	gles3BoundShadowMap = map;
 	const gles3ShadowMap_t &smap = light->maps[map];
 	const float texel = RB_GLES3_AtlasTexel( smap.readAtlas );
-	R_BindUntrackedTextureUnit( 8, GL_TEXTURE_2D, gles3ShadowAtlas[ smap.readAtlas ] );
+	gles3LightShadowTextures_t bound;
+	bound.atlas = gles3ShadowAtlas[ smap.readAtlas ];
+	bound.raw = !light->point && light->filter.filterMode == 2 ? 1 : 0;
+	if ( textures != NULL ) {
+		*textures = bound;
+	} else {
+		RB_GLES3_BindLightShadowTextures( bound );
+	}
 	if ( light->point ) {
 		const shadowMapPointReceiverSettings_t &settings = smap.pointSettings;
 		R_GLES3_SetParm( RP_SHADOW_PARMS, 0.0f, texel, 0.0f, settings.constantBias );
@@ -3245,7 +3352,7 @@ int RB_GLES3_BindLightShadowMap( const viewLight_t *vLight, bool localReceivers 
 	const shadowMapProjectedFilterSettings_t &filter = light->filter;
 	const bool pcss = filter.filterMode == 2;
 	const int debugMode = RB_GLES3_ShadowDebugMode();
-	if ( pcss || debugMode == SHADOWMAP_DEBUGMODE_ATLAS || debugMode == SHADOWMAP_DEBUGMODE_COMPARE_DELTA ) {
+	if ( debugMode == SHADOWMAP_DEBUGMODE_ATLAS || debugMode == SHADOWMAP_DEBUGMODE_COMPARE_DELTA ) {
 		R_BindUntrackedTextureUnit( 15, GL_TEXTURE_2D, gles3ShadowAtlas[ smap.readAtlas ] );
 		glBindSampler( 15, RB_GLES3_ShadowRawSampler() );
 	}
@@ -3286,6 +3393,72 @@ int RB_GLES3_BindLightShadowMap( const viewLight_t *vLight, bool localReceivers 
 	return GLES3_VAR_PROGRAM_A | RB_GLES3_ShadowDebugReason( 0.0f );
 }
 
+int RB_GLES3_BindLightShadowMap( const viewLight_t *vLight, bool localReceivers ) {
+	return RB_GLES3_SetLightShadowMap( vLight, localReceivers, NULL );
+}
+
+void RB_GLES3_BindLightShadowTextures( const gles3LightShadowTextures_t &textures ) {
+	R_BindUntrackedTextureUnit( 8, GL_TEXTURE_2D, textures.atlas );
+	if ( textures.raw ) {
+		R_BindUntrackedTextureUnit( 15, GL_TEXTURE_2D, textures.atlas );
+		glBindSampler( 15, RB_GLES3_ShadowRawSampler() );
+	}
+}
+
+bool RB_GLES3_LightShadowInstanceable( const viewLight_t *vLight ) {
+	const gles3ShadowLight_t *light = RB_GLES3_FindShadowLight( vLight );
+	if ( light == NULL ) {
+		return false;
+	}
+	for ( int map = 0; map < light->numMaps; map++ ) {
+		if ( light->maps[map].moments ) {
+			return false;
+		}
+	}
+	return true;
+}
+
+int RB_GLES3_LightShadowMaps( const viewLight_t *vLight ) {
+	const gles3ShadowLight_t *light = RB_GLES3_FindShadowLight( vLight );
+	return light != NULL && light->numMaps == 2 ? 2 : 1;
+}
+
+/*
+====================
+RB_GLES3_LightShadowData
+
+What RB_GLES3_BindLightShadowMap and RB_GLES3_SetWorldShadowRows set as parms for the light's receivers, as data: the
+parms set by the same function, copied in the order gles3_ShadowGLSL.h's LIGHT_INSTANCES reads them in.
+====================
+*/
+int RB_GLES3_LightShadowData( const viewLight_t *vLight, bool localReceivers, float *data, int &vec4s, gles3LightShadowTextures_t &textures ) {
+	vec4s = 0;
+	const int variant = RB_GLES3_SetLightShadowMap( vLight, localReceivers, &textures );
+	if ( variant == 0 || gles3BoundShadowLight == NULL ) {
+		return 0;
+	}
+	static const gles3RenderParm_t pointParms[] = { RP_SHADOW_PARMS, RP_SHADOW_FILTER, RP_SHADOW_POINT, RP_SHADOW_FACE_0, RP_SHADOW_FACE_1,
+		RP_SHADOW_FACE_2, RP_SHADOW_FACE_3, RP_SHADOW_FACE_4, RP_SHADOW_FACE_5 };
+	static const gles3RenderParm_t projectedParms[] = { RP_SHADOW_PARMS, RP_SHADOW_FILTER, RP_SHADOW_SPLITS, RP_SHADOW_BIAS,
+		RP_SHADOW_NORMAL_OFFSET, RP_SHADOW_FILTER2, RP_SHADOW_SCALAR_BIAS, RP_SHADOW_BIAS_SCALE, RP_SHADOW_STEP, RP_SHADOW_SUN,
+		RP_SHADOW_RECT_0, RP_SHADOW_RECT_1, RP_SHADOW_RECT_2, RP_SHADOW_RECT_3 };
+	const bool point = gles3BoundShadowLight->point;
+	const gles3RenderParm_t *parms = point ? pointParms : projectedParms;
+	const int numParms = point ? static_cast<int>( sizeof( pointParms ) / sizeof( pointParms[0] ) )
+		: static_cast<int>( sizeof( projectedParms ) / sizeof( projectedParms[0] ) );
+	for ( int i = 0; i < numParms; i++ ) {
+		memcpy( &data[ vec4s++ * 4 ], R_GLES3_GetParm( parms[i] ), 4 * sizeof( float ) );
+	}
+	if ( !point ) {
+		RB_GLES3_SetWorldShadowRows();
+		const int rows = 4 * Min( 4, gles3ShadowStates[ gles3BoundShadowLight - gles3ShadowLights ].cascadeCount );
+		for ( int i = 0; i < rows; i++ ) {
+			memcpy( &data[ vec4s++ * 4 ], R_GLES3_GetParm( static_cast<gles3RenderParm_t>( RP_SHADOW_PROJ_0 + i ) ), 4 * sizeof( float ) );
+		}
+	}
+	return variant;
+}
+
 // the projected rows localized to the surface (point lights read the model rows the space sets)
 void RB_GLES3_SetSurfaceShadowRows( const viewEntity_t *space ) {
 	const gles3ShadowLight_t *light = gles3BoundShadowLight;
@@ -3317,109 +3490,10 @@ void RB_GLES3_SetWorldShadowRows( void ) {
 	}
 }
 
-/*
-===============================================================================
-
-	The multi light interactions' slots (gles3_LightBatch.cpp)
-
-===============================================================================
-*/
-
-bool RB_GLES3_LightShadowSlotCompatible( const viewLight_t *vLight ) {
-	const gles3ShadowLight_t *light = RB_GLES3_FindShadowLight( vLight );
-	if ( light == NULL ) {
-		return false;
-	}
-	if ( RB_GLES3_ShadowDebugMode() != 0 ) {
-		return false;	// the debug views are the single light programs'
-	}
-	// a light with translucent moments reads them on units 9 to 11, which are the slots' falloffs: it draws alone
-	for ( int map = 0; map < light->numMaps; map++ ) {
-		if ( light->maps[map].moments ) {
-			return false;
-		}
-	}
-	if ( light->point ) {
-		return true;
-	}
-	// cascades, and PCSS (its blocker search reads the raw depth on unit 15, which the slots' program has no room
-	// for: 12 of its units are the slots' images), draw alone
-	return gles3ShadowStates[ light - gles3ShadowLights ].cascadeCount <= 1
-		&& light->filter.filterMode != 2;
-}
-
-/*
-====================
-RB_GLES3_ShadowSlot
-
-The slot's shadow data; the kind it returns: 1 projected, 2 point in the frame
-atlases (units 12 and 13), 3 projected, 4 point in the cache (unit 14).
-====================
-*/
-int RB_GLES3_ShadowSlot( const viewLight_t *vLight, bool localReceivers, const viewEntity_t *space, idVec4 *slot ) {
-	const gles3ShadowLight_t *light = RB_GLES3_FindShadowLight( vLight );
-	if ( light == NULL ) {
-		return 0;
-	}
-	const int map = ( localReceivers && light->numMaps == 2 ) ? 1 : 0;
-	const gles3ShadowMap_t &smap = light->maps[map];
-	const bool cached = smap.readAtlas == GLES3_ATLAS_CACHE;
-	const float texel = RB_GLES3_AtlasTexel( smap.readAtlas );
-	if ( light->point ) {
-		const shadowMapPointReceiverSettings_t &settings = smap.pointSettings;
-		slot[0].Set( settings.constantBias, 0.0f, 0.0f, 0.0f );
-		slot[1].Set( 1.0f / light->pointFar, settings.texelBiasScale / smap.readFaceSize,
-			2.0f * settings.normalOffsetScale / smap.readFaceSize, settings.normalBias );
-		const float faceUv = smap.readFaceSize * texel;
-		for ( int face = 0; face < 6; face++ ) {
-			slot[6 + face].Set( smap.readX[face] * texel, smap.readY[face] * texel, faceUv, faceUv );
-		}
-		float filter[4];
-		RB_GLES3_PointShadowFilter( smap.readFaceSize, filter );
-		slot[2].Set( filter[0], filter[1], filter[2], filter[3] );
-		return cached ? 4 : 2;
-	}
-	const shadowMapProjectedLightState_t &state = gles3ShadowStates[ light - gles3ShadowLights ];
-	const idVec4 &rect = state.atlasRect[0];
-	slot[0].Set( ( smap.readX[0] + rect.x * light->blockEdge ) * texel, ( smap.readY[0] + rect.y * light->blockEdge ) * texel,
-		( smap.readX[0] + rect.z * light->blockEdge ) * texel, ( smap.readY[0] + rect.w * light->blockEdge ) * texel );
-	slot[1].Set( state.texelDepthBias[0] * state.receiverBiasScale,
-		R_ShadowMapProjectedNormalOffsetWorld( state, 0, Max( 0.0f, r_shadowMapNormalOffsetScale.GetFloat() ),
-			r_shadowMapDistantNormalOffsetDepth.GetBool() ), 0.0f, 0.0f );
-	for ( int row = 0; row < 4; row++ ) {
-		idPlane local;
-		R_GlobalPlaneToLocal( space->modelMatrix, state.clipPlanes[0][row], local );
-		slot[2 + row].Set( local[0], local[1], local[2], local[3] );
-	}
-	// the filter (modes 0 and 1: a light in PCSS is not slot compatible) and the scalar biases with the cascade's scale
-	const shadowMapProjectedFilterSettings_t &filter = light->filter;
-	slot[6].Set( static_cast<float>( filter.filterMode ), static_cast<float>( filter.filterTaps ), filter.filterRadius,
-		light->texelDepthSteps[0] );
-	slot[7].Set( r_shadowMapBias.GetFloat() * state.biasScale[0], r_shadowMapNormalBias.GetFloat() * state.biasScale[0],
-		r_shadowMapReceiverPlaneBias.GetBool() ? 1.0f : 0.0f, 0.0f );
-	return cached ? 3 : 1;
-}
-
 // the light's map this view: 0 none, 1 projected, 2 point (the volumetric march reads it through RB_GLES3_BindLightShadowMap)
 int RB_GLES3_LightShadowKind( const viewLight_t *vLight ) {
 	const gles3ShadowLight_t *light = RB_GLES3_FindShadowLight( vLight );
 	return light == NULL ? 0 : light->point ? 2 : 1;
-}
-
-// the frame's projected atlas, its point atlas, the cache: 0, 1, 2
-// (the point faces in the projected atlas: the point atlas is that one)
-GLuint RB_GLES3_ShadowAtlasTexture( int atlas ) {
-	if ( atlas == GLES3_ATLAS_POINT && gles3PointInProjected ) {
-		atlas = GLES3_ATLAS_PROJECTED;
-	}
-	return atlas >= 0 && atlas < GLES3_NUM_ATLASES ? gles3ShadowAtlas[atlas] : 0;
-}
-
-float RB_GLES3_ShadowAtlasTexel( int atlas ) {
-	if ( atlas == GLES3_ATLAS_POINT && gles3PointInProjected ) {
-		atlas = GLES3_ATLAS_PROJECTED;
-	}
-	return atlas >= 0 && atlas < GLES3_NUM_ATLASES ? RB_GLES3_AtlasTexel( atlas ) : 0.0f;
 }
 
 /*
