@@ -233,7 +233,7 @@ static void R_GLES3_PoolBlock( const vertCache_t *cache, int which ) {
 
 // whether a block has lasted frames: the frame it was first seen in, by its serial. A block that has gone from view for
 // long, or whose place others took, starts over
-static bool R_GLES3_PoolBlockLasts( unsigned long long serial, int frames ) {
+bool R_GLES3_PoolBlockLasts( unsigned long long serial, int frames ) {
 	static const int SETS = 2048;
 	static const int WAYS = 4;
 	struct seen_t {

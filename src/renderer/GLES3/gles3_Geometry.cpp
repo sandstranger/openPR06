@@ -1175,9 +1175,16 @@ bool RB_GLES3_GeometryInstanceable( const srfTriangles_t *tri ) {
 	A block is static when it has a serial: the render thread's frame snapshot
 	copies every header and marks the copy TAG_TEMP, the serial goes with it
 	(frame temporaries have none).
-	It starts over (fresh storage, every entry copied again as it is drawn)
-	only at a pass' start, when it is three quarters full: a batch never holds
-	a place that went away.
+	The copies come before the view's pass begins (RB_GLES3_PoolShadowVolumes),
+	never between its draws: the pass has drawn volumes out of the buffer, so
+	the driver ends it to copy into it, and the frame goes on with what it
+	reads back of its samples. On the Adreno under ANGLE that was raw tile
+	memory over the rest of the light's rectangle, a frame or two whenever a
+	volume came into view. A volume is copied a frame after its first still
+	draws it (some are made anew every frame); till then, and where there is no
+	room, it is drawn alone.
+	Full, the buffer starts over bigger, every entry copied again as a view
+	draws it; as big as it may get, at most every few hundred frames.
 
 ===============================================================================
 */
@@ -1188,10 +1195,13 @@ static GLuint		gles3MergedShadowVbo = 0;
 static int			gles3MergedShadowStorage = 0;	// bytes
 static int			gles3MergedShadowUsed = 0;
 static int			gles3MergedShadowGeneration = -1;
+static bool			gles3MergedShadowFull = false;	// a volume found no room
+static int			gles3MergedShadowStart = 0;		// the frame its storage is from
 static const int	GLES3_MERGED_SHADOW_MIN = 4 * 1024 * 1024;
 static const int	GLES3_MERGED_SHADOW_MAX = 32 * 1024 * 1024;
+static const int	GLES3_MERGED_SHADOW_RESTART_FRAMES = 300;
 
-// a stencil pass' start: the buffer made, grown or started over while no batch holds a place in it
+// before a view's volumes are copied: the buffer made, grown or started over
 void RB_GLES3_BeginShadowBatches( void ) {
 	if ( gles3MergedShadows == NULL ) {
 		gles3MergedShadows = new std::unordered_map<unsigned long long, int>();
@@ -1201,9 +1211,12 @@ void RB_GLES3_BeginShadowBatches( void ) {
 		gles3MergedShadowVbo = 0;		// the context's buffers went with it
 		gles3MergedShadowStorage = 0;
 		gles3MergedShadowUsed = 0;
+		gles3MergedShadowFull = false;
 		gles3MergedShadows->clear();
 	}
-	if ( gles3MergedShadowVbo != 0 && gles3MergedShadowUsed <= gles3MergedShadowStorage / 4 * 3 ) {
+	if ( gles3MergedShadowVbo != 0 && ( !gles3MergedShadowFull || ( gles3MergedShadowStorage >= GLES3_MERGED_SHADOW_MAX
+			&& backEnd.frameCount >= gles3MergedShadowStart
+			&& backEnd.frameCount - gles3MergedShadowStart < GLES3_MERGED_SHADOW_RESTART_FRAMES ) ) ) {
 		return;
 	}
 	const int storage = gles3MergedShadowVbo == 0 ? GLES3_MERGED_SHADOW_MIN
@@ -1216,6 +1229,8 @@ void RB_GLES3_BeginShadowBatches( void ) {
 	glBufferData( GL_COPY_WRITE_BUFFER, storage, NULL, GL_STATIC_DRAW );
 	gles3MergedShadowStorage = storage;
 	gles3MergedShadowUsed = 0;
+	gles3MergedShadowFull = false;
+	gles3MergedShadowStart = backEnd.frameCount;
 	gles3MergedShadows->clear();
 }
 
@@ -1226,17 +1241,44 @@ void R_GLES3_ShadowBatches_PurgeGL( void ) {
 	gles3MergedShadowVbo = 0;
 	gles3MergedShadowStorage = 0;
 	gles3MergedShadowUsed = 0;
+	gles3MergedShadowFull = false;
 	if ( gles3MergedShadows != NULL ) {
 		gles3MergedShadows->clear();
 	}
 }
 
+static bool R_GLES3_ShadowBatchBlock( const vertCache_t *cache ) {
+	return cache != NULL && cache->vbo != 0 && cache->tag != TAG_FREE && cache->offset >= 0
+		&& cache->offset % static_cast<int>( sizeof( shadowCache_t ) ) == 0;
+}
+
+// before the view's pass (RB_GLES3_PoolShadowVolumes): a static volume's vertexes into the batches' buffer, once
+void RB_GLES3_PoolShadowVerts( const srfTriangles_t *tri ) {
+	const vertCache_t *cache = tri != NULL ? tri->shadowCache : NULL;
+	if ( !R_GLES3_ShadowBatchBlock( cache ) || cache->serial == 0 || gles3MergedShadowVbo == 0 || gles3MergedShadows == NULL
+			|| cache->size <= 0 || cache->size % static_cast<int>( sizeof( shadowCache_t ) ) != 0
+			|| gles3MergedShadows->find( cache->serial ) != gles3MergedShadows->end()
+			|| !R_GLES3_PoolBlockLasts( cache->serial, 1 ) ) {
+		return;
+	}
+	if ( gles3MergedShadowUsed + cache->size > gles3MergedShadowStorage ) {
+		gles3MergedShadowFull = true;
+		return;
+	}
+	glBindBuffer( GL_COPY_READ_BUFFER, cache->vbo );
+	glBindBuffer( GL_COPY_WRITE_BUFFER, gles3MergedShadowVbo );
+	glCopyBufferSubData( GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, cache->offset, gles3MergedShadowUsed, cache->size );
+	( *gles3MergedShadows )[ cache->serial ] = gles3MergedShadowUsed / static_cast<int>( sizeof( shadowCache_t ) );
+	gles3MergedShadowUsed += cache->size;
+	gles3FrameStats.shadowVolumeCopies++;
+}
+
 // where a volume's shadow vertexes are for a batch: the buffer and their first vertex in it (counted from the buffer's
-// start: gl_VertexID of a draw over it from offset 0); false: it is drawn alone (no buffer of its own, or no room)
+// start: gl_VertexID of a draw over it from offset 0); false: it is drawn alone (a static one not in the batches'
+// buffer). Inside the view's pass: nothing is copied here.
 bool RB_GLES3_ShadowBatchVerts( const srfTriangles_t *tri, GLuint &vbo, int &base ) {
 	const vertCache_t *cache = tri != NULL ? tri->shadowCache : NULL;
-	if ( cache == NULL || cache->vbo == 0 || cache->tag == TAG_FREE || cache->offset < 0
-			|| cache->offset % static_cast<int>( sizeof( shadowCache_t ) ) != 0 ) {
+	if ( !R_GLES3_ShadowBatchBlock( cache ) ) {
 		return false;
 	}
 	if ( cache->serial == 0 ) {
@@ -1248,24 +1290,12 @@ bool RB_GLES3_ShadowBatchVerts( const srfTriangles_t *tri, GLuint &vbo, int &bas
 	if ( gles3MergedShadowVbo == 0 || gles3MergedShadows == NULL ) {
 		return false;
 	}
-	auto found = gles3MergedShadows->find( cache->serial );
-	if ( found != gles3MergedShadows->end() ) {
-		vbo = gles3MergedShadowVbo;
-		base = found->second;
-		return true;
-	}
-	const int bytes = cache->size;
-	if ( bytes <= 0 || bytes % static_cast<int>( sizeof( shadowCache_t ) ) != 0
-			|| gles3MergedShadowUsed + bytes > gles3MergedShadowStorage ) {
+	const auto found = gles3MergedShadows->find( cache->serial );
+	if ( found == gles3MergedShadows->end() ) {
 		return false;
 	}
-	glBindBuffer( GL_COPY_READ_BUFFER, cache->vbo );
-	glBindBuffer( GL_COPY_WRITE_BUFFER, gles3MergedShadowVbo );
-	glCopyBufferSubData( GL_COPY_READ_BUFFER, GL_COPY_WRITE_BUFFER, cache->offset, gles3MergedShadowUsed, bytes );
-	base = gles3MergedShadowUsed / static_cast<int>( sizeof( shadowCache_t ) );
-	( *gles3MergedShadows )[ cache->serial ] = base;
-	gles3MergedShadowUsed += bytes;
 	vbo = gles3MergedShadowVbo;
+	base = found->second;
 	return true;
 }
 

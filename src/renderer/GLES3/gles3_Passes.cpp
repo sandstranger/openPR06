@@ -2456,7 +2456,7 @@ RB_GLES3_DrawVolumeBatches
 A light's stencil volumes, many in one draw. Instances do not fit them: each volume has its own silhouette, its own
 indexes (568 volumes in 24 views of six maps, none instanced). Those whose shadow vertexes share a buffer
 (RB_GLES3_ShadowBatchVerts: the frame's temporary ones as they are, the static ones copied once into a buffer of the
-batches' own) go into one draw for each buffer, stencil operations and winding, 32 at most: their indexes shifted to
+batches' own, before the view's pass: RB_GLES3_PoolShadowVolumes) go into one draw for each buffer, stencil operations and winding, 32 at most: their indexes shifted to
 their vertexes' place in the buffer through the backend's stream (one draw on every GPU, Mali's driver has no multi
 draw), each volume's model rows and local light origin in u_slots, found by gl_VertexID (the shadowVolume program's
 PROGRAM_B). The same positions to the bit as each volume's own draw, the stencil counts the same in any order (the
@@ -2592,6 +2592,45 @@ static void RB_GLES3_DrawVolumeBatch( const gles3VolumeMember_t *members, int n,
 	}
 }
 
+/*
+====================
+RB_GLES3_PoolShadowVolumes
+
+Before the view's pass begins, after its RB_GLES3_ShadowAtlasPass (which lights have maps): the static volumes
+RB_GLES3_DrawInteractions will draw, into the batches' buffer.
+====================
+*/
+void RB_GLES3_PoolShadowVolumes( void ) {
+	const viewDef_t *view = backEnd.viewDef;
+	if ( view == NULL || view->viewEntitys == NULL || view->viewLights == NULL || !r_shadows.GetBool()
+			|| !r_gles3VolumeBatching.GetBool() || r_gles3StencilPreload.GetBool() ) {
+		return;
+	}
+	bool begun = false;
+	for ( const viewLight_t *vLight = view->viewLights; vLight != NULL; vLight = vLight->next ) {
+		if ( vLight->lightShader->IsFogLight() || vLight->lightShader->IsBlendLight()
+				|| ( !vLight->localInteractions && !vLight->globalInteractions && !vLight->translucentInteractions ) ) {
+			continue;
+		}
+		const bool mapped = RB_GLES3_LightShadowMapped( vLight );
+		const drawSurf_t *const chains[2] = {
+			mapped ? vLight->globalShadowMapStencilSupplements : vLight->globalShadows,
+			mapped ? vLight->localShadowMapStencilSupplements : vLight->localShadows };
+		for ( int i = 0; i < 2; i++ ) {
+			if ( chains[i] == NULL || chains[i]->nextOnLight == NULL ) {
+				continue;	// one volume: no batch
+			}
+			if ( !begun ) {
+				begun = true;
+				RB_GLES3_BeginShadowBatches();
+			}
+			for ( const drawSurf_t *surf = chains[i]; surf != NULL; surf = surf->nextOnLight ) {
+				RB_GLES3_PoolShadowVerts( surf->geo );
+			}
+		}
+	}
+}
+
 static void RB_GLES3_DrawVolumeBatches( int count ) {
 	if ( gles3VolumeDoneCapacity < count ) {
 		if ( gles3VolumeDone != NULL ) {
@@ -2613,7 +2652,6 @@ static void RB_GLES3_DrawVolumeBatches( int count ) {
 		gles3VolumeMembers = static_cast<gles3VolumeMember_t *>( Mem_Alloc( gles3VolumeMemberCapacity * sizeof( gles3VolumeMember_t ), MA_RENDER ) );
 		gles3VolumeLeft = static_cast<gles3VolumeMember_t *>( Mem_Alloc( gles3VolumeMemberCapacity * sizeof( gles3VolumeMember_t ), MA_RENDER ) );
 	}
-	RB_GLES3_BeginShadowBatches();
 	int numMembers = 0;
 	for ( int i = 0; i < count; i++ ) {
 		const drawSurf_t *surf = gles3PassList[i];

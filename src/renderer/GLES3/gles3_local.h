@@ -302,9 +302,12 @@ void			RB_GLES3_RestoreColorStream( void );
 bool			RB_GLES3_BindShadowVerts( const srfTriangles_t *tri );
 void			RB_GLES3_DrawElements( const srfTriangles_t *tri, int numIndexes = -1 );
 void			RB_GLES3_DrawShadowElements( const drawSurf_t *surf, int numIndexes );
-// the stencil volumes' batches (RB_GLES3_StencilShadowPass): the shared buffer at a pass' start, where a volume's
-// vertexes are for a batch (false: drawn alone), a batch's draw
+// the stencil volumes' batches (RB_GLES3_StencilShadowPass): before a view's pass (RB_GLES3_PoolShadowVolumes) their
+// shared buffer and the static volumes' vertexes into it; in the pass where a volume's are (false: drawn alone), a
+// batch's draw
+void			RB_GLES3_PoolShadowVolumes( void );
 void			RB_GLES3_BeginShadowBatches( void );
+void			RB_GLES3_PoolShadowVerts( const srfTriangles_t *tri );
 bool			RB_GLES3_ShadowBatchVerts( const srfTriangles_t *tri, GLuint &vbo, int &base );
 bool			RB_GLES3_DrawShadowBatch( GLuint vbo, const glIndex_t *indexes, int numIndexes );
 void			R_GLES3_ShadowBatches_PurgeGL( void );
@@ -381,6 +384,7 @@ struct gles3GeoPlace_t {
 bool			RB_GLES3_MixedBatches( void );
 // before a view's first pass: its static geometry into the pool
 void			RB_GLES3_PoolView( const viewDef_t *view );
+bool			R_GLES3_PoolBlockLasts( unsigned long long serial, int frames );
 bool			RB_GLES3_GeoPlace( const srfTriangles_t *tri, gles3GeoPlace_t &place );
 // lists of the back end's own in the pool, till the epoch is another: the first index, -1 when there is no room yet
 int				RB_GLES3_PoolIndexes( const glIndex_t *indexes, int numIndexes );
@@ -525,6 +529,7 @@ struct gles3FrameStats_t {
 	int		casterInstancedDraws;
 	int		casterSingleDraws;
 	int		shadowVolumesBatched;	// volumes drawn in batches (RB_GLES3_DrawVolumeBatches)
+	int		shadowVolumeCopies;		// static volumes copied into the batches' buffer (RB_GLES3_PoolShadowVolumes)
 };
 extern gles3FrameStats_t gles3FrameStats;
 extern gles3FrameStats_t gles3LastFrameStats;	// the last finished frame's (RB_GLES3_EndFrameStats)

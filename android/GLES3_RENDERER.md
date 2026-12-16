@@ -226,6 +226,12 @@ Every step above is written; none was run on a device before it was committed (t
   PREY's volumes are not all closed and their scissors hide the leaks -- under the union, black wedges on the
   floors); a volume joins only while its rect is half the union or more. Stand: 568 volume draws to 343, the frames
   equal in 24 views, with the render thread too. `r_gles3ShowStats` prints the shadow draws by kind.
+  The static blocks are copied before the view's pass (`RB_GLES3_PoolShadowVolumes`, 2026-12-16), a frame after
+  their first. Copied where the batch was built, between the pass' draws, they flashed raw tile memory over a
+  rectangle of the frame for a frame or two whenever a volume came into view (Adreno 830, ANGLE, MSAA 4x: every turn
+  in roadhouse's bar, none with `r_gles3VolumeBatching 0`). Nothing may copy into a buffer between a pass' draws:
+  Mesa draws it right, so the stand's pictures do not show it -- count the copies between two draws of one
+  framebuffer instead (300 frames of three maps: 103 to 105 frames with some before, none after).
 - Shadow map casters: a world caster alone in its merged run in every tile it reaches (all the frame's single caster
   draws) is drawn with the instanced casters of its geometry instead.
   The depth pass draws the surfaces sorted before the opaque ones (subviews: mirrors, portals, the sky) before

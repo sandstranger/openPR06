@@ -113,8 +113,10 @@ void RB_GLES3_EndFrameStats( void ) {
 			s.shadowFaceCulls, s.shadowCacheDirect, s.shadowCacheCopies,
 			s.shadowCacheRebuilds, s.shadowCacheSkips[0], s.shadowCacheSkips[1], s.shadowCacheSkips[2], s.shadowCacheSkips[3],
 			s.shadowCacheSkips[4], s.shadowCacheSkips[5], s.shadowCacheSkips[6] );
-		common->Printf( "  stencil volumes: %d (%d in the world's space) in %d draws, %d of them in batches, %d vertex buffers\n",
-			s.shadowVolumes, s.shadowVolumesWorld, s.shadowVolumeDraws, s.shadowVolumesBatched, s.shadowVolumeBuffers );
+		common->Printf( "  stencil volumes: %d (%d in the world's space) in %d draws, %d of them in batches, %d vertex buffers, %d copied "
+			"into the batches' before the pass\n",
+			s.shadowVolumes, s.shadowVolumesWorld, s.shadowVolumeDraws, s.shadowVolumesBatched, s.shadowVolumeBuffers,
+			s.shadowVolumeCopies );
 	}
 	gles3LastFrameStats = gles3FrameStats;
 	memset( &gles3FrameStats, 0, sizeof( gles3FrameStats ) );
@@ -569,6 +571,7 @@ void RB_GLES3_PrepareViewGroup( const emptyCommand_t *cmd ) {
 		RB_GLES3_PoolView( views[i] );
 		RB_GLES3_PoolLightImages( views[i] );
 		RB_GLES3_ShadowAtlasPass();
+		RB_GLES3_PoolShadowVolumes();
 		if ( views[i] == root ) {
 			RB_GLES3_PrepareSSAO();
 			RB_GLES3_PrepareCelWorldDepth();
@@ -622,6 +625,7 @@ static void RB_GLES3_DrawView( void ) {
 		RB_GLES3_PoolView( backEnd.viewDef );
 		RB_GLES3_PoolLightImages( backEnd.viewDef );
 		RB_GLES3_ShadowAtlasPass();
+		RB_GLES3_PoolShadowVolumes();
 		if ( !view2D ) {
 			RB_GLES3_PrepareSSAO();
 			RB_GLES3_PrepareCelWorldDepth();
