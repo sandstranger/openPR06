@@ -279,6 +279,13 @@ bool R_RenderThread_Begin( const emptyCommand_t *cmds ) {
 		rt_framesInline++;
 		return false;
 	}
+#if defined( OPR06_ANDROID_RENDERER )
+	// the app is in the background: the context stays on the main thread (gl_RenderThread.cpp)
+	if ( R_GLRenderThread_Suspended() ) {
+		rt_framesInline++;
+		return false;
+	}
+#endif
 	if ( !R_RenderThread_Start() ) {
 		rt_framesInline++;
 		return false;

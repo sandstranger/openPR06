@@ -52,6 +52,9 @@ void GLimp_PrepareThreadedFrame( void );
 void GLimp_ReleaseContextOnThisThread( void );
 bool GLimp_EnsureActiveContext( const char *operation );
 bool GLimp_OnMainThread( void );
+#if defined( OPR06_ANDROID_RENDERER )
+bool R_GLRenderThread_Suspended( void );
+#endif
 
 #if defined( OPR06_ANDROID_RENDERER )
 static void R_GLRenderThread_InstallGuard( void );
@@ -207,11 +210,28 @@ SDL on Android backs the context up on the main thread when the app pauses
 (android_egl_context_backup: SDL_GL_GetCurrentContext, then releases it so the
 surface can go), right after queuing SDL_EVENT_WILL_ENTER_BACKGROUND - whose
 watchers run on that thread first. The context must be current there by then.
+
+And it stays with the main thread until SDL has made it current again on the
+new surface (it sends SDL_EVENT_DID_ENTER_FOREGROUND after that). The pump
+returns once more before it blocks: a frame handed over then had the render
+thread bind the context to the surface Android was destroying. SDL could not
+make it current on the main thread at the resume, the render thread went on
+drawing into the abandoned window, and the driver crashed in the first
+pipeline it was asked for.
 ==================
 */
+static std::atomic<bool>	rg_suspended( false );
+
+bool R_GLRenderThread_Suspended( void ) {
+	return rg_suspended.load( std::memory_order_acquire );
+}
+
 static bool SDLCALL R_GLRenderThread_EventWatch( void *, SDL_Event *event ) {
 	if ( event->type == SDL_EVENT_WILL_ENTER_BACKGROUND && GLimp_OnMainThread() ) {
 		(void)GLimp_EnsureActiveContext( "enter background" );
+		rg_suspended.store( true, std::memory_order_release );
+	} else if ( event->type == SDL_EVENT_DID_ENTER_FOREGROUND ) {
+		rg_suspended.store( false, std::memory_order_release );
 	}
 	return true;
 }

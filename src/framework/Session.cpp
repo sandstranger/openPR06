@@ -12227,6 +12227,14 @@ void idSessionLocal::UpdateScreen( bool outOfSequence ) {
 		return;
 	}
 
+#if defined( USE_SDL3 ) && defined( __ANDROID__ )
+	// SDL's pump comes back once more after it said the app goes to the background and only then blocks. Android is
+	// taking the window away meanwhile: a frame drawn now bound the context to the window that goes
+	if ( Sys_SDL_IsAppBackgrounded() ) {
+		return;
+	}
+#endif
+
 #ifdef _WIN32
 
 	if ( com_editors ) {
