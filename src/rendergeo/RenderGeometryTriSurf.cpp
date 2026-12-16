@@ -966,6 +966,7 @@ void R_ClearStaticGpuSkinningJointPalette( srfTriangles_t *tri ) {
 	tri->gpuSkinningFallbackReason = 0;
 	tri->gpuSkinningSignedWeights = false;
 	tri->gpuSkinningPrevalidatedJoints = 0;
+	tri->gpuSkinningSourceId = 0;
 	tri->gpuSkinningDeferred = false;
 }
 
@@ -1032,6 +1033,7 @@ void R_ReferenceStaticGpuSkinning( srfTriangles_t *tri, const srfTriangles_t *re
 	tri->gpuSkinningFallbackReason = reference->gpuSkinningFallbackReason;
 	tri->gpuSkinningSignedWeights = reference->gpuSkinningSignedWeights;
 	tri->gpuSkinningPrevalidatedJoints = reference->gpuSkinningPrevalidatedJoints;
+	tri->gpuSkinningSourceId = reference->gpuSkinningSourceId;
 	// deferral describes the reference's own ambient stream, never this one
 	tri->gpuSkinningDeferred = false;
 }
@@ -1056,6 +1058,7 @@ bool R_CopyStaticGpuSkinning( srfTriangles_t *tri, const srfTriangles_t *source 
 	tri->gpuSkinningSignedWeights = source->gpuSkinningSignedWeights;
 	tri->gpuSkinningPaletteGeneration = source->gpuSkinningPaletteGeneration;
 	tri->gpuSkinningPrevalidatedJoints = source->gpuSkinningPrevalidatedJoints;
+	tri->gpuSkinningSourceId = source->gpuSkinningSourceId;
 	tri->gpuSkinningDeferred = false;
 
 	if ( source->gpuSkinningJointPalette == NULL || source->numGpuSkinningJoints <= 0 ) {

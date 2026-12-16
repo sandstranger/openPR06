@@ -14,6 +14,16 @@
 	the established vertex ABI.  Stencil volumes continue to use their CPU
 	shadow cache and never enter this path.
 
+	Where the front end stages its frame temps (RendererUpload.cpp: the tile
+	renderer always, the OpenGL module with its render thread) there are no
+	current joints in any buffer while it runs, and the context may be another
+	thread's. A dispatch from there read whatever older frames had left in the
+	stream: models tore apart. Those surfaces are queued instead, and the
+	backend runs them all before the frame's first pass, so a tile based GPU
+	has no compute between its passes either. The bind pose and the weights
+	stay in static buffers, only the joints go up each frame, and the skinned
+	vertexes land in the frame's own stream, next to the streamed ones.
+
 ===============================================================================
 */
 
@@ -21,8 +31,14 @@
 #include "../GLStateCache.h"
 #include "../GpuSkinning.h"
 #include "../RendererUpload.h"
+#if defined( OPR06_GLES3 )
+#include "../GLES3/gles3_local.h"
+#endif
 
+#include <atomic>
 #include <limits>
+#include <mutex>
+#include <vector>
 
 namespace {
 
@@ -37,9 +53,58 @@ struct gpuSkinningGLState_t {
 	GLint	vertexCount;
 	GLint	jointCount;
 	bool	available;
+	GLuint	jointBuffer;	// the queued surfaces' palettes, respecified for every run
 };
 
 static gpuSkinningGLState_t gpuSkinningGL;
+
+// A model's bind pose and weights on the GPU, by the number the model gave them. The numbers are handed out in a row
+// and a level's meshes are built together, so the table is indexed by them directly; two models that do meet in an
+// entry take turns in it. The entries stay put: the vertex cache clears the pointers when it purges the blocks.
+struct gpuSkinningSource_t {
+	uint32			id;
+	int				numVerts;
+	int				lastFrame;
+	vertCache_t *	verts;
+	vertCache_t *	skin;
+};
+
+static const int GPU_SKINNING_SOURCES = 1024;
+static const int GPU_SKINNING_SOURCE_FRAMES = 3600;	// unused for so long: its buffers go
+static gpuSkinningSource_t gpuSkinningSources[ GPU_SKINNING_SOURCES ];
+
+struct gpuSkinningJob_t {
+	GLuint	verts;
+	GLuint	skin;
+	GLuint	output;			// 0: cancelled
+	int		outputOffset;	// bytes
+	int		numVerts;
+	int		numJoints;
+	int		firstJoint;		// in the queue's palettes
+};
+
+struct gpuSkinningQueue_t {
+	std::vector<gpuSkinningJob_t>	jobs;
+	std::vector<float>				joints;
+};
+
+// A queue for each slot of the frame stream, whose surfaces live as long as the slot's frame, and one for the surfaces
+// with a static block: those outlive the frame that queued them, so the next one the backend runs skins them even if
+// theirs is never drawn. Allocated once and never freed: nothing here may run a destructor at exit while the render
+// thread lives.
+static const int GPU_SKINNING_FRAME_QUEUES = 8;		// RENDERER_UPLOAD_MAX_FRAME_BUFFERS
+static const int GPU_SKINNING_STATIC_QUEUE = GPU_SKINNING_FRAME_QUEUES;
+struct gpuSkinningQueues_t {
+	std::mutex				mutex;
+	std::atomic<int>		numJobs{ 0 };
+	gpuSkinningQueue_t		queues[ GPU_SKINNING_FRAME_QUEUES + 1 ];
+	gpuSkinningQueue_t		running;	// the backend's
+};
+
+static gpuSkinningQueues_t &R_GpuSkinningGL_Queues( void ) {
+	static gpuSkinningQueues_t *queues = new gpuSkinningQueues_t;
+	return *queues;
+}
 
 static GLuint R_GpuSkinningGL_CompileShader( const char *source, bool esProfile ) {
 	if ( glCreateShader == NULL || glShaderSource == NULL || glCompileShader == NULL
@@ -109,9 +174,10 @@ static GLuint R_GpuSkinningGL_CreateProgram( bool esProfile ) {
 		"  if (vertex >= uVertexCount) { return; }\n"
 		"  uint sourceBase = uSourceWordOffset + vertex * 16u;\n"
 		"  uint outputBase = uOutputWordOffset + vertex * 16u;\n"
-		"  for (uint word = 0u; word < 16u; ++word) {\n"
-		"    outputData.words[outputBase + word] = sourceData.words[sourceBase + word];\n"
-		"  }\n"
+		"  outputData.words[outputBase + 3u] = sourceData.words[sourceBase + 3u];\n"
+		"  outputData.words[outputBase + 7u] = sourceData.words[sourceBase + 7u];\n"
+		"  outputData.words[outputBase + 14u] = sourceData.words[sourceBase + 14u];\n"
+		"  outputData.words[outputBase + 15u] = sourceData.words[sourceBase + 15u];\n"
 		"  uint skinBase = uSkinWordOffset + vertex * 8u;\n"
 		"  vec4 row0 = vec4(0.0);\n"
 		"  vec4 row1 = vec4(0.0);\n"
@@ -120,7 +186,12 @@ static GLuint R_GpuSkinningGL_CreateProgram( bool esProfile ) {
 		"    float weight = uintBitsToFloat(skinData.words[skinBase + 4u + influence]);\n"
 		"    if (weight == 0.0) { continue; }\n"
 		"    uint jointIndex = skinData.words[skinBase + influence];\n"
-		"    if (jointIndex >= uJointCount) { return; }\n"
+		"    if (jointIndex >= uJointCount) {\n"
+		"      row0 = vec4(1.0, 0.0, 0.0, 0.0);\n"
+		"      row1 = vec4(0.0, 1.0, 0.0, 0.0);\n"
+		"      row2 = vec4(0.0, 0.0, 1.0, 0.0);\n"
+		"      break;\n"
+		"    }\n"
 		"    row0 += LoadJointRow(jointIndex, 0u) * weight;\n"
 		"    row1 += LoadJointRow(jointIndex, 1u) * weight;\n"
 		"    row2 += LoadJointRow(jointIndex, 2u) * weight;\n"
@@ -184,7 +255,244 @@ static bool R_GpuSkinningGL_AllocationValid( const rendererUploadAllocation_t &a
 			&& ( allocation.offset & 3 ) == 0;
 }
 
+static void R_GpuSkinningGL_FreeSource( gpuSkinningSource_t &source ) {
+	if ( source.verts != NULL ) {
+		vertexCache.Free( source.verts );
+	}
+	if ( source.skin != NULL ) {
+		vertexCache.Free( source.skin );
+	}
+	memset( &source, 0, sizeof( source ) );
+}
+
+/*
+====================
+R_GpuSkinningGL_Source
+
+The surface's bind pose and weights in static buffers, uploaded once for each
+model. NULL when there is no memory for them.
+====================
+*/
+static gpuSkinningSource_t *R_GpuSkinningGL_Source( uint32 id, const gpuSkinningSurface_t &surface ) {
+	if ( id == 0 ) {
+		return NULL;
+	}
+	// one old entry a frame: the models of the levels before do not stay
+	static int sweep = 0;
+	static int sweptFrame = 0;
+	if ( sweptFrame != tr.frameCount ) {
+		sweptFrame = tr.frameCount;
+		sweep = ( sweep + 1 ) % GPU_SKINNING_SOURCES;
+		gpuSkinningSource_t &old = gpuSkinningSources[ sweep ];
+		if ( old.id != 0 && tr.frameCount - old.lastFrame > GPU_SKINNING_SOURCE_FRAMES ) {
+			R_GpuSkinningGL_FreeSource( old );
+		}
+	}
+
+	gpuSkinningSource_t &source = gpuSkinningSources[ id % GPU_SKINNING_SOURCES ];
+	if ( source.id != id || source.numVerts < surface.numVerts || source.verts == NULL || source.skin == NULL ) {
+		R_GpuSkinningGL_FreeSource( source );
+		vertexCache.Alloc( const_cast<idDrawVert *>( surface.bindPoseVerts ),
+				surface.numVerts * static_cast<int>( sizeof( idDrawVert ) ), &source.verts );
+		vertexCache.Alloc( const_cast<gpuSkinningVertex_t *>( surface.skinVerts ),
+				surface.numVerts * static_cast<int>( sizeof( gpuSkinningVertex_t ) ), &source.skin );
+		if ( source.verts == NULL || source.skin == NULL || source.verts->vbo == 0 || source.skin->vbo == 0 ) {
+			R_GpuSkinningGL_FreeSource( source );
+			return NULL;
+		}
+		source.id = id;
+		source.numVerts = surface.numVerts;
+	}
+	source.lastFrame = tr.frameCount;
+	return &source;
+}
+
+/*
+====================
+R_GpuSkinningGL_QueueAmbientCache
+
+The front end of a staged frame: the surface gets its vertex cache now, the
+backend fills it before anything draws from it. No GL call is made.
+====================
+*/
+static bool R_GpuSkinningGL_QueueAmbientCache( srfTriangles_t *tri, const gpuSkinningSurface_t &surface ) {
+	if ( R_RenderThread_OnRenderThread() ) {
+		// the frame's skinning has run by now
+		R_GpuSkinning_RecordFallback( GPU_SKINNING_FALLBACK_UNSUPPORTED_PASS );
+		return false;
+	}
+	const gpuSkinningSource_t *source = R_GpuSkinningGL_Source( tri->gpuSkinningSourceId, surface );
+	if ( source == NULL ) {
+		R_GpuSkinning_RecordFallback( GPU_SKINNING_FALLBACK_PALETTE_ALLOCATION );
+		return false;
+	}
+
+	// the same lifetime as the CPU's vertexes (R_CreateAmbientCache); a packed surface's are the frame's always
+	const int outputBytes = surface.numVerts * static_cast<int>( sizeof( idDrawVert ) );
+	const bool packed = R_TriHasPrimBatchMesh( tri );
+	int queueIndex = GPU_SKINNING_STATIC_QUEUE;
+	if ( packed || R_DeformedSurfaceUsesFrameTemp( tri ) ) {
+		tri->ambientCache = vertexCache.ReserveFrameTemp( outputBytes );
+		if ( tri->ambientCache != NULL ) {
+			queueIndex = R_RendererUpload_StagedFrameBuffer();
+		}
+	}
+	if ( tri->ambientCache == NULL && !packed ) {
+		vertexCache.Alloc( NULL, outputBytes, &tri->ambientCache );
+		if ( tri->ambientCache != NULL && tri->ambientCache->vbo == 0 ) {
+			vertexCache.Free( tri->ambientCache );
+			tri->ambientCache = NULL;
+		}
+	}
+	if ( tri->ambientCache == NULL ) {
+		R_GpuSkinning_RecordFallback( GPU_SKINNING_FALLBACK_PALETTE_ALLOCATION );
+		return false;
+	}
+	tri->tempAmbientCache = queueIndex != GPU_SKINNING_STATIC_QUEUE;
+	tri->tempAmbientCacheFrame = tri->tempAmbientCache ? tr.frameCount : 0;
+
+	gpuSkinningQueues_t &queued = R_GpuSkinningGL_Queues();
+	std::lock_guard<std::mutex> lock( queued.mutex );
+	gpuSkinningQueue_t &queue = queued.queues[ queueIndex ];
+	gpuSkinningJob_t job;
+	job.verts = source->verts->vbo;
+	job.skin = source->skin->vbo;
+	job.output = tri->ambientCache->vbo;
+	job.outputOffset = tri->ambientCache->offset;
+	job.numVerts = surface.numVerts;
+	job.numJoints = surface.palette.numJoints;
+	job.firstJoint = static_cast<int>( queue.joints.size() ) / GPU_SKINNING_JOINT_FLOATS;
+	queue.jobs.push_back( job );
+	queue.joints.insert( queue.joints.end(), surface.palette.matrices,
+			surface.palette.matrices + surface.palette.numJoints * GPU_SKINNING_JOINT_FLOATS );
+	queued.numJobs.fetch_add( 1, std::memory_order_relaxed );
+	return true;
+}
+
 } // namespace
+
+/*
+====================
+R_GpuSkinningGL_TakeQueued
+
+The backend of the frame staged in that slot (-1: not staged), before it
+applies the front end's static buffers.
+====================
+*/
+bool R_GpuSkinningGL_TakeQueued( int frameBufferIndex ) {
+	gpuSkinningQueues_t &queued = R_GpuSkinningGL_Queues();
+	if ( queued.numJobs.load( std::memory_order_relaxed ) == 0 ) {
+		return false;
+	}
+	gpuSkinningQueue_t &running = queued.running;
+	running.jobs.clear();
+	running.joints.clear();
+	std::lock_guard<std::mutex> lock( queued.mutex );
+	if ( frameBufferIndex >= 0 && frameBufferIndex < GPU_SKINNING_FRAME_QUEUES ) {
+		std::swap( running.jobs, queued.queues[ frameBufferIndex ].jobs );
+		std::swap( running.joints, queued.queues[ frameBufferIndex ].joints );
+	}
+	gpuSkinningQueue_t &lasting = queued.queues[ GPU_SKINNING_STATIC_QUEUE ];
+	const int firstJoint = static_cast<int>( running.joints.size() ) / GPU_SKINNING_JOINT_FLOATS;
+	for ( gpuSkinningJob_t job : lasting.jobs ) {
+		job.firstJoint += firstJoint;
+		running.jobs.push_back( job );
+	}
+	running.joints.insert( running.joints.end(), lasting.joints.begin(), lasting.joints.end() );
+	lasting.jobs.clear();
+	lasting.joints.clear();
+	queued.numJobs.fetch_sub( static_cast<int>( running.jobs.size() ), std::memory_order_relaxed );
+	return !running.jobs.empty();
+}
+
+/*
+====================
+R_GpuSkinningGL_RunQueued
+
+With the context, after the buffers the jobs name have their storage and
+before the frame's first pass: one upload of all the palettes, one program,
+one barrier.
+====================
+*/
+void R_GpuSkinningGL_RunQueued( void ) {
+	gpuSkinningQueue_t &running = R_GpuSkinningGL_Queues().running;
+	if ( !gpuSkinningGL.available || running.jobs.empty() ) {
+		return;
+	}
+#if defined( OPR06_GLES3 )
+	R_GLES3_UnbindProgram();	// the tile renderer keeps track of its own
+#endif
+	glBindBuffer( GL_SHADER_STORAGE_BUFFER, gpuSkinningGL.jointBuffer );
+	glBufferData( GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>( running.joints.size() * sizeof( float ) ),
+			running.joints.data(), GL_STREAM_DRAW );
+	glUseProgram( gpuSkinningGL.program );
+	glUniform1ui( gpuSkinningGL.sourceWordOffset, 0 );
+	glUniform1ui( gpuSkinningGL.skinWordOffset, 0 );
+	glBindBufferBase( GL_SHADER_STORAGE_BUFFER, 2, gpuSkinningGL.jointBuffer );
+	GLuint verts = 0, skin = 0, output = 0;
+	for ( const gpuSkinningJob_t &job : running.jobs ) {
+		if ( job.output == 0 ) {
+			continue;
+		}
+		if ( job.verts != verts ) {
+			verts = job.verts;
+			glBindBufferBase( GL_SHADER_STORAGE_BUFFER, 0, verts );
+		}
+		if ( job.skin != skin ) {
+			skin = job.skin;
+			glBindBufferBase( GL_SHADER_STORAGE_BUFFER, 1, skin );
+		}
+		if ( job.output != output ) {
+			output = job.output;
+			glBindBufferBase( GL_SHADER_STORAGE_BUFFER, 3, output );
+		}
+		glUniform1ui( gpuSkinningGL.jointWordOffset, static_cast<GLuint>( job.firstJoint * GPU_SKINNING_JOINT_FLOATS ) );
+		glUniform1ui( gpuSkinningGL.outputWordOffset, static_cast<GLuint>( job.outputOffset / 4 ) );
+		glUniform1ui( gpuSkinningGL.vertexCount, static_cast<GLuint>( job.numVerts ) );
+		glUniform1ui( gpuSkinningGL.jointCount, static_cast<GLuint>( job.numJoints ) );
+		glDispatchCompute( static_cast<GLuint>(
+				( job.numVerts + GPU_SKINNING_GL_WORKGROUP_SIZE - 1 ) / GPU_SKINNING_GL_WORKGROUP_SIZE ), 1, 1 );
+	}
+	// drawn from, and copied from (the tile renderer's geometry pool)
+	glMemoryBarrier( GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT );
+	for ( GLuint binding = 0; binding < 4; ++binding ) {
+		glBindBufferBase( GL_SHADER_STORAGE_BUFFER, binding, 0 );
+	}
+	glUseProgram( 0 );
+	R_GLStateCache_InvalidateAll( "gpu skinning" );
+	running.jobs.clear();
+	running.joints.clear();
+}
+
+// a slot's next frame begins: surfaces still queued for it belong to a frame that was never drawn
+void R_GpuSkinningGL_DropFrame( int frameBufferIndex ) {
+	gpuSkinningQueues_t &queued = R_GpuSkinningGL_Queues();
+	if ( frameBufferIndex < 0 || frameBufferIndex >= GPU_SKINNING_FRAME_QUEUES
+			|| queued.numJobs.load( std::memory_order_relaxed ) == 0 ) {
+		return;
+	}
+	std::lock_guard<std::mutex> lock( queued.mutex );
+	gpuSkinningQueue_t &queue = queued.queues[ frameBufferIndex ];
+	queued.numJobs.fetch_sub( static_cast<int>( queue.jobs.size() ), std::memory_order_relaxed );
+	queue.jobs.clear();
+	queue.joints.clear();
+}
+
+// the name may go to another surface at once: nothing queued may write to it or read from it any more
+void R_GpuSkinningGL_BufferFreed( unsigned int vbo ) {
+	gpuSkinningQueues_t &queued = R_GpuSkinningGL_Queues();
+	if ( queued.numJobs.load( std::memory_order_relaxed ) == 0 ) {
+		return;
+	}
+	std::lock_guard<std::mutex> lock( queued.mutex );
+	for ( gpuSkinningQueue_t &queue : queued.queues ) {
+		for ( gpuSkinningJob_t &job : queue.jobs ) {
+			if ( job.output == vbo || job.verts == vbo || job.skin == vbo ) {
+				job.output = 0;
+			}
+		}
+	}
+}
 
 void R_BackendGpuSkinning_Init( const renderBackendCaps_t &caps ) {
 	if ( gpuSkinningGL.program != 0 ) {
@@ -211,6 +519,10 @@ void R_BackendGpuSkinning_Init( const renderBackendCaps_t &caps ) {
 			&& gpuSkinningGL.skinWordOffset >= 0 && gpuSkinningGL.jointWordOffset >= 0
 			&& gpuSkinningGL.outputWordOffset >= 0 && gpuSkinningGL.vertexCount >= 0
 			&& gpuSkinningGL.jointCount >= 0;
+	if ( gpuSkinningGL.available ) {
+		glGenBuffers( 1, &gpuSkinningGL.jointBuffer );
+		gpuSkinningGL.available = gpuSkinningGL.jointBuffer != 0;
+	}
 	if ( !gpuSkinningGL.available ) {
 		R_BackendGpuSkinning_Shutdown();
 	}
@@ -221,7 +533,24 @@ void R_BackendGpuSkinning_Shutdown( void ) {
 		glDeleteProgram( gpuSkinningGL.program );
 		R_GLStateCache().NotifyProgramDeleted( gpuSkinningGL.program );
 	}
+	if ( gpuSkinningGL.jointBuffer != 0 && glConfig.isInitialized && glDeleteBuffers != NULL ) {
+		glDeleteBuffers( 1, &gpuSkinningGL.jointBuffer );
+	}
 	memset( &gpuSkinningGL, 0, sizeof( gpuSkinningGL ) );
+
+	// the buffers the queued surfaces name go with the context, and so do the models'
+	gpuSkinningQueues_t &queued = R_GpuSkinningGL_Queues();
+	{
+		std::lock_guard<std::mutex> lock( queued.mutex );
+		for ( gpuSkinningQueue_t &queue : queued.queues ) {
+			queue.jobs.clear();
+			queue.joints.clear();
+		}
+		queued.numJobs.store( 0, std::memory_order_relaxed );
+	}
+	for ( int i = 0; i < GPU_SKINNING_SOURCES; ++i ) {
+		R_GpuSkinningGL_FreeSource( gpuSkinningSources[i] );
+	}
 }
 
 bool R_BackendGpuSkinning_PrepareAmbientCache( srfTriangles_t *tri, bool needsLighting ) {
@@ -251,6 +580,9 @@ bool R_BackendGpuSkinning_PrepareAmbientCache( srfTriangles_t *tri, bool needsLi
 	if ( surface.palette.numJoints <= 0 ) {
 		R_GpuSkinning_RecordFallback( GPU_SKINNING_FALLBACK_JOINT_COUNT );
 		return false;
+	}
+	if ( R_RendererUpload_FrameTempsStaged() ) {
+		return R_GpuSkinningGL_QueueAmbientCache( tri, surface );
 	}
 
 	const int sourceBytes = surface.numVerts * static_cast<int>( sizeof( idDrawVert ) );

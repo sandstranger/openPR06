@@ -2174,6 +2174,13 @@ bool R_RendererUpload_AllocFrameTemp( void *data, int bytes, int alignment, rend
 	return false;
 }
 
+bool R_RendererUpload_ReserveFrameTemp( int bytes, int alignment, rendererUploadAllocation_t &allocation ) {
+	(void)bytes;
+	(void)alignment;
+	(void)allocation;
+	return false;
+}
+
 bool R_RendererUpload_AllocStaticBuffer( void *data, int bytes, bool indexBuffer, bool dynamic, unsigned int &handle ) {
 	(void)data; (void)bytes; (void)indexBuffer; (void)dynamic;
 	handle = 0;

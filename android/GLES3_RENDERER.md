@@ -352,6 +352,21 @@ this module does not claim. `GlesInterfacePrograms` (`src/ui/RetainedUI.cpp`) no
 - Measured on the stand against the desktop GLSL over the same frames: death, wake and streak within 1 of 255; the fault
   differs in some 50 to 100 pixels on the borders of its torn blocks (rounding).
 
+### GPU skinning (`r_gpuSkinning`, 2026-12-17)
+
+Upstream dispatches a compute shader for every posed surface while the front end builds the frame. Here the front end's
+frame temps are staged (they reach their buffer when the backend starts, `RendererUpload.cpp`), so the shader read the bind
+pose, weights and joints some older frame had left at those offsets: right while every offset and pose stayed the same,
+models torn apart as soon as one moved. Each dispatch also took the context back from the render thread.
+
+`OpenGL/GpuSkinningGL.cpp` queues those surfaces now. The backend runs them all at its start, after the staged data and
+before the frame's first pass: one upload of the joints, one program, one barrier, no compute between passes. The bind pose
+and the weights stay in static buffers, keyed by a number their model gets when it loads (`gpuSkinningSourceId`). A pose
+drawn in one frame lands in the frame's own stream, in a range from its far end nothing is uploaded for, so its draws share
+a vertex buffer with the CPU's; a pose that stays gets a static block on its second frame, as on the CPU. A surface with a
+material deform is skinned on the CPU: the deform reads its normals. `stand_shift`/`stand_repose` of the desktop stand
+(every model posed anew, the stream's offsets moved each frame) show the old fault at once.
+
 ### Upstream's renderer changes of 2026-12-14 and -15 (merge of 26e63b188)
 
 Ported from `draw_arb2.cpp`, `draw_common.cpp`, `tr_render.cpp`, `draw_volumetric.cpp` and `glprogs/` by hand, beside the

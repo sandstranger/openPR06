@@ -195,6 +195,22 @@ static idCVar r_deformedFrameTempCache(
 	"1",
 	CVAR_RENDERER | CVAR_BOOL,
 	"stream freshly deformed MD5/overlay ambient vertex caches through frame-temp memory on their birth frame and promote to static only if reused across frames; 0 always allocates static vertex cache blocks, for comparison");
+/*
+====================
+R_DeformedSurfaceUsesFrameTemp
+
+The vertexes of a surface posed this frame go into frame memory: the next pose
+replaces them. Only a pose that lives on gets a static block, next frame.
+====================
+*/
+bool R_DeformedSurfaceUsesFrameTemp( const srfTriangles_t *tri ) {
+	return r_deformedFrameTempCache.GetBool()
+		&& tri->deformedFrame > 0
+		&& tri->deformedFrame == tr.frameCount
+		&& ( !R_RenderThread_FrontEndMayOverlap() || R_FrameTempsSafeWhileOverlapped() )
+		&& !R_RenderThread_OnRenderThread();
+}
+
 static idCVar r_shadowOnlyDynamicModel(
 	"r_shadowOnlyDynamicModel",
 	"1",
@@ -323,12 +339,7 @@ bool R_CreateAmbientCache( srfTriangles_t *tri, bool needsLighting ) {
 		R_DeriveTangents( tri );
 	}
 
-	if ( r_deformedFrameTempCache.GetBool()
-		&& tri->deformedFrame > 0
-		&& tri->deformedFrame == tr.frameCount
-		&& !tri->gpuSkinningDeferred
-		&& ( !R_RenderThread_FrontEndMayOverlap() || R_FrameTempsSafeWhileOverlapped() )
-		&& !R_RenderThread_OnRenderThread() ) {
+	if ( !tri->gpuSkinningDeferred && R_DeformedSurfaceUsesFrameTemp( tri ) ) {
 		tri->ambientCache = vertexCache.AllocFrameTemp( tri->verts, tri->numVerts * sizeof( tri->verts[0] ) );
 		if ( !tri->ambientCache ) {
 			tri->tempAmbientCache = false;

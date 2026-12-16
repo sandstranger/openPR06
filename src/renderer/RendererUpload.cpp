@@ -5,6 +5,7 @@
 #include "RendererUpload.h"
 #include "RendererMetrics.h"
 #include "GLStateCache.h"
+#include "GpuSkinning.h"
 #include "RendererResourceSettings.h"
 #include <atomic>
 #include <limits>
@@ -181,20 +182,21 @@ bool idBufferAllocator::AllocStaticBuffer( void *data, int bytes, bool indexBuff
 		}
 		deferredOp_t op;
 		op.vbo = vbo;
+		op.bytes = bytes;
 		op.indexBuffer = indexBuffer;
 		op.streamDraw = streamDraw;
 		op.remove = false;
-		op.data.resize( static_cast<size_t>( bytes ) );
-		if ( data != NULL && bytes > 0 ) {
+		if ( data != NULL ) {
 			// one memcpy: vector::assign from pointers went byte by byte through construct_at (the main thread's
 			// third cost on the phone, every frame's dynamic geometry)
+			op.data.resize( static_cast<size_t>( bytes ) );
 			memcpy( op.data.data(), data, static_cast<size_t>( bytes ) );
 		}
 		{
 			std::lock_guard<std::mutex> lock( deferredMutex );
 			deferredOps.push_back( std::move( op ) );
 		}
-		frameStaticUploadBytes += bytes;
+		frameStaticUploadBytes += data != NULL ? bytes : 0;
 		frameStaticAllocations++;
 		if ( newlyAllocated ) {
 			staticBytesLive += bytes;
@@ -233,7 +235,7 @@ bool idBufferAllocator::AllocStaticBuffer( void *data, int bytes, bool indexBuff
 	glBufferDataARB( target, (GLsizeiptrARB)bytes, data, usage );
 	R_GLStateCache_InvalidateBufferBinding( target, "renderer upload static buffer" );
 
-	frameStaticUploadBytes += bytes;
+	frameStaticUploadBytes += data != NULL ? bytes : 0;
 	frameStaticAllocations++;
 	if ( newlyAllocated ) {
 		staticBytesLive += bytes;
@@ -245,6 +247,7 @@ void idBufferAllocator::FreeStaticBuffer( unsigned int &vbo, int bytes, bool ind
 	if ( vbo == 0 ) {
 		return;
 	}
+	R_GpuSkinningGL_BufferFreed( vbo );
 
 	const int pool = indexBuffer ? 1 : 0;
 	if ( PoolEnabled()
@@ -263,6 +266,7 @@ void idBufferAllocator::FreeStaticBuffer( unsigned int &vbo, int bytes, bool ind
 		// deleted by the GL thread, after the uploads queued before it
 		deferredOp_t op;
 		op.vbo = vbo;
+		op.bytes = 0;
 		op.indexBuffer = indexBuffer;
 		op.streamDraw = false;
 		op.remove = true;
@@ -337,7 +341,7 @@ void idBufferAllocator::ExecuteDeferred( void ) {
 			}
 			const GLenum target = op.indexBuffer ? GL_ELEMENT_ARRAY_BUFFER_ARB : GL_ARRAY_BUFFER_ARB;
 			glBindBufferARB( target, op.vbo );
-			glBufferDataARB( target, (GLsizeiptrARB)op.data.size(), op.data.data(), op.streamDraw ? GL_STREAM_DRAW_ARB : GL_STATIC_DRAW_ARB );
+			glBufferDataARB( target, (GLsizeiptrARB)op.bytes, op.data.empty() ? NULL : op.data.data(), op.streamDraw ? GL_STREAM_DRAW_ARB : GL_STATIC_DRAW_ARB );
 		}
 		idVertexCache::InvalidateBufferBindings();
 		R_GLStateCache_InvalidateBufferBinding( GL_ARRAY_BUFFER, "renderer upload deferred static buffers" );
@@ -389,6 +393,7 @@ int idBufferAllocator::StaticBytesPooled( void ) const {
 idRingBuffer::idRingBuffer()
 	: capacityBytes( 0 )
 	, head( 0 )
+	, top( 0 )
 	, highWater( 0 )
 	, overflowBytes( 0 )
 	, persistentMapped( false ) {
@@ -397,6 +402,7 @@ idRingBuffer::idRingBuffer()
 void idRingBuffer::Init( int bytes, bool persistent ) {
 	capacityBytes = bytes;
 	head = 0;
+	top = 0;
 	highWater = 0;
 	overflowBytes = 0;
 	persistentMapped = persistent;
@@ -405,6 +411,7 @@ void idRingBuffer::Init( int bytes, bool persistent ) {
 void idRingBuffer::Shutdown( void ) {
 	capacityBytes = 0;
 	head = 0;
+	top = 0;
 	highWater = 0;
 	overflowBytes = 0;
 	persistentMapped = false;
@@ -412,6 +419,7 @@ void idRingBuffer::Shutdown( void ) {
 
 void idRingBuffer::BeginFrame( void ) {
 	head = 0;
+	top = 0;
 	highWater = 0;
 	overflowBytes = 0;
 }
@@ -436,8 +444,8 @@ int idRingBuffer::Allocate( int bytes, int alignment, bool &wrapped ) {
 
 	const size_t mask = static_cast<size_t>( alignment - 1 );
 	const size_t alignedHead = ( static_cast<size_t>( head ) + mask ) & ~mask;
-	if ( alignedHead > static_cast<size_t>( capacityBytes )
-			|| static_cast<size_t>( bytes ) > static_cast<size_t>( capacityBytes ) - alignedHead ) {
+	const size_t limit = static_cast<size_t>( capacityBytes - top );
+	if ( alignedHead > limit || static_cast<size_t>( bytes ) > limit - alignedHead ) {
 		overflowBytes += bytes;
 		wrapped = true;
 		return -1;
@@ -447,8 +455,32 @@ int idRingBuffer::Allocate( int bytes, int alignment, bool &wrapped ) {
 
 	const int offset = head;
 	head += bytes;
-	if ( head > highWater ) {
-		highWater = head;
+	if ( head + top > highWater ) {
+		highWater = head + top;
+	}
+	return offset;
+}
+
+/*
+====================
+idRingBuffer::ReserveTop
+
+alignment is a power of two.
+====================
+*/
+int idRingBuffer::ReserveTop( int bytes, int alignment ) {
+	if ( bytes <= 0 || bytes > capacityBytes - top - head ) {
+		overflowBytes += Max( bytes, 0 );
+		return -1;
+	}
+	const int offset = ( capacityBytes - top - bytes ) & ~( alignment - 1 );
+	if ( offset < head ) {
+		overflowBytes += bytes;
+		return -1;
+	}
+	top = capacityBytes - offset;
+	if ( head + top > highWater ) {
+		highWater = head + top;
 	}
 	return offset;
 }
@@ -461,7 +493,7 @@ int idRingBuffer::Capacity( void ) const {
 }
 
 int idRingBuffer::Used( void ) const {
-	return head;
+	return head + top;
 }
 
 int idRingBuffer::HighWater( void ) const {
@@ -785,6 +817,9 @@ void idUploadManager::BeginFrame( int frameCount ) {
 		slot.used = 0;
 		slot.flushed = 0;
 		slot.orphaned = false;
+		slot.reserved = false;
+		// a frame that held this slot and was never drawn leaves its skinning behind
+		R_GpuSkinningGL_DropFrame( currentFrameBuffer );
 		stagingThisFrame = true;
 		storageReady = frame.vbo != 0;
 		return;
@@ -933,6 +968,36 @@ bool idUploadManager::AllocFrameTemp( void *data, int bytes, int alignment, rend
 	return true;
 }
 
+/*
+====================
+idUploadManager::ReserveFrameTemp
+
+A range of the staged slot the GPU writes before the frame's draws. It comes
+from the far end of the ring, past everything FlushStagedFrame uploads, and
+sits in the buffer the frame's other temps are in: the draws of a skinned
+surface bind nothing more than those of a streamed one.
+====================
+*/
+bool idUploadManager::ReserveFrameTemp( int bytes, int alignment, rendererUploadAllocation_t &allocation ) {
+	memset( &allocation, 0, sizeof( allocation ) );
+	if ( !initialized || !stagingThisFrame || frameBuffers[currentFrameBuffer].vbo == 0 ) {
+		return false;
+	}
+	const int offset = ring.ReserveTop( bytes, alignment );
+	if ( offset < 0 ) {
+		stats.frameOverflowBytes += Max( bytes, 0 );
+		return false;
+	}
+	staged[currentFrameBuffer].reserved = true;
+	allocation.vbo = frameBuffers[currentFrameBuffer].vbo;
+	allocation.offset = offset;
+	allocation.size = bytes;
+	stats.frameAllocations++;
+	stats.frameRingUsedBytes = ring.Used();
+	stats.frameRingHighWaterBytes = ring.HighWater();
+	return true;
+}
+
 bool idUploadManager::AllocStaticBuffer( void *data, int bytes, bool indexBuffer, bool streamDraw, unsigned int &vbo ) {
 	if ( !initialized || !stats.staticBufferAllocator || bytes <= 0 ) {
 		return false;
@@ -942,9 +1007,11 @@ bool idUploadManager::AllocStaticBuffer( void *data, int bytes, bool indexBuffer
 		return false;
 	}
 
-	stats.frameUploadBytes += bytes;
 	UpdateAllocatorStats();
-	R_RendererMetrics_AddUploadBytes( bytes );
+	if ( data != NULL ) {
+		stats.frameUploadBytes += bytes;
+		R_RendererMetrics_AddUploadBytes( bytes );
+	}
 	return true;
 }
 
@@ -1035,6 +1102,8 @@ void idUploadManager::ShutdownFrameBuffers( void ) {
 		staged[i].data.Clear();
 		staged[i].used = staged[i].flushed = 0;
 		staged[i].orphaned = false;
+		staged[i].reserved = false;
+		R_GpuSkinningGL_DropFrame( i );
 	}
 	// the shadow may be stale at teardown (the modern executor binds the real
 	// GL_ARRAY_BUFFER behind it), so force the unmap binds below to be real
@@ -1291,7 +1360,7 @@ void idUploadManager::FlushStagedFrame( int frameBufferIndex ) {
 	}
 	stagedFrame_t &slot = staged[frameBufferIndex];
 	frameBuffer_t &frame = frameBuffers[frameBufferIndex];
-	if ( frame.vbo == 0 || slot.used <= slot.flushed ) {
+	if ( frame.vbo == 0 || ( slot.used <= slot.flushed && ( slot.orphaned || !slot.reserved ) ) ) {
 		return;
 	}
 	idVertexCache::InvalidateBufferBindings();
@@ -1301,8 +1370,10 @@ void idUploadManager::FlushStagedFrame( int frameBufferIndex ) {
 		slot.orphaned = true;
 		slot.flushed = 0;
 	}
-	glBufferSubDataARB( GL_ARRAY_BUFFER_ARB, slot.flushed, (GLsizeiptrARB)( slot.used - slot.flushed ), slot.data.Ptr() + slot.flushed );
-	slot.flushed = slot.used;
+	if ( slot.used > slot.flushed ) {
+		glBufferSubDataARB( GL_ARRAY_BUFFER_ARB, slot.flushed, (GLsizeiptrARB)( slot.used - slot.flushed ), slot.data.Ptr() + slot.flushed );
+		slot.flushed = slot.used;
+	}
 	// client-memory-safe bindings, as idVertexCache::EndFrame leaves them inline
 	idVertexCache::BindArrayBuffer( 0 );
 	R_GLStateCache_InvalidateBufferBinding( GL_ARRAY_BUFFER, "renderer upload staged flush" );
@@ -1314,8 +1385,14 @@ void R_RendererUpload_BeginFrame( int frameCount ) {
 }
 
 void idUploadManager::BackEndFrameBegin( int frameBufferIndex ) {
+	// the queued skinning is taken before the static buffers it reads: the front end of the next frame may be queuing
+	// more of both meanwhile (r_glRenderThread 2), and it queues a surface's buffers first
+	const bool skinning = R_GpuSkinningGL_TakeQueued( frameBufferIndex );
 	allocator.ExecuteDeferred();
 	FlushStagedFrame( frameBufferIndex );
+	if ( skinning ) {
+		R_GpuSkinningGL_RunQueued();
+	}
 }
 
 void R_RendererUpload_FlushStagedFrame( int frameBufferIndex ) {
@@ -1332,6 +1409,14 @@ void R_RendererUpload_EndFrame( void ) {
 
 bool R_RendererUpload_AllocFrameTemp( void *data, int bytes, int alignment, rendererUploadAllocation_t &allocation ) {
 	return rg_uploadManager.AllocFrameTemp( data, bytes, alignment, allocation );
+}
+
+bool R_RendererUpload_ReserveFrameTemp( int bytes, int alignment, rendererUploadAllocation_t &allocation ) {
+	return rg_uploadManager.ReserveFrameTemp( bytes, alignment, allocation );
+}
+
+int R_RendererUpload_StagedFrameBuffer( void ) {
+	return rg_uploadManager.StagedFrameBuffer();
 }
 
 bool R_RendererUpload_AllocStaticBuffer( void *data, int bytes, bool indexBuffer, bool streamDraw, unsigned int &vbo ) {

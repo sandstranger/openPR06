@@ -2541,6 +2541,7 @@ bool R_LinkLightSurf( const drawSurf_t **link, const srfTriangles_t *tri, const 
 				   const srfTriangles_t *pbrLightGeo = NULL );
 
 bool R_CreateAmbientCache( srfTriangles_t *tri, bool needsLighting );
+bool R_DeformedSurfaceUsesFrameTemp( const srfTriangles_t *tri );
 bool R_CreatePackedSurfaceFrameCaches( srfTriangles_t *tri, bool needsLighting, bool createIndexCache );
 bool R_CreateLightingCache( const idRenderEntityLocal *ent, const idRenderLightLocal *light, srfTriangles_t *tri );
 void R_TouchVertexCache( struct vertCache_s *cache );

@@ -104,6 +104,8 @@ extern idCVar r_gpuSkinning;
 const char *R_GpuSkinning_FallbackName( gpuSkinningFallbackReason_t reason );
 uint32 R_GpuSkinning_ContractGeneration( void );
 uint64 R_GpuSkinning_ReadMicroseconds( void );
+// a model built its bind pose and weights: the number a backend keeps its copy of them by
+uint32 R_GpuSkinning_NewSourceId( void );
 
 bool R_GpuSkinning_PackVertexExact( const gpuSkinningInfluence_t *influences,
 	int numInfluences, int numJoints, bool allowSignedWeights,
@@ -122,7 +124,7 @@ bool R_GpuSkinning_AttachSurfaceContract( srfTriangles_s *tri,
 	int numVerts, const float *jointMatrices, int numJoints,
 	int sourceMatrixStrideFloats, bool signedWeights,
 	gpuSkinningFallbackReason_t sourceFallback = GPU_SKINNING_FALLBACK_NONE,
-	int sidecarJointBound = 0 );
+	int sidecarJointBound = 0, uint32 sourceId = 0 );
 void R_GpuSkinning_ReferenceSurfaceContract( srfTriangles_s *tri,
 	const srfTriangles_s *reference );
 bool R_GpuSkinning_GetSurface( const srfTriangles_s *tri,
@@ -156,5 +158,13 @@ void R_BackendGpuSkinning_Init( const renderBackendCaps_t &caps );
 void R_BackendGpuSkinning_Shutdown( void );
 bool R_BackendGpuSkinning_PrepareAmbientCache( srfTriangles_s *tri, bool needsLighting );
 void R_BackendGpuSkinning_PrintGfxInfo( void );
+
+// OpenGL (GpuSkinningGL.cpp), called by RendererUpload.cpp. A front end whose
+// frame temps are staged queues its skinning with them, and the backend of the
+// frame runs it all in one go, after their upload and before its first pass.
+bool R_GpuSkinningGL_TakeQueued( int frameBufferIndex );	// false: nothing to run
+void R_GpuSkinningGL_RunQueued( void );
+void R_GpuSkinningGL_DropFrame( int frameBufferIndex );
+void R_GpuSkinningGL_BufferFreed( unsigned int vbo );
 
 #endif

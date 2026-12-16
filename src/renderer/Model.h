@@ -219,6 +219,9 @@ typedef struct srfTriangles_s {
 	// Joint bound the model validated every influence of its immutable skin
 	// sidecar against when it built it (0 = validate each use).
 	int							gpuSkinningPrevalidatedJoints;
+	// Names the model's immutable bind pose and weights (R_GpuSkinning_NewSourceId,
+	// never reused; 0 = none): the OpenGL backend keeps its copy of them by it.
+	unsigned int				gpuSkinningSourceId;
 	// A backend that skins this surface later in the frame (Vulkan) accepted
 	// it: the CPU ambient stream holds current positions only, and the backend
 	// completes it on the CPU before any draw if its dispatch is refused.

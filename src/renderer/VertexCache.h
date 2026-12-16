@@ -116,6 +116,11 @@ public:
 	// As with Position(), this may not actually be a pointer you can access.
 	vertCache_t	*	AllocFrameTemp( void *data, int bytes, bool indexBuffer = false );
 
+	// frame temp vertexes the GPU writes before the frame's draws (GPU
+	// skinning): nothing is uploaded. NULL when this frame's temps are not
+	// staged (RendererUpload.cpp) or there is no room.
+	vertCache_t	*	ReserveFrameTemp( int bytes );
+
 	// notes that a buffer is used this frame, so it can't be purged
 	// out from under the GPU
 	void			Touch( vertCache_t *buffer );
@@ -136,6 +141,7 @@ public:
 private:
 	void			InitMemoryBlocks( int size );
 	void			ActuallyFree( vertCache_t *block );
+	vertCache_t *	FrameTempHeader( unsigned int vbo, int offset, int size, bool indexBuffer );
 	void			ReclaimHeaderList( vertCache_t *list );
 	void			ReclaimAllHeaders();
 	void			RetireFrame( int slot );

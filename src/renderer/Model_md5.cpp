@@ -1346,6 +1346,7 @@ void idMD5Mesh::BuildGpuSkinningSidecar( int numJoints ) {
 	gpuSkinningVerts.Clear();
 	gpuSkinningNumJoints = numJoints;
 	gpuSkinningJointBound = 0;
+	gpuSkinningSourceId = 0;
 	gpuSkinningFallback = GPU_SKINNING_FALLBACK_NONE;
 	if ( deformInfo == NULL || baseVectors == NULL || weights == NULL
 		|| deformInfo->numOutputVerts <= 0 ) {
@@ -1405,6 +1406,7 @@ void idMD5Mesh::BuildGpuSkinningSidecar( int numJoints ) {
 		// fail-closed for the whole mesh.
 		return;
 	}
+	gpuSkinningSourceId = R_GpuSkinning_NewSourceId();
 }
 
 /*
@@ -1561,7 +1563,7 @@ void idMD5Mesh::UpdateSurface( const struct renderEntity_s *ent, const idJointMa
 		gpuSkinningContractAttached = R_GpuSkinning_AttachSurfaceContract(
 			tri, gpuBindPoseVerts.Ptr(), gpuSkinningVerts.Ptr(), gpuBindPoseVerts.Num(),
 			entJoints != NULL ? entJoints[0].ToFloatPtr() : NULL, gpuSkinningNumJoints,
-			GPU_SKINNING_JOINT_FLOATS, false, gpuSkinningFallback, gpuSkinningJointBound );
+			GPU_SKINNING_JOINT_FLOATS, false, gpuSkinningFallback, gpuSkinningJointBound, gpuSkinningSourceId );
 	}
 
 	const bool trackCpuSkinStats = r_gpuSkinning.GetBool() || r_rendererMetrics.GetInteger() > 0;
@@ -2670,13 +2672,14 @@ idRenderModel *idRenderModelMD5::InstantiateDynamicModelInternal( const struct r
 			// GUI quads are positioned from CPU-skinned vertices. Keep their
 			// supporting surface on that same path so GPU rounding cannot place
 			// the mesh in front of its coplanar GUI (for example weapon displays).
+			// A deform builds its vertexes from these ones, normals included.
 			// Off-screen shadow-only casters only need positions + UVs, so skip
 			// tangent/normal skinning (TransformVertsNew instead of TransformVertsAndTangents).
 			if ( shadowOnly ) {
 				mesh->UpdateSurface( ent, entJoints, surf, false, false, view );
 			} else {
 				mesh->UpdateSurface( ent, entJoints, surf, !collisionOnly,
-					!collisionOnly && gpuJointPaletteReady && !shader->HasGui(), view );
+					!collisionOnly && gpuJointPaletteReady && !shader->HasGui() && shader->Deform() == DFRM_NONE, view );
 			}
 		} else if ( surf->geometry != NULL ) {
 			if ( surf->geometry->tempAmbientCache && surf->geometry->tempAmbientCacheFrame != tr.frameCount ) {

@@ -535,7 +535,7 @@ void idVertexCache::Alloc( void *data, int size, vertCache_t **buffer, bool inde
 
 	// copy the data (NULL reserves storage without an upload, e.g. compute-written GPU skinning outputs)
 	if ( !virtualMemory ) {
-		if ( data == NULL || !R_RendererUpload_AllocStaticBuffer( data, size, indexBuffer, allocatingTempBuffer, block->vbo ) ) {
+		if ( !R_RendererUpload_AllocStaticBuffer( data, size, indexBuffer, allocatingTempBuffer, block->vbo ) ) {
 			if ( block->vbo == 0 ) {
 				glGenBuffersARB( 1, &block->vbo );
 			}
@@ -640,6 +640,67 @@ void idVertexCache::Free( vertCache_t *block ) {
 
 /*
 ===========
+idVertexCache::FrameTempHeader
+
+The header of a range of this frame's upload stream.
+===========
+*/
+vertCache_t *idVertexCache::FrameTempHeader( unsigned int vbo, int offset, int size, bool indexBuffer ) {
+	vertCache_t *block;
+	if ( freeDynamicHeaders.next == &freeDynamicHeaders ) {
+		for ( int i = 0; i < EXPAND_HEADERS; i++ ) {
+			block = headerAllocator.Alloc();
+			memset( block, 0, sizeof( *block ) );
+			block->next = freeDynamicHeaders.next;
+			block->prev = &freeDynamicHeaders;
+			block->next->prev = block;
+			block->prev->next = block;
+		}
+	}
+
+	block = freeDynamicHeaders.next;
+	block->next->prev = block->prev;
+	block->prev->next = block->next;
+	block->next = dynamicHeaders[listNum].next;
+	block->prev = &dynamicHeaders[listNum];
+	block->next->prev = block;
+	block->prev->next = block;
+
+	block->size = size;
+	block->tag = TAG_TEMP;
+	block->serial = 0;
+	block->snapshotSource = NULL;
+	block->indexBuffer = indexBuffer;
+	block->offset = offset;
+	block->virtMem = NULL;
+	block->vbo = vbo;
+	dynamicAllocThisFrame += block->size;
+	dynamicCountThisFrame++;
+	block->user = NULL;
+	block->frameUsed = 0;
+	return block;
+}
+
+/*
+===========
+idVertexCache::ReserveFrameTemp
+===========
+*/
+vertCache_t *idVertexCache::ReserveFrameTemp( int size ) {
+	if ( R_RenderThread_OnRenderThread() || virtualMemory || size <= 0 ) {
+		return NULL;
+	}
+	R_RenderThread_SyncFrontEnd( "vertex cache" );
+	// on a whole vertex: the surfaces skinned in a frame then draw from one binding of the stream
+	rendererUploadAllocation_t reserved;
+	if ( !R_RendererUpload_ReserveFrameTemp( size, sizeof( idDrawVert ), reserved ) ) {
+		return NULL;
+	}
+	return FrameTempHeader( reserved.vbo, reserved.offset, size, false );
+}
+
+/*
+===========
 idVertexCache::AllocFrameTemp
 
 A frame temp allocation must never be allowed to fail due to overflow.
@@ -675,38 +736,7 @@ vertCache_t *idVertexCache::AllocFrameTemp( void *data, int size, bool indexBuff
 	rendererUploadAllocation_t uploadAllocation;
 	const int alignment = indexBuffer ? 4 : 16;
 	if ( R_RendererUpload_AllocFrameTemp( data, size, alignment, uploadAllocation ) ) {
-		if ( freeDynamicHeaders.next == &freeDynamicHeaders ) {
-			for ( int i = 0; i < EXPAND_HEADERS; i++ ) {
-				block = headerAllocator.Alloc();
-				memset( block, 0, sizeof( *block ) );
-				block->next = freeDynamicHeaders.next;
-				block->prev = &freeDynamicHeaders;
-				block->next->prev = block;
-				block->prev->next = block;
-			}
-		}
-
-		block = freeDynamicHeaders.next;
-		block->next->prev = block->prev;
-		block->prev->next = block->next;
-		block->next = dynamicHeaders[listNum].next;
-		block->prev = &dynamicHeaders[listNum];
-		block->next->prev = block;
-		block->prev->next = block;
-
-		block->size = size;
-		block->tag = TAG_TEMP;
-		block->serial = 0;
-		block->snapshotSource = NULL;
-		block->indexBuffer = indexBuffer;
-		block->offset = uploadAllocation.offset;
-		block->virtMem = NULL;
-		block->vbo = uploadAllocation.vbo;
-		dynamicAllocThisFrame += block->size;
-		dynamicCountThisFrame++;
-		block->user = NULL;
-		block->frameUsed = 0;
-		return block;
+		return FrameTempHeader( uploadAllocation.vbo, uploadAllocation.offset, size, indexBuffer );
 	}
 
 	// keep legacy temp offsets aligned (4 for index data, 16 for vertex data);

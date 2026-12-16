@@ -60,6 +60,15 @@ uint32 R_GpuSkinning_ContractGeneration( void ) {
 	return rg_gpuSkinningGeneration;
 }
 
+uint32 R_GpuSkinning_NewSourceId( void ) {
+	static std::atomic<uint32> lastId( 0 );
+	uint32 id;
+	do {
+		id = lastId.fetch_add( 1, std::memory_order_relaxed ) + 1;
+	} while ( id == 0 );
+	return id;
+}
+
 uint64 R_GpuSkinning_ReadMicroseconds( void ) {
 	const std::chrono::steady_clock::duration elapsed =
 		std::chrono::steady_clock::now().time_since_epoch();
@@ -194,7 +203,7 @@ bool R_GpuSkinning_AttachSurfaceContract( srfTriangles_s *tri,
 	const idDrawVert *bindPoseVerts, const gpuSkinningVertex_t *skinVerts,
 	int numVerts, const float *jointMatrices, int numJoints,
 	int sourceMatrixStrideFloats, bool signedWeights,
-	gpuSkinningFallbackReason_t sourceFallback, int sidecarJointBound ) {
+	gpuSkinningFallbackReason_t sourceFallback, int sidecarJointBound, uint32 sourceId ) {
 	if ( tri == NULL ) {
 		return false;
 	}
@@ -251,6 +260,7 @@ bool R_GpuSkinning_AttachSurfaceContract( srfTriangles_s *tri,
 	tri->gpuSkinningFallbackReason = GPU_SKINNING_FALLBACK_NONE;
 	tri->gpuSkinningSignedWeights = signedWeights;
 	tri->gpuSkinningPrevalidatedJoints = Max( sidecarJointBound, 0 );
+	tri->gpuSkinningSourceId = sourceId;
 	return true;
 }
 

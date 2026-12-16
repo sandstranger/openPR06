@@ -89,6 +89,7 @@ private:
 
 	struct deferredOp_t {
 		unsigned int		vbo;
+		int					bytes;		// the buffer's size; data is empty when it only reserves storage
 		bool				indexBuffer;
 		bool				streamDraw;
 		bool				remove;		// glDeleteBuffers instead of glBufferData
@@ -126,6 +127,8 @@ public:
 	void Shutdown( void );
 	void BeginFrame( void );
 	int Allocate( int bytes, int alignment, bool &wrapped );
+	// from the far end of the ring: a range the CPU never writes (the GPU does), so it stays out of the upload
+	int ReserveTop( int bytes, int alignment );
 	void EndFrame( void );
 	int Capacity( void ) const;
 	int Used( void ) const;
@@ -135,6 +138,7 @@ public:
 private:
 	int		capacityBytes;
 	int		head;
+	int		top;		// bytes reserved at the far end (ReserveTop)
 	int		highWater;
 	int		overflowBytes;
 	bool	persistentMapped;
@@ -161,6 +165,7 @@ public:
 	void BeginFrame( int frameCount );
 	void EndFrame( void );
 	bool AllocFrameTemp( void *data, int bytes, int alignment, rendererUploadAllocation_t &allocation );
+	bool ReserveFrameTemp( int bytes, int alignment, rendererUploadAllocation_t &allocation );
 	bool AllocStaticBuffer( void *data, int bytes, bool indexBuffer, bool streamDraw, unsigned int &vbo );
 	void FreeStaticBuffer( unsigned int &vbo, int bytes, bool indexBuffer );
 	void RecordLegacyUpload( int bytes );
@@ -202,6 +207,7 @@ private:
 		int				used;		// bytes the front end wrote
 		int				flushed;	// bytes uploaded so far this frame
 		bool			orphaned;	// the slot's storage was respecified this frame
+		bool			reserved;	// ranges of it are the GPU's to write (ReserveFrameTemp)
 	};
 
 	bool CreateFrameBuffers( uploadPath_t requestedPath );
@@ -239,6 +245,11 @@ void R_RendererUpload_FlushStagedFrame( int frameBufferIndex );
 // this frame's temps are staged: one built while the previous frame renders is as safe as an inline one
 bool R_RendererUpload_FrameTempsStaged( void );
 bool R_RendererUpload_AllocFrameTemp( void *data, int bytes, int alignment, rendererUploadAllocation_t &allocation );
+// a range of this frame's staged stream the GPU fills before the frame's draws (GPU skinning): nothing is uploaded for
+// it. False when the frame is not staged or the stream is full.
+bool R_RendererUpload_ReserveFrameTemp( int bytes, int alignment, rendererUploadAllocation_t &allocation );
+// the slot this frame's front end stages into, -1 when it does not
+int R_RendererUpload_StagedFrameBuffer( void );
 bool R_RendererUpload_AllocStaticBuffer( void *data, int bytes, bool indexBuffer, bool streamDraw, unsigned int &vbo );
 void R_RendererUpload_FreeStaticBuffer( unsigned int &vbo, int bytes, bool indexBuffer );
 void R_RendererUpload_RecordLegacyUpload( int bytes );

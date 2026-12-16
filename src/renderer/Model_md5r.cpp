@@ -5620,7 +5620,7 @@ static bool R_MD5R_AttachGpuSkinningContract( const rvMD5RMesh &mesh,
 	return R_GpuSkinning_AttachSurfaceContract( tri, mesh.gpuBindPoseVerts.Ptr(),
 		mesh.gpuSkinningVerts.Ptr(), sidecarVertexCount,
 		tri->skinToModelTransforms, tri->numSkinToModelTransforms, 16, true,
-		mesh.gpuSkinningFallback, mesh.gpuSkinningJointBound );
+		mesh.gpuSkinningFallback, mesh.gpuSkinningJointBound, mesh.gpuSkinningSourceId );
 }
 #endif
 
@@ -5637,6 +5637,7 @@ void rvRenderModelMD5R::BuildGpuSkinningSidecar( rvMD5RMesh &mesh ) const {
 	mesh.gpuSkinningVerts.Clear();
 	mesh.gpuSkinningSourceVerts = 0;
 	mesh.gpuSkinningJointBound = 0;
+	mesh.gpuSkinningSourceId = 0;
 	mesh.gpuSkinningFallback = GPU_SKINNING_FALLBACK_NONE;
 
 	const idList<rvMD5RVertexBufferDesc> &vertexBuffers = GetVertexBuffers();
@@ -5731,6 +5732,7 @@ void rvRenderModelMD5R::BuildGpuSkinningSidecar( rvMD5RMesh &mesh ) const {
 		mesh.gpuBindPoseVerts[destVertexIndex] = mesh.gpuBindPoseVerts[sourceVertexIndex];
 		mesh.gpuSkinningVerts[destVertexIndex] = mesh.gpuSkinningVerts[sourceVertexIndex];
 	}
+	mesh.gpuSkinningSourceId = R_GpuSkinning_NewSourceId();
 }
 
 /*

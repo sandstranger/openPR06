@@ -304,6 +304,7 @@ private:
 	idList<gpuSkinningVertex_t> gpuSkinningVerts;	// dedicated four-weight stream
 	int						gpuSkinningNumJoints;
 	int						gpuSkinningJointBound;	// highest influencing joint + 1
+	uint32					gpuSkinningSourceId = 0;	// R_GpuSkinning_NewSourceId
 	gpuSkinningFallbackReason_t gpuSkinningFallback;
 
 	bool						UpdateLod( const struct renderEntity_s *ent, const struct viewEntity_s *viewEnt, const modelSurface_t *surf );
@@ -514,6 +515,7 @@ struct rvMD5RMesh {
 	idList<gpuSkinningVertex_t> gpuSkinningVerts;
 	int						gpuSkinningSourceVerts;
 	int						gpuSkinningJointBound;	// highest influencing transform + 1
+	uint32					gpuSkinningSourceId = 0;	// R_GpuSkinning_NewSourceId
 	gpuSkinningFallbackReason_t gpuSkinningFallback;
 };
 

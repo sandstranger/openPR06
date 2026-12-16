@@ -667,9 +667,20 @@ public:
 		const size_t numGpuSkinningVerts = source->numGpuSkinningVerts > 0 ? static_cast<size_t>( source->numGpuSkinningVerts ) : 0;
 		const size_t numGpuSkinningJoints = source->numGpuSkinningJoints > 0 ? static_cast<size_t>( source->numGpuSkinningJoints ) : 0;
 		const size_t numPreviousPositions = source->numPreviousPositions > 0 ? static_cast<size_t>( source->numPreviousPositions ) : 0;
-		CopyStream( copy->gpuSkinningBindPoseVerts, source->gpuSkinningBindPoseVerts, numGpuSkinningVerts );
-		CopyStream( copy->gpuSkinningVerts, source->gpuSkinningVerts, numGpuSkinningVerts );
-		CopyStream( copy->gpuSkinningJointPalette, source->gpuSkinningJointPalette, numGpuSkinningJoints * GPU_SKINNING_JOINT_FLOATS );
+#if defined( OPR06_GLES3 )
+		// The tile backend draws a skinned surface from its cache alone, and the cache is made by now: the bind pose,
+		// the weights and the joints (a hundred bytes a vertex, every frame) are not needed past it.
+		const bool skinned = copy->ambientCache != NULL && copy->ambientCache->vbo != 0;
+#else
+		const bool skinned = false;
+#endif
+		if ( skinned ) {
+			R_ClearStaticGpuSkinningJointPalette( copy );
+		} else {
+			CopyStream( copy->gpuSkinningBindPoseVerts, source->gpuSkinningBindPoseVerts, numGpuSkinningVerts );
+			CopyStream( copy->gpuSkinningVerts, source->gpuSkinningVerts, numGpuSkinningVerts );
+			CopyStream( copy->gpuSkinningJointPalette, source->gpuSkinningJointPalette, numGpuSkinningJoints * GPU_SKINNING_JOINT_FLOATS );
+		}
 		copy->gpuSkinningJointPaletteAlloc = NULL;
 		CopyStream( copy->previousPositions, source->previousPositions, numPreviousPositions );
 #if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
