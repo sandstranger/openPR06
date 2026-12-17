@@ -812,20 +812,29 @@
 	"}\n" \
 	"#endif\n" \
 	"// the light that reaches the receiver, r_shadowMapDistanceFade's share of its shadow taken off\n" \
+	"// (functions, not macros: Qualcomm's own GLES driver leaves the brackets of a macro without arguments behind when\n" \
+	"// another macro calls it, 'ShadowVisibility()()', and no light compiled)\n" \
+	"vec3 SHADOW_LIGHT() {\n" \
 	"#if defined( PROGRAM_A )\n" \
-	"#define SHADOW_LIGHT() mix( ShadowVisibility(), vec3( 1.0 ), rp_shadowScalarBias.w )\n" \
+	"	return mix( ShadowVisibility(), vec3( 1.0 ), rp_shadowScalarBias.w );\n" \
 	"#elif defined( PROGRAM_B )\n" \
-	"#define SHADOW_LIGHT() mix( ShadowVisibility(), vec3( 1.0 ), rp_shadowParms.x )\n" \
+	"	return mix( ShadowVisibility(), vec3( 1.0 ), rp_shadowParms.x );\n" \
 	"#else\n" \
-	"#define SHADOW_LIGHT() ShadowVisibility()\n" \
+	"	return ShadowVisibility();\n" \
 	"#endif\n" \
+	"}\n" \
 	"// the receiver's light times the light that reaches it: a receiver the light leaves dark (facing away, past the\n" \
 	"// falloff or the projection) is black whatever the map says, its lookups are skipped. The debug views look at every one.\n" \
+	"void SHADOW_APPLY( inout vec3 c ) {\n" \
+	"	ShadowPrepare();\n" \
 	"#if ( defined( PROGRAM_A ) || defined( PROGRAM_B ) ) && !defined( SHADOW_DEBUG ) && !defined( SHADOW_EVERY )\n" \
-	"#define SHADOW_APPLY( c ) ShadowPrepare(); if ( any( notEqual( c, vec3( 0.0 ) ) ) ) { c *= SHADOW_LIGHT(); }\n" \
+	"	if ( any( notEqual( c, vec3( 0.0 ) ) ) ) {\n" \
+	"		c *= SHADOW_LIGHT();\n" \
+	"	}\n" \
 	"#else\n" \
-	"#define SHADOW_APPLY( c ) ShadowPrepare(); c *= SHADOW_LIGHT();\n" \
-	"#endif\n"
+	"	c *= SHADOW_LIGHT();\n" \
+	"#endif\n" \
+	"}\n"
 
 // a normal map texel in the RXGB layout every program reads (X in alpha and red, Y in green, Z in blue): an
 // ASTC X+Y map (FMT_ASTC_NORMAL, NORMAL_RG: its swizzle gives X, Y and X) stores no Z, rebuilt here as sqrt( 1 - x^2 - y^2 )
