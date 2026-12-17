@@ -96,14 +96,22 @@ struct gles3Stream_t {
 static gles3Stream_t gles3Streams[4] = { { GL_ARRAY_BUFFER, 0, 0 }, { GL_ELEMENT_ARRAY_BUFFER, 0, 0 },
 	{ GL_DRAW_INDIRECT_BUFFER, 0, 0 }, { GL_UNIFORM_BUFFER, 0, 0 } };
 static const int GLES3_NUM_STREAMS = 4;
+static GLuint gles3BoundIndirect = 0;	// what GL_DRAW_INDIRECT_BUFFER names (R_GLES3_BindStream)
+static bool gles3IndexRebind = false;	// ANGLE: the index buffer bound again after a multi draw (RB_GLES3_DrawIndexRanges)
 
 static void R_GLES3_BindStream( const gles3Stream_t &stream ) {
 	if ( stream.target == GL_ARRAY_BUFFER ) {
 		idVertexCache::BindArrayBuffer( stream.buffer );
 	} else if ( stream.target == GL_ELEMENT_ARRAY_BUFFER ) {
 		idVertexCache::BindIndexBuffer( stream.buffer );
+	} else if ( stream.target == GL_DRAW_INDIRECT_BUFFER ) {
+		// the multi draws' alone (the test leaves it unbound): bound again only for another buffer
+		if ( gles3BoundIndirect != stream.buffer ) {
+			glBindBuffer( stream.target, stream.buffer );
+			gles3BoundIndirect = stream.buffer;
+		}
 	} else {
-		glBindBuffer( stream.target, stream.buffer );	// the indirect binding: the multi draws' alone
+		glBindBuffer( stream.target, stream.buffer );
 	}
 }
 
@@ -135,6 +143,18 @@ static int R_GLES3_Stream( gles3Stream_t &stream, const void *data, int bytes, i
 	}
 	stream.used = offset + reserve;
 	return offset;
+}
+
+// The instance attribute arrays (GLES3_ATTRIB_INSTANCE0 on) enabled so far: an instanced draw enables those it reads
+// and they stay so. Only the instanced variants declare attributes there (ATTR_INSTANCE*), no other program reads them,
+// so no draw reads rows of a stream since reused. Enabled and disabled around every instanced draw they were ~450 of a
+// frame's 3083 GL calls (stand, 2026-12-17). The array object's state: R_GLES3_Geometry_Init forgets it.
+static int gles3InstanceAttribs = 0;
+
+static void R_GLES3_InstanceAttribs( int vec4s ) {
+	for ( ; gles3InstanceAttribs < vec4s; gles3InstanceAttribs++ ) {
+		glEnableVertexAttribArray( GLES3_ATTRIB_INSTANCE0 + gles3InstanceAttribs );
+	}
 }
 
 /*
@@ -370,6 +390,8 @@ the caches' to set again.
 static void R_GLES3_TestMultiDrawIndirect( void ) {
 	gles3MultiDrawIndirect = false;
 	gles3BaseInstances = false;
+	gles3BoundIndirect = 0;		// (the test leaves the indirect binding at 0)
+	gles3IndexRebind = glConfig.renderer_string != NULL && idStr::FindText( glConfig.renderer_string, "ANGLE", false ) != -1;
 	const char *failure = NULL;
 	if ( !GLAD_GL_ES_VERSION_3_1 ) {
 		failure = "the context is below OpenGL ES 3.1";
@@ -409,6 +431,7 @@ void R_GLES3_Geometry_Init( void ) {
 	for ( int i = 0; i < GLES3_NUM_ATTRIBS; i++ ) {
 		glDisableVertexAttribArray( i );
 	}
+	gles3InstanceAttribs = 0;
 	// the instances' rows (the model's three, and what a program reads past them: the point shadow casters' light and
 	// tile): their formats, binding and divisor are the array object's for good
 	for ( int i = 0; i < GLES3_INSTANCE_VEC4S; i++ ) {
@@ -871,15 +894,10 @@ bool RB_GLES3_DrawArraysInstanced( int vertices, const float *rows, int instance
 		return false;
 	}
 	glBindVertexBuffer( GLES3_BINDING_INSTANCE, gles3Streams[0].buffer, static_cast<GLintptr>( offset ), GLES3_INSTANCE_STRIDE );
-	for ( int i = 0; i < 3; i++ ) {
-		glEnableVertexAttribArray( GLES3_ATTRIB_INSTANCE0 + i );
-	}
+	R_GLES3_InstanceAttribs( 3 );
 	R_GLES3_CommitParms();
 	RB_GLES3_CountDraw( vertices * instances );
 	glDrawArraysInstanced( GL_TRIANGLES, 0, vertices, instances );
-	for ( int i = 0; i < 3; i++ ) {
-		glDisableVertexAttribArray( GLES3_ATTRIB_INSTANCE0 + i );
-	}
 	return true;
 }
 
@@ -908,9 +926,7 @@ bool RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *row
 		return false;
 	}
 	glBindVertexBuffer( GLES3_BINDING_INSTANCE, gles3Streams[0].buffer, static_cast<GLintptr>( offset ), stride );
-	for ( int i = 0; i < vec4s; i++ ) {
-		glEnableVertexAttribArray( GLES3_ATTRIB_INSTANCE0 + i );
-	}
+	R_GLES3_InstanceAttribs( vec4s );
 	backEnd.pc.c_drawElements++;
 	backEnd.pc.c_drawIndexes += numIndexes * instances;
 	backEnd.pc.c_drawVertexes += tri->numVerts * instances;
@@ -934,10 +950,6 @@ bool RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *row
 				reinterpret_cast<const void *>( static_cast<uintptr_t>( indexOffset ) ), instances, gles3Bound.baseVertex );
 			drawn = true;
 		}
-	}
-	// (the next non-instanced program declares nothing at 7..: off, so no draw reads rows of a stream since reused)
-	for ( int i = 0; i < vec4s; i++ ) {
-		glDisableVertexAttribArray( GLES3_ATTRIB_INSTANCE0 + i );
 	}
 	return drawn;
 }
@@ -967,9 +979,7 @@ bool RB_GLES3_DrawIndexesInstanced( const glIndex_t *indexes, int numIndexes, co
 		return false;
 	}
 	glBindVertexBuffer( GLES3_BINDING_INSTANCE, gles3Streams[0].buffer, static_cast<GLintptr>( offset ), stride );
-	for ( int i = 0; i < vec4s; i++ ) {
-		glEnableVertexAttribArray( GLES3_ATTRIB_INSTANCE0 + i );
-	}
+	R_GLES3_InstanceAttribs( vec4s );
 	backEnd.pc.c_drawElements++;
 	backEnd.pc.c_drawIndexes += numIndexes * instances;
 	R_GLES3_CommitParms();
@@ -978,9 +988,6 @@ bool RB_GLES3_DrawIndexesInstanced( const glIndex_t *indexes, int numIndexes, co
 	gles3FrameStats.instances += instances;
 	glDrawElementsInstancedBaseVertex( GL_TRIANGLES, numIndexes, GL_INDEX_TYPE,
 		reinterpret_cast<const void *>( static_cast<uintptr_t>( indexOffset ) ), instances, gles3Bound.baseVertex );
-	for ( int i = 0; i < vec4s; i++ ) {
-		glDisableVertexAttribArray( GLES3_ATTRIB_INSTANCE0 + i );
-	}
 	return true;
 }
 
@@ -1032,9 +1039,7 @@ void RB_GLES3_DrawInstanceCommands( GLuint ibo, const gles3DrawCommand_t *comman
 		return;
 	}
 	const GLsizei stride = static_cast<GLsizei>( vec4s * 4 * sizeof( float ) );
-	for ( int i = 0; i < vec4s; i++ ) {
-		glEnableVertexAttribArray( GLES3_ATTRIB_INSTANCE0 + i );
-	}
+	R_GLES3_InstanceAttribs( vec4s );
 	int instances = 0;
 	int total = 0;
 	for ( int i = 0; i < numCommands; i++ ) {
@@ -1058,8 +1063,10 @@ void RB_GLES3_DrawInstanceCommands( GLuint ibo, const gles3DrawCommand_t *comman
 		glMultiDrawElementsIndirectEXT( GL_TRIANGLES, GL_INDEX_TYPE, reinterpret_cast<const void *>( static_cast<uintptr_t>( offset ) ),
 			numCommands, sizeof( gles3DrawCommand_t ) );
 		// (as RB_GLES3_DrawIndexRanges: ANGLE forgets the last direct draw's index offset with the buffer)
-		glBindBuffer( GL_ELEMENT_ARRAY_BUFFER, 0 );
-		glBindBuffer( GL_ELEMENT_ARRAY_BUFFER, ibo );
+		if ( gles3IndexRebind ) {
+			glBindBuffer( GL_ELEMENT_ARRAY_BUFFER, 0 );
+			glBindBuffer( GL_ELEMENT_ARRAY_BUFFER, ibo );
+		}
 	} else {
 		for ( int i = 0; i < numCommands; i++ ) {
 			const gles3DrawCommand_t &command = commands[i];
@@ -1070,9 +1077,6 @@ void RB_GLES3_DrawInstanceCommands( GLuint ibo, const gles3DrawCommand_t *comman
 				reinterpret_cast<const void *>( static_cast<uintptr_t>( command.firstIndex ) * sizeof( glIndex_t ) ),
 				static_cast<GLsizei>( command.instanceCount ), command.baseVertex );
 		}
-	}
-	for ( int i = 0; i < vec4s; i++ ) {
-		glDisableVertexAttribArray( GLES3_ATTRIB_INSTANCE0 + i );
 	}
 }
 
@@ -1125,9 +1129,12 @@ void RB_GLES3_DrawIndexRanges( GLuint ibo, const GLsizei *counts, const void *co
 			// at offset 0 for the indirect draw but keeps the byte offset of the last direct draw: the next
 			// glDrawElements* of the same buffer, type and offset marks nothing dirty and reads its indexes from the
 			// start of the buffer (Doom 3 BFG's merged world went to garbage triangles on the Adreno 830, ae981de9).
-			// An element buffer change makes it forget that offset: the same buffer bound again through 0
-			glBindBuffer( GL_ELEMENT_ARRAY_BUFFER, 0 );
-			glBindBuffer( GL_ELEMENT_ARRAY_BUFFER, ibo );
+			// An element buffer change makes it forget that offset: the same buffer bound again through 0. On ANGLE
+			// alone: native drivers (Mesa, Adreno, Mali) need none, two GL calls a multi draw
+			if ( gles3IndexRebind ) {
+				glBindBuffer( GL_ELEMENT_ARRAY_BUFFER, 0 );
+				glBindBuffer( GL_ELEMENT_ARRAY_BUFFER, ibo );
+			}
 			return;
 		}
 	}
