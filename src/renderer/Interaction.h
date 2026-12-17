@@ -96,8 +96,21 @@ typedef struct {
 
 	int						expCulled;			// only for the experimental shadow buffer renderer
 
+	// R_LightSurfaceHidden (tr_light.cpp): the local bounds of lightTris' triangles 32 at a time, made the first time a
+	// view asks, for lightTris of that many indexes; freed with lightTris (R_FreeLitClusters)
+	idBounds *				litClusters;
+	int						numLitClusters;
+	int						litClusterIndexes;	// lightTris->numIndexes they are of, 0 none made, -1 the surface has none
+
 	srfCullInfo_t			cullInfo;
 } surfaceInteraction_t;
+
+// A surface's lighting by a light that shows nothing (r_useLightSurfaceCulling): the triangles the light reaches
+// (lightTris) project outside the light's scissor (with the entity's), or hide behind the static world, all of them
+// or, for a static model, every 32 of them (litClusters). Its shadow is cast all the same: only the lighting draw is
+// left out.
+bool R_LightSurfaceHidden( const struct viewEntity_s *vEntity, surfaceInteraction_t *sint, const srfTriangles_t *lightTris, const idScreenRect &lightScissor );
+void R_FreeLitClusters( surfaceInteraction_t *sint );
 
 
 typedef struct areaNumRef_s {

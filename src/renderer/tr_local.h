@@ -929,6 +929,9 @@ typedef struct {
 	int		c_cullLightsRect, c_cullLightsHidden;
 	int		c_cullShadowsHidden;	// interactions whose light and shadow region is hidden
 	int		c_cullEffectsHidden;	// effects (BSE) hidden before they are built
+	int		c_cullLightSurfacesRect, c_cullLightSurfacesHidden;	// a surface's lighting by a light: its lit part out of the light's rect, hidden
+	int		c_cullLightSurfacesParts;	// ... every 32 triangles of it out of the rect or hidden
+	int		c_cullLightSurfacesFacing, c_cullSurfacesFacing;	// every triangle of it facing away from the eye: lit part, whole surface
 	int		c_occluderPolys;
 	int		c_occluderPixels;		// pixels of the occlusion buffer an occluder covers
 	int		c_occlusionMicroSec;

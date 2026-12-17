@@ -12,6 +12,8 @@ openPR06 renderer: CPU occlusion culling and screen rect culling of the front en
 
 idCVar r_useOcclusionCulling( "r_useOcclusionCulling", "1", CVAR_RENDERER | CVAR_BOOL, "cull entities, surfaces, lights and interactions (light and shadow) hidden behind the opaque static world (CPU depth buffer of the primary view, conservative)" );
 idCVar r_useScreenRectCulling( "r_useScreenRectCulling", "1", CVAR_RENDERER | CVAR_BOOL, "cull surfaces whose projected bounds miss the scissor rects of the portals their entity is seen through, and lights whose rect is empty" );
+idCVar r_useLightSurfaceCulling( "r_useLightSurfaceCulling", "1", CVAR_RENDERER | CVAR_BOOL, "cull a surface's lighting by a light where the part of it the light reaches projects outside the light's scissor or hides behind the static world (its shadow is still cast)" );
+idCVar r_useFacingCulling( "r_useFacingCulling", "1", CVAR_RENDERER | CVAR_BOOL, "cull a static model's one-sided surface, and a surface's lighting by a light, whose triangles all face away from the eye (no deform, up to 256 triangles)" );
 idCVar r_showCulling( "r_showCulling", "0", CVAR_RENDERER | CVAR_INTEGER, "1 = print the culling counters of the primary view, 2 = also write its occlusion buffer to occlusion.pgm" );
 
 extern idCVar r_materialOverride;
@@ -73,6 +75,137 @@ static bool R_OccCullBounds( const occMatrix_t &mvp, const idBounds &bounds ) {
 		outside &= bits;
 	}
 	return outside != 0;
+}
+
+/*
+==================
+R_OccClippedBoxExtent
+
+A box crossing the near plane (a corner closer than clip w = nearW). Taking all of the view for it, as for a box that
+reaches the eye, gave up on most of the boxes the culling meets: the floor, the ceiling and the walls of the room around
+the eye, the trims along them, cross the near plane out of the view (measured on the stand, 2026-12-17: 20-60% of the
+surface tests). The part of the box in the view frustum is what can be seen: its faces clipped to the frustum's planes
+in clip space (linear there), the vertices of the clipped box but those inside it, which are only the corners of the
+near plane's rect (the frustum's edges meet nowhere else in front of the eye). A box holding one of those corners holds
+the eye's own pixels: OCC_EXTENT_EYE, nothing can hide it and it may cover the view. Else OCC_EXTENT_PART with the
+extent (NDC) and the nearest w of the clipped box, or OCC_EXTENT_OUTSIDE when no part of it is in the frustum.
+==================
+*/
+enum occExtent_t {
+	OCC_EXTENT_OUTSIDE,
+	OCC_EXTENT_PART,
+	OCC_EXTENT_EYE
+};
+
+static ID_INLINE float R_OccFrustumSide( int plane, const idVec4 &c, float nearW ) {
+	switch ( plane ) {
+		case 0:		return c.w - nearW;
+		case 1:		return c.w + c.x;
+		case 2:		return c.w - c.x;
+		case 3:		return c.w + c.y;
+		default:	return c.w - c.y;
+	}
+}
+
+// the near plane rect's corners (clip ( +-nearW, +-nearW, w = nearW )) in the space of mvp: rows 0, 1 and 3 of mvp
+// ( m [p 1] = c ) solved for p; false where they can't be (no perspective view)
+static bool R_OccNearCorners( const occMatrix_t &mvp, float nearW, idVec3 corners[4] ) {
+	idMat3 a;
+	idVec3 b;
+	static const int rows[3] = { 0, 1, 3 };
+	for ( int i = 0; i < 3; i++ ) {
+		for ( int j = 0; j < 3; j++ ) {
+			a[i][j] = mvp.m[ rows[i] ][j];
+		}
+		b[i] = mvp.m[ rows[i] ][3];
+	}
+	if ( !a.InverseSelf() ) {
+		return false;
+	}
+	for ( int corner = 0; corner < 4; corner++ ) {
+		const idVec3 target( ( ( corner & 1 ) ? nearW : -nearW ) - b[0], ( ( corner & 2 ) ? nearW : -nearW ) - b[1], nearW - b[2] );
+		for ( int i = 0; i < 3; i++ ) {
+			corners[corner][i] = a[i][0] * target[0] + a[i][1] * target[1] + a[i][2] * target[2];
+		}
+	}
+	return true;
+}
+
+struct occClipExtent_t {
+	float	minX, maxX, minY, maxY;		// NDC
+	float	nearestW;
+	bool	inside;
+	occClipExtent_t() : minX( 1e30f ), maxX( -1e30f ), minY( 1e30f ), maxY( -1e30f ), nearestW( 1e30f ), inside( false ) {}
+};
+
+// a face of a convex volume (clip space, at most 8 vertices) clipped to the frustum, its vertices added to the extent
+static void R_OccClipFace( const idVec4 *face, int numVerts, float nearW, occClipExtent_t &extent ) {
+	idVec4 poly[2][16];
+	int num = numVerts;
+	int cur = 0;
+	for ( int k = 0; k < numVerts; k++ ) {
+		poly[0][k] = face[k];
+	}
+	for ( int plane = 0; plane < 5 && num > 0; plane++ ) {
+		const idVec4 *in = poly[cur];
+		idVec4 *out = poly[cur ^ 1];
+		float side[16];
+		for ( int i = 0; i < num; i++ ) {
+			side[i] = R_OccFrustumSide( plane, in[i], nearW );
+		}
+		int kept = 0;
+		for ( int i = 0; i < num; i++ ) {
+			const int j = ( i + 1 ) % num;
+			if ( side[i] >= 0.0f ) {
+				out[ kept++ ] = in[i];
+			}
+			if ( ( side[i] >= 0.0f ) != ( side[j] >= 0.0f ) ) {
+				const float t = side[i] / ( side[i] - side[j] );
+				out[ kept++ ] = in[i] + ( in[j] - in[i] ) * t;
+			}
+		}
+		num = kept;
+		cur ^= 1;
+	}
+	for ( int i = 0; i < num; i++ ) {
+		const idVec4 &c = poly[cur][i];
+		const float w = Max( c.w, nearW );
+		extent.minX = Min( extent.minX, c.x / w );
+		extent.maxX = Max( extent.maxX, c.x / w );
+		extent.minY = Min( extent.minY, c.y / w );
+		extent.maxY = Max( extent.maxY, c.y / w );
+		extent.nearestW = Min( extent.nearestW, w );
+		extent.inside = true;
+	}
+}
+
+static occExtent_t R_OccClippedBoxExtent( const occMatrix_t &mvp, const idBounds &bounds, const idVec4 clip[8], float nearW,
+		float &minX, float &maxX, float &minY, float &maxY, float &nearestW ) {
+	idVec3 nearCorners[4];
+	if ( !R_OccNearCorners( mvp, nearW, nearCorners ) ) {
+		return OCC_EXTENT_EYE;	// (no perspective view: give up)
+	}
+	const idVec3 size = bounds[1] - bounds[0];
+	idBounds grown = bounds;
+	grown.ExpandSelf( 0.001f * Max( size.x, Max( size.y, size.z ) ) + 0.01f );
+	for ( int corner = 0; corner < 4; corner++ ) {
+		if ( grown.ContainsPoint( nearCorners[corner] ) ) {
+			return OCC_EXTENT_EYE;
+		}
+	}
+	// the corner order of idBounds::ToPoints: bit 0 ^ bit 1 picks x, bit 1 y, bit 2 z
+	static const int faces[6][4] = { { 0, 1, 2, 3 }, { 4, 5, 6, 7 }, { 0, 1, 5, 4 }, { 1, 2, 6, 5 }, { 2, 3, 7, 6 }, { 3, 0, 4, 7 } };
+	occClipExtent_t extent;
+	for ( int f = 0; f < 6; f++ ) {
+		const idVec4 face[4] = { clip[ faces[f][0] ], clip[ faces[f][1] ], clip[ faces[f][2] ], clip[ faces[f][3] ] };
+		R_OccClipFace( face, 4, nearW, extent );
+	}
+	minX = extent.minX;
+	maxX = extent.maxX;
+	minY = extent.minY;
+	maxY = extent.maxY;
+	nearestW = extent.nearestW;
+	return extent.inside ? OCC_EXTENT_PART : OCC_EXTENT_OUTSIDE;
 }
 
 /*
@@ -980,19 +1113,22 @@ bool idOcclusionCulling::ClipPointsHidden( const idVec4 *clip, int numPoints ) c
 			return false;	// reaches the eye
 		}
 		const float invW = 1.0f / c.w;
-		const float x = ( c.x * invW * 0.5f + 0.5f ) * width;
-		const float y = ( c.y * invW * 0.5f + 0.5f ) * height;
-		minX = Min( minX, x );
-		maxX = Max( maxX, x );
-		minY = Min( minY, y );
-		maxY = Max( maxY, y );
+		minX = Min( minX, c.x * invW );
+		maxX = Max( maxX, c.x * invW );
+		minY = Min( minY, c.y * invW );
+		maxY = Max( maxY, c.y * invW );
 		nearestW = Min( nearestW, c.w );
 	}
+	return ExtentHidden( minX, maxX, minY, maxY, nearestW );
+}
+
+// an NDC extent no nearer than nearestW
+bool idOcclusionCulling::ExtentHidden( float minX, float maxX, float minY, float maxY, float nearestW ) const {
 	// the pixels the projection touches
-	const int x1 = Max( 0, ( int )floorf( minX ) );
-	const int x2 = Min( width - 1, ( int )ceilf( maxX ) - 1 );
-	const int y1 = Max( 0, ( int )floorf( minY ) );
-	const int y2 = Min( height - 1, ( int )ceilf( maxY ) - 1 );
+	const int x1 = Max( 0, ( int )floorf( ( minX * 0.5f + 0.5f ) * width ) );
+	const int x2 = Min( width - 1, ( int )ceilf( ( maxX * 0.5f + 0.5f ) * width ) - 1 );
+	const int y1 = Max( 0, ( int )floorf( ( minY * 0.5f + 0.5f ) * height ) );
+	const int y2 = Min( height - 1, ( int )ceilf( ( maxY * 0.5f + 0.5f ) * height ) - 1 );
 	if ( x1 > x2 || y1 > y2 ) {
 		return false;	// off the view: not this test's business
 	}
@@ -1011,10 +1147,68 @@ bool idOcclusionCulling::BoxHidden( const occMatrix_t &mvp, const idBounds &boun
 	idVec3 corners[8];
 	bounds.ToPoints( corners );
 	idVec4 clip[8];
+	bool crossesNear = false;
 	for ( int k = 0; k < 8; k++ ) {
 		clip[k] = R_OccTransform( mvp, corners[k] );
+		crossesNear |= ( clip[k].w < nearW );
 	}
-	return ClipPointsHidden( clip, 8 );
+	if ( !crossesNear ) {
+		return ClipPointsHidden( clip, 8 );
+	}
+	// the part of it in the frustum
+	float minX, maxX, minY, maxY, nearestW;
+	if ( R_OccClippedBoxExtent( mvp, bounds, clip, nearW, minX, maxX, minY, maxY, nearestW ) != OCC_EXTENT_PART ) {
+		return false;	// the eye's pixels, or outside the frustum (not this test's business)
+	}
+	return ExtentHidden( minX, maxX, minY, maxY, nearestW );
+}
+
+/*
+==================
+idOcclusionCulling::HullHidden
+
+A light's volume: its triangles (world space, frustumTris) and the outward planes that bound it. One crossing the near
+plane is tested by its part in the frustum (R_OccClippedBoxExtent), unless it holds a corner of the near plane's rect.
+==================
+*/
+bool idOcclusionCulling::HullHidden( const srfTriangles_t *hull, const idPlane *planes, int numPlanes ) const {
+	if ( !IsActive() || hull == NULL || hull->verts == NULL || hull->indexes == NULL || hull->numVerts <= 0 || hull->numVerts > 64 ) {
+		return false;
+	}
+	idVec4 clip[64];
+	bool crossesNear = false;
+	for ( int k = 0; k < hull->numVerts; k++ ) {
+		clip[k] = R_OccTransform( worldMVP, hull->verts[k].xyz );
+		crossesNear |= ( clip[k].w < nearW );
+	}
+	if ( !crossesNear ) {
+		return ClipPointsHidden( clip, hull->numVerts );
+	}
+	if ( planes == NULL || numPlanes <= 0 ) {
+		return false;
+	}
+	idVec3 nearCorners[4];
+	if ( !R_OccNearCorners( worldMVP, nearW, nearCorners ) ) {
+		return false;
+	}
+	for ( int corner = 0; corner < 4; corner++ ) {
+		bool inside = true;
+		for ( int p = 0; p < numPlanes && inside; p++ ) {
+			inside = planes[p].Distance( nearCorners[corner] ) <= 1.0f;
+		}
+		if ( inside ) {
+			return false;	// the eye's pixels
+		}
+	}
+	occClipExtent_t extent;
+	for ( int i = 0; i + 2 < hull->numIndexes; i += 3 ) {
+		const idVec4 face[3] = { clip[ hull->indexes[i] ], clip[ hull->indexes[i + 1] ], clip[ hull->indexes[i + 2] ] };
+		R_OccClipFace( face, 3, nearW, extent );
+	}
+	if ( !extent.inside ) {
+		return false;	// outside the frustum: not this test's business
+	}
+	return ExtentHidden( extent.minX, extent.maxX, extent.minY, extent.maxY, extent.nearestW );
 }
 
 /*
@@ -1055,23 +1249,38 @@ bool R_ScreenRectForBounds( const occMatrix_t &mvp, const idBounds &bounds, idSc
 		return false;	// outside a side of the frustum
 	}
 
-	// all corners in front of the eye: the projection is the hull of the projected corners, clamped to the view (it
-	// may be a little larger than the fully clipped bounds, never smaller)
+	// all corners in front of the near plane: the projection is the hull of the projected corners, clamped to the view
+	// (it may be a little larger than the fully clipped bounds, never smaller); a box crossing it: the extent of its part
+	// in the frustum (R_OccClippedBoxExtent), the whole view where it holds the eye's pixels or the near plane is oblique
 	idVec3 corners[8];
 	bounds.ToPoints( corners );
-	float minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
+	idVec4 clip[8];
+	const float nearW = Max( -viewDef->projectionMatrix[14] * 0.5f, 0.01f );
+	bool crossesNear = false;
 	for ( int k = 0; k < 8; k++ ) {
-		const idVec4 c = R_OccTransform( mvp, corners[k] );
-		if ( c.w < 0.1f ) {
-			// reaches behind the eye: the whole view
+		clip[k] = R_OccTransform( mvp, corners[k] );
+		crossesNear |= ( clip[k].w < nearW );
+	}
+	float minX = 1e30f, maxX = -1e30f, minY = 1e30f, maxY = -1e30f;
+	if ( crossesNear ) {
+		float nearestW;
+		const occExtent_t extent = viewDef->obliqueNearPlane ? OCC_EXTENT_EYE
+			: R_OccClippedBoxExtent( mvp, bounds, clip, nearW, minX, maxX, minY, maxY, nearestW );
+		if ( extent == OCC_EXTENT_OUTSIDE ) {
+			return false;
+		}
+		if ( extent == OCC_EXTENT_EYE ) {
 			rect = viewDef->scissor;
 			return true;
 		}
-		const float invW = 1.0f / c.w;
-		minX = Min( minX, c.x * invW );
-		maxX = Max( maxX, c.x * invW );
-		minY = Min( minY, c.y * invW );
-		maxY = Max( maxY, c.y * invW );
+	} else {
+		for ( int k = 0; k < 8; k++ ) {
+			const float invW = 1.0f / clip[k].w;
+			minX = Min( minX, clip[k].x * invW );
+			maxX = Max( maxX, clip[k].x * invW );
+			minY = Min( minY, clip[k].y * invW );
+			maxY = Max( maxY, clip[k].y * invW );
+		}
 	}
 	if ( minX >= 1.0f || maxX <= -1.0f || minY >= 1.0f || maxY <= -1.0f ) {
 		return false;
@@ -1267,12 +1476,42 @@ idScreenRect R_ShadowReachRect( const idBounds &globalCasterBounds, const viewLi
 
 /*
 ==================
+R_BoxesHidden
+==================
+*/
+bool R_BoxesHidden( const occMatrix_t &mvp, const idBounds *boxes, int numBoxes, const idScreenRect &rect ) {
+	const bool rectCulling = r_useScreenRectCulling.GetBool();
+	for ( int i = 0; i < numBoxes; i++ ) {
+		const idBounds &box = boxes[i];
+		if ( box.IsCleared() || R_OccCullBounds( mvp, box ) ) {
+			continue;	// (no triangle, or outside a side of the frustum)
+		}
+		if ( rectCulling ) {
+			idScreenRect boxRect;
+			if ( !R_ScreenRectForBounds( mvp, box, boxRect ) ) {
+				continue;
+			}
+			boxRect.Intersect( rect );
+			if ( boxRect.IsEmpty() ) {
+				continue;
+			}
+		}
+		if ( !occlusionCulling.BoxHidden( mvp, box ) ) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/*
+==================
 R_PrintCullingCounters
 ==================
 */
 void R_PrintCullingCounters( void ) {
 	const performanceCounters_t &pc = tr.pc;
-	common->Printf( "culling: entities %i rect %i hidden, surfaces %i rect %i hidden, lights %i rect %i hidden, interactions %i hidden, effects %i hidden, %i occluder polygons, %i pixels in %i us\n",
+	common->Printf( "culling: entities %i rect %i hidden, surfaces %i rect %i hidden, lights %i rect %i hidden, interactions %i hidden, lit surfaces %i rect %i hidden %i in parts %i facing away, surfaces %i facing away, effects %i hidden, %i occluder polygons, %i pixels in %i us\n",
 		pc.c_cullEntitiesRect, pc.c_cullEntitiesHidden, pc.c_cullSurfacesRect, pc.c_cullSurfacesHidden,
-		pc.c_cullLightsRect, pc.c_cullLightsHidden, pc.c_cullShadowsHidden, pc.c_cullEffectsHidden, pc.c_occluderPolys, pc.c_occluderPixels, pc.c_occlusionMicroSec );
+		pc.c_cullLightsRect, pc.c_cullLightsHidden, pc.c_cullShadowsHidden, pc.c_cullLightSurfacesRect, pc.c_cullLightSurfacesHidden, pc.c_cullLightSurfacesParts, pc.c_cullLightSurfacesFacing, pc.c_cullSurfacesFacing,
+		pc.c_cullEffectsHidden, pc.c_occluderPolys, pc.c_occluderPixels, pc.c_occlusionMicroSec );
 }

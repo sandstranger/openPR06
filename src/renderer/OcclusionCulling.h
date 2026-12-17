@@ -77,6 +77,9 @@ public:
 	// world space points (a light's frustum corners): true if their hull can't be seen
 	bool				PointsHidden( const idVec3 *points, int numPoints ) const;
 
+	// a convex volume (a light's frustumTris, world space) and its outward planes: true if no pixel of it can be seen
+	bool				HullHidden( const srfTriangles_t *hull, const idPlane *planes, int numPlanes ) const;
+
 	// r_showCulling 2: the buffer of the last view as a grey image (savepath/occlusion.pgm, near = white)
 	void				WriteDebugImage( const char *name ) const;
 
@@ -91,6 +94,7 @@ private:
 	void				DrawPolygon( const screenVert_t *verts, const bool *seam, int numVerts, int rx1, int ry1, int rx2, int ry2 );
 	bool				RectHidden( int x1, int y1, int x2, int y2, float nearestW ) const;
 	bool				ClipPointsHidden( const idVec4 *clip, int numPoints ) const;
+	bool				ExtentHidden( float minX, float maxX, float minY, float maxY, float nearestW ) const;
 	void				BuildBlocks( void );
 
 	const viewDef_s *	activeView;			// the view the buffer was drawn for
@@ -135,6 +139,10 @@ idScreenRect R_ShadowReachRect( const idBounds &globalCasterBounds, const viewLi
 
 // a surface of a model can leave its bounds (sprites, flares, tubes, expand / move deforms...)
 bool R_ShaderDeformLeavesBounds( const idMaterial *shader );
+
+// every box (local, through mvp) outside the view frustum, outside rect (with r_useScreenRectCulling) or hidden behind
+// the static world: false at the first that is not
+bool R_BoxesHidden( const occMatrix_t &mvp, const idBounds *boxes, int numBoxes, const idScreenRect &rect );
 
 // r_showCulling: the primary view's culling counters
 void R_PrintCullingCounters( void );

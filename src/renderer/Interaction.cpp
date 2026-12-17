@@ -1787,6 +1787,7 @@ void idInteraction::FreeSurfaces( void ) {
 				R_FreeStaticTriSurf( sint->pbrLightTris );
 				sint->pbrLightTris = NULL;
 			}
+			R_FreeLitClusters( sint );
 			if ( sint->shadowTris ) {
 				// if it doesn't have an entityDef, it is part of a prelight
 				// model, not a generated interaction
@@ -1892,6 +1893,9 @@ void idInteraction::MakeEmpty( void ) {
 
 	// an empty interaction has no surfaces
 	if ( surfaces != NULL ) {
+		for ( int i = 0; i < numSurfaces; i++ ) {
+			R_FreeLitClusters( &surfaces[i] );
+		}
 		R_StaticFree( surfaces );
 		surfaces = NULL;
 	}
@@ -2739,7 +2743,8 @@ void idInteraction::AddActiveInteraction( void ) {
 				// try to cull before adding
 				// FIXME: this may not be worthwhile. We have already done culling on the ambient,
 				// but individual surfaces may still be cropped somewhat more
-				if ( lightDef->parms.globalLight || R_ShouldDisableEntityCullingForLevelshot() || !R_CullLocalBox( lightTris->bounds, vEntity->modelMatrix, 5, tr.viewDef->frustum ) ) {
+				if ( ( lightDef->parms.globalLight || R_ShouldDisableEntityCullingForLevelshot() || !R_CullLocalBox( lightTris->bounds, vEntity->modelMatrix, 5, tr.viewDef->frustum ) )
+						&& !R_LightSurfaceHidden( vEntity, sint, lightTris, lightScissor ) ) {
 
 					// make sure the original surface has its ambient cache created
 					srfTriangles_t *ambientTris = sint->ambientTris;

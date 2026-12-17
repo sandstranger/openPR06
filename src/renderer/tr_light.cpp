@@ -3137,12 +3137,7 @@ void R_AddLightSurfaces( void ) {
 				tr.pc.c_cullLightsRect++;
 				culled = true;
 			} else if ( occlusionCulling.IsActive() && light->frustumTris != NULL && light->frustumTris->numVerts > 0 ) {
-				idVec3 corners[64];
-				const int numCorners = Min( light->frustumTris->numVerts, 64 );
-				for ( int i = 0; i < numCorners; i++ ) {
-					corners[i] = light->frustumTris->verts[i].xyz;
-				}
-				if ( numCorners == light->frustumTris->numVerts && occlusionCulling.PointsHidden( corners, numCorners ) ) {
+				if ( occlusionCulling.HullHidden( light->frustumTris, light->frustum, 6 ) ) {
 					tr.pc.c_cullLightsHidden++;
 					culled = true;
 				}
@@ -3830,6 +3825,151 @@ static bool R_ShouldUseExpandedDeformScissor( const idMaterial *shader ) {
 }
 
 /*
+==================
+R_LightSurfaceHidden
+
+The triangles the light reaches of a surface (lightTris, inside the light and facing it) project outside the light's
+scissor cut to the entity's, or hide behind the static world (the occlusion buffer). The entity's region was the only
+test before: a world area's surfaces (big, seen somewhere) were drawn for every light that reached any of them, 45% of
+those draws with no pixel (measured on the stand, 2026-12-17, 54 of 71 a view behind other surfaces). A surface's
+triangles of one material are spread over a room, their bounds over most of it: a static model's are also tested 32 at
+a time (in their order: neighbours), the surface left out when every 32 of them is. The surface's own tests' conditions
+(R_AddAmbientDrawsurfs): deforms that leave the bounds keep the draw.
+==================
+*/
+/*
+==================
+R_TrianglesFaceAway
+
+Every triangle of a static model's surface faces away from the eye, a little more than a hair, for a one-sided material
+without a deform: the GPU culls every one of them, the draw shows nothing (the stand measured 42% of the light draws
+with no pixel, most of them a few triangles of trim or decal lit from the side the eye does not see, too thin for the
+occlusion buffer). A triangle faces the side its plane's normal points to, (c - a) x (b - a) (R_DeriveFacePlanes, the
+lit side: R_CalcInteractionFacing); a back-sided material shows the other side. Not in a mirror view (its eye is the
+mirror's image), nor for more than 256 triangles (a big surface faces many ways: the test would cost and rarely cull).
+==================
+*/
+extern idCVar r_useFacingCulling;
+static const int FACING_MAX_TRIS = 256;
+static const float FACING_EPSILON = 0.05f;	// units the eye must be behind every triangle's plane
+
+static bool R_TrianglesFaceAway( const viewEntity_t *vEntity, const idMaterial *shader, const srfTriangles_t *tri, const idDrawVert *verts ) {
+	if ( !r_useFacingCulling.GetBool() || shader == NULL || shader->GetCullType() == CT_TWO_SIDED || shader->Deform() != DFRM_NONE
+			|| verts == NULL || tri->indexes == NULL || tri->numIndexes <= 0 || tri->numIndexes > FACING_MAX_TRIS * 3
+			|| tr.viewDef == NULL || tr.viewDef->isMirror || vEntity == NULL || vEntity->entityDef == NULL ) {
+		return false;
+	}
+	const idRenderModel *model = vEntity->entityDef->parms.hModel;
+	if ( model == NULL || model->IsDynamicModel() != DM_STATIC
+#if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
+			|| tri->primBatchMesh != NULL
+#endif
+		) {
+		return false;
+	}
+	idVec3 eye;
+	R_GlobalPointToLocal( vEntity->modelMatrix, tr.viewDef->renderView.vieworg, eye );
+	const float side = ( shader->GetCullType() == CT_BACK_SIDED ) ? -1.0f : 1.0f;
+	for ( int i = 0; i < tri->numIndexes; i += 3 ) {
+		const idVec3 &a = verts[ tri->indexes[i + 0] ].xyz;
+		const idVec3 &b = verts[ tri->indexes[i + 1] ].xyz;
+		const idVec3 &c = verts[ tri->indexes[i + 2] ].xyz;
+		const idVec3 n = ( c - a ).Cross( b - a );
+		const float d = side * ( n * ( eye - a ) );
+		// behind by more than FACING_EPSILON: d < -epsilon |n|
+		if ( d >= 0.0f || d * d <= FACING_EPSILON * FACING_EPSILON * n.LengthSqr() ) {
+			return false;
+		}
+	}
+	return true;
+}
+
+extern idCVar r_useLightSurfaceCulling;
+static const int LIT_CLUSTER_TRIS = 32;
+
+void R_FreeLitClusters( surfaceInteraction_t *sint ) {
+	if ( sint->litClusters != NULL ) {
+		Mem_Free( sint->litClusters );
+	}
+	sint->litClusters = NULL;
+	sint->numLitClusters = 0;
+	sint->litClusterIndexes = 0;
+}
+
+static void R_MakeLitClusters( surfaceInteraction_t *sint, const srfTriangles_t *lightTris ) {
+	R_FreeLitClusters( sint );
+	sint->litClusterIndexes = -1;
+	const idDrawVert *verts = lightTris->verts != NULL ? lightTris->verts : ( sint->ambientTris != NULL ? sint->ambientTris->verts : NULL );
+	const int numTris = lightTris->numIndexes / 3;
+	if ( verts == NULL || lightTris->indexes == NULL || numTris <= LIT_CLUSTER_TRIS ) {
+		return;		// (one cluster: the surface's own test)
+	}
+	const int numClusters = ( numTris + LIT_CLUSTER_TRIS - 1 ) / LIT_CLUSTER_TRIS;
+	idBounds *clusters = static_cast<idBounds *>( Mem_Alloc( numClusters * sizeof( idBounds ), MA_RENDER ) );
+	for ( int c = 0; c < numClusters; c++ ) {
+		idBounds &b = clusters[c];
+		b.Clear();
+		const int last = Min( numTris, ( c + 1 ) * LIT_CLUSTER_TRIS ) * 3;
+		for ( int i = c * LIT_CLUSTER_TRIS * 3; i < last; i++ ) {
+			b.AddPoint( verts[ lightTris->indexes[i] ].xyz );
+		}
+	}
+	sint->litClusters = clusters;
+	sint->numLitClusters = numClusters;
+	sint->litClusterIndexes = lightTris->numIndexes;
+}
+
+bool R_LightSurfaceHidden( const viewEntity_t *vEntity, surfaceInteraction_t *sint, const srfTriangles_t *lightTris, const idScreenRect &lightScissor ) {
+	const idMaterial *shader = sint->shader;
+	if ( !r_useLightSurfaceCulling.GetBool() || vEntity == NULL || !vEntity->surfaceCulling || lightTris == NULL || lightTris->bounds.IsCleared()
+			|| R_ShouldDisableEntityCullingForLevelshot() || R_ShaderDeformLeavesBounds( shader ) || R_ShouldUseExpandedDeformScissor( shader ) ) {
+		return false;
+	}
+	occMatrix_t mvp;
+	R_OccMatrixForSpace( vEntity->modelViewMatrix, mvp );
+	if ( r_useScreenRectCulling.GetBool() ) {
+		idScreenRect rect;
+		if ( R_ScreenRectForBounds( mvp, lightTris->bounds, rect ) ) {
+			rect.Intersect( lightScissor );
+		} else {
+			rect.Clear();
+		}
+		if ( rect.IsEmpty() ) {
+			tr.pc.c_cullLightSurfacesRect++;
+			return true;
+		}
+	}
+	if ( occlusionCulling.BoxHidden( mvp, lightTris->bounds ) ) {
+		tr.pc.c_cullLightSurfacesHidden++;
+		return true;
+	}
+	// (the classic triangles: native PBR draws a set of its own, those facing away from the light too)
+	if ( sint->pbrLightTris == NULL
+			&& R_TrianglesFaceAway( vEntity, shader, lightTris, lightTris->verts != NULL ? lightTris->verts : ( sint->ambientTris != NULL ? sint->ambientTris->verts : NULL ) ) ) {
+		tr.pc.c_cullLightSurfacesFacing++;
+		return true;
+	}
+	// Parts: a static model's (an animated one's lightTris are made anew as it moves), not a packed one's, the classic
+	// triangles only (native PBR draws a set of its own)
+	const idRenderModel *model = vEntity->entityDef != NULL ? vEntity->entityDef->parms.hModel : NULL;
+	if ( model == NULL || model->IsDynamicModel() != DM_STATIC || sint->pbrLightTris != NULL
+#if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
+			|| lightTris->primBatchMesh != NULL
+#endif
+		) {
+		return false;
+	}
+	if ( sint->litClusterIndexes != lightTris->numIndexes && sint->litClusterIndexes >= 0 ) {
+		R_MakeLitClusters( sint, lightTris );
+	}
+	if ( sint->numLitClusters > 1 && R_BoxesHidden( mvp, sint->litClusters, sint->numLitClusters, lightScissor ) ) {
+		tr.pc.c_cullLightSurfacesParts++;
+		return true;
+	}
+	return false;
+}
+
+/*
 ===============
 R_AddAmbientDrawsurfs
 
@@ -3940,6 +4080,10 @@ static void R_AddAmbientDrawsurfs( viewEntity_t *vEntity ) {
 			if ( surfaceVisible && occlusionCulling.BoxHidden( surfaceMVP, tri->bounds ) ) {
 				surfaceVisible = false;
 				tr.pc.c_cullSurfacesHidden++;
+			}
+			if ( surfaceVisible && R_TrianglesFaceAway( vEntity, shader, tri, tri->verts ) ) {
+				surfaceVisible = false;
+				tr.pc.c_cullSurfacesFacing++;
 			}
 		}
 
