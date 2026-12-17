@@ -950,6 +950,21 @@ void GL_State( int stateBits ) {
 				over ? GL_ONE_MINUS_SRC_ALPHA : ( opaque ? GL_ZERO : GL_ONE ) );
 		}
 		else glBlendFunc(srcFactor,dstFactor);
+
+#if defined( OPR06_GLES3 )
+		// Source times one plus destination times zero is no blend, and has to be none: the destination of a float
+		// target whose contents were thrown away (every pass of the effects) is whatever the tile memory holds, and
+		// NaN times zero is NaN. Qualcomm's own GLES driver reads it, channels of the picture went black in blocks;
+		// ANGLE turns such a blend off itself. A tile based GPU is spared the read of every opaque pixel as well.
+		const bool blend = srcFactor != GL_ONE || dstFactor != GL_ZERO || ( stateBits & GLS_ALPHA_COVERAGE ) != 0;
+		if ( diff == -1 || !glShadow.state.enableKnown[GLSHADOW_BLEND] || glShadow.state.enabled[GLSHADOW_BLEND] != blend ) {
+			if ( blend ) {
+				glEnable( GL_BLEND );
+			} else {
+				glDisable( GL_BLEND );
+			}
+		}
+#endif
 	}
 
 	//
