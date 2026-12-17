@@ -308,7 +308,9 @@ void RB_GLES3_GlowPrepare( void ) {
 		RB_GLES3_GlowDrawSubviews( view, view, view->scissor, 0, renderWidth, renderHeight, cleared );
 	}
 	backEnd.viewDef = &glowView;
-	RB_GLES3_BeginOffscreenView( renderWidth, renderHeight, !cleared );
+	// batched as the view's own passes (the depth fill, the stages' groups): the glow view drew the world and the
+	// models one surface at a time, 39 of the default frame's 187 draws (stand, 2026-12-17)
+	RB_GLES3_BeginOffscreenView( renderWidth, renderHeight, !cleared, true );
 	RB_GLES3_FillDepthBuffer( (drawSurf_t **)view->drawSurfs, view->numDrawSurfs );
 	glStencilFunc( GL_ALWAYS, 128, 255 );
 	RB_GLES3_DrawShaderPasses( (drawSurf_t **)view->drawSurfs, view->numDrawSurfs, NULL );

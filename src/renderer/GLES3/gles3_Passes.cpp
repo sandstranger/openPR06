@@ -910,11 +910,13 @@ static void RB_GLES3_BuildPassGroups( const drawSurf_t *const *surfs, int count,
 	gles3PassSurfs = surfs;
 	gles3PassKind = kind;
 	// (a 2D view's spaces have no model matrix)
-	if ( kind != GLES3_PASS_SHADOW_VOLUMES && !gles3OffscreenView && !RB_GLES3_ViewIs2D() && RB_GLES3_MixedBatches() ) {
+	// (an offscreen view batched only when it says so: RB_GLES3_BeginOffscreenView)
+	const bool batched = !gles3OffscreenView || gles3OffscreenBatched;
+	if ( kind != GLES3_PASS_SHADOW_VOLUMES && batched && !RB_GLES3_ViewIs2D() && RB_GLES3_MixedBatches() ) {
 		RB_GLES3_BuildMixedGroups( surfs, count, kind, skip );
 	}
 	// the world surfaces, merged
-	if ( kind != GLES3_PASS_SHADOW_VOLUMES && !gles3OffscreenView && RB_GLES3_BeginWorldMerge() ) {
+	if ( kind != GLES3_PASS_SHADOW_VOLUMES && batched && RB_GLES3_BeginWorldMerge() ) {
 		int candidates = 0;
 		for ( int i = 0; i < count; i++ ) {
 			if ( gles3PassGroupOf[i] < 0 && ( skip == NULL || !skip[i] ) && RB_GLES3_MergeCandidate( surfs[i], kind ) ) {
@@ -937,7 +939,7 @@ static void RB_GLES3_BuildPassGroups( const drawSurf_t *const *surfs, int count,
 		}
 	}
 	// the instances of the others
-	if ( r_gles3Instancing.GetBool() && !gles3OffscreenView ) {
+	if ( r_gles3Instancing.GetBool() && batched ) {
 		int candidates = 0;
 		for ( int i = 0; i < count; i++ ) {
 			if ( gles3PassGroupOf[i] < 0 && ( skip == NULL || !skip[i] ) && RB_GLES3_InstanceCandidate( surfs[i], kind ) ) {

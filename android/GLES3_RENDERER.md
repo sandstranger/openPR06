@@ -197,7 +197,10 @@ Every step above is written; none was run on a device before it was committed (t
     box filter): 3 passes instead of 4; both axes in one pass since 2026-12-17 (`r_gles3GlowOnePass`, the blur
     program's PROGRAM_A: each vertical tap the horizontal blur at it, clamped and rounded to 8 bits as the horizontal
     pass' RGBA8 target kept it): 2 passes, a pass less in every frame with glow (the phone's default frame 4.2 -> 3.2
-    passes on the stand, at most 1/255 on 0.2 % of the pixels);
+    passes on the stand, at most 1/255 on 0.2 % of the pixels). The glow view's depth fill and stages are batched as
+    the view's own (2026-12-17, `RB_GLES3_BeginOffscreenView`'s batched, as the SSAO depth): it drew the world and the
+    models one surface at a time, 39 of the default frame's 187 draws; draws 185 -> 154, GL calls 3184 -> 3083 a frame
+    (stand, stencil, 6 maps x 3 views), the glow within 1/255 (2/255 on 17 pixels of one view: another draw order);
   - the auto exposure's luminance (2026-12-17, `r_gles3ExposurePasses`): 16 x 16 texels into one a level (8 x 8
     bilinear quads, the same average of the quads' log luminance), the last level's texels (16 x 16 at most) averaged
     one by one into the readback texel: 3 passes at 720p instead of 6;
