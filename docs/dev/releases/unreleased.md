@@ -6,7 +6,8 @@ Engine changes merged from openQ4 are listed in openQ4's own release notes. They
 
 ## Since 0.16.0
 
-Nothing yet.
+- **Starting directly into a mod keeps the player's settings.** `openPR06Config.cfg` is always written to `fs_savepath/basepr/`, but startup config probing, loading, and legacy filename case migration previously looked under `fs_savepath/<fs_game>/`. Launching straight into a mod (`+set fs_game <mod>`) now reads from the settings directory where the config is written instead of falling back to defaults and overwriting `basepr/openPR06Config.cfg`.
+- **Loading a mod with a broken main menu no longer crashes.** `idSessionLocal::Clear()` now resets `guiSubtitles`, `guiSave`, and `guiRetainedConnecting` alongside the other `uiManager`-owned session GUIs so a failed `reloadEngine` (or dedicated server reload) does not leave dangling GUI pointers for `idSessionLocal::HideSubtitle` or later session calls.
 
 ## 0.16.0, the Talon Edition
 

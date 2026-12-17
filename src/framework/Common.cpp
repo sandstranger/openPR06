@@ -3466,12 +3466,24 @@ static bool Common_SettingsSaveDirectory( std::string& directory, std::string& e
 	return true;
 }
 
+// The configuration is written to the settings directory (fs_savepath/basepr,
+// whatever mod runs), so it is read from there too: a game started straight
+// into a mod (+set fs_game) read its own folder, found no configuration, and
+// ran on defaults that its next save wrote over the player's settings.
+static idStr openPR06_SettingsConfigOSPath( const char *relativeFilename ) {
+	std::string directory, error;
+	if ( Common_SettingsSaveDirectory( directory, error ) ) {
+		return idStr( ( directory + relativeFilename ).c_str() );
+	}
+	return fileSystem->RelativePathToOSPath( relativeFilename, "fs_savepath" );
+}
+
 static bool openPR06_SavePathHasExactFilename( const char *relativeFilename ) {
 	if ( relativeFilename == NULL || relativeFilename[0] == '\0' ) {
 		return false;
 	}
 
-	const idStr osPath = fileSystem->RelativePathToOSPath( relativeFilename, "fs_savepath" );
+	const idStr osPath = openPR06_SettingsConfigOSPath( relativeFilename );
 	idStr directory = osPath;
 	directory.StripFilename();
 	idStr filename = osPath;
@@ -3493,13 +3505,32 @@ static bool openPR06_ExecConfigFromSavePath( const char *relativeFilename ) {
 		return false;
 	}
 
-	const idStr osPath = fileSystem->RelativePathToOSPath( relativeFilename, "fs_savepath" );
+	const idStr osPath = openPR06_SettingsConfigOSPath( relativeFilename );
 	idFile *file = fileSystem->OpenExplicitFileRead( osPath.c_str() );
 	if ( file == NULL ) {
 		return false;
 	}
+	// Read here rather than through exec_savepath, which looks in the running
+	// game's folder.
+	static const int MAX_CONFIG_BYTES = 4 * 1024 * 1024;
+	const int length = file->Length();
+	if ( length < 0 || length > MAX_CONFIG_BYTES ) {
+		fileSystem->CloseFile( file );
+		common->Warning( "%s exceeds maximum config size (%d bytes)", relativeFilename, MAX_CONFIG_BYTES );
+		return false;
+	}
+	idStr text;
+	text.Fill( '\0', length );
+	const int readLength = Max( file->Read( &text[ 0 ], length ), 0 );
 	fileSystem->CloseFile( file );
-	cmdSystem->BufferCommandText( CMD_EXEC_APPEND, va( "exec_savepath %s\n", relativeFilename ) );
+	text.CapLength( Min( readLength, length ) );
+	// Drain queued default configs before logging and buffering the saved
+	// configuration so defaults run first in log order and do not contend with
+	// the saved config inside CmdSystem's 64 KiB command buffer.
+	cmdSystem->ExecuteCommandBuffer();
+	common->Printf( "execing %s from fs_savepath\n", relativeFilename );
+	text += "\n";
+	cmdSystem->BufferCommandText( CMD_EXEC_APPEND, text.c_str() );
 	return true;
 }
 
@@ -3508,8 +3539,8 @@ static bool openPR06_NormalizeConfigFilenameCase( const char *loadedFilename ) {
 		return true;
 	}
 
-	const idStr loadedOSPath = fileSystem->RelativePathToOSPath( loadedFilename, "fs_savepath" );
-	const idStr canonicalOSPath = fileSystem->RelativePathToOSPath( CONFIG_FILE, "fs_savepath" );
+	const idStr loadedOSPath = openPR06_SettingsConfigOSPath( loadedFilename );
+	const idStr canonicalOSPath = openPR06_SettingsConfigOSPath( CONFIG_FILE );
 	idStr temporaryOSPath = canonicalOSPath;
 	temporaryOSPath += va( ".case-migration-%u.tmp", Sys_Milliseconds() );
 
