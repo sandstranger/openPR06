@@ -67,6 +67,12 @@ idCVar r_gles3WindowFrames( "r_gles3WindowFrames", "1", CVAR_RENDERER | CVAR_BOO
 	"a frame that needs nothing of the frame target (no MSAA, HDR scene, SMAA, temporal AA, depth of field, motion blur, CRT, resolution scale, captures, depth copies or screenshot) draws straight into the window, its brightness and gamma applied at the end of that pass (framebuffer fetch): no frame target stored and drawn into the window again; 0 = every frame through the frame target" );
 idCVar r_gles3LateWindow( "r_gles3LateWindow", "1", CVAR_RENDERER | CVAR_BOOL,
 	"the last effect of the main view (SMAA, temporal AA, the resolution scale, depth of field, motion blur, bloom, tone mapping) draws straight into the window and the rest of the frame with it, the effects read the frame's own colour and depth; 0 = copies of them, the effect back into the frame target and a present" );
+idCVar r_gles3GlowOnePass( "r_gles3GlowOnePass", "1", CVAR_RENDERER | CVAR_BOOL,
+	"PREY's glow blurred along both axes in one pass (each vertical tap the horizontal blur at it, kept as an RGBA8 target would have kept it): one render pass a frame less; 0 = a pass per axis" );
+idCVar r_gles3ExposurePasses( "r_gles3ExposurePasses", "1", CVAR_RENDERER | CVAR_BOOL,
+	"the auto exposure's luminance in three passes (16 x 16 texels into one, then the last level's texels averaged into one): 0 = a pass for every quarter a side (six at 720p)" );
+idCVar r_gles3DepthFreePasses( "r_gles3DepthFreePasses", "1", CVAR_RENDERER | CVAR_BOOL,
+	"the frame's depth and stencil given up where no later pass reads them (the effects after the scene read no depth): neither stored at the scene's end nor loaded for the composite; 0 = kept" );
 idCVar r_gles3CaptureTargets( "r_gles3CaptureTargets", "1", CVAR_RENDERER | CVAR_BOOL,
 	"a subview copied into an image (remote cameras, render map portals and mirrors) draws into a target of its capture's size, its skybox and direct subviews with it, instead of a corner of the frame: the frame's pass is not broken by it; 0 = into the frame" );
 
@@ -1981,6 +1987,23 @@ static void RB_GLES3_DiscardFrameSamples( bool depthStencil ) {
 	if ( count > 0 ) {
 		glInvalidateFramebuffer( GL_FRAMEBUFFER, count, attachments );
 	}
+}
+
+/*
+====================
+RB_GLES3_DiscardFrameDepth
+
+The frame's depth and stencil given up before the pass drawing into it ends or right where it begins (r_gles3DepthFreePasses):
+the tile GPU neither stores nor loads them. For the post chain when nothing after it reads them (gles3_Post.cpp).
+====================
+*/
+void RB_GLES3_DiscardFrameDepth( void ) {
+	if ( !r_gles3DepthFreePasses.GetBool() || !gles3Frame.active || backEnd.renderTexture != NULL ) {
+		return;
+	}
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
+	static const GLenum depthStencil[1] = { GL_DEPTH_STENCIL_ATTACHMENT };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, depthStencil );
 }
 
 // the framebuffer the current draws go to: a render texture of the game's, or the frame

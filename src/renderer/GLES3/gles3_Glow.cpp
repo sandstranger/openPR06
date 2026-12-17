@@ -15,7 +15,7 @@
 	glow view's depth never stored: the glow view is drawn at twice the glow
 	image's size at most, not at the view's, and the horizontal blur reads it
 	straight (its taps on the corners of 2 x 2 texels: the box filter of the
-	reduction, without that pass); three passes in all; the view itself is never copied out and back (the GL
+	reduction, without that pass), both axes in one pass (r_gles3GlowOnePass); two passes in all; the view itself is never copied out and back (the GL
 	module draws the glow view into the frame, so it saves the frame first and
 	puts it back after).
 
@@ -36,6 +36,7 @@ extern idCVar r_glowSteps;
 extern idCVar r_glowAlpha;
 extern idCVar r_glowAlphaChange;
 extern idCVar r_skipGlowOverlay;
+extern idCVar r_gles3GlowOnePass;
 
 // retail's glow image is 256: a phone's budget halves it a side (the glow view is drawn at twice it, 256, a quarter of
 // the fragments, then reduced and blurred at 128); the glow is soft, its blur hides the difference
@@ -335,8 +336,21 @@ void RB_GLES3_GlowPrepare( void ) {
 	const float retailChange = idMath::ClampFloat( 0.0f, 8.0f, r_glowAlphaChange.GetFloat() );
 	const float startAlpha = idMath::ClampFloat( 0.0f, 8.0f, r_glowAlpha.GetFloat() * idMath::Sqrt( 1.0f + retailChange * retailChange ) );
 	const float alphaChange = idMath::ClampFloat( 0.0f, 8.0f, retailChange * retailChange );
+	// both axes into A in one pass (r_gles3GlowOnePass: the shader takes each vertical tap's horizontal blur itself)
+	gles3Program_t *blurBoth = r_gles3GlowOnePass.GetBool() ? R_GLES3_Program( GLES3_PROG_GLOW_BLUR, GLES3_VAR_PROGRAM_A ) : NULL;
+	if ( blurBoth != NULL ) {
+		ok = RB_GLES3_GlowTarget( GLES3_GLOW_A, glowWidth, glowHeight, false );
+		if ( ok ) {
+			RB_GLES3_GlowBeginPass( glowWidth, glowHeight );
+			R_GLES3_SetParm( RP_USER_0, 1.0f / glowWidth, 1.0f / glowHeight, static_cast<float>( startAlpha > 0.0f ? steps : 0 ), startAlpha );
+			R_GLES3_SetParm( RP_USER_1, alphaChange, 0.0f, 0.0f, 0.0f );
+			R_GLES3_UseProgram( blurBoth );
+			RB_GLES3_GlowDrawTexture( source );
+			source = gles3GlowColor[GLES3_GLOW_A];
+		}
+	}
 	// horizontal into B, vertical into A
-	for ( int axis = 0; axis < 2 && ok; axis++ ) {
+	for ( int axis = 0; axis < 2 && ok && blurBoth == NULL; axis++ ) {
 		const int target = axis == 0 ? GLES3_GLOW_B : GLES3_GLOW_A;
 		ok = RB_GLES3_GlowTarget( target, glowWidth, glowHeight, false );
 		if ( !ok ) {

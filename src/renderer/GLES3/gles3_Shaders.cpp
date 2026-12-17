@@ -1385,6 +1385,9 @@ void main() {
 	a shifted quad covers nothing past the image's edge
 	rp_user0: xy one texel along the axis, z the taps (r_glowSteps), w r_glowAlpha
 	rp_user1: x r_glowAlphaChange
+	PROGRAM_A (r_gles3GlowOnePass): both axes in one pass, rp_user0.xy one texel of the image on each axis: the
+	vertical blur of the horizontal one, each of its taps the horizontal blur at that texel computed here and kept as
+	the horizontal pass' RGBA8 target kept it (clamped, rounded to 8 bits): the two passes' picture, one pass
 
 ===============================================================================
 */
@@ -1397,14 +1400,14 @@ layout(location = 0) out mediump vec4 fragColor;
 bool Inside( vec2 c ) {
 	return all( greaterThanEqual( c, vec2( 0.0 ) ) ) && all( lessThanEqual( c, vec2( 1.0 ) ) );
 }
-void main() {
-	vec4 color = texture( u_tex0, v_texCoord );
+vec4 Blur( vec2 at, vec2 texel ) {
+	vec4 color = texture( u_tex0, at );
 	float a = rp_user0.w;
 	int taps = int( rp_user0.z );
 	for ( int k = 1; k < taps && a > 0.001; k++ ) {
-		vec2 offset = rp_user0.xy * float( k );
-		vec2 behind = v_texCoord - offset;
-		vec2 ahead = v_texCoord + offset;
+		vec2 offset = texel * float( k );
+		vec2 behind = at - offset;
+		vec2 ahead = at + offset;
 		if ( Inside( behind ) ) {
 			vec4 s = texture( u_tex0, behind ) * a;
 			color += s * s.a;
@@ -1415,8 +1418,37 @@ void main() {
 		}
 		a *= rp_user1.x;
 	}
+	return color;
+}
+#if defined( PROGRAM_A )
+vec4 Horizontal( vec2 at ) {
+	return floor( clamp( Blur( at, vec2( rp_user0.x, 0.0 ) ), 0.0, 1.0 ) * 255.0 + 0.5 ) * ( 1.0 / 255.0 );
+}
+void main() {
+	vec4 color = Horizontal( v_texCoord );
+	float a = rp_user0.w;
+	int taps = int( rp_user0.z );
+	for ( int k = 1; k < taps && a > 0.001; k++ ) {
+		vec2 offset = vec2( 0.0, rp_user0.y * float( k ) );
+		vec2 behind = v_texCoord - offset;
+		vec2 ahead = v_texCoord + offset;
+		if ( Inside( behind ) ) {
+			vec4 s = Horizontal( behind ) * a;
+			color += s * s.a;
+		}
+		if ( Inside( ahead ) ) {
+			vec4 s = Horizontal( ahead ) * a;
+			color += s * s.a;
+		}
+		a *= rp_user1.x;
+	}
 	fragColor = color;
 }
+#else
+void main() {
+	fragColor = Blur( v_texCoord, rp_user0.xy );
+}
+#endif
 )glsl";
 
 /*
@@ -1699,8 +1731,10 @@ void main() {
 /*
 	postLuminance: hdr_luminance.fs, the auto exposure's pyramid, a quarter of the source a side each level: four
 	bilinear taps one texel of the source from the centre (each the average of a 2 x 2 quad, the four of them the
-	4 x 4 block), the log of their luminance on the first level (PROGRAM_A), their average on the others; into R16F
-	rp_user0: xy one texel of the source, z the taps' distance in its texels
+	4 x 4 block), the log of their luminance on the first level (PROGRAM_A), their average on the others; into R16F.
+	r_gles3ExposurePasses: n x n quads (a 2n x 2n block) in one fragment, and the last level every texel of the source
+	rp_user0: xy one texel of the source (the last level: its size), z the taps' distance in its texels, w the quads
+	a side (0 or 2: the four taps; -1: every texel of the source, at most 16 x 16, one by one)
 */
 static const char *const gles3PostLuminanceFS = R"glsl(
 uniform highp sampler2D u_tex0;
@@ -1717,12 +1751,32 @@ float SampleValue( vec2 uv ) {
 #endif
 }
 void main() {
-	vec2 halfTexel = rp_user0.xy * rp_user0.z;
-	float value = SampleValue( v_texCoord + vec2( -halfTexel.x, -halfTexel.y ) );
-	value += SampleValue( v_texCoord + vec2( halfTexel.x, -halfTexel.y ) );
-	value += SampleValue( v_texCoord + vec2( -halfTexel.x, halfTexel.y ) );
-	value += SampleValue( v_texCoord + vec2( halfTexel.x, halfTexel.y ) );
-	value *= 0.25;
+	float value = 0.0;
+	if ( rp_user0.w < -0.5 ) {
+		ivec2 size = ivec2( rp_user0.xy + 0.5 );
+		for ( int y = 0; y < size.y && y < 16; y++ ) {
+			for ( int x = 0; x < size.x && x < 16; x++ ) {
+				value += texelFetch( u_tex0, ivec2( x, y ), 0 ).r;
+			}
+		}
+		value /= float( max( 1, min( size.x, 16 ) * min( size.y, 16 ) ) );
+	} else if ( rp_user0.w > 2.5 ) {
+		int n = int( rp_user0.w + 0.5 );
+		vec2 texel = rp_user0.xy * rp_user0.z;
+		for ( int j = 0; j < n; j++ ) {
+			for ( int i = 0; i < n; i++ ) {
+				value += SampleValue( v_texCoord + vec2( float( 2 * i - ( n - 1 ) ), float( 2 * j - ( n - 1 ) ) ) * texel );
+			}
+		}
+		value /= float( n * n );
+	} else {
+		vec2 halfTexel = rp_user0.xy * rp_user0.z;
+		value = SampleValue( v_texCoord + vec2( -halfTexel.x, -halfTexel.y ) );
+		value += SampleValue( v_texCoord + vec2( halfTexel.x, -halfTexel.y ) );
+		value += SampleValue( v_texCoord + vec2( -halfTexel.x, halfTexel.y ) );
+		value += SampleValue( v_texCoord + vec2( halfTexel.x, halfTexel.y ) );
+		value *= 0.25;
+	}
 	fragColor = vec4( value, value, value, 1.0 );
 }
 )glsl";

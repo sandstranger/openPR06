@@ -172,6 +172,7 @@ extern idCVar r_jitter;
 extern idCVar r_crt;
 extern idCVar r_crtAmount;
 extern idCVar r_gles3LateWindow;
+extern idCVar r_gles3ExposurePasses;
 extern idCVar r_crtScanlineStrength;
 extern idCVar r_crtMaskStrength;
 extern idCVar r_crtCurvature;
@@ -751,27 +752,38 @@ static float RB_GLES3_UpdateAutoExposure( const gles3PostScene_t &scene, int vie
 	}
 
 	// the pyramid, a quarter a side each level (4 x 4 texels into one): half the passes of halving, the first at a
-	// sixteenth of the view's pixels
+	// sixteenth of the view's pixels. r_gles3ExposurePasses: 16 x 16 into one a level (8 x 8 bilinear quads, the same
+	// average of the quads' log luminance), and once at most 16 x 16 are left their average one by one into the texel:
+	// three passes at 720p instead of six
+	const bool fewPasses = r_gles3ExposurePasses.GetBool();
+	const int reduction = fewPasses ? 16 : 4;
+	const float quads = fewPasses ? 8.0f : 0.0f;
 	int width = viewWidth;
 	int height = viewHeight;
 	const gles3PostTarget_t *source = NULL;
 	int level = 0;
 	for ( ; level < GLES3_LUMINANCE_LEVELS; level++ ) {
-		width = Max( 1, ( width + 3 ) / 4 );
-		height = Max( 1, ( height + 3 ) / 4 );
+		const bool last = fewPasses && source != NULL && source->width <= 16 && source->height <= 16;
+		width = last ? 1 : Max( 1, ( width + reduction - 1 ) / reduction );
+		height = last ? 1 : Max( 1, ( height + reduction - 1 ) / reduction );
 		gles3PostTarget_t &target = gles3LuminanceTargets[level];
 		if ( !RB_GLES3_PostTarget( target, width, height, GL_R16F, "auto exposure" ) ) {
 			return gles3ExposureInitialized ? gles3ExposureAdapted : 1.0f;
 		}
 		RB_GLES3_PostBeginPass( target );
 		if ( source == NULL ) {
-			R_GLES3_SetParm( RP_USER_0, 1.0f / scene.textureWidth, 1.0f / scene.textureHeight, 1.0f, 0.0f );
+			R_GLES3_SetParm( RP_USER_0, 1.0f / scene.textureWidth, 1.0f / scene.textureHeight, 1.0f, quads );
 			R_GLES3_UseProgram( colorPass );
 			RB_GLES3_PostBindScene( scene, 0 );
 			R_GLES3_SetParm( RP_TEXMATRIX_S, scene.scaleS, scene.scaleT, 0.0f, 0.0f );
 			RB_GLES3_DrawFullscreenTriangle();
+		} else if ( last ) {
+			// every texel of the level before, one by one
+			R_GLES3_SetParm( RP_USER_0, static_cast<float>( source->width ), static_cast<float>( source->height ), 1.0f, -1.0f );
+			R_GLES3_UseProgram( averagePass );
+			RB_GLES3_PostDraw( source->color, 1.0f, 1.0f );
 		} else {
-			R_GLES3_SetParm( RP_USER_0, 1.0f / source->width, 1.0f / source->height, 1.0f, 0.0f );
+			R_GLES3_SetParm( RP_USER_0, 1.0f / source->width, 1.0f / source->height, 1.0f, quads );
 			R_GLES3_UseProgram( averagePass );
 			RB_GLES3_PostDraw( source->color, 1.0f, 1.0f );
 		}
@@ -893,6 +905,7 @@ struct gles3PostOutput_t {
 	bool	toCurrentRender;	// post process stages follow that begin with a copy of the view: the effect draws the copy, the surface takes it
 	bool	currentRenderDrawn;
 	bool	depthRead;		// the effect may read the surface's own depth texture
+	bool	depthFree;		// nothing after the chain reads the surface's depth or stencil (RB_GLES3_DiscardFrameDepth)
 	GLuint	sceneColor;
 	GLuint	replaced;		// the colour the surface had, for the pool after the draw
 };
@@ -920,6 +933,9 @@ static void RB_GLES3_PostBeginOutput( const viewDef_t *view, int viewWidth, int 
 		if ( scene.texture == output.sceneColor ) {
 			( void )RB_GLES3_PostCopyScene( view, viewWidth, viewHeight, scene );
 		}
+	} else if ( output.whole && output.depthFree ) {
+		// a fresh colour, and nothing after the composite tests depth: the pass loads none (its draws test ALWAYS)
+		RB_GLES3_DiscardFrameDepth();
 	}
 	RB_GLES3_PostBeginView( view, viewWidth, viewHeight );
 }
@@ -2252,6 +2268,14 @@ void RB_GLES3_ScenePostProcess( bool endsView, bool currentRenderNext ) {
 			RB_GLES3_UpdateMotionEntities( view );
 		}
 		return;
+	}
+
+	// the surface's depth and stencil: past the SSAO's resolve (drawn above) nothing of the chain reads them, and where it
+	// ends in the window (no SMAA, temporal AA or depth readers after it) or nothing after the composite tests depth they
+	// are given up now, before the next target ends the scene's pass: not stored (nor loaded again for the composite)
+	output.depthFree = endsView && !currentRenderNext && !depthOfField && !motionBlur && !inPlace && !RB_GLES3_SceneTemporalActive();
+	if ( output.depthFree && output.toWindow ) {
+		RB_GLES3_DiscardFrameDepth();
 	}
 
 	glDisable( GL_SCISSOR_TEST );

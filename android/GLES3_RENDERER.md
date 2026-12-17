@@ -194,7 +194,17 @@ Every step above is written; none was run on a device before it was committed (t
     stencil discarded before the swap: no frame target stored and no present reading it back (a read and a write of
     the whole screen a frame). The fetch colour mapping checked on desktop ANGLE (values as expected, alpha 1);
   - the glow's horizontal blur reads the glow view itself (its taps on the corners of 2 x 2 texels are the reduction's
-    box filter): 3 passes instead of 4;
+    box filter): 3 passes instead of 4; both axes in one pass since 2026-12-17 (`r_gles3GlowOnePass`, the blur
+    program's PROGRAM_A: each vertical tap the horizontal blur at it, clamped and rounded to 8 bits as the horizontal
+    pass' RGBA8 target kept it): 2 passes, a pass less in every frame with glow (the phone's default frame 4.2 -> 3.2
+    passes on the stand, at most 1/255 on 0.2 % of the pixels);
+  - the auto exposure's luminance (2026-12-17, `r_gles3ExposurePasses`): 16 x 16 texels into one a level (8 x 8
+    bilinear quads, the same average of the quads' log luminance), the last level's texels (16 x 16 at most) averaged
+    one by one into the readback texel: 3 passes at 720p instead of 6;
+  - the frame's depth and stencil given up where nothing after the scene reads them (2026-12-17,
+    `r_gles3DepthFreePasses`, `RB_GLES3_DiscardFrameDepth`): before the post chain's first target where it ends in the
+    window and no effect reads depth (bloom, tone mapping, exposure: no store at the scene's end, 3.7 MB at 720p), and
+    at the start of a composite into a fresh colour that nothing after tests depth against (no load);
   - the frame's point faces go into the projected shadow atlas (one Morton order of falling edges) when the merged
     square holds no more texels than the two atlases, one pass then; otherwise two atlases as before (a larger square
     would store more depth than the pass saves);
