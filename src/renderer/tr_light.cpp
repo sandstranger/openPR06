@@ -177,14 +177,15 @@ R_FrameTempsSafeWhileOverlapped
 
 A deformed surface's birth-frame cache stays static while the next front end
 overlaps a rendering frame (r_vkRenderThread 2 / r_glRenderThread 2). The
-OpenGL module stages that front end's temps for the render thread
-(RendererUpload.cpp): a frame temp is as safe there as inline, and it keeps
-the front end from creating a GL buffer for every animated surface.
+OpenGL module gives that front end a frame-owned upload slot (CPU-staged
+or persistent-mapped) for the render thread (RendererUpload.cpp): a frame temp
+is as safe there as inline, and it keeps the front end from creating a GL
+buffer for every animated surface.
 ====================
 */
 static bool R_FrameTempsSafeWhileOverlapped( void ) {
 #if defined( OPR06_GL_RENDER_THREAD_MODULE )
-	return R_RendererUpload_FrameTempsStaged();
+	return R_RendererUpload_CanQueueGpuSkinning();
 #else
 	return false;
 #endif
