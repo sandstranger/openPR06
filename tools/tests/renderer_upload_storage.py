@@ -15,6 +15,37 @@ def main():
     files=['src/renderer/RendererUpload.h','src/renderer/RendererUpload.cpp','tools/tests/native/RendererUploadStorageTest.cpp','tools/tests/renderer_upload_storage.py']
     hashes={p:sha(ROOT/p) for p in files}
     text=(ROOT/files[1]).read_text(encoding='utf-8')
+
+    # Source-level regression contract for the threaded GLES3 persistent path.
+    # This specifically guards against reintroducing a frontend context handoff
+    # every time the four-slot ring wraps.
+    def function_body(source, marker):
+        start=source.index(marker)
+        end=source.index('\\n}',start)+2
+        return source[start:end]
+
+    begin=function_body(text,'void idUploadManager::BeginFrame(')
+    staging=function_body(text,'bool idUploadManager::StagingWanted( void ) const')
+    backend=function_body(text,'void idUploadManager::BackEndFrameBegin( int frameBufferIndex )')
+    flush=function_body(text,'void idUploadManager::FlushStagedFrame( int frameBufferIndex )')
+    unused=function_body(text,'void idUploadManager::CompleteUnusedFrame( int frameBufferIndex, uint64_t frameSerial )')
+
+    assert 'RENDERER_UPLOAD_GLES3_FRAME_BUFFERS = 4' in text
+    assert 'const bool stageThisFrame = StagingWanted();' in begin
+    assert 'const bool deferPersistentRetirement = path == UPLOAD_PATH_PERSISTENT && stageThisFrame;' in begin
+    assert '!deferPersistentRetirement' in begin
+    assert 'glClientWaitSync' not in begin and 'glFinish' not in begin
+    assert 'path == UPLOAD_PATH_PERSISTENT && r_glRenderThread.GetInteger() != 0' in staging
+    assert backend.index('RetireFrameFence(') < backend.index('R_GpuSkinningGL_TakeQueued(')
+    assert 'R_BackEndFrameData()' in backend and 'uploadFrameSerial' in backend
+    assert 'sameFrameAlreadySubmitted' in backend
+    assert 'path == UPLOAD_PATH_PERSISTENT' in flush
+    assert 'SIMDProcessor->Memcpy( frame.mapped + slot.flushed' in flush
+    assert 'frame.mappedWrittenBytes = slot.used' in flush
+    assert 'glBufferDataARB' not in flush[flush.index('if ( path == UPLOAD_PATH_PERSISTENT )'):]
+    assert 'previousFrame = frameSerial - static_cast<uint64_t>( frameBufferCount )' in unused
+    assert 'frameFence.frame = frameSerial;' in unused
+
     markers=['static uint64_t R_RendererUpload_NextStorageGeneration()',
         'static bool R_RendererUpload_StorageErrorsClear()',
         'static bool R_RendererUpload_BoundStorageMatches(',
