@@ -1551,11 +1551,12 @@ void R_RendererUpload_Shutdown( void ) {
 idUploadManager::StagingWanted
 
 With the OpenGL render thread (r_glRenderThread) the front end must not call
-GL: the render thread may have the context while the main thread builds the
-next frame. A frame's temps are then written to its slot's CPU copy and the
-backend of that frame uploads them in one glBufferSubData (FlushStagedFrame),
-instead of a map/unmap per allocation from the front end. A single slot would
-be rewritten by the next front end under its own upload, so it needs two.
+GL: the render thread may own the context while the main thread builds the
+next frame. Frame temps are written to a per-slot CPU copy. The backend then
+uploads that copy with glBufferSubData for the orphaned map-range fallback, or
+copies it into persistent mapped storage only after retiring the old slot fence.
+A single slot would be rewritten by the next front end under its own upload,
+so staged paths need at least two.
 ====================
 */
 bool idUploadManager::StagingWanted( void ) const {
