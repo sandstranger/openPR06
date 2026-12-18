@@ -675,7 +675,12 @@ static bool R_GLES3_EnsureFrameTarget( int width, int height, bool scene, bool h
 	}
 	gles3MsaaMode_t mode;
 	int samples = R_GLES3_FrameSamples( mode );
-	GLenum colorFormat = scene && hdr && !gles3Frame.floatRefused && R_GLES3_FloatFrameAvailable() ? GL_RGBA16F : GL_RGBA8;
+	// RGBA8, the scene too (2026-12-18, the owner's call): an RGBA16F scene doubled every byte the tiles moved for it --
+	// each store of the pass, each copy of _currentRender, every effect reading the scene, its copy into the frame at
+	// the view's end -- and the phone throttled within half a minute of r_hdrToneMap 1. The bloom and the tone mapping
+	// read the scene's 0..1, as PREY's 8-bit back buffer held it (its destination alpha saturating at one included).
+	( void )hdr;
+	GLenum colorFormat = GL_RGBA8;
 	// the depth in a texture while an effect reads it (no copy of it then): of one sample, as it is stored
 	const bool depthTexture = samples == 0 && gles3FrameDepthRead;
 	if ( gles3Frame.fbo != 0 && gles3Frame.width == width && gles3Frame.height == height
@@ -1636,11 +1641,11 @@ bool RB_GLES3_BeginFrame( GLenum drawBuffer, const emptyCommand_t *frameCommands
 ====================
 RB_GLES3_BeginSceneTarget / RB_GLES3_EndSceneTarget
 
-The main 3D view in an RGBA16F target of the frame's size and samples (the GL module's r_hdrSceneTarget scene
-target): the light sums past 1 survive to the bloom and the tone mapping. The frame stays RGBA8, as every read of
-it outside the view expects (screenshots, save previews, video capture). The view's region is drawn into the frame
-once at the end of the view; the scene's depth and stencil are never stored. False: the view draws into the frame
-(no float target here, or a render texture of the game's).
+The main 3D view in a target of its own, of the frame's size and samples, for the SMAA or the temporal tail that
+read the scene apart from the frame. RGBA8 like the frame since 2026-12-18 (R_GLES3_EnsureFrameTarget): without
+those two the view draws straight into the frame and the bloom and the tone mapping read it there, no target of
+the scene's and no copy of it into the frame. The view's region is drawn into the frame once at the end of the
+view; the scene's depth and stencil are never stored. False: the view draws into the frame.
 ====================
 */
 static void RB_GLES3_ResolveBlit( int x, int y, int width, int height, int dstX, int dstY, GLbitfield mask );
@@ -1653,6 +1658,9 @@ bool RB_GLES3_BeginSceneTarget( void ) {
 	const bool hdr = RB_GLES3_SceneHDRWanted();
 	const bool smaa = RB_GLES3_SMAAWanted( backEnd.viewDef );
 	const bool temporal = RB_GLES3_TemporalWanted( backEnd.viewDef );
+	if ( !smaa && !temporal ) {
+		return false;	// an RGBA8 scene would only add a copy (and hold a target of the view's size for it)
+	}
 	R_GLES3_SwapSurfaces();
 	if ( !R_GLES3_EnsureFrameTarget( glConfig.vidWidth, glConfig.vidHeight, true, hdr )
 			|| ( gles3Frame.colorFormat != GL_RGBA16F && !smaa && !temporal ) ) {
