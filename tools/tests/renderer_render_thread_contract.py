@@ -147,15 +147,34 @@ def check_upload_shutdown_admission() -> None:
 
 def check_gles3_upload_policy() -> None:
     upload = read(RENDERER / "RendererUpload.cpp")
-    require(upload, "#if defined( OPR06_GLES3 )",
-            "GLES3 routes uploads through the staged path")
-    require(upload, "const bool lowOverheadPersistentDefault = false;",
-            "GLES3 cannot select direct persistent mapping")
-    require(upload, "using staged map-range streaming",
-            "the startup log identifies the effective GLES3 path")
+    init = function_body(upload, "void idUploadManager::Init(")
+    require(init, "const bool lowOverheadPersistentDefault = persistentUploadsRequested;",
+            "GLES3 may select persistent mapping when buffer storage and sync are available")
+    if "persistent mapping disabled on GLES3" in init:
+        raise AssertionError("GLES3 must not disable persistent mapping at compile time")
     staged = function_body(upload, "bool idUploadManager::StagingWanted(")
     require(staged, "path != UPLOAD_PATH_PERSISTENT",
-            "GLES3 non-persistent uploads stage frontend writes for the backend")
+            "only the map-range fallback stages frontend writes")
+
+
+def check_upload_frame_isolation() -> None:
+    upload = read(RENDERER / "RendererUpload.cpp")
+    header = read(RENDERER / "RendererUpload.h")
+    require(header, "idRingBuffer\t\t\tring[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];",
+            "each frame slot owns an independent allocation ring")
+    require(header, "bool\t\t\tactive;", "staging admission belongs to each slot")
+    active = function_body(upload, "int idUploadManager::ActiveFrameBufferIndex(")
+    require(active, "R_BackEndFrameData()", "the backend resolves the immutable submitted frame")
+    require(active, "backEndFrame->uploadFrameBuffer", "the backend never uses the producer's next slot")
+    alloc = function_body(upload, "bool idUploadManager::AllocFrameTemp(")
+    require(alloc, "ring[frameBufferIndex]", "dynamic allocations use the caller's frame ring")
+    reserve = function_body(upload, "bool idUploadManager::ReserveFrameTemp(")
+    require(reserve, "ring[frameBufferIndex]", "GPU-owned ranges use the caller's frame ring")
+    require(alloc, "staged[frameBufferIndex].active", "staging state is selected by frame ownership")
+    require(function_body(upload, "void R_RendererUpload_FlushFrameWrites("),
+            "ActiveFrameBufferIndex()", "persistent flush targets the executing frame slot")
+    require(function_body(upload, "bool R_RendererUpload_FrameTempsStaged("),
+            "ActiveFrameBufferIndex()", "GPU skinning selects staging for its own frame")
 
 def check_world() -> None:
     for path, signature in (("RenderWorld_load.cpp", "void idRenderWorldLocal::FreeDefs("),
@@ -332,6 +351,7 @@ def main() -> int:
     check_frame()
     check_upload_shutdown_admission()
     check_gles3_upload_policy()
+    check_upload_frame_isolation()
     check_world()
     check_vulkan()
     check_console()

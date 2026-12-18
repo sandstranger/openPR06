@@ -166,8 +166,8 @@ public:
 	void Shutdown( void );
 	void BeginFrame( int frameCount );
 	void EndFrame( void );
-	bool AllocFrameTemp( void *data, int bytes, int alignment, rendererUploadAllocation_t &allocation );
-	bool ReserveFrameTemp( int bytes, int alignment, rendererUploadAllocation_t &allocation );
+	bool AllocFrameTemp( void *data, int bytes, int alignment, int frameBufferIndex, rendererUploadAllocation_t &allocation );
+	bool ReserveFrameTemp( int bytes, int alignment, int frameBufferIndex, rendererUploadAllocation_t &allocation );
 	bool AllocStaticBuffer( void *data, int bytes, bool indexBuffer, bool streamDraw, unsigned int &vbo );
 	void FreeStaticBuffer( unsigned int &vbo, int bytes, bool indexBuffer );
 	void RecordLegacyUpload( int bytes );
@@ -177,10 +177,12 @@ public:
 	bool StaticBufferAllocatorAvailable( void ) const;
 	int FrameCapacity( void ) const;
 	bool QueryStorage( rendererUploadStorage_t &output ) const;
-	// the slot owned by this frame when staged or persistent, else -1
+	// the producer's slot when staged or persistent, else -1
 	int FrameBufferIndex( void ) const;
+	// the slot belonging to the frame currently executing on this thread
+	int ActiveFrameBufferIndex( void ) const;
 	uint64_t FrameSerial( void ) const;
-	int StagedFrameBuffer( void ) const;
+	int StagedFrameBuffer( int frameBufferIndex ) const;
 	// backend: publish explicit-flush persistent writes and upload any CPU-staged data
 	void FlushPersistentFrame( int frameBufferIndex );
 	void FlushStagedFrame( int frameBufferIndex );
@@ -224,6 +226,7 @@ private:
 		int				flushed;	// bytes uploaded so far this frame
 		bool			orphaned;	// the slot's storage was respecified this frame
 		bool			reserved;	// ranges of it are the GPU's to write (ReserveFrameTemp)
+		bool			active;		// this slot's frontend data is CPU-staged for its backend
 	};
 
 	bool CreateFrameBuffers( uploadPath_t requestedPath );
@@ -237,7 +240,7 @@ private:
 	const char *PathName( void ) const;
 
 	idBufferAllocator	allocator;
-	idRingBuffer			ring;
+	idRingBuffer			ring[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
 	idLegacyStreamBuffer	legacy;
 	rendererUploadStats_t	stats;
 	frameBuffer_t			frameBuffers[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
@@ -245,7 +248,6 @@ private:
 	// GLsync stays on the context owner; the backend publishes its exact frame receipt.
 	std::atomic<uint64_t>	publishedFenceFrames[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
 	stagedFrame_t			staged[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
-	bool					stagingThisFrame = false;
 	uploadPath_t			path;
 	uint64_t				frameIndex = 0;
 	uint64_t				currentFrameSerial = ~static_cast<uint64_t>( 0 );

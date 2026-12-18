@@ -604,19 +604,7 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 		glConfig.renderFeatures.persistentMappedUploads &&
 		r_rendererUploadPersistent.GetBool() &&
 		!driverQuirkPersistentDisabled;
-#if defined( OPR06_GLES3 )
-	// Android/GLES3 uses the staged frame stream for both dynamic geometry and
-	// GPU skinning. The direct persistent path bypasses staging and performs
-	// compute uploads while the frontend/backend ownership can change. Keep the
-	// GLES3 path on orphaned map-range streaming until that direct path has
-	// passed device validation; desktop GL retains its persistent option.
-	const bool lowOverheadPersistentDefault = false;
-	if ( persistentUploadsRequested ) {
-		common->Printf( "Renderer upload manager: persistent mapping disabled on GLES3; using staged map-range streaming\n" );
-	}
-#else
-	const bool lowOverheadPersistentDefault = persistentUploadsRequested;
-#endif
+const bool lowOverheadPersistentDefault = persistentUploadsRequested;
 	const bool syncAvailable = caps.hasSync && glFenceSync != NULL && glClientWaitSync != NULL && glDeleteSync != NULL;
 	const int coherentChoice = idMath::ClampInt( -1, 1, r_rendererUploadPersistentCoherent.GetInteger() );
 	persistentCoherent = coherentChoice < 0
@@ -656,7 +644,6 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 
 	const int activeRingBytes = requestedPath == UPLOAD_PATH_DISABLED ? 0 : ringBytes;
 	allocator.Init( activeRingBytes, requestedPath == UPLOAD_PATH_PERSISTENT );
-	ring.Init( activeRingBytes, requestedPath == UPLOAD_PATH_PERSISTENT );
 	legacy.Init( useMapRange );
 
 	memset( &stats, 0, sizeof( stats ) );
@@ -703,7 +690,9 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 		ShutdownFrameBuffers();
 		path = UPLOAD_PATH_DISABLED;
 		frameBufferCount = 0;
-		ring.Shutdown();
+		for ( int i = 0; i < RENDERER_UPLOAD_MAX_FRAME_BUFFERS; ++i ) {
+			ring[i].Shutdown();
+		}
 		stats.ringSizeBytes = stats.ringBufferCount = 0;
 		if (requestedPath != UPLOAD_PATH_DISABLED)
 			common->Warning("Renderer upload manager: frame storage allocation failed; using legacy uploads");
@@ -715,7 +704,9 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 	stats.fenceSyncAvailable = hasSync;
 	// Allocator bookkeeping must follow the actual fallback, too.
 	allocator.Init(created ? activeRingBytes : 0, stats.persistentMapped);
-	ring.Init(created ? activeRingBytes : 0, stats.persistentMapped);
+	for ( int i = 0; i < RENDERER_UPLOAD_MAX_FRAME_BUFFERS; ++i ) {
+		ring[i].Init( created ? activeRingBytes : 0, stats.persistentMapped );
+	}
 	storage.bytesPerBuffer = created ? activeRingBytes : 0;
 	storage.bufferCount = frameBufferCount;
 	storage.path = static_cast<unsigned int>(path);
@@ -748,7 +739,9 @@ void idUploadManager::Shutdown( void ) {
 	storageReady = false;
 	ShutdownFrameBuffers();
 	allocator.Shutdown();
-	ring.Shutdown();
+	for ( int i = 0; i < RENDERER_UPLOAD_MAX_FRAME_BUFFERS; ++i ) {
+		ring[i].Shutdown();
+	}
 	memset( &stats, 0, sizeof( stats ) );
 	path = UPLOAD_PATH_DISABLED;
 	frameIndex = 0;
@@ -841,10 +834,8 @@ void idUploadManager::ResizeFrameStream( void ) {
 	hasSync = path == UPLOAD_PATH_PERSISTENT && syncAvailable;
 	stats.fenceSyncAvailable = hasSync;
 	stats.dynamicFrameBridge = path != UPLOAD_PATH_DISABLED;
-	if ( created ) {
-		ring.Init( ringBytes, stats.persistentMapped );
-	} else {
-		ring.Shutdown();
+	for ( int i = 0; i < RENDERER_UPLOAD_MAX_FRAME_BUFFERS; ++i ) {
+		ring[i].Init( created ? ringBytes : 0, stats.persistentMapped );
 	}
 	storage.bytesPerBuffer = created ? ringBytes : 0;
 	storage.bufferCount = frameBufferCount;
@@ -881,13 +872,11 @@ void idUploadManager::BeginFrame( int ) {
 	stats.frameFenceFallbacks = 0;
 	stats.frameFenceWaitFailures = 0;
 	stats.frameBufferIndex = 0;
-	stagingThisFrame = false;
 	allocator.BeginFrame();
 #if defined( OPR06_GL_RENDER_THREAD_MODULE )
 	allocator.SetDeferred( r_glRenderThread.GetInteger() != 0 );
 #endif
 	UpdateAllocatorStats();
-	ring.BeginFrame();
 
 	currentFrameSerial = RENDERER_UPLOAD_INVALID_FRAME;
 	if ( path == UPLOAD_PATH_DISABLED || frameBufferCount <= 0 ) {
@@ -939,21 +928,24 @@ void idUploadManager::BeginFrame( int ) {
 	}
 	R_RendererMetrics_EndUploadRetirement( retirementBegin );
 	stats.frameBufferIndex = currentFrameBuffer;
+	ring[currentFrameBuffer].BeginFrame();
 	frameBuffer_t &frame = frameBuffers[currentFrameBuffer];
 	frame.mappedWrittenBytes = 0;
 	frame.mappedFlushedBytes = 0;
 
-	if ( StagingWanted() ) {
-		// the backend of this frame orphans the slot and uploads what the front end stages
-		// (FlushStagedFrame): the front end makes no GL call
-		stagedFrame_t &slot = staged[currentFrameBuffer];
-		slot.used = 0;
-		slot.flushed = 0;
-		slot.orphaned = false;
-		slot.reserved = false;
-		// a frame that held this slot and was never drawn leaves its skinning behind
-		R_GpuSkinningGL_DropFrame( currentFrameBuffer );
-		stagingThisFrame = true;
+	// Staging ownership is a property of the selected slot, not of the upload
+	// manager as a whole: in render-thread mode 2 the frontend can already be
+	// building N+1 while the backend still consumes N.
+	stagedFrame_t &slot = staged[currentFrameBuffer];
+	slot.active = StagingWanted();
+	slot.used = 0;
+	slot.flushed = 0;
+	slot.orphaned = false;
+	slot.reserved = false;
+	// A frame that held this slot and was never drawn leaves its skinning behind.
+	R_GpuSkinningGL_DropFrame( currentFrameBuffer );
+	if ( slot.active ) {
+		// The backend of this frame orphans the slot and uploads what the front end stages.
 		storageReady = frame.vbo != 0;
 		return;
 	}
@@ -978,7 +970,9 @@ void idUploadManager::BeginFrame( int ) {
 			ShutdownFrameBuffers();
 			path = UPLOAD_PATH_DISABLED;
 			frameBufferCount = 0;
-			ring.Shutdown();
+			for ( int i = 0; i < RENDERER_UPLOAD_MAX_FRAME_BUFFERS; ++i ) {
+				ring[i].Shutdown();
+			}
 			stats.ringSizeBytes = stats.ringBufferCount = 0;
 			stats.dynamicFrameBridge = stats.persistentMapped = stats.mapRangeFallback = false;
 		}
@@ -986,8 +980,9 @@ void idUploadManager::BeginFrame( int ) {
 }
 
 void idUploadManager::EndFrame( void ) {
-	stats.frameRingUsedBytes = ring.Used();
-	stats.frameRingHighWaterBytes = ring.HighWater();
+	idRingBuffer &frameRing = ring[currentFrameBuffer];
+	stats.frameRingUsedBytes = frameRing.Used();
+	stats.frameRingHighWaterBytes = frameRing.HighWater();
 	// ring overflow is already accumulated per-allocation into
 	// stats.frameOverflowBytes in AllocFrameTemp (which also counts the
 	// frame.vbo==0 bytes the ring counter misses), so adding
@@ -996,31 +991,33 @@ void idUploadManager::EndFrame( void ) {
 	// metrics are read before EndFrame runs
 	UpdateAllocatorStats();
 	legacy.EndFrame();
-	ring.EndFrame();
+	frameRing.EndFrame();
 }
 
-bool idUploadManager::AllocFrameTemp( void *data, int bytes, int alignment, rendererUploadAllocation_t &allocation ) {
+bool idUploadManager::AllocFrameTemp( void *data, int bytes, int alignment, int frameBufferIndex, rendererUploadAllocation_t &allocation ) {
 	memset( &allocation, 0, sizeof( allocation ) );
 
-	if ( !initialized || path == UPLOAD_PATH_DISABLED || bytes <= 0 || data == NULL ) {
+	if ( !initialized || path == UPLOAD_PATH_DISABLED || bytes <= 0 || data == NULL ||
+			frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ) {
 		return false;
 	}
 
+	idRingBuffer &frameRing = ring[frameBufferIndex];
 	bool wrapped = false;
-	const int offset = ring.Allocate( bytes, alignment, wrapped );
+	const int offset = frameRing.Allocate( bytes, alignment, wrapped );
 	if ( offset < 0 ) {
 		stats.frameOverflowBytes += bytes;
 		return false;
 	}
 
-	frameBuffer_t &frame = frameBuffers[currentFrameBuffer];
+	frameBuffer_t &frame = frameBuffers[frameBufferIndex];
 	if ( frame.vbo == 0 ) {
 		stats.frameOverflowBytes += bytes;
 		return false;
 	}
 
-	if ( stagingThisFrame ) {
-		stagedFrame_t &slot = staged[currentFrameBuffer];
+	if ( staged[frameBufferIndex].active ) {
+		stagedFrame_t &slot = staged[frameBufferIndex];
 		const int end = offset + bytes;
 		if ( slot.data.Num() < end ) {
 			// grows to the frames' high water, at most the ring
@@ -1038,8 +1035,8 @@ bool idUploadManager::AllocFrameTemp( void *data, int bytes, int alignment, rend
 		stats.frameSubDataWrites++;
 		stats.frameAllocations++;
 		stats.frameUploadBytes += bytes;
-		stats.frameRingUsedBytes = ring.Used();
-		stats.frameRingHighWaterBytes = ring.HighWater();
+		stats.frameRingUsedBytes = frameRing.Used();
+		stats.frameRingHighWaterBytes = frameRing.HighWater();
 		R_RendererMetrics_AddUploadBytes( bytes );
 		return true;
 	}
@@ -1094,8 +1091,8 @@ bool idUploadManager::AllocFrameTemp( void *data, int bytes, int alignment, rend
 
 	stats.frameAllocations++;
 	stats.frameUploadBytes += bytes;
-	stats.frameRingUsedBytes = ring.Used();
-	stats.frameRingHighWaterBytes = ring.HighWater();
+	stats.frameRingUsedBytes = frameRing.Used();
+	stats.frameRingHighWaterBytes = frameRing.HighWater();
 	R_RendererMetrics_AddUploadBytes( bytes );
 	if ( !persistentWrite ) {
 		// the legacy bind above changed GL_ARRAY_BUFFER behind the modern cache
@@ -1114,31 +1111,32 @@ sits in the buffer the frame's other temps are in: the draws of a skinned
 surface bind nothing more than those of a streamed one.
 ====================
 */
-bool idUploadManager::ReserveFrameTemp( int bytes, int alignment, rendererUploadAllocation_t &allocation ) {
+bool idUploadManager::ReserveFrameTemp( int bytes, int alignment, int frameBufferIndex, rendererUploadAllocation_t &allocation ) {
 	memset( &allocation, 0, sizeof( allocation ) );
 	bool allowPersistentGpuOutput = false;
 #if defined( OPR06_GLES3 )
 	allowPersistentGpuOutput = path == UPLOAD_PATH_PERSISTENT;
 #endif
-	if ( !initialized || ( !stagingThisFrame && !allowPersistentGpuOutput ) ||
-			currentFrameBuffer < 0 || currentFrameBuffer >= frameBufferCount ||
-			frameBuffers[currentFrameBuffer].vbo == 0 ) {
+	if ( !initialized || frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ||
+			( !staged[frameBufferIndex].active && !allowPersistentGpuOutput ) ||
+			frameBuffers[frameBufferIndex].vbo == 0 ) {
 		return false;
 	}
-	const int offset = ring.ReserveTop( bytes, alignment );
+	idRingBuffer &frameRing = ring[frameBufferIndex];
+	const int offset = frameRing.ReserveTop( bytes, alignment );
 	if ( offset < 0 ) {
 		stats.frameOverflowBytes += Max( bytes, 0 );
 		return false;
 	}
-	if ( stagingThisFrame ) {
-		staged[currentFrameBuffer].reserved = true;
+	if ( staged[frameBufferIndex].active ) {
+		staged[frameBufferIndex].reserved = true;
 	}
-	allocation.vbo = frameBuffers[currentFrameBuffer].vbo;
+	allocation.vbo = frameBuffers[frameBufferIndex].vbo;
 	allocation.offset = offset;
 	allocation.size = bytes;
 	stats.frameAllocations++;
-	stats.frameRingUsedBytes = ring.Used();
-	stats.frameRingHighWaterBytes = ring.HighWater();
+	stats.frameRingUsedBytes = frameRing.Used();
+	stats.frameRingHighWaterBytes = frameRing.HighWater();
 	return true;
 }
 
@@ -1198,7 +1196,7 @@ bool idUploadManager::StaticBufferAllocatorAvailable( void ) const {
 }
 
 int idUploadManager::FrameCapacity( void ) const {
-	return ring.Capacity();
+	return ring[0].Capacity();
 }
 
 bool idUploadManager::CreateFrameBuffers( uploadPath_t requestedPath ) {
@@ -1253,8 +1251,8 @@ void idUploadManager::ShutdownFrameBuffers( void ) {
 		glFinish();
 	}
 	storageReady = false;
-	stagingThisFrame = false;
 	for ( int i = 0; i < RENDERER_UPLOAD_MAX_FRAME_BUFFERS; ++i ) {
+		staged[i].active = false;
 		staged[i].data.Clear();
 		staged[i].used = staged[i].flushed = 0;
 		staged[i].orphaned = false;
@@ -1296,7 +1294,7 @@ void idUploadManager::ShutdownFrameBuffers( void ) {
 bool idUploadManager::QueryStorage(rendererUploadStorage_t& output) const {
 	if (!R_ImagePolicyRendererThread() || !initialized || !storageReady || !storage.generation ||
 		path == UPLOAD_PATH_DISABLED || storage.path != static_cast<unsigned int>(path) ||
-		storage.bufferCount != frameBufferCount || storage.bytesPerBuffer != ring.Capacity() ||
+		storage.bufferCount != frameBufferCount || storage.bytesPerBuffer != ring[0].Capacity() ||
 		storage.bytesPerBuffer <= 0 || frameBufferCount < RENDERER_UPLOAD_MIN_FRAME_BUFFERS ||
 		frameBufferCount > RENDERER_UPLOAD_MAX_FRAME_BUFFERS) return false;
 	for (int i = 0; i < frameBufferCount; ++i) {
@@ -1528,7 +1526,8 @@ be rewritten by the next front end under its own upload, so it needs two.
 */
 bool idUploadManager::StagingWanted( void ) const {
 #if defined( OPR06_GLES3 )
-	// every frame, with the render thread or without (see Init)
+	// Stage only the streaming fallback. A supported persistent path writes
+	// into its retired slot and is flushed by the backend.
 	return path != UPLOAD_PATH_DISABLED && path != UPLOAD_PATH_PERSISTENT && frameBufferCount >= 2;
 #elif defined( OPR06_GL_RENDER_THREAD_MODULE )
 	return r_glRenderThread.GetInteger() != 0 && path != UPLOAD_PATH_DISABLED && path != UPLOAD_PATH_PERSISTENT
@@ -1539,15 +1538,34 @@ bool idUploadManager::StagingWanted( void ) const {
 }
 
 int idUploadManager::FrameBufferIndex( void ) const {
-	return ( stagingThisFrame || path == UPLOAD_PATH_PERSISTENT ) ? currentFrameBuffer : -1;
+	return ( currentFrameBuffer >= 0 && currentFrameBuffer < frameBufferCount &&
+			( staged[currentFrameBuffer].active || path == UPLOAD_PATH_PERSISTENT ) )
+		? currentFrameBuffer : -1;
+}
+
+int idUploadManager::ActiveFrameBufferIndex( void ) const {
+	int frameBufferIndex = currentFrameBuffer;
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
+	// The render-thread backend owns the immutable frameData snapshot it was
+	// handed. The producer's currentFrameBuffer may already belong to N+1.
+	if ( R_RenderThread_OnRenderThread() ) {
+		const frameData_t *backEndFrame = R_BackEndFrameData();
+		if ( backEndFrame != NULL && backEndFrame->uploadFrameBuffer >= 0 ) {
+			frameBufferIndex = backEndFrame->uploadFrameBuffer;
+		}
+	}
+#endif
+	return frameBufferIndex >= 0 && frameBufferIndex < frameBufferCount
+		? frameBufferIndex : -1;
 }
 
 uint64_t idUploadManager::FrameSerial( void ) const {
 	return currentFrameSerial;
 }
 
-int idUploadManager::StagedFrameBuffer( void ) const {
-	return stagingThisFrame ? currentFrameBuffer : -1;
+int idUploadManager::StagedFrameBuffer( int frameBufferIndex ) const {
+	return frameBufferIndex >= 0 && frameBufferIndex < frameBufferCount &&
+			staged[frameBufferIndex].active ? frameBufferIndex : -1;
 }
 
 /*
@@ -1580,7 +1598,8 @@ void idUploadManager::FlushPersistentFrame( int frameBufferIndex ) {
 }
 
 void idUploadManager::FlushStagedFrame( int frameBufferIndex ) {
-	if ( !stagingThisFrame || frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ) {
+	if ( frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ||
+			!staged[frameBufferIndex].active ) {
 		return;
 	}
 	stagedFrame_t &slot = staged[frameBufferIndex];
@@ -1635,7 +1654,7 @@ void R_RendererUpload_FlushStagedFrame( int frameBufferIndex ) {
 }
 
 void R_RendererUpload_FlushFrameWrites( void ) {
-	rg_uploadManager.FlushPersistentFrame( rg_uploadManager.FrameBufferIndex() );
+	rg_uploadManager.FlushPersistentFrame( rg_uploadManager.ActiveFrameBufferIndex() );
 }
 
 void R_RendererUpload_FenceFrame( int frameBufferIndex, uint64_t frameSerial ) {
@@ -1643,7 +1662,8 @@ void R_RendererUpload_FenceFrame( int frameBufferIndex, uint64_t frameSerial ) {
 }
 
 bool R_RendererUpload_FrameTempsStaged( void ) {
-	return rg_uploadManager.StagedFrameBuffer() >= 0;
+	return rg_uploadManager.StagedFrameBuffer(
+		rg_uploadManager.ActiveFrameBufferIndex() ) >= 0;
 }
 
 void R_RendererUpload_EndFrame( void ) {
@@ -1651,19 +1671,22 @@ void R_RendererUpload_EndFrame( void ) {
 }
 
 bool R_RendererUpload_AllocFrameTemp( void *data, int bytes, int alignment, rendererUploadAllocation_t &allocation ) {
-	return rg_uploadManager.AllocFrameTemp( data, bytes, alignment, allocation );
+	return rg_uploadManager.AllocFrameTemp(
+		data, bytes, alignment, rg_uploadManager.ActiveFrameBufferIndex(), allocation );
 }
 
 bool R_RendererUpload_ReserveFrameTemp( int bytes, int alignment, rendererUploadAllocation_t &allocation ) {
-	return rg_uploadManager.ReserveFrameTemp( bytes, alignment, allocation );
+	return rg_uploadManager.ReserveFrameTemp(
+		bytes, alignment, rg_uploadManager.ActiveFrameBufferIndex(), allocation );
 }
 
 int R_RendererUpload_StagedFrameBuffer( void ) {
-	return rg_uploadManager.StagedFrameBuffer();
+	return rg_uploadManager.StagedFrameBuffer(
+		rg_uploadManager.ActiveFrameBufferIndex() );
 }
 
 int R_RendererUpload_FrameBufferIndex( void ) {
-	return rg_uploadManager.FrameBufferIndex();
+	return rg_uploadManager.ActiveFrameBufferIndex();
 }
 
 bool R_RendererUpload_AllocStaticBuffer( void *data, int bytes, bool indexBuffer, bool streamDraw, unsigned int &vbo ) {
