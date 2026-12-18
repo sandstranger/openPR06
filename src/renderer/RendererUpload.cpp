@@ -902,21 +902,21 @@ void idUploadManager::BeginFrame( int ) {
 		// Direct-mapped (non-threaded) callers must retire the previous slot
 		// generation before they write into its persistent mapping.
 		const uint64_t previousFrame = currentFrame - static_cast<uint64_t>( frameBufferCount );
-		bool slotSelected = SelectFrameBufferForFrame( preferredFrameBuffer, previousFrame, currentFrame );
+		bool slotSelected = false;
 #if defined( OPR06_GL_RENDER_THREAD_MODULE )
-		if ( r_glRenderThread.GetInteger() != 0 ) {
-			const bool contextReady = R_GLRenderThread_RunOnThreadWithContext(
-				[this, preferredFrameBuffer, previousFrame, currentFrame, &slotSelected] {
-					slotSelected = SelectFrameBufferForFrame( preferredFrameBuffer, previousFrame, currentFrame );
-				},
-				"renderer upload persistent frame-slot acquire" );
-			if ( !contextReady ) {
-				common->FatalError( "Renderer upload manager: GL context unavailable while acquiring slot %d for frame %llu (previous frame %llu)",
-					preferredFrameBuffer,
-					static_cast<unsigned long long>( currentFrame ),
-					static_cast<unsigned long long>( previousFrame ) );
-			}
+		const bool contextReady = R_GLRenderThread_RunOnThreadWithContext(
+			[this, preferredFrameBuffer, previousFrame, currentFrame, &slotSelected] {
+				slotSelected = SelectFrameBufferForFrame( preferredFrameBuffer, previousFrame, currentFrame );
+			},
+			"renderer upload persistent frame-slot acquire" );
+		if ( !contextReady ) {
+			common->FatalError( "Renderer upload manager: GL context unavailable while acquiring slot %d for frame %llu (previous frame %llu)",
+				preferredFrameBuffer,
+				static_cast<unsigned long long>( currentFrame ),
+				static_cast<unsigned long long>( previousFrame ) );
 		}
+#else
+		slotSelected = SelectFrameBufferForFrame( preferredFrameBuffer, previousFrame, currentFrame );
 #endif
 		if ( !slotSelected ) {
 			common->FatalError( "Renderer upload manager: slot %d was not retired from frame %llu before reuse by frame %llu",
@@ -1031,7 +1031,11 @@ bool idUploadManager::AllocFrameTemp( void *data, int bytes, int alignment, int 
 		allocation.size = bytes;
 		allocation.persistentMapped = false;
 		allocation.mapRange = false;
-		stats.frameSubDataWrites++;
+		if ( path == UPLOAD_PATH_PERSISTENT ) {
+			stats.framePersistentWrites++;
+		} else {
+			stats.frameSubDataWrites++;
+		}
 		stats.frameAllocations++;
 		stats.frameUploadBytes += bytes;
 		stats.frameRingUsedBytes = frameRing.Used();
@@ -1629,11 +1633,10 @@ bool idUploadManager::CanQueueGpuSkinning( int frameBufferIndex ) const {
 ====================
 idUploadManager::FlushStagedFrame
 
-Only the orphaned map-range fallback uses CPU staging. On the context owner,
-before the frame's draws, it respecifies the slot's storage once and uploads
-what the front end staged since the last flush (captures and other partial
-backend command streams may flush again). Persistent slots bypass this path:
-the front end writes directly to their mapped storage.
+Threaded slots use CPU staging so the frontend never has to seize the GL
+context merely to retire a fence. Persistent storage is copied into its mapped
+range only after the backend retires the prior slot generation; the orphaned
+map-range fallback keeps its glBufferData + glBufferSubData path.
 ====================
 */
 void idUploadManager::FlushPersistentFrame( int frameBufferIndex ) {
