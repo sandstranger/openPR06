@@ -259,8 +259,9 @@ private:
 };
 
 void R_RendererUpload_Init( const renderBackendCaps_t &caps );
-// Close frontend upload-frame admission and wait for an in-progress slot acquire.
-// Call before stopping the GL render thread or destroying its context.
+// Close frontend upload-frame admission before stopping the GL render thread
+// or destroying its context. This is non-blocking because FatalError may enter
+// renderer shutdown reentrantly from an admitted BeginFrame.
 void R_RendererUpload_BeginShutdown( void );
 void R_RendererUpload_Shutdown( void );
 void R_RendererUpload_BeginFrame( int frameCount );

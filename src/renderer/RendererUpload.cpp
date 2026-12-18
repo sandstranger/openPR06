@@ -8,7 +8,6 @@
 #include "GpuSkinning.h"
 #include "RendererResourceSettings.h"
 #include <atomic>
-#include <condition_variable>
 #include <functional>
 #include <limits>
 
@@ -42,53 +41,19 @@ static const int RENDERER_UPLOAD_POOL_MAX_TOTAL_BYTES = 32 << 20;
 static idUploadManager rg_uploadManager;
 static std::atomic<uint64_t> rg_uploadStorageGeneration{1};
 
-// A persistent slot acquire may need a synchronous job on the GL render
-// thread. Stop admitting those jobs before the render thread is joined, and
-// let an acquire already in progress finish while its context owner is alive.
-static std::mutex rg_uploadFrameAdmissionMutex;
-static std::condition_variable rg_uploadFrameAdmissionCondition;
-static bool rg_uploadFrameAdmissionOpen = false;
-static unsigned int rg_uploadFrameAdmissions = 0;
-
-class rendererUploadFrameAdmission_t {
-public:
-	rendererUploadFrameAdmission_t() : admitted( false ) {
-		std::lock_guard<std::mutex> lock( rg_uploadFrameAdmissionMutex );
-		if ( rg_uploadFrameAdmissionOpen ) {
-			++rg_uploadFrameAdmissions;
-			admitted = true;
-		}
-	}
-
-	~rendererUploadFrameAdmission_t() {
-		if ( !admitted ) {
-			return;
-		}
-		std::lock_guard<std::mutex> lock( rg_uploadFrameAdmissionMutex );
-		if ( --rg_uploadFrameAdmissions == 0 ) {
-			rg_uploadFrameAdmissionCondition.notify_all();
-		}
-	}
-
-	bool IsAdmitted() const {
-		return admitted;
-	}
-
-private:
-	bool admitted;
-};
+// Upload-frame admission is closed synchronously before renderer teardown.
+// FatalError can call Shutdown from inside BeginFrame, so this must never wait
+// for an active acquire: that acquire is suspended on the very stack doing
+// the shutdown. Frontend frame recording and renderer teardown are serialized
+// on the engine thread; the atomic also rejects any later BeginFrame entry.
+static std::atomic<bool> rg_uploadFrameAdmissionOpen{false};
 
 void R_RendererUpload_BeginShutdown( void ) {
-	std::unique_lock<std::mutex> lock( rg_uploadFrameAdmissionMutex );
-	rg_uploadFrameAdmissionOpen = false;
-	rg_uploadFrameAdmissionCondition.wait( lock, [] {
-		return rg_uploadFrameAdmissions == 0;
-	} );
+	rg_uploadFrameAdmissionOpen.store( false, std::memory_order_release );
 }
 
 static void R_RendererUpload_EnableFrameAdmission() {
-	std::lock_guard<std::mutex> lock( rg_uploadFrameAdmissionMutex );
-	rg_uploadFrameAdmissionOpen = true;
+	rg_uploadFrameAdmissionOpen.store( true, std::memory_order_release );
 }
 
 static uint64_t R_RendererUpload_NextStorageGeneration() {
@@ -1627,8 +1592,7 @@ void idUploadManager::FlushStagedFrame( int frameBufferIndex ) {
 }
 
 void R_RendererUpload_BeginFrame( int frameCount ) {
-	rendererUploadFrameAdmission_t admission;
-	if ( !admission.IsAdmitted() ) {
+	if ( !rg_uploadFrameAdmissionOpen.load( std::memory_order_acquire ) ) {
 		return;
 	}
 	rg_uploadManager.BeginFrame( frameCount );

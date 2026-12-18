@@ -129,8 +129,11 @@ bool R_GLRenderThread_RunOnThreadWithContext( const std::function<void()> &fn, c
 		return ran;
 	}
 
-	// A guarded frontend GL call may have left the context on the main thread.
-	// Release it before waking the worker; if the worker already owns it this is a no-op.
+	// Sync first: CompleteBackEndFrame can itself issue guarded GL calls and
+	// take the context back to the main thread. Releasing it before Sync lets
+	// that completion reacquire it after our release, so the worker wakes
+	// without the context and cannot run this job.
+	R_RenderThread_Sync( reason != NULL ? reason : "render-thread GL job" );
 	GLimp_ReleaseContextOnThisThread();
 	R_RenderThread_RunOnThread( invoke, reason != NULL ? reason : "render-thread GL job" );
 	return ran;
