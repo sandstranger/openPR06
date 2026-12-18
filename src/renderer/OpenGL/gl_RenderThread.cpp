@@ -124,7 +124,7 @@ bool R_GLRenderThread_RunOnThreadWithContext( const std::function<void()> &fn, c
 		ran = true;
 	};
 
-	if ( R_RenderThread_OnRenderThread() ) {
+	if ( R_RenderThread_OnRenderThread() || !RT_ThreadRunning() ) {
 		invoke();
 		return ran;
 	}
