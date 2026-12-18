@@ -113,21 +113,26 @@ otherwise make the context current on the main thread in the gap before the
 worker's ThreadBeginFrame, leaving the worker unable to acquire it.
 ==================
 */
-void R_GLRenderThread_RunOnThreadWithContext( const std::function<void()> &fn, const char *reason ) {
-	if ( R_RenderThread_OnRenderThread() ) {
+bool R_GLRenderThread_RunOnThreadWithContext( const std::function<void()> &fn, const char *reason ) {
+	bool ran = false;
+	const auto invoke = [&] {
+		if ( !GLimp_EnsureActiveContext( reason != NULL ? reason : "render-thread GL job" ) ) {
+			return;
+		}
 		fn();
-		return;
+		ran = true;
+	};
+
+	if ( R_RenderThread_OnRenderThread() ) {
+		invoke();
+		return ran;
 	}
 
 	// A guarded frontend GL call may have left the context on the main thread.
 	// Release it before waking the worker; if the worker already owns it this is a no-op.
 	GLimp_ReleaseContextOnThisThread();
-	R_RenderThread_RunOnThread( [&fn, reason] {
-		if ( !GLimp_EnsureActiveContext( reason != NULL ? reason : "render-thread GL job" ) ) {
-			R_RenderThread_Error( "the GL context could not be made current for a render-thread GL job", true );
-		}
-		fn();
-	}, reason != NULL ? reason : "render-thread GL job" );
+	R_RenderThread_RunOnThread( invoke, reason != NULL ? reason : "render-thread GL job" );
+	return ran;
 }
 
 #if defined( OPR06_ANDROID_RENDERER )
