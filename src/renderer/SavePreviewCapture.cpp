@@ -1,78 +1,179 @@
 #include "tr_local.h"
 #include "SavePreviewCapture.h"
 
+#include <atomic>
+
 #ifndef OPENQ4_RENDERER_VK_MODULE
+/*
+====================
+Save preview
+
+A checkpoint's thumbnail: the presented frame read into a pixel pack buffer at
+the swap, the buffer mapped at the swap three frames later, unmapped and
+deleted at the swap after the game let it go. Every GL call is the backend's
+own, at the swap (RB_QueueSavePreview), on whatever thread draws: no fence, no
+poll of the GPU, and the game's thread (Poll, Release) makes no GL call, so the
+context never moves to it and the render thread is never waited for.
+
+Three frames: the swap chain holds no more than that in flight, the read is
+done long before; were it not, the map waits for it there, once.
+
+The state is the hand-off between the two threads (compare and swap where both
+move it): 0 idle, 1 requested (the game), 2 read queued, 3 mapped (the game
+reads the bytes), 4 released by the game (the backend unmaps and deletes),
+-1 failed (nothing of it left).
+====================
+*/
+enum {
+	SAVE_PREVIEW_FAILED = -1,
+	SAVE_PREVIEW_IDLE = 0,
+	SAVE_PREVIEW_REQUESTED = 1,
+	SAVE_PREVIEW_QUEUED = 2,
+	SAVE_PREVIEW_MAPPED = 3,
+	SAVE_PREVIEW_RELEASED = 4
+};
+static const int SAVE_PREVIEW_MAP_DELAY = 3;	// swaps from the read to the map
+
+static std::atomic<int> savePreviewState( SAVE_PREVIEW_IDLE );
+// the backend's alone, but for the bytes and their size, published by the store of SAVE_PREVIEW_MAPPED
 static GLuint savePreviewBuffer = 0;
-static GLsync savePreviewFence = NULL;
+static bool savePreviewBufferMapped = false;
 static const byte *savePreviewMapped = NULL;
-static int savePreviewState = 0; // idle, requested, submitted, mapped; -1 failed
 static int savePreviewWidth = 0;
 static int savePreviewHeight = 0;
 static int savePreviewContextGeneration = -1;
+static int savePreviewSwaps = 0;			// swaps the backend served
+static int savePreviewQueuedSwap = 0;
 
 bool RB_RequestSavePreview() {
-	if ( savePreviewState != 0 || !glConfig.isInitialized || r_frontBuffer.GetBool() ||
+	if ( !glConfig.isInitialized || r_frontBuffer.GetBool() ||
 		glGenBuffersARB == NULL || glBindBufferARB == NULL || glBufferDataARB == NULL || glDeleteBuffersARB == NULL ||
-		glFenceSync == NULL || glClientWaitSync == NULL || glDeleteSync == NULL ||
 		glMapBufferRange == NULL || glUnmapBufferARB == NULL || glGetBufferParameterivARB == NULL ) return false;
-	savePreviewState = 1;
-	return true;
+	int idle = SAVE_PREVIEW_IDLE;
+	return savePreviewState.compare_exchange_strong( idle, SAVE_PREVIEW_REQUESTED );
 }
 
-// Queues the readback of a requested preview: the window's back buffer as it
-// is bound for the swap (framebuffer 0 here), or a VR eye target's colour.
-static void RB_QueueSavePreviewRead( GLuint framebuffer, int width, int height ) {
-	if ( savePreviewState != 1 || tr.takingScreenshot || !glConfig.isInitialized ) return;
-	savePreviewState = -1;
-	savePreviewWidth = width;
-	savePreviewHeight = height;
-	const int64 pixels = (int64)savePreviewWidth * savePreviewHeight;
-	if ( savePreviewWidth <= 0 || savePreviewHeight <= 0 || pixels > 33554432 ) return;
-	GLint oldBuffer = 0, oldReadBuffer = 0, oldReadFramebuffer = 0;
-#if defined( OPENQ4_RENDERER_GLES_MODULE )
-	static const int NUM_PACK = 4;
-	const GLenum packNames[NUM_PACK] = { GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_PIXELS, GL_PACK_SKIP_ROWS };
-#else
-	static const int NUM_PACK = 6;
-	const GLenum packNames[NUM_PACK] = { GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_PIXELS, GL_PACK_SKIP_ROWS, GL_PACK_SWAP_BYTES, GL_PACK_LSB_FIRST };
-#endif
-	GLint oldPack[NUM_PACK];
-	for ( int i = 0; i < NUM_PACK; ++i ) glGetIntegerv( packNames[i], &oldPack[i] );
-	glGetIntegerv( GL_PIXEL_PACK_BUFFER_BINDING, &oldBuffer );
-	if ( glBindFramebuffer != NULL ) {
-		glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &oldReadFramebuffer );
+// the backend: the buffer and its mapping gone (names of a lost context forgotten without GL)
+static void RB_DeleteSavePreviewBuffer() {
+	const bool contextAlive = glConfig.isInitialized && savePreviewContextGeneration == tr.glContextGeneration;
+	if ( savePreviewBuffer != 0 && contextAlive ) {
+		if ( savePreviewBufferMapped ) {
+			glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, savePreviewBuffer );
+			glUnmapBufferARB( GL_PIXEL_PACK_BUFFER_ARB );
+			glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, 0 );
+		}
+		glDeleteBuffersARB( 1, &savePreviewBuffer );
 	}
-	glGenBuffersARB( 1, &savePreviewBuffer );
-	if ( savePreviewBuffer == 0 ) return;
-	savePreviewContextGeneration = tr.glContextGeneration;
-	glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, savePreviewBuffer );
-	glBufferDataARB( GL_PIXEL_PACK_BUFFER_ARB, (GLsizeiptrARB)( pixels * 4 ), NULL, GL_STREAM_READ_ARB );
-	GLint allocated = 0;
-	glGetBufferParameterivARB( GL_PIXEL_PACK_BUFFER_ARB, GL_BUFFER_SIZE, &allocated );
-	if ( allocated != pixels * 4 ) {
-		glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, oldBuffer );
+	savePreviewBuffer = 0;
+	savePreviewBufferMapped = false;
+	savePreviewMapped = NULL;
+	savePreviewContextGeneration = -1;
+}
+
+// the backend: what the game let go of since the last swap, and the map of a read old enough
+static void RB_ServiceSavePreview() {
+	savePreviewSwaps++;
+	int state = savePreviewState.load( std::memory_order_acquire );
+	if ( state == SAVE_PREVIEW_RELEASED ) {
+		RB_DeleteSavePreviewBuffer();
+		savePreviewState.store( SAVE_PREVIEW_IDLE, std::memory_order_release );
 		return;
 	}
-	for ( int i = 0; i < NUM_PACK; ++i ) glPixelStorei( packNames[i], i == 0 ? 1 : 0 );
-	const bool target = framebuffer != 0;
-	if ( glBindFramebuffer != NULL ) {
-		glBindFramebuffer( GL_READ_FRAMEBUFFER, framebuffer );
+	if ( state != SAVE_PREVIEW_QUEUED ) {
+		return;
 	}
-	// the read buffer is per framebuffer: read the one bound now, put it back
-	glGetIntegerv( GL_READ_BUFFER, &oldReadBuffer );
-	glReadBuffer( target ? GL_COLOR_ATTACHMENT0 : GL_BACK );
-	glReadPixels( 0, 0, savePreviewWidth, savePreviewHeight, GL_RGBA, GL_UNSIGNED_BYTE, NULL );
-	savePreviewFence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
-	glReadBuffer( oldReadBuffer );
-	if ( glBindFramebuffer != NULL ) {
-		glBindFramebuffer( GL_READ_FRAMEBUFFER, (GLuint)oldReadFramebuffer );
+	if ( !glConfig.isInitialized || savePreviewContextGeneration != tr.glContextGeneration ) {
+		// the context the read was made in is gone, and its buffer with it
+		RB_DeleteSavePreviewBuffer();
+		if ( !savePreviewState.compare_exchange_strong( state, SAVE_PREVIEW_FAILED ) ) {
+			savePreviewState.store( SAVE_PREVIEW_IDLE, std::memory_order_release );	// released meanwhile
+		}
+		return;
 	}
-	glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, oldBuffer );
-	for ( int i = 0; i < NUM_PACK; ++i ) glPixelStorei( packNames[i], oldPack[i] );
-	if ( savePreviewFence != NULL ) savePreviewState = 2;
+	if ( savePreviewSwaps - savePreviewQueuedSwap < SAVE_PREVIEW_MAP_DELAY ) {
+		return;
+	}
+	glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, savePreviewBuffer );
+	savePreviewMapped = static_cast<const byte *>( glMapBufferRange( GL_PIXEL_PACK_BUFFER_ARB, 0,
+		(GLsizeiptrARB)( (int64)savePreviewWidth * savePreviewHeight * 4 ), GL_MAP_READ_BIT ) );
+	glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, 0 );
+	savePreviewBufferMapped = savePreviewMapped != NULL;
+	if ( savePreviewMapped == NULL ) {
+		RB_DeleteSavePreviewBuffer();
+	}
+	const int next = savePreviewMapped != NULL ? SAVE_PREVIEW_MAPPED : SAVE_PREVIEW_FAILED;
+	if ( !savePreviewState.compare_exchange_strong( state, next, std::memory_order_acq_rel ) ) {
+		// the game let it go meanwhile: gone now
+		RB_DeleteSavePreviewBuffer();
+		savePreviewState.store( SAVE_PREVIEW_IDLE, std::memory_order_release );
+	}
+}
+
+// Queues the read of a requested preview: the window's back buffer as it is
+// bound for the swap (framebuffer 0 here), or a VR eye target's colour.
+static void RB_QueueSavePreviewRead( GLuint framebuffer, int width, int height ) {
+	if ( savePreviewState.load( std::memory_order_acquire ) != SAVE_PREVIEW_REQUESTED || tr.takingScreenshot
+			|| !glConfig.isInitialized ) return;
+	const int64 pixels = (int64)width * height;
+	bool queued = false;
+	if ( width > 0 && height > 0 && pixels <= 33554432 ) {
+		savePreviewWidth = width;
+		savePreviewHeight = height;
+		GLint oldBuffer = 0, oldReadBuffer = 0, oldReadFramebuffer = 0;
+#if defined( OPENQ4_RENDERER_GLES_MODULE )
+		static const int NUM_PACK = 4;
+		const GLenum packNames[NUM_PACK] = { GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_PIXELS, GL_PACK_SKIP_ROWS };
+#else
+		static const int NUM_PACK = 6;
+		const GLenum packNames[NUM_PACK] = { GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_PIXELS, GL_PACK_SKIP_ROWS, GL_PACK_SWAP_BYTES, GL_PACK_LSB_FIRST };
+#endif
+		GLint oldPack[NUM_PACK];
+		for ( int i = 0; i < NUM_PACK; ++i ) glGetIntegerv( packNames[i], &oldPack[i] );
+		glGetIntegerv( GL_PIXEL_PACK_BUFFER_BINDING, &oldBuffer );
+		if ( glBindFramebuffer != NULL ) {
+			glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &oldReadFramebuffer );
+		}
+		glGenBuffersARB( 1, &savePreviewBuffer );
+		if ( savePreviewBuffer != 0 ) {
+			savePreviewContextGeneration = tr.glContextGeneration;
+			glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, savePreviewBuffer );
+			glBufferDataARB( GL_PIXEL_PACK_BUFFER_ARB, (GLsizeiptrARB)( pixels * 4 ), NULL, GL_STREAM_READ_ARB );
+			GLint allocated = 0;
+			glGetBufferParameterivARB( GL_PIXEL_PACK_BUFFER_ARB, GL_BUFFER_SIZE, &allocated );
+			if ( allocated == pixels * 4 ) {
+				for ( int i = 0; i < NUM_PACK; ++i ) glPixelStorei( packNames[i], i == 0 ? 1 : 0 );
+				const bool target = framebuffer != 0;
+				if ( glBindFramebuffer != NULL ) {
+					glBindFramebuffer( GL_READ_FRAMEBUFFER, framebuffer );
+				}
+				// the read buffer is per framebuffer: read the one bound now, put it back
+				glGetIntegerv( GL_READ_BUFFER, &oldReadBuffer );
+				glReadBuffer( target ? GL_COLOR_ATTACHMENT0 : GL_BACK );
+				glReadPixels( 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, NULL );
+				glReadBuffer( oldReadBuffer );
+				if ( glBindFramebuffer != NULL ) {
+					glBindFramebuffer( GL_READ_FRAMEBUFFER, (GLuint)oldReadFramebuffer );
+				}
+				for ( int i = 0; i < NUM_PACK; ++i ) glPixelStorei( packNames[i], oldPack[i] );
+				queued = true;
+			}
+			glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, oldBuffer );
+		}
+	}
+	if ( !queued ) {
+		RB_DeleteSavePreviewBuffer();
+	}
+	savePreviewQueuedSwap = savePreviewSwaps;
+	int requested = SAVE_PREVIEW_REQUESTED;
+	if ( !savePreviewState.compare_exchange_strong( requested, queued ? SAVE_PREVIEW_QUEUED : SAVE_PREVIEW_FAILED,
+			std::memory_order_acq_rel ) ) {
+		// cancelled meanwhile
+		RB_DeleteSavePreviewBuffer();
+	}
 }
 
 void RB_QueueSavePreview() {
+	RB_ServiceSavePreview();
 	RB_QueueSavePreviewRead( 0, glConfig.vidWidth, glConfig.vidHeight );
 }
 
@@ -82,56 +183,39 @@ void RB_QueueSavePreviewFromFramebuffer( unsigned int framebuffer, int width, in
 	}
 }
 
+// the game's thread: no GL, no wait
 int RB_PollSavePreview( const byte *&pixels, int &width, int &height, bool &topDown, bool &bgra ) {
-	if ( savePreviewState <= 0 ) return -1;
-	if ( savePreviewState == 1 ) return 0;
-	if ( savePreviewState == 3 ) {
-		if ( savePreviewMapped == NULL ) return -1;
-		pixels = savePreviewMapped;
-		width = savePreviewWidth;
-		height = savePreviewHeight;
-		topDown = bgra = false;
-		return 1;
-	}
-	if ( !glConfig.isInitialized || savePreviewContextGeneration != tr.glContextGeneration ) return -1;
-	const GLenum result = glClientWaitSync( savePreviewFence, 0, 0 );
-	if ( result == GL_TIMEOUT_EXPIRED ) return 0;
-	if ( result != GL_ALREADY_SIGNALED && result != GL_CONDITION_SATISFIED ) return -1;
-	GLint oldBuffer = 0;
-	glGetIntegerv( GL_PIXEL_PACK_BUFFER_BINDING, &oldBuffer );
-	glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, savePreviewBuffer );
-	pixels = static_cast<const byte *>( glMapBufferRange( GL_PIXEL_PACK_BUFFER_ARB, 0,
-		(GLsizeiptrARB)( (int64)savePreviewWidth * savePreviewHeight * 4 ), GL_MAP_READ_BIT ) );
-	glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, oldBuffer );
-	if ( pixels == NULL ) return -1;
-	savePreviewMapped = pixels;
-	savePreviewState = 3;
+	const int state = savePreviewState.load( std::memory_order_acquire );
+	if ( state == SAVE_PREVIEW_REQUESTED || state == SAVE_PREVIEW_QUEUED ) return 0;
+	if ( state != SAVE_PREVIEW_MAPPED || savePreviewMapped == NULL ) return -1;
+	pixels = savePreviewMapped;
 	width = savePreviewWidth;
 	height = savePreviewHeight;
 	topDown = bgra = false;
 	return 1;
 }
 
+// the game's thread: no GL, the backend unmaps and deletes at its next swap
 void RB_ReleaseSavePreview() {
-	const bool contextAlive = glConfig.isInitialized && savePreviewContextGeneration == tr.glContextGeneration;
-	if ( savePreviewBuffer != 0 && contextAlive ) {
-		if ( savePreviewState == 3 && glBindBufferARB != NULL && glUnmapBufferARB != NULL ) {
-			GLint oldBuffer = 0;
-			glGetIntegerv( GL_PIXEL_PACK_BUFFER_BINDING, &oldBuffer );
-			glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, savePreviewBuffer );
-			glUnmapBufferARB( GL_PIXEL_PACK_BUFFER_ARB );
-			glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, oldBuffer );
+	for ( ;; ) {
+		int state = savePreviewState.load( std::memory_order_acquire );
+		int next;
+		switch ( state ) {
+			case SAVE_PREVIEW_QUEUED:
+			case SAVE_PREVIEW_MAPPED:
+				next = SAVE_PREVIEW_RELEASED;
+				break;
+			case SAVE_PREVIEW_REQUESTED:
+			case SAVE_PREVIEW_FAILED:
+				next = SAVE_PREVIEW_IDLE;	// nothing of it made, or nothing left
+				break;
+			default:
+				return;		// idle, or released already
 		}
-		if ( glDeleteBuffersARB != NULL ) {
-			glDeleteBuffersARB( 1, &savePreviewBuffer );
+		if ( savePreviewState.compare_exchange_strong( state, next, std::memory_order_acq_rel ) ) {
+			return;
 		}
 	}
-	if ( savePreviewFence != NULL && contextAlive && glDeleteSync != NULL ) glDeleteSync( savePreviewFence );
-	savePreviewBuffer = 0;
-	savePreviewFence = NULL;
-	savePreviewMapped = NULL;
-	savePreviewState = 0;
-	savePreviewContextGeneration = -1;
 }
 
 /*

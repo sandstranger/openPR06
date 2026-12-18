@@ -4668,9 +4668,11 @@ static void R_ModernGLExecutor_ApplyGpuDrivenCpuPrediction( modernGLExecutorStat
 }
 
 static void R_ModernGLExecutor_ClearPendingGpuValidationReadback( modernGLPendingGpuValidationReadback_t &pending ) {
+#if !defined( OPR06_GLES3 )
 	if ( pending.fence != NULL && glDeleteSync != NULL ) {
 		glDeleteSync( pending.fence );
 	}
+#endif
 	memset( &pending, 0, sizeof( pending ) );
 }
 
@@ -4681,6 +4683,11 @@ static void R_ModernGLExecutor_ClearPendingGpuValidationReadbacks( void ) {
 }
 
 static bool R_ModernGLExecutor_PollGpuValidationFence( modernGLPendingGpuValidationReadback_t &pending ) {
+#if defined( OPR06_GLES3 )
+	// the tile renderer never brings the executor up (an ES context) and polls no fence: no readback is queued
+	( void )pending;
+	return false;
+#else
 	if ( pending.fence == NULL || glClientWaitSync == NULL ) {
 		// without a sync object there is no proof the GPU finished writing the
 		// validation buffer; never guess from frame age, let the readback expire
@@ -4691,6 +4698,7 @@ static bool R_ModernGLExecutor_PollGpuValidationFence( modernGLPendingGpuValidat
 		return true;
 	}
 	return false;
+#endif
 }
 
 static void R_ModernGLExecutor_ProcessPendingGpuDrivenValidationReadbacks( modernGLExecutorStats_t &stats ) {
@@ -4728,6 +4736,13 @@ static bool R_ModernGLExecutor_QueueGpuDrivenValidationReadback( const modernGLS
 		stats.gpuDrivenValidationSkippedReadbacks++;
 		return false;
 	}
+#if defined( OPR06_GLES3 )
+	// no fence in the tile renderer: the validation readback is never queued
+	( void )cpuReference;
+	( void )delayFrames;
+	stats.gpuDrivenValidationSkippedReadbacks++;
+	return false;
+#else
 	if ( glFenceSync == NULL || glClientWaitSync == NULL ) {
 		// GPU validation readback requires sync objects to be trustworthy
 		stats.gpuDrivenValidationSkippedReadbacks++;
@@ -4755,6 +4770,7 @@ static bool R_ModernGLExecutor_QueueGpuDrivenValidationReadback( const modernGLS
 	}
 	stats.gpuDrivenValidationSkippedReadbacks++;
 	return false;
+#endif
 }
 
 static void R_ModernGLExecutor_UpdateGpuDrivenBuffers( modernGLExecutorStats_t &stats, bool forceValidationReadback = false ) {

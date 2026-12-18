@@ -17,8 +17,10 @@ extern idCVar r_glRenderThread;	// gl_RenderThread.cpp
 static const int RENDERER_UPLOAD_MIN_FRAME_BUFFERS = 3;
 static const int RENDERER_UPLOAD_MIN_MEGS = 1;
 static const int RENDERER_UPLOAD_MAX_MEGS = 128;
+#if !defined( OPR06_GLES3 )
 static const int RENDERER_UPLOAD_FENCE_WAIT_RETRIES = 2;
 static const GLuint64 RENDERER_UPLOAD_FENCE_WAIT_NS = 1000000ull;
+#endif
 
 // buffer-name pool limits: per-frame regenerated surfaces are tens to a few
 // hundred KB, so a generous per-buffer cap keeps PurgeAll's world-sized
@@ -558,7 +560,11 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 		glConfig.renderFeatures.persistentMappedUploads &&
 		r_rendererUploadPersistent.GetBool() &&
 		!driverQuirkPersistentDisabled;
+#if defined( OPR06_GLES3 )
+	const bool syncAvailable = false;	// no fence anywhere in the tile renderer's stream (see below)
+#else
 	const bool syncAvailable = caps.hasSync && glFenceSync != NULL && glClientWaitSync != NULL && glDeleteSync != NULL;
+#endif
 	// Persistent mappings reuse the same storage.  Without a complete fence
 	// contract the CPU can overwrite bytes that the GPU is still consuming.
 #if defined( OPR06_GLES3 )
@@ -1109,12 +1115,14 @@ void idUploadManager::ShutdownFrameBuffers( void ) {
 	// GL_ARRAY_BUFFER behind it), so force the unmap binds below to be real
 	idVertexCache::InvalidateBufferBindings();
 	for ( int i = 0; i < RENDERER_UPLOAD_MAX_FRAME_BUFFERS; ++i ) {
+#if !defined( OPR06_GLES3 )
 		if ( frameBuffers[i].fence != NULL ) {
 			if ( glConfig.isInitialized && glDeleteSync != NULL ) {
 				glDeleteSync( frameBuffers[i].fence );
 			}
 			frameBuffers[i].fence = NULL;
 		}
+#endif
 		if ( frameBuffers[i].vbo != 0 ) {
 			if ( frameBuffers[i].mapped != NULL ) {
 				if ( glConfig.isInitialized && glUnmapBuffer != NULL ) {
@@ -1150,6 +1158,7 @@ bool R_RendererUpload_QueryStorage(rendererUploadStorage_t& output) {
 	return rg_uploadManager.QueryStorage(output);
 }
 
+#if !defined( OPR06_GLES3 )
 static bool R_RendererUpload_FenceSignaled( GLenum result ) {
 	return result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED;
 }
@@ -1161,10 +1170,8 @@ static void R_RendererUpload_FailSafeFenceWait( rendererUploadStats_t &stats ) {
 	// A failed sync wait gives us no proof that the mapped range is idle.
 	// Finish is deliberately conservative and only used on this driver-error
 	// path; continuing to write would risk GPU-visible corruption. (The tile
-	// renderer has no persistent storage and no fences: never reached there.)
-#if !defined( OPR06_GLES3 )
+	// renderer has no persistent storage and no fences: none of this is built there.)
 	glFinish();
-#endif
 }
 
 bool idUploadManager::RetireFrameFence( frameBuffer_t &frame, bool allowBlocking ) {
@@ -1225,15 +1232,14 @@ bool idUploadManager::RetireFrameFence( frameBuffer_t &frame, bool allowBlocking
 	const GLenum finalWait = glClientWaitSync( frame.fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED );
 	if ( !R_RendererUpload_FenceSignaled( finalWait ) ) {
 		stats.frameFenceWaitFailures++;
-#if !defined( OPR06_GLES3 )
 		glFinish();
-#endif
 	}
 	glDeleteSync( frame.fence );
 	frame.fence = NULL;
 	stats.frameFencesRetired++;
 	return true;
 }
+#endif
 
 bool idUploadManager::SelectFrameBufferForFrame( int preferredFrameBuffer ) {
 	if ( frameBufferCount <= 0 ) {
@@ -1241,6 +1247,11 @@ bool idUploadManager::SelectFrameBufferForFrame( int preferredFrameBuffer ) {
 	}
 	preferredFrameBuffer = idMath::ClampInt( 0, frameBufferCount - 1, preferredFrameBuffer );
 	currentFrameBuffer = preferredFrameBuffer;
+#if defined( OPR06_GLES3 )
+	// the tile renderer's slots are respecified (orphaned) before each reuse: the driver gives the frame fresh
+	// storage while the GPU still reads the old one, nothing to wait for or to ask the GPU about
+	return true;
+#else
 	if ( RetireFrameFence( frameBuffers[currentFrameBuffer], false ) ) {
 		return true;
 	}
@@ -1258,9 +1269,11 @@ bool idUploadManager::SelectFrameBufferForFrame( int preferredFrameBuffer ) {
 
 	currentFrameBuffer = preferredFrameBuffer;
 	return RetireFrameFence( frameBuffers[currentFrameBuffer], true );
+#endif
 }
 
 void idUploadManager::FenceCurrentFrame( void ) {
+#if !defined( OPR06_GLES3 )
 	if ( path == UPLOAD_PATH_DISABLED || !hasSync || stagingThisFrame ) {
 		return;
 	}
@@ -1278,10 +1291,9 @@ void idUploadManager::FenceCurrentFrame( void ) {
 		stats.frameFenceSubmissionFailures++;
 		stats.frameStalls++;
 		R_RendererMetrics_AddBufferStall();
-#if !defined( OPR06_GLES3 )
 		glFinish();
-#endif
 	}
+#endif
 }
 
 void idUploadManager::UpdateAllocatorStats( void ) {

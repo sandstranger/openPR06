@@ -42,7 +42,7 @@ It is the app's only PREY renderer: the OpenGL module, gl4es for PREY and the AR
 
 | Here | There |
 |------|-------|
-| frame fences, buffer rings for the dynamic vertex, index and uniform data (persistent with `EXT_buffer_storage`, else a CPU copy given to fresh storage of the written size), static buffers grown with `glCopyBufferSubData` | `idGLFrameFenceRing`, `idGLBufferRing` (`OpenGL/BufferObject_GL.cpp`, f56cdb4e) |
+| buffer rings for the dynamic vertex, index and uniform data (never persistent mappings nor frame fences here: a CPU copy given to fresh storage of the written size), static buffers grown with `glCopyBufferSubData` | `idGLFrameFenceRing`, `idGLBufferRing` (`OpenGL/BufferObject_GL.cpp`, f56cdb4e) |
 | uniforms uploaded only when a parameter a program reads changed (change serials) | `RenderProgs_GL.cpp` (7f6f25d1) |
 | render target pool: formats for tiles, targets made on first use and aged out, transient depth/stencil invalidated, MSAA rendered to texture and resolved on the tile | `RenderTargetPool`, `Framebuffer_GL.cpp` (39fa6721, bd55cdd7, 6e380ee8, f5bfe021) |
 | forward multi light interactions: every triangle gets the lights whose triangles hold it (a walk along the surface: light triangles keep its order), the triangles of the same lights are one command with only those lights. BFG drew a model whole and tested volume and facing per pixel: not taken, it differed from one light at a time | `LightBatch*`, `DrawForwardLightBatches`, `R_AppendForwardTris` (5514000c) |
@@ -64,8 +64,11 @@ It is the app's only PREY renderer: the OpenGL module, gl4es for PREY and the AR
   GL_MAP_FLUSH_EXPLICIT_BIT` and `glFlushMappedBufferRange` of the written range (6610d070: the coherent path on Mali).
 - A buffer is orphaned the classic way, `glBufferData(NULL)` then `glMapBufferRange(WRITE | UNSYNCHRONIZED)`; never
   `GL_MAP_INVALIDATE_BUFFER_BIT`, which ghosted frames on Mali (4510158d).
-- `glClientWaitSync` without `GL_SYNC_FLUSH_COMMANDS_BIT`: a flush ends the tile pass (9d11db0c); the frame fences
-  are flushed by the swap that follows them.
+- No fence at all in the frames (2026-12-18): no `glFenceSync` / `glClientWaitSync` polls or waits (a wait stalls the
+  CPU on the GPU, a `GL_SYNC_FLUSH_COMMANDS_BIT` ends the tile pass, 9d11db0c). Streams are respecified before reuse
+  (the frame upload stream's fence path is not built here), the auto exposure stays on the GPU, the checkpoint
+  preview's pixel pack buffer is mapped by the backend three swaps after its read (`SavePreviewCapture.cpp`: the
+  game's thread makes no GL call for it). Left: the `benchmark` command and `recordVideo` (never in play).
 - No `glFlush` / `glFinish`, anywhere (a8b4a518).
 - No streaming into a buffer the GPU still reads, and no extra EGL fence beside Swappy's with window MSAA under
   ANGLE: both broke Mali's render passes there (the app's ANGLE notes).

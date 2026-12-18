@@ -197,7 +197,9 @@ private:
 	struct frameBuffer_t {
 		unsigned int	vbo;
 		byte			*mapped;
-		GLsync			fence;
+#if !defined( OPR06_GLES3 )
+		GLsync			fence;		// the persistent path's alone: the tile renderer never maps persistently, never fences
+#endif
 	};
 
 	// r_glRenderThread: the front end writes a frame's temps into its slot's CPU copy, with no GL call (the
@@ -213,7 +215,9 @@ private:
 	bool CreateFrameBuffers( uploadPath_t requestedPath );
 	void ShutdownFrameBuffers( void );
 	void ResizeFrameStream( void );
+#if !defined( OPR06_GLES3 )
 	bool RetireFrameFence( frameBuffer_t &frame, bool allowBlocking );
+#endif
 	bool SelectFrameBufferForFrame( int preferredFrameBuffer );
 	void FenceCurrentFrame( void );
 	void UpdateAllocatorStats( void );

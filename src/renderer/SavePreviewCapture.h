@@ -1,5 +1,7 @@
-// Backend-owned readback of one ordinary presented frame. All calls run on the
-// render thread. Poll never waits; the mapped bytes live until Release.
+// Backend-owned readback of one ordinary presented frame. OpenGL: Queue runs at
+// the swap on the thread that draws and makes every GL call; Request, Poll and
+// Release are the game's, make none and never wait (no fence: the backend maps
+// the read three swaps later). The mapped bytes live until Release.
 #ifndef OPENQ4_SAVE_PREVIEW_CAPTURE_H
 #define OPENQ4_SAVE_PREVIEW_CAPTURE_H
 bool RB_RequestSavePreview();

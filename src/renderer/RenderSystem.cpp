@@ -2535,9 +2535,16 @@ static byte *R_ResampleCaptureToAspectRGBA( const byte *source, int sourceWidth,
 	return output;
 }
 
-bool idRenderSystemLocal::BeginSavePreview() {
-	// the preview state machine is shared with the frame on the render thread
+// OpenGL: the preview's state is an atomic hand-off with the backend (SavePreviewCapture.cpp), and these make no GL
+// call: the render thread is not waited for, nor the context taken from it. Vulkan's state is the frame's.
+static void R_SavePreviewSync( void ) {
+#if defined( OPENQ4_RENDERER_VK_MODULE )
 	R_RenderThread_Sync( "save preview" );
+#endif
+}
+
+bool idRenderSystemLocal::BeginSavePreview() {
+	R_SavePreviewSync();
 	return glConfig.isInitialized && RB_RequestSavePreview();
 }
 
@@ -2555,7 +2562,7 @@ static bool R_IsJpegCapturePath( const char *fileName ) {
 }
 
 int idRenderSystemLocal::PollSavePreview( const char *fileName ) {
-	R_RenderThread_Sync( "save preview" );
+	R_SavePreviewSync();
 	const byte *pixels = NULL;
 	int width = 0, height = 0;
 	bool topDown = false, bgra = false;
@@ -2575,7 +2582,7 @@ int idRenderSystemLocal::PollSavePreview( const char *fileName ) {
 }
 
 void idRenderSystemLocal::CancelSavePreview() {
-	R_RenderThread_Sync( "save preview" );
+	R_SavePreviewSync();
 	RB_ReleaseSavePreview();
 }
 
