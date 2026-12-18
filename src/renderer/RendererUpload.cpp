@@ -27,7 +27,6 @@ static const int RENDERER_UPLOAD_MIN_FRAME_BUFFERS = 3;
 static const int RENDERER_UPLOAD_GLES3_FRAME_BUFFERS = 4;
 static const int RENDERER_UPLOAD_MIN_MEGS = 1;
 static const int RENDERER_UPLOAD_MAX_MEGS = 128;
-static const int RENDERER_UPLOAD_FENCE_WAIT_RETRIES = 2;
 static const GLuint64 RENDERER_UPLOAD_FENCE_WAIT_NS = 1000000ull;
 
 // buffer-name pool limits: per-frame regenerated surfaces are tens to a few
@@ -855,7 +854,9 @@ void idUploadManager::BeginFrame( int frameCount ) {
 	const int preferredFrameBuffer = frameCount % frameBufferCount;
 	currentFrameBuffer = preferredFrameBuffer;
 	const unsigned long long retirementBegin = R_RendererMetrics_CpuClock();
-	if ( path == UPLOAD_PATH_PERSISTENT && frameBuffers[preferredFrameBuffer].fence != NULL ) {
+	const bool backendOwnsPreferredSlot = R_RenderThread_InFlightUploadFrameBuffer() == preferredFrameBuffer;
+	if ( path == UPLOAD_PATH_PERSISTENT &&
+			( frameBuffers[preferredFrameBuffer].fence != NULL || backendOwnsPreferredSlot ) ) {
 		// The frontend can overlap the backend. Do not poll a GL fence from this
 		// thread: after the handoff the context may be unowned or already moving
 		// to the render thread. Retire only a previously submitted slot on the
@@ -1271,26 +1272,20 @@ bool idUploadManager::RetireFrameFence( frameBuffer_t &frame, bool allowBlocking
 		return true;
 	}
 
+	const auto retire = [&frame, this]() {
+		glDeleteSync( frame.fence );
+		frame.fence = NULL;
+		stats.frameFencesRetired++;
+		return true;
+	};
+
 	const GLenum quickWait = glClientWaitSync( frame.fence, 0, 0 );
 	if ( R_RendererUpload_FenceSignaled( quickWait ) ) {
-		glDeleteSync( frame.fence );
-		frame.fence = NULL;
-		stats.frameFencesRetired++;
-		return true;
+		return retire();
 	}
-	if ( quickWait == GL_WAIT_FAILED ) {
+	if ( quickWait == GL_WAIT_FAILED || quickWait != GL_TIMEOUT_EXPIRED ) {
 		R_RendererUpload_FailSafeFenceWait( stats );
-		glDeleteSync( frame.fence );
-		frame.fence = NULL;
-		stats.frameFencesRetired++;
-		return true;
-	}
-	if ( quickWait != GL_TIMEOUT_EXPIRED ) {
-		R_RendererUpload_FailSafeFenceWait( stats );
-		glDeleteSync( frame.fence );
-		frame.fence = NULL;
-		stats.frameFencesRetired++;
-		return true;
+		return retire();
 	}
 
 	stats.frameFenceTimeouts++;
@@ -1298,45 +1293,37 @@ bool idUploadManager::RetireFrameFence( frameBuffer_t &frame, bool allowBlocking
 		return false;
 	}
 
+	// Wait for this slot's fence, not the entire GL command queue. A fixed
+	// retry count followed by glFinish stalls unrelated work and can destroy
+	// CPU/GPU overlap precisely when the renderer is under load.
 	stats.frameFenceWaits++;
-	for ( int retry = 0; retry < RENDERER_UPLOAD_FENCE_WAIT_RETRIES; ++retry ) {
-		const GLenum boundedWait = glClientWaitSync( frame.fence, GL_SYNC_FLUSH_COMMANDS_BIT, RENDERER_UPLOAD_FENCE_WAIT_NS );
-		if ( R_RendererUpload_FenceSignaled( boundedWait ) ) {
-			glDeleteSync( frame.fence );
-			frame.fence = NULL;
-			stats.frameFencesRetired++;
-			return true;
+	bool stallRecorded = false;
+	for ( ;; ) {
+		const GLenum waitResult = glClientWaitSync(
+			frame.fence, GL_SYNC_FLUSH_COMMANDS_BIT, RENDERER_UPLOAD_FENCE_WAIT_NS );
+		if ( R_RendererUpload_FenceSignaled( waitResult ) ) {
+			return retire();
 		}
-		if ( boundedWait == GL_WAIT_FAILED ) {
-			R_RendererUpload_FailSafeFenceWait( stats );
-			glDeleteSync( frame.fence );
-			frame.fence = NULL;
-			stats.frameFencesRetired++;
-			return true;
-		}
-		if ( boundedWait == GL_TIMEOUT_EXPIRED ) {
+		if ( waitResult == GL_TIMEOUT_EXPIRED ) {
 			stats.frameFenceTimeouts++;
+			if ( !stallRecorded ) {
+				stats.frameStalls++;
+				R_RendererMetrics_AddBufferStall();
+				stallRecorded = true;
+			}
+			continue;
 		}
-	}
 
-	stats.frameStalls++;
-	R_RendererMetrics_AddBufferStall();
-#if defined( OPR06_GLES3 )
-	// ES clients use bounded waits; if the slot is still busy, finish rather than
-	// relying on GL_TIMEOUT_IGNORED in glClientWaitSync.
-	stats.frameFenceWaitFailures++;
-	glFinish();
-#else
-	const GLenum finalWait = glClientWaitSync( frame.fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED );
-	if ( !R_RendererUpload_FenceSignaled( finalWait ) ) {
+		// Only a failed/invalid wait loses the proof of completion. In that
+		// driver-error case retain the conservative whole-queue fallback.
 		stats.frameFenceWaitFailures++;
+		if ( !stallRecorded ) {
+			stats.frameStalls++;
+			R_RendererMetrics_AddBufferStall();
+		}
 		glFinish();
+		return retire();
 	}
-#endif
-	glDeleteSync( frame.fence );
-	frame.fence = NULL;
-	stats.frameFencesRetired++;
-	return true;
 }
 
 bool idUploadManager::SelectFrameBufferForFrame( int preferredFrameBuffer ) {

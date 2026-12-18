@@ -128,6 +128,7 @@ static int							rt_backEndMsec = 0;
 // has already finished. Clearing this on the worker loses the completion when
 // a short frame finishes before the next Sync (including its errors/def ops).
 static std::atomic<bool>			rt_inFlight( false );
+static std::atomic<int>			rt_uploadFrameBuffer( -1 );
 
 // counters for renderThreadStats; main thread only
 static int							rt_framesThreaded = 0;
@@ -239,6 +240,13 @@ bool R_RenderThread_InFlight( void ) {
 	return rt_inFlight.load( std::memory_order_acquire );
 }
 
+int R_RenderThread_InFlightUploadFrameBuffer( void ) {
+	if ( !rt_inFlight.load( std::memory_order_acquire ) ) {
+		return -1;
+	}
+	return rt_uploadFrameBuffer.load( std::memory_order_acquire );
+}
+
 bool R_RenderThread_OverlapRequested( void ) {
 	if ( R_RenderThread_OnRenderThread() ) return rt_frontEndOverlap;
 	return RT_ModeCvar().GetInteger() == 2 && !r_lockSurfaces.GetBool();
@@ -301,6 +309,7 @@ bool R_RenderThread_Begin( const emptyCommand_t *cmds ) {
 	R_CountFrameData();
 	R_TemporalPresentation_SubmitFrame();
 	rt_frame = frameData;
+	rt_uploadFrameBuffer.store( rt_frame != NULL ? rt_frame->uploadFrameBuffer : -1, std::memory_order_release );
 	rt_primaryView = tr.primaryView;
 	rt_takingScreenshot = tr.takingScreenshot;
 	rt_frontEndOverlap = R_RenderThread_OverlapRequested();
@@ -375,6 +384,7 @@ void R_RenderThread_Sync( const char *reason ) {
 	// Release ownership before completion: frame/cache retirement calls Sync,
 	// and applying queued world updates must take their immediate paths.
 	rt_inFlight.store( false, std::memory_order_release );
+	rt_uploadFrameBuffer.store( -1, std::memory_order_release );
 	rt_framesCompleted++;
 	rt_syncWaitUsec += static_cast<long long>( R_RendererMetrics_CpuClock() - waitStart );	// microseconds
 	if ( idStr::Cmp( reason, "frame" ) != 0 ) {
