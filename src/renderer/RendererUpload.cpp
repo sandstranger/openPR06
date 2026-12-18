@@ -932,7 +932,7 @@ bool idUploadManager::AllocFrameTemp( void *data, int bytes, int alignment, rend
 			GL_ARRAY_BUFFER,
 			offset,
 			bytes,
-			GL_MAP_WRITE_BIT | GL_MAP_INVALIDATE_RANGE_BIT | GL_MAP_UNSYNCHRONIZED_BIT );
+			GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT );
 		if ( mapped != NULL ) {
 			SIMDProcessor->Memcpy( mapped, data, bytes );
 			if ( glUnmapBuffer( GL_ARRAY_BUFFER ) == GL_FALSE ) {
