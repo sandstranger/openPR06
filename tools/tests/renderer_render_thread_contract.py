@@ -148,25 +148,30 @@ def check_upload_shutdown_admission() -> None:
 def check_gles3_upload_policy() -> None:
     upload = read(RENDERER / "RendererUpload.cpp")
     quirks = read(RENDERER / "RendererCaps.cpp")
-    require(quirks, '"ANGLE",\n\t\t"",\n\t\tRENDERER_DRIVER_QUIRK_DISABLE_PERSISTENT_UPLOADS',
+    require(quirks, '"ANGLE",\\n\\t\\t"",\\n\\t\\tRENDERER_DRIVER_QUIRK_DISABLE_PERSISTENT_UPLOADS',
             "ANGLE avoids persistent mapped buffers and uses the orphaned map-range stream")
-    require(function_body(upload, "void idUploadManager::Init("),
-            "!driverQuirkPersistentDisabled",
-            "the ANGLE driver quirk is applied before persistent storage selection")
     init = function_body(upload, "void idUploadManager::Init(")
+    require(init, "const bool persistentUploadsAllowedForPlatform = false;",
+            "GLES3 keeps the staged map-range path instead of persistent mapping")
+    require(init, "&& persistentUploadsAllowedForPlatform;",
+            "persistent storage cannot be selected by the GLES3 upload policy")
+    require(init, "!driverQuirkPersistentDisabled",
+            "the ANGLE driver quirk is applied before persistent storage selection")
     require(init, "const bool lowOverheadPersistentDefault = persistentUploadsRequested;",
-            "GLES3 may retain persistent storage when the driver exposes the full contract")
+            "the selected upload path is reflected in the persistent-default diagnostic")
     staged = function_body(upload, "bool idUploadManager::StagingWanted(")
-    require(staged, "return path != UPLOAD_PATH_DISABLED && frameBufferCount >= 2;",
-            "GLES3 stages CPU writes even when their destination is persistently mapped")
+    require(staged, "path != UPLOAD_PATH_PERSISTENT",
+            "GLES3 stages only orphaned streaming uploads, never persistent mapped slots")
     flush_staged = function_body(upload, "void idUploadManager::FlushStagedFrame(")
-    require(flush_staged, "if ( path == UPLOAD_PATH_PERSISTENT )",
-            "persistent GLES3 uses a staged copy into the still-mapped VBO")
-    require_order(flush_staged, "SIMDProcessor->Memcpy( frame.mapped + slot.flushed",
-                  "frame.mappedWrittenBytes = Max(", "staged data is copied before its mapped dirty range is published")
+    require(flush_staged, "glBufferDataARB( GL_ARRAY_BUFFER_ARB, (GLsizeiptrARB)stats.ringSizeBytes, NULL, GL_STREAM_DRAW_ARB );",
+            "the GLES3 streaming path orphans its selected frame buffer before reuse")
+    require_order(flush_staged,
+                  "glBufferDataARB( GL_ARRAY_BUFFER_ARB, (GLsizeiptrARB)stats.ringSizeBytes, NULL, GL_STREAM_DRAW_ARB );",
+                  "glBufferSubDataARB( GL_ARRAY_BUFFER_ARB, slot.flushed",
+                  "staged bytes are uploaded after fresh storage is established")
     backend = function_body(upload, "void idUploadManager::BackEndFrameBegin(")
     require_order(backend, "FlushStagedFrame( frameBufferIndex );", "FlushPersistentFrame( frameBufferIndex );",
-                  "the frame batch is copied before one persistent-range flush")
+                  "the frame's staged data is submitted before any persistent flush fallback")
     vertex_cache = read(RENDERER / "VertexCache.cpp")
     alloc = function_body(vertex_cache, "vertCache_t *idVertexCache::AllocFrameTemp(")
     require(alloc, "#if !defined( OPR06_GLES3 )",
@@ -175,7 +180,6 @@ def check_gles3_upload_policy() -> None:
     bind = function_body(geometry, "bool RB_GLES3_BindDrawVerts( const srfTriangles_t *tri, bool needsLighting )")
     require_order(bind, "R_CreatePackedSurfaceFrameCaches(", "R_RendererUpload_FlushFrameWrites();",
                   "backend-generated packed geometry is flushed after creation and before it is consumed")
-
 
 def check_upload_frame_isolation() -> None:
     upload = read(RENDERER / "RendererUpload.cpp")

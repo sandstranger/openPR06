@@ -600,10 +600,18 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 
 	const bool driverQuirkPersistentDisabled =
 		( RendererDriverQuirks_LastReport().flags & RENDERER_DRIVER_QUIRK_DISABLE_PERSISTENT_UPLOADS ) != 0;
+#if defined( OPR06_GLES3 )
+	// Native GLES3 keeps the orphaned map-range stream. Persistent mappings
+	// and per-slot fence retirement regress mobile frame pacing on this path.
+	const bool persistentUploadsAllowedForPlatform = false;
+#else
+	const bool persistentUploadsAllowedForPlatform = true;
+#endif
 	const bool persistentUploadsRequested =
 		glConfig.renderFeatures.persistentMappedUploads &&
 		r_rendererUploadPersistent.GetBool() &&
-		!driverQuirkPersistentDisabled;
+		!driverQuirkPersistentDisabled &&
+		persistentUploadsAllowedForPlatform;
 	const bool lowOverheadPersistentDefault = persistentUploadsRequested;
 	const bool syncAvailable = caps.hasSync && glFenceSync != NULL && glClientWaitSync != NULL && glDeleteSync != NULL;
 	const int coherentChoice = idMath::ClampInt( -1, 1, r_rendererUploadPersistentCoherent.GetInteger() );
@@ -669,6 +677,14 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 		common->Printf(
 			"Renderer upload manager: persistent mapped uploads disabled by driver quirk; using the orphaned map-range stream without persistent-path fences for capture interoperability\n" );
 	}
+
+
+#if defined( OPR06_GLES3 )
+	if ( glConfig.renderFeatures.persistentMappedUploads && r_rendererUploadPersistent.GetBool() ) {
+		common->Printf(
+			"Renderer upload manager: persistent mapping disabled for GLES3; using staged orphaned map-range uploads\\n" );
+	}
+#endif
 
 	bool created = requestedPath != UPLOAD_PATH_DISABLED && storage.generation && CreateFrameBuffers(requestedPath);
 	if ( !created && requestedPath == UPLOAD_PATH_PERSISTENT &&
@@ -1543,10 +1559,10 @@ be rewritten by the next front end under its own upload, so it needs two.
 */
 bool idUploadManager::StagingWanted( void ) const {
 #if defined( OPR06_GLES3 )
-	// Keep CPU writes cacheable even when the destination is persistently
-	// mapped. The backend copies the completed frame batch into that mapping
-	// and publishes one dirty range instead of flushing every small allocation.
-	return path != UPLOAD_PATH_DISABLED && frameBufferCount >= 2;
+	// GLES3 uses orphaned map-range storage, never a persistent mapped slot.
+	// Stage CPU writes in cacheable memory and publish them to fresh storage
+	// once per backend frame, without persistent-path fence waits.
+	return path != UPLOAD_PATH_DISABLED && path != UPLOAD_PATH_PERSISTENT && frameBufferCount >= 2;
 #elif defined( OPR06_GL_RENDER_THREAD_MODULE )
 	return r_glRenderThread.GetInteger() != 0 && path != UPLOAD_PATH_DISABLED && path != UPLOAD_PATH_PERSISTENT
 		&& frameBufferCount >= 2;
