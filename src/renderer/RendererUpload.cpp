@@ -1572,6 +1572,23 @@ int idUploadManager::StagedFrameBuffer( int frameBufferIndex ) const {
 			staged[frameBufferIndex].active ? frameBufferIndex : -1;
 }
 
+bool idUploadManager::CanQueueGpuSkinning( int frameBufferIndex ) const {
+	if ( frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ) {
+		return false;
+	}
+	if ( staged[frameBufferIndex].active ) {
+		return true;
+	}
+#if defined( OPR06_GLES3 )
+	// Persistent GLES slots can reserve GPU-written output ranges in the same
+	// retired per-frame buffer. Use the same cached-source/palette-batch path as
+	// staged streaming instead of uploading bind pose and weights every frame.
+	return path == UPLOAD_PATH_PERSISTENT;
+#else
+	return false;
+#endif
+}
+
 /*
 ====================
 idUploadManager::FlushStagedFrame
@@ -1665,9 +1682,9 @@ void R_RendererUpload_FenceFrame( int frameBufferIndex, uint64_t frameSerial ) {
 	rg_uploadManager.FenceFrame( frameBufferIndex, frameSerial );
 }
 
-bool R_RendererUpload_FrameTempsStaged( void ) {
-	return rg_uploadManager.StagedFrameBuffer(
-		rg_uploadManager.ActiveFrameBufferIndex() ) >= 0;
+bool R_RendererUpload_CanQueueGpuSkinning( void ) {
+	return rg_uploadManager.CanQueueGpuSkinning(
+		rg_uploadManager.ActiveFrameBufferIndex() );
 }
 
 void R_RendererUpload_EndFrame( void ) {

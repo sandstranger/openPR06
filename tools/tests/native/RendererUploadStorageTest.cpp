@@ -146,7 +146,7 @@ static void Failures(){
         Reset();gl.failure=failure;gl.failAt=at;gl.persistentOnly=true;
         idUploadManager manager;manager.Init(Caps(3));rendererUploadStorage_t out{};CHECK(manager.QueryStorage(out));
         CHECK(out.path==2&&out.persistentFallback&&!manager.hasSync&&!manager.stats.fenceSyncAvailable);
-        CHECK(!manager.stats.persistentMapped&&!manager.ring.persistentMapped&&!manager.allocator.persistentMapped);
+        CHECK(!manager.stats.persistentMapped&&!manager.ring[0].persistentMapped&&!manager.allocator.persistentMapped);
         CHECK(gl.buffers.size()==3);manager.Shutdown();CHECK(gl.allocated==gl.deleted&&gl.mapped==gl.unmapped);
     }
     Reset();gl.failure="allocate";gl.failAt=-1;idUploadManager manager;manager.Init(Caps(3));Refused(manager);

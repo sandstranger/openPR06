@@ -183,6 +183,7 @@ public:
 	int ActiveFrameBufferIndex( void ) const;
 	uint64_t FrameSerial( void ) const;
 	int StagedFrameBuffer( int frameBufferIndex ) const;
+	bool CanQueueGpuSkinning( int frameBufferIndex ) const;
 	// backend: publish explicit-flush persistent writes and upload any CPU-staged data
 	void FlushPersistentFrame( int frameBufferIndex );
 	void FlushStagedFrame( int frameBufferIndex );
@@ -274,8 +275,8 @@ void R_RendererUpload_FlushStagedFrame( int frameBufferIndex );
 void R_RendererUpload_FlushFrameWrites( void );
 void R_RendererUpload_FenceFrame( int frameBufferIndex, uint64_t frameSerial );
 void R_RendererUpload_CompleteUnusedFrame( int frameBufferIndex, uint64_t frameSerial );
-// this frame's temps are staged: one built while the previous frame renders is as safe as an inline one
-bool R_RendererUpload_FrameTempsStaged( void );
+// GPU skinning may queue against this frame's slot when CPU-staged or persistent-mapped output is available.
+bool R_RendererUpload_CanQueueGpuSkinning( void );
 bool R_RendererUpload_AllocFrameTemp( void *data, int bytes, int alignment, rendererUploadAllocation_t &allocation );
 // a range of this frame's staged stream the GPU fills before the frame's draws (GPU skinning): nothing is uploaded for
 // it. False when the frame is not staged or the stream is full.

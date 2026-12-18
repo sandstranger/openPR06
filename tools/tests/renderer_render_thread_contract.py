@@ -173,8 +173,42 @@ def check_upload_frame_isolation() -> None:
     require(alloc, "staged[frameBufferIndex].active", "staging state is selected by frame ownership")
     require(function_body(upload, "void R_RendererUpload_FlushFrameWrites("),
             "ActiveFrameBufferIndex()", "persistent flush targets the executing frame slot")
-    require(function_body(upload, "bool R_RendererUpload_FrameTempsStaged("),
-            "ActiveFrameBufferIndex()", "GPU skinning selects staging for its own frame")
+    require(function_body(upload, "bool R_RendererUpload_CanQueueGpuSkinning("),
+            "ActiveFrameBufferIndex()", "GPU skinning queue eligibility uses the executing frame slot")
+
+def check_gpu_skinning_persistent_queue() -> None:
+    upload = read(RENDERER / "RendererUpload.cpp")
+    queue = function_body(upload, "bool idUploadManager::CanQueueGpuSkinning(")
+    require(queue, "staged[frameBufferIndex].active", "staged streaming can queue GPU skinning")
+    require(queue, "path == UPLOAD_PATH_PERSISTENT", "persistent GLES slots can queue GPU skinning")
+    prepare = function_body(read(RENDERER / "OpenGL" / "GpuSkinningGL.cpp"),
+                            "bool R_BackendGpuSkinning_PrepareAmbientCache(")
+    require(prepare, "R_RendererUpload_CanQueueGpuSkinning()",
+            "persistent mapping retains cached bind-pose and weight buffers")
+    require(prepare, "R_GpuSkinningGL_QueueAmbientCache( tri, surface )",
+            "per-surface uploads are queued for the backend batch")
+    queue_body = function_body(read(RENDERER / "OpenGL" / "GpuSkinningGL.cpp"),
+                               "static bool R_GpuSkinningGL_QueueAmbientCache(")
+    require(queue_body, "vertexCache.ReserveFrameTemp( outputBytes )",
+            "GPU writes into the retired frame slot without CPU-uploading output")
+    backend = function_body(upload, "void idUploadManager::BackEndFrameBegin(")
+    require_order(backend, "FlushPersistentFrame( frameBufferIndex );", "R_GpuSkinningGL_RunQueued();",
+                  "persistent inputs are visible before batched skinning dispatch")
+
+
+def check_persistent_save_preview_readback() -> None:
+    capture = read(RENDERER / "SavePreviewCapture.cpp")
+    direct = function_body(capture, "static bool RB_QueueSavePreviewReadCpu(")
+    require(direct, "glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, 0 )",
+            "direct save readback never maps a second PBO alongside persistent buffers")
+    require(direct, "glReadPixels( 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, readback )",
+            "save preview pixels are read directly to CPU memory")
+    require(direct, "SAVE_PREVIEW_MAPPED", "the game sees only a completed CPU readback")
+    queue = function_body(capture, "static void RB_QueueSavePreviewRead(")
+    require(queue, "R_RendererUpload_Stats().persistentMapped",
+            "the direct readback is limited to the persistent-mapped path")
+    require(queue, "RB_QueueSavePreviewReadCpu(", "persistent saves avoid the PBO map path")
+
 
 def check_world() -> None:
     for path, signature in (("RenderWorld_load.cpp", "void idRenderWorldLocal::FreeDefs("),
@@ -352,6 +386,8 @@ def main() -> int:
     check_upload_shutdown_admission()
     check_gles3_upload_policy()
     check_upload_frame_isolation()
+    check_gpu_skinning_persistent_queue()
+    check_persistent_save_preview_readback()
     check_world()
     check_vulkan()
     check_console()

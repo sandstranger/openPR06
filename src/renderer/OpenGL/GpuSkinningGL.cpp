@@ -311,8 +311,8 @@ static gpuSkinningSource_t *R_GpuSkinningGL_Source( uint32 id, const gpuSkinning
 ====================
 R_GpuSkinningGL_QueueAmbientCache
 
-The front end of a staged frame: the surface gets its vertex cache now, the
-backend fills it before anything draws from it. No GL call is made.
+The front end reserves a frame-slot output range and records the surface job.
+The backend fills it before anything draws from it. No per-surface GL call is made.
 ====================
 */
 static bool R_GpuSkinningGL_QueueAmbientCache( srfTriangles_t *tri, const gpuSkinningSurface_t &surface ) {
@@ -375,8 +375,8 @@ static bool R_GpuSkinningGL_QueueAmbientCache( srfTriangles_t *tri, const gpuSki
 ====================
 R_GpuSkinningGL_TakeQueued
 
-The backend of the frame staged in that slot (-1: not staged), before it
-applies the front end's static buffers.
+The backend of the frame owning that slot, before it applies deferred static
+buffers. Persistent and CPU-staged slots both queue here.
 ====================
 */
 bool R_GpuSkinningGL_TakeQueued( int frameBufferIndex ) {
@@ -581,7 +581,7 @@ bool R_BackendGpuSkinning_PrepareAmbientCache( srfTriangles_t *tri, bool needsLi
 		R_GpuSkinning_RecordFallback( GPU_SKINNING_FALLBACK_JOINT_COUNT );
 		return false;
 	}
-	if ( R_RendererUpload_FrameTempsStaged() ) {
+	if ( R_RendererUpload_CanQueueGpuSkinning() ) {
 		return R_GpuSkinningGL_QueueAmbientCache( tri, surface );
 	}
 
