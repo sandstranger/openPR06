@@ -656,6 +656,8 @@ GLuint			RB_GLES3_FrameColorInPlace( int &width, int &height );
 // the last draws of a frame go straight into the window (gles3_Targets.cpp's "The frame in the window")
 bool			RB_GLES3_FrameCanMoveToWindow( void );
 void			RB_GLES3_MoveFrameToWindow( bool depthRead );
+bool			RB_GLES3_FrameCanResolveToWindowFetch( void );
+bool			RB_GLES3_ResolveFrameToWindowFetch( void );
 void			RB_GLES3_DiscardFrameDepth( void );
 bool			RB_GLES3_ViewCoversFrame( const viewDef_t *view );
 GLuint			RB_GLES3_FrameColorResolved( int &width, int &height );
