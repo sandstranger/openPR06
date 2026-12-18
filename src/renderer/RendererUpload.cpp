@@ -600,10 +600,18 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 
 	const bool driverQuirkPersistentDisabled =
 		( RendererDriverQuirks_LastReport().flags & RENDERER_DRIVER_QUIRK_DISABLE_PERSISTENT_UPLOADS ) != 0;
+#if defined( OPR06_GLES3 )
+	// Native GLES uses the staged, orphaned map-range stream. Persistent
+	// mapping disables that staging path and regresses mobile frame pacing.
+	const bool persistentUploadsAllowedForPlatform = false;
+#else
+	const bool persistentUploadsAllowedForPlatform = true;
+#endif
 	const bool persistentUploadsRequested =
 		glConfig.renderFeatures.persistentMappedUploads &&
 		r_rendererUploadPersistent.GetBool() &&
-		!driverQuirkPersistentDisabled;
+		!driverQuirkPersistentDisabled &&
+		persistentUploadsAllowedForPlatform;
 	const bool lowOverheadPersistentDefault = persistentUploadsRequested;
 	const bool syncAvailable = caps.hasSync && glFenceSync != NULL && glClientWaitSync != NULL && glDeleteSync != NULL;
 	const int coherentChoice = idMath::ClampInt( -1, 1, r_rendererUploadPersistentCoherent.GetInteger() );
@@ -669,6 +677,12 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 		common->Printf(
 			"Renderer upload manager: persistent mapped uploads disabled by driver quirk; using the orphaned map-range stream without persistent-path fences for capture interoperability\n" );
 	}
+#if defined( OPR06_GLES3 )
+	if ( glConfig.renderFeatures.persistentMappedUploads && r_rendererUploadPersistent.GetBool() ) {
+		common->Printf(
+			"Renderer upload manager: persistent mapping disabled for GLES3; using staged orphaned map-range uploads\n" );
+	}
+#endif
 
 	bool created = requestedPath != UPLOAD_PATH_DISABLED && storage.generation && CreateFrameBuffers(requestedPath);
 	if ( !created && requestedPath == UPLOAD_PATH_PERSISTENT &&
