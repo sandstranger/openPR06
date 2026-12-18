@@ -7243,12 +7243,12 @@ void idRenderSystemLocal::Clear( void ) {
 	primaryView = NULL;
 	ResetSpecialEffects();
 	specialBlurDepthImage = NULL;
-	specialBlurDepthStencilImage = NULL;
+	specialBlurDepthAttachmentImage = NULL;
 	specialBlurImage = NULL;
 	specialBlurDepthRenderTexture = NULL;
 	specialBlurRenderTexture = NULL;
 	specialALDepthImage = NULL;
-	specialALDepthStencilImage = NULL;
+	specialALDepthAttachmentImage = NULL;
 	specialALDepthRenderTexture = NULL;
 	specialALLightImage = NULL;
 	defaultMaterial = NULL;
