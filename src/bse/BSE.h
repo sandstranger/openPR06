@@ -20,6 +20,9 @@ class rvDeclEffect;
 class rvBSE;
 class rvBSEManagerLocal;
 
+// Effective per-segment particle allocation cap (reduced on Android).
+int BSE_GetSegmentParticleCap(void);
+
 // Referenced classes
 class rvRenderModelBSE;
 class idRenderModel;

@@ -23,11 +23,18 @@
 #include "../renderer/tr_local.h"
 #include "../framework/Session.h"
 
-namespace {
-ID_INLINE int GetSegmentParticleCap() {
-	return idMath::ClampInt(0, MAX_PARTICLES, bse_maxParticles.GetInteger());
+int BSE_GetSegmentParticleCap(void) {
+	const int configuredCap = idMath::ClampInt(0, MAX_PARTICLES, bse_maxParticles.GetInteger());
+#if defined(__ANDROID__)
+	// Match idDeclParticle's Android budget: reduce per-stage/per-effect particle fill by 1.5x.
+	if (configuredCap > 1) {
+		return Max(1, idMath::Ftoi(configuredCap * (1.0f / 1.5f)));
+	}
+#endif
+	return configuredCap;
 }
 
+namespace {
 ID_INLINE int BSE_ClampGeometryCapacity(int minimum, int maximum, int64_t count) {
 	if (count <= minimum) {
 		return minimum;
@@ -344,7 +351,7 @@ bool rvSegment::Check(rvBSE* effect, float time, float offset) {
 		}
 
 		int spawned = 0;
-		const int maxSpawnPerService = GetSegmentParticleCap();
+		const int maxSpawnPerService = BSE_GetSegmentParticleCap();
 		while (spawnTime < spawnEnd && spawned < maxSpawnPerService) {
 			if (!SpawnParticle(effect, st, spawnTime, vec3_origin, mat3_identity)) {
 				if (interval > 0.0f) {
@@ -374,7 +381,7 @@ bool rvSegment::Check(rvBSE* effect, float time, float offset) {
 		if (pt && pt->GetType() != PTYPE_NONE && pt->GetType() == mParticleType) {
 			// Truncated, so a count range of a,b yields a to b-1 particles.
 			const int count = static_cast<int>(AttenuateCount(effect, st, mCount.x, mCount.y));
-			SpawnParticles(effect, st, mSegStartTime, idMath::ClampInt(0, GetSegmentParticleCap(), count));
+			SpawnParticles(effect, st, mSegStartTime, idMath::ClampInt(0, BSE_GetSegmentParticleCap(), count));
 		}
 		SetExpired(true);
 		return true;
@@ -504,7 +511,7 @@ void rvSegment::CalcCounts(rvBSE* effect, float time) {
 	}
 	const float particleMaxDuration = st->mParticleTemplate.GetMaxDuration() + BSE_FUTURE;
 	const float effectMinDuration = mEffectDecl ? mEffectDecl->GetMinDuration() : 0.0f;
-	const int particleCap = GetSegmentParticleCap();
+	const int particleCap = BSE_GetSegmentParticleCap();
 	float trailDuration = 0.0f;
 
 	auto clampCeilCount = [particleCap](float value, int add) -> int {
