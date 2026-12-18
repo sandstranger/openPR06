@@ -4,6 +4,7 @@
 #include "../tr_local.h"
 #if defined( OPR06_GL_RENDER_THREAD_MODULE )
 #include "../RendererMetrics.h"
+#include <functional>
 #if defined( OPR06_ANDROID_RENDERER )
 #include <SDL3/SDL.h>
 #include <dlfcn.h>
