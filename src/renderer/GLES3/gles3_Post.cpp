@@ -118,6 +118,8 @@
 #include "../../idlib/precompiled.h"
 #pragma hdrstop
 
+#include <atomic>
+
 #include "gles3_local.h"
 #include "../GLStateCache.h"
 #include "../RenderTexture.h"
@@ -193,7 +195,6 @@ static const int GLES3_BLOOM_LEVELS = 5;
 // draw_common.cpp's RB_BLOOM_BASE_WEIGHTS
 static const float gles3BloomBaseWeights[GLES3_BLOOM_LEVELS] = { 0.34f, 0.24f, 0.17f, 0.14f, 0.11f };
 static const int GLES3_LUMINANCE_LEVELS = 16;		// halvings down to one texel
-static const int GLES3_LUMINANCE_READBACKS = 3;
 
 struct gles3PostTarget_t {
 	GLuint				fbo;
@@ -316,24 +317,28 @@ struct gles3MotionFrame_t {
 	bool					objectVectors;
 };
 
-// auto exposure: the readback ring and the adaptation (draw_common.cpp's rbHDR*)
-struct gles3ExposureReadback_t {
-	GLuint		buffer;
-	GLsync		fence;
-};
-static gles3ExposureReadback_t	gles3ExposureReadbacks[GLES3_LUMINANCE_READBACKS];
-static int						gles3ExposureNext = 0;
-static bool						gles3ExposureInitialized = false;
-static float					gles3ExposureAdapted = 1.0f;
+// auto exposure (draw_common.cpp's rbHDR*) on the GPU alone: the luminance pyramid's last level eases the exposure
+// from one of these 1x1 RG32F targets into the other (r the exposure, g the average luminance) and the composite reads
+// it in its vertex shader. No readback, no fence, no mapped buffer: the CPU never waits for nor polls the GPU for it.
+// Held across frames like the depth of field focus (RB_GLES3_PostAgeHeldTargets)
+static GLuint					gles3ExposureTexture[2];
+static GLuint					gles3ExposureFbo[2];
+static int						gles3ExposureCurrent = 0;
+static bool						gles3ExposureValid = false;	// gles3ExposureTexture[gles3ExposureCurrent] holds an exposure
+static bool						gles3ExposureBroken = false;	// the context renders into no RG32F target
 static float					gles3ExposureLastTime = 0.0f;
-static float					gles3ExposureLastLuminance = 1.0f;
+static int						gles3ExposureLastFrame = 0;	// backEnd.frameCount when the adaptation last ran
+static std::atomic<bool>		gles3ExposurePrintRequest( false );	// gfxInfo (the game's thread): read the values back once
 
 static void RB_GLES3_PostCheckContext( void ) {
 	if ( gles3PostGeneration != tr.glContextGeneration ) {
 		memset( &gles3SceneCopy, 0, sizeof( gles3SceneCopy ) );
 		memset( gles3BloomTargets, 0, sizeof( gles3BloomTargets ) );
 		memset( gles3LuminanceTargets, 0, sizeof( gles3LuminanceTargets ) );
-		memset( gles3ExposureReadbacks, 0, sizeof( gles3ExposureReadbacks ) );
+		memset( gles3ExposureTexture, 0, sizeof( gles3ExposureTexture ) );
+		memset( gles3ExposureFbo, 0, sizeof( gles3ExposureFbo ) );
+		gles3ExposureValid = false;
+		gles3ExposureBroken = false;
 		memset( &gles3SSAODepth, 0, sizeof( gles3SSAODepth ) );
 		memset( &gles3SSAOOcclusion, 0, sizeof( gles3SSAOOcclusion ) );
 		memset( &gles3SSAOFilter, 0, sizeof( gles3SSAOFilter ) );
@@ -351,7 +356,6 @@ static void RB_GLES3_PostCheckContext( void ) {
 		gles3MotionVectorsValid = false;
 		memset( &gles3CelWorldDepth, 0, sizeof( gles3CelWorldDepth ) );
 		gles3CelWorldView = NULL;
-		gles3ExposureNext = 0;
 		gles3PostGeneration = tr.glContextGeneration;
 	}
 }
@@ -732,131 +736,142 @@ static bool RB_GLES3_DrawBloomLevels( const gles3PostScene_t &scene, int viewWid
 ====================
 RB_GLES3_UpdateAutoExposure
 
-draw_common.cpp's RB_UpdateHDRAutoExposure on the tile: the log luminance pyramid (R16F), its last texel into a
-pixel pack buffer of the ring with a fence, the oldest finished reading mapped. Returns the adapted exposure.
+draw_common.cpp's RB_UpdateHDRAutoExposure on the tile, all of it on the GPU: the log luminance pyramid (R16F), and
+its last level, the one texel, eases the exposure from the last frame's into the other of the two RG32F targets
+(postLuminance's PROGRAM_B). Returns the texture whose r is the adapted exposure, for the composite to read; 0: none,
+the exposure is r_hdrExposure alone. Nothing is read back to the CPU: no fence to poll, no buffer to map, and the
+exposure is this frame's luminance instead of one a frame or more old.
 ====================
 */
 static bool RB_GLES3_AutoExposureEnabled( void ) {
 	return r_hdrAutoExposure.GetBool() && r_hdrToneMap.GetBool();
 }
 
-static float RB_GLES3_UpdateAutoExposure( const gles3PostScene_t &scene, int viewWidth, int viewHeight ) {
-	if ( !RB_GLES3_AutoExposureEnabled() ) {
-		gles3ExposureInitialized = false;
-		return 1.0f;
+// one of the two 1x1 exposure targets, bound, its texel overwritten: held from the pool while auto exposure runs, back
+// to it once it is off for r_gles3TargetAge frames (RB_GLES3_PostAgeHeldTargets); its completeness checked once, when
+// the texture is attached
+static bool RB_GLES3_ExposureTarget( int index ) {
+	if ( gles3ExposureFbo[index] == 0 ) {
+		glGenFramebuffers( 1, &gles3ExposureFbo[index] );
 	}
-	gles3Program_t *colorPass = R_GLES3_Program( GLES3_PROG_POST_LUMINANCE, GLES3_VAR_PROGRAM_A );
-	gles3Program_t *averagePass = R_GLES3_Program( GLES3_PROG_POST_LUMINANCE, 0 );
-	if ( colorPass == NULL || averagePass == NULL ) {
-		return gles3ExposureInitialized ? gles3ExposureAdapted : 1.0f;
+	if ( gles3ExposureTexture[index] == 0 ) {
+		// 32 bits: a frame's ease falls below a half float's step once the exposure is a few percent from its target
+		const gles3TargetDesc_t desc = { false, 1, 1, GL_RG32F, 0, false, false };
+		gles3ExposureTexture[index] = R_GLES3_AcquireTarget( desc, "auto exposure" );
+		if ( gles3ExposureTexture[index] == 0 ) {
+			return false;
+		}
+		R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3ExposureFbo[index] );
+		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gles3ExposureTexture[index], 0 );
+		if ( glCheckFramebufferStatus( GL_FRAMEBUFFER ) != GL_FRAMEBUFFER_COMPLETE ) {
+			common->Warning( "GLES3: no auto exposure: the context renders into no RG32F target" );
+			R_GLES3_ReleaseTarget( gles3ExposureTexture[index], false );
+			gles3ExposureTexture[index] = 0;
+			gles3ExposureBroken = true;
+			return false;
+		}
+	} else {
+		R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3ExposureFbo[index] );
 	}
+	gles3ExposureLastFrame = backEnd.frameCount;
+	static const GLenum color[1] = { GL_COLOR_ATTACHMENT0 };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, color );
+	glViewport( 0, 0, 1, 1 );
+	return true;
+}
+
+static GLuint RB_GLES3_UpdateAutoExposure( const gles3PostScene_t &scene, int viewWidth, int viewHeight ) {
+	if ( !RB_GLES3_AutoExposureEnabled() || gles3ExposureBroken ) {
+		gles3ExposureValid = false;
+		return 0;
+	}
+	const GLuint previous = gles3ExposureValid ? gles3ExposureTexture[gles3ExposureCurrent] : 0;
 
 	// the pyramid, a quarter a side each level (4 x 4 texels into one): half the passes of halving, the first at a
 	// sixteenth of the view's pixels. r_gles3ExposurePasses: 16 x 16 into one a level (8 x 8 bilinear quads, the same
 	// average of the quads' log luminance), and once at most 16 x 16 are left their average one by one into the texel:
-	// three passes at 720p instead of six
+	// three passes at 720p instead of six. The levels' sizes first: the last one, the texel, is the adaptation's pass
 	const bool fewPasses = r_gles3ExposurePasses.GetBool();
 	const int reduction = fewPasses ? 16 : 4;
 	const float quads = fewPasses ? 8.0f : 0.0f;
-	int width = viewWidth;
-	int height = viewHeight;
-	const gles3PostTarget_t *source = NULL;
-	int level = 0;
-	for ( ; level < GLES3_LUMINANCE_LEVELS; level++ ) {
-		const bool last = fewPasses && source != NULL && source->width <= 16 && source->height <= 16;
-		width = last ? 1 : Max( 1, ( width + reduction - 1 ) / reduction );
-		height = last ? 1 : Max( 1, ( height + reduction - 1 ) / reduction );
-		gles3PostTarget_t &target = gles3LuminanceTargets[level];
-		if ( !RB_GLES3_PostTarget( target, width, height, GL_R16F, "auto exposure" ) ) {
-			return gles3ExposureInitialized ? gles3ExposureAdapted : 1.0f;
-		}
-		RB_GLES3_PostBeginPass( target );
-		if ( source == NULL ) {
-			R_GLES3_SetParm( RP_USER_0, 1.0f / scene.textureWidth, 1.0f / scene.textureHeight, 1.0f, quads );
-			R_GLES3_UseProgram( colorPass );
-			RB_GLES3_PostBindScene( scene, 0 );
-			R_GLES3_SetParm( RP_TEXMATRIX_S, scene.scaleS, scene.scaleT, 0.0f, 0.0f );
-			RB_GLES3_DrawFullscreenTriangle();
-		} else if ( last ) {
-			// every texel of the level before, one by one
-			R_GLES3_SetParm( RP_USER_0, static_cast<float>( source->width ), static_cast<float>( source->height ), 1.0f, -1.0f );
-			R_GLES3_UseProgram( averagePass );
-			RB_GLES3_PostDraw( source->color, 1.0f, 1.0f );
-		} else {
-			R_GLES3_SetParm( RP_USER_0, 1.0f / source->width, 1.0f / source->height, 1.0f, quads );
-			R_GLES3_UseProgram( averagePass );
-			RB_GLES3_PostDraw( source->color, 1.0f, 1.0f );
-		}
-		source = &target;
+	int levelWidth[GLES3_LUMINANCE_LEVELS];
+	int levelHeight[GLES3_LUMINANCE_LEVELS];
+	int levels = 0;
+	for ( int width = viewWidth, height = viewHeight; levels < GLES3_LUMINANCE_LEVELS; ) {
+		const bool everyTexel = fewPasses && levels > 0 && width <= 16 && height <= 16;
+		width = everyTexel ? 1 : Max( 1, ( width + reduction - 1 ) / reduction );
+		height = everyTexel ? 1 : Max( 1, ( height + reduction - 1 ) / reduction );
+		levelWidth[levels] = width;
+		levelHeight[levels] = height;
+		levels++;
 		if ( width == 1 && height == 1 ) {
 			break;
 		}
 	}
 
-	// the texel into the ring (the last level is still bound)
-	gles3ExposureReadback_t &write = gles3ExposureReadbacks[gles3ExposureNext];
-	if ( write.buffer == 0 ) {
-		glGenBuffers( 1, &write.buffer );
-		glBindBuffer( GL_PIXEL_PACK_BUFFER, write.buffer );
-		glBufferData( GL_PIXEL_PACK_BUFFER, sizeof( float ) * 4, NULL, GL_STREAM_READ );
-	} else {
-		glBindBuffer( GL_PIXEL_PACK_BUFFER, write.buffer );
-	}
-	if ( write.fence == NULL ) {
-		glReadPixels( 0, 0, 1, 1, GL_RGBA, GL_FLOAT, NULL );
-		write.fence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
-		gles3ExposureNext = ( gles3ExposureNext + 1 ) % GLES3_LUMINANCE_READBACKS;
-	}
-
-	// the oldest reading that has finished
-	bool haveSample = false;
-	float averageLogLuminance = 0.0f;
-	for ( int i = 1; i <= GLES3_LUMINANCE_READBACKS && !haveSample; i++ ) {
-		gles3ExposureReadback_t &read = gles3ExposureReadbacks[( gles3ExposureNext + i - 1 ) % GLES3_LUMINANCE_READBACKS];
-		if ( read.fence == NULL ) {
-			continue;
-		}
-		const GLenum status = glClientWaitSync( read.fence, 0, 0 );
-		if ( status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED ) {
-			continue;
-		}
-		glDeleteSync( read.fence );
-		read.fence = NULL;
-		glBindBuffer( GL_PIXEL_PACK_BUFFER, read.buffer );
-		const float *mapped = static_cast<const float *>( glMapBufferRange( GL_PIXEL_PACK_BUFFER, 0, sizeof( float ) * 4, GL_MAP_READ_BIT ) );
-		if ( mapped != NULL ) {
-			averageLogLuminance = mapped[0];
-			haveSample = true;
-			glUnmapBuffer( GL_PIXEL_PACK_BUFFER );
-		}
-	}
-	glBindBuffer( GL_PIXEL_PACK_BUFFER, 0 );
-	if ( !haveSample ) {
-		return gles3ExposureInitialized ? gles3ExposureAdapted : 1.0f;
-	}
-
-	// the adaptation, as the GL module's
-	if ( averageLogLuminance != averageLogLuminance ) {
-		averageLogLuminance = 0.0f;
-	}
-	averageLogLuminance = idMath::ClampFloat( -16.0f, 16.0f, averageLogLuminance );
-	const float averageLuminance = Max( idMath::Exp( averageLogLuminance ), 0.0001f );
+	// the adaptation's parms, as the GL module's: the target exposure as it is on the first frame and after a pause
+	// past a second, else eased from the last frame's at the speed of its direction
+	const float now = backEnd.viewDef->floatTime;
+	const bool restart = previous == 0 || now < gles3ExposureLastTime || now - gles3ExposureLastTime > 1.0f;
+	const float deltaSeconds = restart ? 0.0f : now - gles3ExposureLastTime;
 	const float minExposure = Min( r_hdrMinExposure.GetFloat(), r_hdrMaxExposure.GetFloat() );
 	const float maxExposure = Max( r_hdrMinExposure.GetFloat(), r_hdrMaxExposure.GetFloat() );
-	const float targetExposure = idMath::ClampFloat( minExposure, maxExposure, r_hdrKeyValue.GetFloat() / averageLuminance );
-	const float now = backEnd.viewDef->floatTime;
-	if ( !gles3ExposureInitialized || now < gles3ExposureLastTime || now - gles3ExposureLastTime > 1.0f ) {
-		gles3ExposureAdapted = targetExposure;
-		gles3ExposureInitialized = true;
-	} else {
-		const float deltaSeconds = Max( 0.0f, now - gles3ExposureLastTime );
-		const float speed = targetExposure > gles3ExposureAdapted ? r_hdrAdaptUpSpeed.GetFloat() : r_hdrAdaptDownSpeed.GetFloat();
-		const float blend = idMath::ClampFloat( 0.0f, 1.0f, 1.0f - idMath::Exp( -speed * deltaSeconds ) );
-		gles3ExposureAdapted += ( targetExposure - gles3ExposureAdapted ) * blend;
+	const float easeUp = idMath::ClampFloat( 0.0f, 1.0f, 1.0f - idMath::Exp( -r_hdrAdaptUpSpeed.GetFloat() * deltaSeconds ) );
+	const float easeDown = idMath::ClampFloat( 0.0f, 1.0f, 1.0f - idMath::Exp( -r_hdrAdaptDownSpeed.GetFloat() * deltaSeconds ) );
+
+	const int next = gles3ExposureCurrent ^ 1;
+	const gles3PostTarget_t *source = NULL;
+	for ( int level = 0; level < levels; level++ ) {
+		const bool last = level == levels - 1;
+		const bool everyTexel = fewPasses && source != NULL && source->width <= 16 && source->height <= 16;
+		gles3Program_t *program = R_GLES3_Program( GLES3_PROG_POST_LUMINANCE,
+			( source == NULL ? GLES3_VAR_PROGRAM_A : 0 ) | ( last ? GLES3_VAR_PROGRAM_B : 0 ) );
+		if ( program == NULL ) {
+			return previous;
+		}
+		gles3PostTarget_t &target = gles3LuminanceTargets[level];
+		if ( last ) {
+			if ( !RB_GLES3_ExposureTarget( next ) ) {
+				return previous;
+			}
+			RB_GLES3_PostBindTexture( 1, previous );
+			R_GLES3_SetParm( RP_USER_1, r_hdrKeyValue.GetFloat(), minExposure, maxExposure, easeUp );
+			R_GLES3_SetParm( RP_USER_2, easeDown, restart ? 1.0f : 0.0f, 0.0f, 0.0f );
+		} else {
+			if ( !RB_GLES3_PostTarget( target, levelWidth[level], levelHeight[level], GL_R16F, "auto exposure" ) ) {
+				return previous;
+			}
+			RB_GLES3_PostBeginPass( target );
+		}
+		R_GLES3_UseProgram( program );
+		if ( source == NULL ) {
+			R_GLES3_SetParm( RP_USER_0, 1.0f / scene.textureWidth, 1.0f / scene.textureHeight, 1.0f, quads );
+			RB_GLES3_PostBindScene( scene, 0 );
+			R_GLES3_SetParm( RP_TEXMATRIX_S, scene.scaleS, scene.scaleT, 0.0f, 0.0f );
+			RB_GLES3_DrawFullscreenTriangle();
+		} else if ( everyTexel ) {
+			// every texel of the level before, one by one
+			R_GLES3_SetParm( RP_USER_0, static_cast<float>( source->width ), static_cast<float>( source->height ), 1.0f, -1.0f );
+			RB_GLES3_PostDraw( source->color, 1.0f, 1.0f );
+		} else {
+			R_GLES3_SetParm( RP_USER_0, 1.0f / source->width, 1.0f / source->height, 1.0f, quads );
+			RB_GLES3_PostDraw( source->color, 1.0f, 1.0f );
+		}
+		source = &target;
 	}
+	gles3ExposureCurrent = next;
+	gles3ExposureValid = true;
 	gles3ExposureLastTime = now;
-	gles3ExposureLastLuminance = averageLuminance;
-	return gles3ExposureAdapted;
+
+	if ( gles3ExposurePrintRequest.exchange( false ) ) {
+		// gfxInfo's values, once: the texel read back from the exposure target still bound (waits for the GPU, on
+		// request only)
+		float texel[4] = {};
+		glReadPixels( 0, 0, 1, 1, GL_RGBA, GL_FLOAT, texel );
+		common->Printf( "GLES3 HDR: luminance=%.7f adapted=%.7f effective=%.7f\n", texel[1], texel[0],
+			r_hdrExposure.GetFloat() * texel[0] );
+	}
+	return gles3ExposureTexture[next];
 }
 
 // the chain's target the scene is not read from
@@ -2299,7 +2314,17 @@ void RB_GLES3_ScenePostProcess( bool endsView, bool currentRenderNext ) {
 		return;
 	}
 
-	const float exposure = r_hdrExposure.GetFloat() * RB_GLES3_UpdateAutoExposure( scene, viewWidth, viewHeight );
+	// the auto exposure: the composite's vertex shader reads it from the GPU's own target (PROGRAM_A)
+	GLuint autoExposure = RB_GLES3_UpdateAutoExposure( scene, viewWidth, viewHeight );
+	if ( autoExposure != 0 ) {
+		gles3Program_t *exposed = R_GLES3_Program( GLES3_PROG_POST_COMPOSITE,
+			( inPlace ? GLES3_VAR_FRAMEBUFFER_FETCH : 0 ) | GLES3_VAR_PROGRAM_A );
+		if ( exposed != NULL ) {
+			composite = exposed;
+		} else {
+			autoExposure = 0;
+		}
+	}
 	GLuint levels[GLES3_BLOOM_LEVELS] = {};
 	float weights[GLES3_BLOOM_LEVELS] = {};
 	const bool bloom = bloomRequested && RB_GLES3_DrawBloomLevels( scene, viewWidth, viewHeight, levels, weights );
@@ -2326,9 +2351,12 @@ void RB_GLES3_ScenePostProcess( bool endsView, bool currentRenderNext ) {
 	} else {
 		RB_GLES3_PostBindScene( scene, 0 );
 	}
+	if ( autoExposure != 0 ) {
+		RB_GLES3_PostBindTexture( 2, autoExposure );
+	}
 	R_GLES3_SetParm( RP_TEXMATRIX_S, scene.scaleS, scene.scaleT, 0.0f, 0.0f );
 	R_GLES3_SetParm( RP_USER_0, weights[0], 0.0f, 0.0f, 0.0f );
-	R_GLES3_SetParm( RP_USER_1, 0.0f, bloom ? r_bloomIntensity.GetFloat() : 0.0f, toneMap ? 1.0f : 0.0f, exposure );
+	R_GLES3_SetParm( RP_USER_1, 0.0f, bloom ? r_bloomIntensity.GetFloat() : 0.0f, toneMap ? 1.0f : 0.0f, r_hdrExposure.GetFloat() );
 	R_GLES3_SetParm( RP_USER_2, r_hdrWhitePoint.GetFloat(), r_hdrLift.GetFloat(), r_hdrPostGamma.GetFloat(), r_hdrGain.GetFloat() );
 	R_GLES3_SetParm( RP_USER_3, r_hdrVibrance.GetFloat(), r_hdrSaturation.GetFloat(), r_hdrContrast.GetFloat(),
 		r_hdrHighlightDesaturation.GetFloat() );
@@ -2340,6 +2368,9 @@ void RB_GLES3_ScenePostProcess( bool endsView, bool currentRenderNext ) {
 	RB_GLES3_DrawFullscreenTriangle();
 
 	RB_GLES3_PostBindTexture( 1, 0 );
+	if ( autoExposure != 0 ) {
+		RB_GLES3_PostBindTexture( 2, 0 );
+	}
 	RB_GLES3_PostEndChain();
 }
 
@@ -2542,10 +2573,10 @@ extern idCVar r_gles3TargetAge;
 ====================
 RB_GLES3_PostAgeHeldTargets
 
-Once a frame (RB_GLES3_BeginFrame): the targets the post process holds across frames, the temporal AA history and
-the depth of field focus, go back to the pool once their pass did not run for r_gles3TargetAge frames (the effect
-turned off, a menu without a 3D view); the pool frees them after as many more. They are taken again, empty, when
-the pass runs.
+Once a frame (RB_GLES3_BeginFrame): the targets the post process holds across frames, the temporal AA history, the
+depth of field focus and the auto exposure, go back to the pool once their pass did not run for r_gles3TargetAge
+frames (the effect turned off, a menu without a 3D view); the pool frees them after as many more. They are taken
+again, empty, when the pass runs.
 ====================
 */
 void RB_GLES3_PostAgeHeldTargets( void ) {
@@ -2567,6 +2598,13 @@ void RB_GLES3_PostAgeHeldTargets( void ) {
 			gles3DofFocusTexture[i] = 0;
 		}
 		gles3DofFocusValid = false;
+	}
+	if ( ( gles3ExposureTexture[0] != 0 || gles3ExposureTexture[1] != 0 ) && backEnd.frameCount - gles3ExposureLastFrame > age ) {
+		for ( int i = 0; i < 2; i++ ) {
+			R_GLES3_ReleaseTarget( gles3ExposureTexture[i], false );
+			gles3ExposureTexture[i] = 0;
+		}
+		gles3ExposureValid = false;
 	}
 }
 
@@ -3710,14 +3748,18 @@ void RB_GLES3_SMAABlend( GLuint sceneColor, const float transform[4], int width,
 ====================
 R_GLES3_PrintHDRInfo
 
-gfxInfo's line about the HDR path, as the GL module's RB_HDRPrintGfxInfo.
+gfxInfo's line about the HDR path, as the GL module's RB_HDRPrintGfxInfo. The auto exposure lives on the GPU alone:
+its luminance and adapted exposure are read back once, by the next frame's adaptation, and printed then.
 ====================
 */
 void R_GLES3_PrintHDRInfo( void ) {
-	common->Printf( "GLES3 HDR: scene target=%d (%s) toneMap=%d auto=%d luminance=%.7f adapted=%.7f effective=%.7f\n",
+	const bool automatic = RB_GLES3_AutoExposureEnabled();
+	common->Printf( "GLES3 HDR: scene target=%d (%s) toneMap=%d auto=%d exposure=%.7f%s\n",
 		RB_GLES3_SceneTargetWanted() ? 1 : 0, RB_GLES3_SceneTargetActive() ? "drawing" : "idle", r_hdrToneMap.GetBool() ? 1 : 0,
-		RB_GLES3_AutoExposureEnabled() ? 1 : 0, gles3ExposureLastLuminance, gles3ExposureAdapted,
-		r_hdrExposure.GetFloat() * ( RB_GLES3_AutoExposureEnabled() ? gles3ExposureAdapted : 1.0f ) );
+		automatic ? 1 : 0, r_hdrExposure.GetFloat(), automatic ? " (times the adapted one: printed after the next frame)" : "" );
+	if ( automatic ) {
+		gles3ExposurePrintRequest = true;
+	}
 }
 
 #endif /* OPR06_GLES3 */

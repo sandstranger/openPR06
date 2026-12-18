@@ -1614,12 +1614,31 @@ void main() {
 	perceptual scene path: no PBR linear scene here), or r_hdrDebugView.
 	u_tex0 the scene (_currentRender; FRAMEBUFFER_FETCH: none, the scene's pixel read on the tile as fragColor),
 	u_tex1 the bloom (every level, weighted, upsampled into the first: postBlur)
+	PROGRAM_A: u_tex2 the auto exposure (r of the 1x1 target postLuminance's last level eased it into, read once a
+	vertex: nothing of it comes back to the CPU), the exposure rp_user1.w times it
 	rp_user0: x the bloom's weight
-	rp_user1: y the bloom's intensity (0: none), z tone mapping, w the exposure
+	rp_user1: y the bloom's intensity (0: none), z tone mapping, w the exposure (r_hdrExposure)
 	rp_user2: x white point, y lift, z post gamma, w gain
 	rp_user3: x vibrance, y saturation, z contrast, w highlight desaturation
 	rp_user4: x gamut compression, y the debug view, zw the scene texture coordinates' scale (the bloom's are 0..1)
 */
+static const char *const gles3PostCompositeVS = R"glsl(
+uniform vec4 rp_texMatrixS;		// xy scale, zw offset of the texture coordinates
+out vec2 v_texCoord;
+#if defined( PROGRAM_A )
+uniform highp sampler2D u_tex2;
+flat out highp float v_autoExposure;
+#endif
+void main() {
+	vec2 p = vec2( float( ( gl_VertexID << 1 ) & 2 ), float( gl_VertexID & 2 ) );
+	gl_Position = vec4( p * 2.0 - 1.0, 0.0, 1.0 );
+	v_texCoord = p * rp_texMatrixS.xy + rp_texMatrixS.zw;
+#if defined( PROGRAM_A )
+	v_autoExposure = texelFetch( u_tex2, ivec2( 0 ), 0 ).r;
+#endif
+}
+)glsl";
+
 static const char *const gles3PostCompositeFS = R"glsl(
 #if !defined( FRAMEBUFFER_FETCH )
 uniform highp sampler2D u_tex0;
@@ -1631,6 +1650,9 @@ uniform vec4 rp_user2;
 uniform vec4 rp_user3;
 uniform vec4 rp_user4;
 in vec2 v_texCoord;
+#if defined( PROGRAM_A )
+flat in highp float v_autoExposure;
+#endif
 #if defined( FETCH_NONCOHERENT )
 layout(location = 0, noncoherent) inout vec4 fragColor;	// the scene's pixel on the tile, then the result
 #elif defined( FRAMEBUFFER_FETCH )
@@ -1655,7 +1677,11 @@ vec3 HighlightCompress( vec3 color ) {
 }
 vec3 ToneMapHDR( vec3 color ) {
 	color = max( color, vec3( 0.0 ) );
+#if defined( PROGRAM_A )
+	float safeExposure = max( rp_user1.w * v_autoExposure, 0.001 );
+#else
 	float safeExposure = max( rp_user1.w, 0.001 );
+#endif
 	vec3 exposedColor = color * safeExposure;
 	float safeWhitePoint = max( rp_user2.x, 1.0 );
 	float shoulderStart = 0.5;
@@ -1735,10 +1761,19 @@ void main() {
 	r_gles3ExposurePasses: n x n quads (a 2n x 2n block) in one fragment, and the last level every texel of the source
 	rp_user0: xy one texel of the source (the last level: its size), z the taps' distance in its texels, w the quads
 	a side (0 or 2: the four taps; -1: every texel of the source, at most 16 x 16, one by one)
+	PROGRAM_B, the last level (one texel, RG32F): the GL module's adaptation (draw_common.cpp's RB_UpdateHDRAutoExposure)
+	on the GPU, the exposure eased from the one before it (u_tex1, r); r the adapted exposure, g the average luminance
+	rp_user1: x key value, y min exposure, z max exposure, w the ease towards a higher exposure this frame
+	rp_user2: x the ease towards a lower one, y 1: the target exposure as it is (the first frame, a pause past a second)
 */
 static const char *const gles3PostLuminanceFS = R"glsl(
 uniform highp sampler2D u_tex0;
 uniform vec4 rp_user0;
+#if defined( PROGRAM_B )
+uniform highp sampler2D u_tex1;
+uniform vec4 rp_user1;
+uniform vec4 rp_user2;
+#endif
 in vec2 v_texCoord;
 layout(location = 0) out vec4 fragColor;
 float SampleValue( vec2 uv ) {
@@ -1777,7 +1812,20 @@ void main() {
 		value += SampleValue( v_texCoord + vec2( halfTexel.x, halfTexel.y ) );
 		value *= 0.25;
 	}
+#if defined( PROGRAM_B )
+	if ( isnan( value ) ) {
+		value = 0.0;
+	}
+	float averageLuminance = max( exp( clamp( value, -16.0, 16.0 ) ), 0.0001 );
+	float targetExposure = clamp( rp_user1.x / averageLuminance, rp_user1.y, rp_user1.z );
+	float previous = texelFetch( u_tex1, ivec2( 0 ), 0 ).r;
+	float ease = targetExposure > previous ? rp_user1.w : rp_user2.x;
+	bool restart = rp_user2.y > 0.5 || isnan( previous ) || isinf( previous ) || previous <= 0.0;
+	float adapted = restart ? targetExposure : previous + ( targetExposure - previous ) * ease;
+	fragColor = vec4( adapted, averageLuminance, 0.0, 1.0 );
+#else
 	fragColor = vec4( value, value, value, 1.0 );
+#endif
 }
 )glsl";
 
@@ -4606,7 +4654,7 @@ const char *R_GLES3_ProgramSource( gles3ProgramId_t id, bool fragment ) {
 		case GLES3_PROG_POST_BLOOM_EXTRACT:	return fragment ? gles3PostBloomExtractFS : gles3BlitVS;
 		case GLES3_PROG_POST_DOWNSAMPLE:	return fragment ? gles3PostDownsampleFS : gles3BlitVS;
 		case GLES3_PROG_POST_BLUR:			return fragment ? gles3PostBlurFS : gles3BlitVS;
-		case GLES3_PROG_POST_COMPOSITE:		return fragment ? gles3PostCompositeFS : gles3BlitVS;
+		case GLES3_PROG_POST_COMPOSITE:		return fragment ? gles3PostCompositeFS : gles3PostCompositeVS;
 		case GLES3_PROG_POST_LUMINANCE:		return fragment ? gles3PostLuminanceFS : gles3BlitVS;
 		case GLES3_PROG_POST_SSAO:			return fragment ? gles3PostSSAOFS : gles3BlitVS;
 		case GLES3_PROG_POST_DOF:			return fragment ? gles3PostDOFFS : gles3BlitVS;
