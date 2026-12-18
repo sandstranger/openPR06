@@ -186,6 +186,7 @@ public:
 	void FlushStagedFrame( int frameBufferIndex );
 	// called after the frame's final draws, before swap
 	void FenceFrame( int frameBufferIndex, uint64_t frameSerial );
+	void CompleteUnusedFrame( int frameBufferIndex, uint64_t frameSerial );
 	// backend, first: the static buffers created and freed without GL, then the slot's frame temps
 	void BackEndFrameBegin( int frameBufferIndex );
 
@@ -264,6 +265,7 @@ void R_RendererUpload_EndFrame( void );
 // the backend, before a frame's draws: uploads the frame temps its front end staged (r_glRenderThread)
 void R_RendererUpload_FlushStagedFrame( int frameBufferIndex );
 void R_RendererUpload_FenceFrame( int frameBufferIndex, uint64_t frameSerial );
+void R_RendererUpload_CompleteUnusedFrame( int frameBufferIndex, uint64_t frameSerial );
 // this frame's temps are staged: one built while the previous frame renders is as safe as an inline one
 bool R_RendererUpload_FrameTempsStaged( void );
 bool R_RendererUpload_AllocFrameTemp( void *data, int bytes, int alignment, rendererUploadAllocation_t &allocation );

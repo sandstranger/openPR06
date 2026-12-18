@@ -1285,17 +1285,35 @@ bool idUploadManager::RetireFrameFence( int slot, uint64_t fenceFrame, uint64_t 
 			fenceFrame % static_cast<uint64_t>( frameBufferCount ) != static_cast<uint64_t>( slot ) ) {
 		return false;
 	}
-	if ( publishedFenceFrames[slot].load( std::memory_order_acquire ) != fenceFrame ) {
-		return false;
-	}
 
 	frameFenceSlot_t &frameFence = frameFences[slot];
-	if ( frameFence.frame != fenceFrame ) {
-		return false;
+	const uint64_t publishedFrame = publishedFenceFrames[slot].load( std::memory_order_acquire );
+
+	// A frame can legitimately bypass RB_ExecuteBackEndCommands (RC_NOP or
+	// r_skipBackEnd). A missing or mismatched receipt is therefore recovered
+	// only after draining the GL queue; never turn unknown ownership into idle.
+	const auto finishAndRetire = [&]() -> bool {
+		stats.frameFenceWaitFailures++;
+		stats.frameFenceWaits++;
+		stats.frameStalls++;
+		R_RendererMetrics_AddBufferStall();
+		glFinish();
+		if ( frameFence.fence != NULL ) {
+			glDeleteSync( frameFence.fence );
+			frameFence.fence = NULL;
+		}
+		frameFence.frame = RENDERER_UPLOAD_INVALID_FRAME;
+		publishedFenceFrames[slot].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
+		stats.frameFencesRetired++;
+		return true;
+	};
+
+	if ( publishedFrame != fenceFrame || frameFence.frame != fenceFrame ) {
+		return finishAndRetire();
 	}
 
-	// A null GLsync with a matching receipt means glFenceSync failed on the
-	// backend and that backend drained the queue with glFinish before publish.
+	// A null GLsync with a matching receipt is a deliberate completed-frame
+	// marker (unused backend frame or fence creation failure after glFinish).
 	if ( frameFence.fence == NULL ) {
 		frameFence.frame = RENDERER_UPLOAD_INVALID_FRAME;
 		publishedFenceFrames[slot].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
@@ -1316,13 +1334,7 @@ bool idUploadManager::RetireFrameFence( int slot, uint64_t fenceFrame, uint64_t 
 			return true;
 		}
 		if ( status != GL_TIMEOUT_EXPIRED ) {
-			stats.frameFenceWaitFailures++;
-			if ( !stallRecorded ) {
-				stats.frameFenceWaits++;
-				stats.frameStalls++;
-				R_RendererMetrics_AddBufferStall();
-			}
-			return false;
+			return finishAndRetire();
 		}
 		stats.frameFenceTimeouts++;
 		if ( !stallRecorded ) {
@@ -1333,10 +1345,8 @@ bool idUploadManager::RetireFrameFence( int slot, uint64_t fenceFrame, uint64_t 
 		}
 	}
 
-	// Never discard an unsignalled fence or hand its mapped storage to the
-	// frontend. Fail this frame after a bounded 50 ms wait; do not spin forever.
-	stats.frameFenceWaitFailures++;
-	return false;
+	// Bounded wait elapsed. glFinish provides the completion proof before reuse.
+	return finishAndRetire();
 }
 
 bool idUploadManager::SelectFrameBufferForFrame( int preferredFrameBuffer, uint64_t fenceFrame, uint64_t currentFrame ) {
@@ -1409,6 +1419,28 @@ void idUploadManager::FenceFrame( int frameBufferIndex, uint64_t frameSerial ) {
 		frameFence.frame = frameSerial;
 		publishedFenceFrames[frameBufferIndex].store( frameSerial, std::memory_order_release );
 	}
+}
+
+void idUploadManager::CompleteUnusedFrame( int frameBufferIndex, uint64_t frameSerial ) {
+	if ( path != UPLOAD_PATH_PERSISTENT || !hasSync ||
+			frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ||
+			frameSerial == RENDERER_UPLOAD_INVALID_FRAME ||
+			frameSerial % static_cast<uint64_t>( frameBufferCount ) != static_cast<uint64_t>( frameBufferIndex ) ) {
+		return;
+	}
+
+	frameFenceSlot_t &frameFence = frameFences[frameBufferIndex];
+	if ( frameFence.fence != NULL ||
+			frameFence.frame != RENDERER_UPLOAD_INVALID_FRAME ||
+			publishedFenceFrames[frameBufferIndex].load( std::memory_order_acquire ) != RENDERER_UPLOAD_INVALID_FRAME ) {
+		// Do not overwrite any still-owned generation. The next acquire uses
+		// the conservative finish-and-retire path if no receipt is available.
+		return;
+	}
+
+	// No backend stream can reference this frame's upload slot.
+	frameFence.frame = frameSerial;
+	publishedFenceFrames[frameBufferIndex].store( frameSerial, std::memory_order_release );
 }
 
 void idUploadManager::UpdateAllocatorStats( void ) {
@@ -1550,6 +1582,10 @@ void idUploadManager::BackEndFrameBegin( int frameBufferIndex ) {
 	if ( skinning ) {
 		R_GpuSkinningGL_RunQueued();
 	}
+}
+
+void R_RendererUpload_CompleteUnusedFrame( int frameBufferIndex, uint64_t frameSerial ) {
+	rg_uploadManager.CompleteUnusedFrame( frameBufferIndex, frameSerial );
 }
 
 void R_RendererUpload_FlushStagedFrame( int frameBufferIndex ) {

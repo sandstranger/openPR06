@@ -405,7 +405,9 @@ static void R_IssueRenderCommands( void ) {
 
 	if ( frameData->cmdHead->commandId == RC_NOP
 		&& !frameData->cmdHead->next ) {
-		// nothing to issue
+		// No backend command stream will publish this frame's upload receipt.
+		R_RendererUpload_CompleteUnusedFrame(
+			frameData->uploadFrameBuffer, frameData->uploadFrameSerial );
 		return;
 	}
 
@@ -421,6 +423,10 @@ static void R_IssueRenderCommands( void ) {
 		const int submitStart = Sys_Milliseconds();
 		RB_ExecuteBackEndCommands( frameData->cmdHead );
 		R_RendererMetrics_RecordSubmitMsec( Sys_Milliseconds() - submitStart );
+	} else {
+		// The backend was deliberately skipped, so no GPU work owns this slot.
+		R_RendererUpload_CompleteUnusedFrame(
+			frameData->uploadFrameBuffer, frameData->uploadFrameSerial );
 	}
 
 	R_ClearCommandChain();
