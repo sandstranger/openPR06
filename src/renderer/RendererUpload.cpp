@@ -678,11 +678,10 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 			"Renderer upload manager: persistent mapped uploads disabled by driver quirk; using the orphaned map-range stream without persistent-path fences for capture interoperability\n" );
 	}
 
-
 #if defined( OPR06_GLES3 )
 	if ( glConfig.renderFeatures.persistentMappedUploads && r_rendererUploadPersistent.GetBool() ) {
 		common->Printf(
-			"Renderer upload manager: persistent mapping disabled for GLES3; using staged orphaned map-range uploads\\n" );
+			"Renderer upload manager: persistent mapping disabled for GLES3; using staged orphaned map-range uploads\n" );
 	}
 #endif
 
