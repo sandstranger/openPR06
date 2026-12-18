@@ -17,9 +17,9 @@ extern idCVar r_glRenderThread;	// gl_RenderThread.cpp
 // -1: automatic (Mali uses explicit flush; other GPUs prefer coherent mapping),
 //  0: explicit flush, 1: coherent mapping.
 idCVar r_rendererUploadPersistentCoherent(
-	"r_rendererUploadPersistentCoherent", "-1",
+	"r_rendererUploadPersistentCoherent", "0",
 	CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
-	"persistent upload visibility: -1 auto, 0 explicit flush, 1 coherent" );
+	"persistent upload visibility: 0 explicit flush (default), 1 coherent, -1 auto" );
 
 static const int RENDERER_UPLOAD_MIN_FRAME_BUFFERS = 3;
 static const int RENDERER_UPLOAD_GLES3_FRAME_BUFFERS = 4;
