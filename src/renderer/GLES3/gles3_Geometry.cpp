@@ -41,6 +41,7 @@
 
 #include <unordered_map>
 #include "../GLStateCache.h"
+#include "../RendererUpload.h"
 // (VertexCache.h comes with tr_local.h)
 
 #if defined( _MD5R_SUPPORT ) || defined( Q4SDK_MD5R )
@@ -566,6 +567,9 @@ bool RB_GLES3_BindDrawVerts( const srfTriangles_t *tri, bool needsLighting ) {
 #else
 	( void )needsLighting;
 #endif
+	// Packed surface cache creation above may append CPU data after the frame-start
+	// upload. Publish it as one batch before the geometry is consumed.
+	R_RendererUpload_FlushFrameWrites();
 	vertCache_t *cache = tri->ambientCache;
 	if ( cache == NULL ) {
 		if ( tri->verts == NULL || tri->numVerts <= 0 ) {
@@ -596,6 +600,7 @@ void RB_GLES3_BindTexCoordStream( vertCache_t *cache, int components ) {
 	if ( cache == NULL ) {
 		return;
 	}
+	R_RendererUpload_FlushFrameWrites();
 	GLuint vbo = cache->vbo;
 	uintptr_t offset = 0;
 	if ( vbo == 0 ) {
@@ -626,6 +631,7 @@ bool RB_GLES3_BindDecalColors( const drawSurf_t *surf, int stage ) {
 	if ( surf->decalColorCache == NULL || stage < 0 || stage >= surf->decalColorStageCount || surf->decalColorStride <= 0 ) {
 		return false;
 	}
+	R_RendererUpload_FlushFrameWrites();
 	const int byteOffset = surf->decalColorOffset + stage * surf->decalColorStride;
 	const void *position = vertexCache.Position( surf->decalColorCache );
 	GLuint vbo = surf->decalColorCache->vbo;
@@ -659,6 +665,7 @@ bool RB_GLES3_BindShadowVerts( const srfTriangles_t *tri ) {
 	if ( tri == NULL || tri->shadowCache == NULL ) {
 		return false;
 	}
+	R_RendererUpload_FlushFrameWrites();
 	vertCache_t *cache = tri->shadowCache;
 	GLuint vbo = cache->vbo;
 	uintptr_t offset = 0;
@@ -713,6 +720,7 @@ void RB_GLES3_DrawFullscreenTriangle( void ) {
 ===============================================================================
 */
 static void RB_GLES3_DrawIndexes( const srfTriangles_t *tri, int numIndexes ) {
+	R_RendererUpload_FlushFrameWrites();
 	if ( r_singleTriangle.GetBool() ) {
 		numIndexes = 3;
 	}
@@ -914,6 +922,7 @@ glDrawElementsInstancedBaseVertex. False: nothing drawn.
 ====================
 */
 bool RB_GLES3_DrawElementsInstanced( const srfTriangles_t *tri, const float *rows, int instances, int numIndexes, int vec4s ) {
+	R_RendererUpload_FlushFrameWrites();
 	if ( numIndexes < 0 ) {
 		numIndexes = tri->numIndexes;
 	}
