@@ -160,10 +160,6 @@ void ValidateUsedList(const char* where, rvParticle* head, rvParticle* tail, int
 #define BSE_VALIDATE_USED_LIST(where)
 #endif
 
-ID_INLINE int GetSegmentParticleCap() {
-	return idMath::ClampInt(0, MAX_PARTICLES, bse_maxParticles.GetInteger());
-}
-
 ID_INLINE bool BSESpawnTraceEnabled() {
 	// openQ4: asked for every particle spawned, so find the cvar once. It is
 	// registered by the renderer; the cvar system's own record of it, which is
@@ -229,7 +225,7 @@ rvParticle* rvSegment::InitParticleArray(rvBSE* effect) {
 	const rvSegmentTemplate* st = GetSegmentTemplate();
 	const int requestedCount = effect->GetLooping() ? mLoopParticleCount : mParticleCount;
 	int particleCount = requestedCount;
-	const int particleCap = GetSegmentParticleCap();
+	const int particleCap = BSE_GetSegmentParticleCap();
 	if (particleCount > particleCap) {
 		common->Warning("^4BSE:^1 '%s' exceeded particle cap (%d > %d), clamping", effect->GetDeclName(), particleCount, particleCap);
 	}
@@ -620,7 +616,7 @@ void rvSegment::AddToParticleCount(rvBSE* effect, int count, int loopCount, floa
 
 	// ValidateSpawnRates keeps a trail's interval at 0.002s or more; the clamp only
 	// guards a trail name that resolves to a segment with no spawn rate.
-	const int particleCap = GetSegmentParticleCap();
+	const int particleCap = BSE_GetSegmentParticleCap();
 	const float capF = static_cast<float>(particleCap);
 	const float rawSteps = (duration + BSE_FUTURE) / Max(BSE_TIME_EPSILON, mSecondsPerParticle.y);
 	int64_t mult = 1;
