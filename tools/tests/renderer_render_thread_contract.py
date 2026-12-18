@@ -149,32 +149,63 @@ def check_gles3_upload_policy() -> None:
     upload = read(RENDERER / "RendererUpload.cpp")
     quirks = read(RENDERER / "RendererCaps.cpp")
     require(quirks, "RENDERER_DRIVER_QUIRK_DISABLE_PERSISTENT_UPLOADS",
-            "ANGLE avoids persistent mapped buffers and uses the orphaned map-range stream")
+            "ANGLE keeps its driver-specific opt-out for persistent mapped buffers")
+
     init = function_body(upload, "void idUploadManager::Init(")
-    require(init, "const bool persistentUploadsAllowedForPlatform = false;",
-            "GLES3 keeps the staged map-range path instead of persistent mapping")
-    require(init, "&& persistentUploadsAllowedForPlatform;",
-            "persistent storage cannot be selected by the GLES3 upload policy")
-    require(init, "!driverQuirkPersistentDisabled",
-            "the ANGLE driver quirk is applied before persistent storage selection")
-    require(init, "const bool lowOverheadPersistentDefault = persistentUploadsRequested;",
-            "the selected upload path is reflected in the persistent-default diagnostic")
+    require(init, "!driverQuirkPersistentDisabled;",
+            "native GLES can select persistent storage while known-bad drivers retain the quirk fallback")
+    if "persistentUploadsAllowedForPlatform = false" in init:
+        raise AssertionError("GLES3 must not disable persistent mapping at compile time")
+
     staged = function_body(upload, "bool idUploadManager::StagingWanted(")
     require(staged, "path != UPLOAD_PATH_PERSISTENT",
-            "GLES3 stages only orphaned streaming uploads, never persistent mapped slots")
+            "persistent GLES3 writes directly to the mapped slot instead of an intermediate CPU copy")
+
+    alloc = function_body(upload, "bool idUploadManager::AllocFrameTemp(")
+    require(alloc, "const bool persistentWrite = path == UPLOAD_PATH_PERSISTENT && frame.mapped != NULL;",
+            "persistent allocations use the mapped VBO directly")
+    require(alloc, "SIMDProcessor->Memcpy( frame.mapped + offset, data, bytes );",
+            "persistent allocations copy once into their final GPU-visible storage")
+    require_order(alloc, "const bool persistentWrite = path == UPLOAD_PATH_PERSISTENT && frame.mapped != NULL;",
+                  "SIMDProcessor->Memcpy( frame.mapped + offset, data, bytes );",
+                  "the direct persistent write path is selected before any GL map/unmap call")
+
+    create = function_body(upload, "bool idUploadManager::CreateFrameBuffers(")
+    require(create, "const GLbitfield persistentFlags = persistentBaseFlags |",
+            "immutable storage uses only storage flags")
+    require(create, "GL_MAP_FLUSH_EXPLICIT_BIT",
+            "explicit flush is a mapping flag, not an immutable storage flag")
+    if "GL_DYNAMIC_STORAGE_BIT" in create:
+        raise AssertionError("persistent upload storage must not request BufferSubData access")
+
+    flush = function_body(upload, "void idUploadManager::FlushPersistentFrame(")
+    require(flush, "glBindBuffer( GL_COPY_WRITE_BUFFER, frame.vbo );",
+            "persistent range flushes use the copy target and do not disturb VAO/array-buffer state")
+    require(flush, "glFlushMappedBufferRange( GL_COPY_WRITE_BUFFER,",
+            "the written range is explicitly published on the copy target")
+    if "idVertexCache::" in flush or "R_GLStateCache_" in flush:
+        raise AssertionError("persistent flush must not invalidate ARRAY_BUFFER binding caches")
+
+    fence = function_body(upload, "bool idUploadManager::RetireFrameFence(")
+    require(fence, "frameFence.fence, 0, RENDERER_UPLOAD_FENCE_WAIT_NS",
+            "fence polling must not force GL_SYNC_FLUSH_COMMANDS_BIT on the tile renderer")
+    if "GL_SYNC_FLUSH_COMMANDS_BIT" in fence:
+        raise AssertionError("fence polling must not force a command flush")
+
     flush_staged = function_body(upload, "void idUploadManager::FlushStagedFrame(")
     require(flush_staged, "glBufferDataARB( GL_ARRAY_BUFFER_ARB, (GLsizeiptrARB)stats.ringSizeBytes, NULL, GL_STREAM_DRAW_ARB );",
-            "the GLES3 streaming path orphans its selected frame buffer before reuse")
+            "the non-persistent map-range fallback still orphans storage before staged upload")
     require_order(flush_staged,
                   "glBufferDataARB( GL_ARRAY_BUFFER_ARB, (GLsizeiptrARB)stats.ringSizeBytes, NULL, GL_STREAM_DRAW_ARB );",
                   "glBufferSubDataARB( GL_ARRAY_BUFFER_ARB, slot.flushed",
-                  "staged bytes are uploaded after fresh storage is established")
+                  "fallback bytes are uploaded after fresh storage is established")
+
     backend = function_body(upload, "void idUploadManager::BackEndFrameBegin(")
     require_order(backend, "FlushStagedFrame( frameBufferIndex );", "FlushPersistentFrame( frameBufferIndex );",
-                  "the frame's staged data is submitted before any persistent flush fallback")
+                  "backend uploads staged fallbacks and publishes direct persistent writes before draws")
     vertex_cache = read(RENDERER / "VertexCache.cpp")
-    alloc = function_body(vertex_cache, "vertCache_t *idVertexCache::AllocFrameTemp(")
-    require(alloc, "#if !defined( OPR06_GLES3 )",
+    alloc_cache = function_body(vertex_cache, "vertCache_t *idVertexCache::AllocFrameTemp(")
+    require(alloc_cache, "#if !defined( OPR06_GLES3 )",
             "GLES3 does not flush every individual frame-temp allocation")
     geometry = read(RENDERER / "GLES3" / "gles3_Geometry.cpp")
     bind = function_body(geometry, "bool RB_GLES3_BindDrawVerts( const srfTriangles_t *tri, bool needsLighting )")

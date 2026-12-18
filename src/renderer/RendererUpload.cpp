@@ -600,18 +600,10 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 
 	const bool driverQuirkPersistentDisabled =
 		( RendererDriverQuirks_LastReport().flags & RENDERER_DRIVER_QUIRK_DISABLE_PERSISTENT_UPLOADS ) != 0;
-#if defined( OPR06_GLES3 )
-	// Native GLES3 keeps the orphaned map-range stream. Persistent mappings
-	// and per-slot fence retirement regress mobile frame pacing on this path.
-	const bool persistentUploadsAllowedForPlatform = false;
-#else
-	const bool persistentUploadsAllowedForPlatform = true;
-#endif
 	const bool persistentUploadsRequested =
 		glConfig.renderFeatures.persistentMappedUploads &&
 		r_rendererUploadPersistent.GetBool() &&
-		!driverQuirkPersistentDisabled &&
-		persistentUploadsAllowedForPlatform;
+		!driverQuirkPersistentDisabled;
 	const bool lowOverheadPersistentDefault = persistentUploadsRequested;
 	const bool syncAvailable = caps.hasSync && glFenceSync != NULL && glClientWaitSync != NULL && glDeleteSync != NULL;
 	const int coherentChoice = idMath::ClampInt( -1, 1, r_rendererUploadPersistentCoherent.GetInteger() );
@@ -677,13 +669,6 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 		common->Printf(
 			"Renderer upload manager: persistent mapped uploads disabled by driver quirk; using the orphaned map-range stream without persistent-path fences for capture interoperability\n" );
 	}
-
-#if defined( OPR06_GLES3 )
-	if ( glConfig.renderFeatures.persistentMappedUploads && r_rendererUploadPersistent.GetBool() ) {
-		common->Printf(
-			"Renderer upload manager: persistent mapping disabled for GLES3; using staged orphaned map-range uploads\n" );
-	}
-#endif
 
 	bool created = requestedPath != UPLOAD_PATH_DISABLED && storage.generation && CreateFrameBuffers(requestedPath);
 	if ( !created && requestedPath == UPLOAD_PATH_PERSISTENT &&
@@ -1225,7 +1210,7 @@ bool idUploadManager::CreateFrameBuffers( uploadPath_t requestedPath ) {
 	// GL_MAP_FLUSH_EXPLICIT_BIT is a mapping flag only. It must never be passed
 	// to BufferStorageEXT; on the storage call only coherent visibility is valid.
 	const GLbitfield persistentFlags = persistentBaseFlags |
-		( persistentCoherent ? GL_MAP_COHERENT_BIT : 0 ) | GL_DYNAMIC_STORAGE_BIT;
+		( persistentCoherent ? GL_MAP_COHERENT_BIT : 0 );
 	const GLbitfield mapFlags = persistentBaseFlags |
 		( persistentCoherent ? GL_MAP_COHERENT_BIT : GL_MAP_FLUSH_EXPLICIT_BIT );
 	if (!R_RendererUpload_StorageErrorsClear()) return false;
@@ -1373,7 +1358,7 @@ bool idUploadManager::RetireFrameFence( int slot, uint64_t fenceFrame, uint64_t 
 	bool stallRecorded = false;
 	for ( int retry = 0; retry < RENDERER_UPLOAD_FENCE_WAIT_RETRIES; ++retry ) {
 		const GLenum status = glClientWaitSync(
-			frameFence.fence, GL_SYNC_FLUSH_COMMANDS_BIT, RENDERER_UPLOAD_FENCE_WAIT_NS );
+			frameFence.fence, 0, RENDERER_UPLOAD_FENCE_WAIT_NS );
 		if ( R_RendererUpload_FenceSignaled( status ) ) {
 			glDeleteSync( frameFence.fence );
 			frameFence.fence = NULL;
@@ -1558,9 +1543,8 @@ be rewritten by the next front end under its own upload, so it needs two.
 */
 bool idUploadManager::StagingWanted( void ) const {
 #if defined( OPR06_GLES3 )
-	// GLES3 uses orphaned map-range storage, never a persistent mapped slot.
-	// Stage CPU writes in cacheable memory and publish them to fresh storage
-	// once per backend frame, without persistent-path fence waits.
+	// Persistent storage is written directly through its mapped slot. Only the
+	// orphaned map-range fallback needs CPU staging before backend submission.
 	return path != UPLOAD_PATH_DISABLED && path != UPLOAD_PATH_PERSISTENT && frameBufferCount >= 2;
 #elif defined( OPR06_GL_RENDER_THREAD_MODULE )
 	return r_glRenderThread.GetInteger() != 0 && path != UPLOAD_PATH_DISABLED && path != UPLOAD_PATH_PERSISTENT
@@ -1642,12 +1626,12 @@ void idUploadManager::FlushPersistentFrame( int frameBufferIndex ) {
 			frame.mappedWrittenBytes <= frame.mappedFlushedBytes ) {
 		return;
 	}
-	idVertexCache::InvalidateBufferBindings();
-	idVertexCache::BindArrayBuffer( frame.vbo );
-	glFlushMappedBufferRange( GL_ARRAY_BUFFER, frame.mappedFlushedBytes,
+	// Keep the vertex-array binding untouched: buffer storage is the same
+	// object regardless of target, and COPY_WRITE_BUFFER is core GLES 3.0.
+	glBindBuffer( GL_COPY_WRITE_BUFFER, frame.vbo );
+	glFlushMappedBufferRange( GL_COPY_WRITE_BUFFER, frame.mappedFlushedBytes,
 		frame.mappedWrittenBytes - frame.mappedFlushedBytes );
-	idVertexCache::BindArrayBuffer( 0 );
-	R_GLStateCache_InvalidateBufferBinding( GL_ARRAY_BUFFER, "renderer upload persistent flush" );
+	glBindBuffer( GL_COPY_WRITE_BUFFER, 0 );
 	frame.mappedFlushedBytes = frame.mappedWrittenBytes;
 }
 
@@ -1701,11 +1685,8 @@ void idUploadManager::FlushFrameWrites( int frameBufferIndex ) {
 	if ( frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ) {
 		return;
 	}
-	// Persistent GLES3 slots stage in cacheable memory first, then publish the
-	// appended CPU batch into the mapped VBO before its first GPU consumer.
-	if ( path == UPLOAD_PATH_PERSISTENT && staged[frameBufferIndex].active ) {
-		FlushStagedFrame( frameBufferIndex );
-	}
+	// Persistent slots are populated directly through their mapped pointer.
+	// Publish only the dirty range before its next GPU consumer.
 	FlushPersistentFrame( frameBufferIndex );
 }
 
