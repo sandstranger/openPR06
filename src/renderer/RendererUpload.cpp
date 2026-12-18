@@ -8,10 +8,12 @@
 #include "GpuSkinning.h"
 #include "RendererResourceSettings.h"
 #include <atomic>
+#include <functional>
 #include <limits>
 
 #if defined( OPR06_GL_RENDER_THREAD_MODULE )
 extern idCVar r_glRenderThread;	// gl_RenderThread.cpp
+extern bool R_GLRenderThread_RunOnThreadWithContext( const std::function<void()> &fn, const char *reason );
 #endif
 
 // -1: automatic (Mali uses explicit flush; other GPUs prefer coherent mapping),
@@ -853,7 +855,30 @@ void idUploadManager::BeginFrame( int frameCount ) {
 	const int preferredFrameBuffer = frameCount % frameBufferCount;
 	currentFrameBuffer = preferredFrameBuffer;
 	const unsigned long long retirementBegin = R_RendererMetrics_CpuClock();
-	SelectFrameBufferForFrame( preferredFrameBuffer );
+	if ( path == UPLOAD_PATH_PERSISTENT && frameBuffers[preferredFrameBuffer].fence != NULL ) {
+		// The frontend can overlap the backend. Do not poll a GL fence from this
+		// thread: after the handoff the context may be unowned or already moving
+		// to the render thread. Retire only a previously submitted slot on the
+		// context-owning thread, and wait for the preceding backend frame first.
+		bool slotSelected = false;
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
+		const bool contextReady = R_GLRenderThread_RunOnThreadWithContext(
+			[this, preferredFrameBuffer, &slotSelected] {
+				slotSelected = SelectFrameBufferForFrame( preferredFrameBuffer );
+			},
+			"renderer upload persistent slot retirement" );
+		if ( !contextReady || !slotSelected ) {
+			common->Error( "Renderer upload manager: could not safely retire a persistent upload slot" );
+		}
+#else
+		slotSelected = SelectFrameBufferForFrame( preferredFrameBuffer );
+		if ( !slotSelected ) {
+			common->Error( "Renderer upload manager: could not safely retire a persistent upload slot" );
+		}
+#endif
+	}
+	// No fence means the preferred slot has not been submitted to the GPU (or
+	// its previous fence was already retired), so this path needs no GL call.
 	R_RendererMetrics_EndUploadRetirement( retirementBegin );
 	stats.frameBufferIndex = currentFrameBuffer;
 	frameBuffer_t &frame = frameBuffers[currentFrameBuffer];
