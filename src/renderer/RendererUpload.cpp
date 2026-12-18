@@ -604,7 +604,7 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 		glConfig.renderFeatures.persistentMappedUploads &&
 		r_rendererUploadPersistent.GetBool() &&
 		!driverQuirkPersistentDisabled;
-const bool lowOverheadPersistentDefault = persistentUploadsRequested;
+	const bool lowOverheadPersistentDefault = persistentUploadsRequested;
 	const bool syncAvailable = caps.hasSync && glFenceSync != NULL && glClientWaitSync != NULL && glDeleteSync != NULL;
 	const int coherentChoice = idMath::ClampInt( -1, 1, r_rendererUploadPersistentCoherent.GetInteger() );
 	persistentCoherent = coherentChoice < 0
@@ -1544,16 +1544,20 @@ int idUploadManager::FrameBufferIndex( void ) const {
 }
 
 int idUploadManager::ActiveFrameBufferIndex( void ) const {
-	int frameBufferIndex = currentFrameBuffer;
+	int frameBufferIndex = -1;
 #if defined( OPR06_GL_RENDER_THREAD_MODULE )
 	// The render-thread backend owns the immutable frameData snapshot it was
-	// handed. The producer's currentFrameBuffer may already belong to N+1.
+	// handed. Do not even read the producer's mutable currentFrameBuffer here.
 	if ( R_RenderThread_OnRenderThread() ) {
 		const frameData_t *backEndFrame = R_BackEndFrameData();
 		if ( backEndFrame != NULL && backEndFrame->uploadFrameBuffer >= 0 ) {
 			frameBufferIndex = backEndFrame->uploadFrameBuffer;
 		}
+	} else {
+		frameBufferIndex = currentFrameBuffer;
 	}
+#else
+	frameBufferIndex = currentFrameBuffer;
 #endif
 	return frameBufferIndex >= 0 && frameBufferIndex < frameBufferCount
 		? frameBufferIndex : -1;
