@@ -890,12 +890,13 @@ void idUploadManager::BeginFrame( int ) {
 	currentFrameSerial = currentFrame;
 	const int preferredFrameBuffer = static_cast<int>( currentFrame % static_cast<uint64_t>( frameBufferCount ) );
 	currentFrameBuffer = preferredFrameBuffer;
-	const unsigned long long retirementBegin = R_RendererMetrics_CpuClock();
 	const bool stageThisFrame = StagingWanted();
 	// In threaded GLES3 mode, the frontend must never wait for the worker just
 	// to acquire a persistent slot. It writes to staged[slot].data instead;
 	// the backend retires the old GPU use before copying into the mapped VBO.
 	const bool deferPersistentRetirement = path == UPLOAD_PATH_PERSISTENT && stageThisFrame;
+	const unsigned long long retirementBegin = deferPersistentRetirement
+		? 0 : R_RendererMetrics_CpuClock();
 	if ( path == UPLOAD_PATH_PERSISTENT &&
 			currentFrame >= static_cast<uint64_t>( frameBufferCount ) &&
 			!deferPersistentRetirement ) {
@@ -1754,7 +1755,10 @@ void idUploadManager::BackEndFrameBegin( int frameBufferIndex ) {
 		if ( !sameFrameAlreadySubmitted &&
 				frameSerial >= static_cast<uint64_t>( frameBufferCount ) ) {
 			const uint64_t previousFrame = frameSerial - static_cast<uint64_t>( frameBufferCount );
-			if ( !RetireFrameFence( frameBufferIndex, previousFrame, frameSerial ) ) {
+			const unsigned long long retirementBegin = R_RendererMetrics_CpuClock();
+			const bool retired = RetireFrameFence( frameBufferIndex, previousFrame, frameSerial );
+			R_RendererMetrics_EndUploadRetirement( retirementBegin );
+			if ( !retired ) {
 				if ( R_RenderThread_OnRenderThread() ) {
 					R_RenderThread_Error( "Renderer upload manager: persistent slot %d could not retire frame %llu",
 						frameBufferIndex, static_cast<unsigned long long>( previousFrame ), true );
