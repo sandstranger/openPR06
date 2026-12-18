@@ -196,6 +196,25 @@ def check_gpu_skinning_persistent_queue() -> None:
                   "persistent inputs are visible before batched skinning dispatch")
 
 
+def check_multiple_backend_batches_share_frame_fence() -> None:
+    upload = read(RENDERER / "RendererUpload.cpp")
+    fence = function_body(upload, "void idUploadManager::FenceFrame(")
+    require(fence, "const bool sameFrameReceipt = frameFence.frame == frameSerial && publishedFrame == frameSerial;",
+            "a second backend batch in the same frontend frame is recognized as the same slot generation")
+    require(fence, "if ( !sameFrameReceipt && ( frameFence.fence != NULL ||",
+            "only a different or inconsistent frame receipt is an ownership violation")
+    require(fence, "GLsync nextFence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );",
+            "each later backend batch publishes a fence after its own commands")
+    require_order(fence, "GLsync nextFence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );",
+                  "glDeleteSync( frameFence.fence );",
+                  "the old same-frame fence is retained until its later replacement exists")
+    require(fence, "if ( !sameFrameReceipt ) {",
+            "an empty later batch preserves an earlier same-frame receipt")
+    require(fence, "glFinish();",
+            "fence creation failure drains all same-frame backend batches before publishing completion")
+
+
+
 def check_persistent_save_preview_readback() -> None:
     capture = read(RENDERER / "SavePreviewCapture.cpp")
     direct = function_body(capture, "static bool RB_QueueSavePreviewReadCpu(")
@@ -386,6 +405,7 @@ def main() -> int:
     check_upload_shutdown_admission()
     check_gles3_upload_policy()
     check_upload_frame_isolation()
+    check_multiple_backend_batches_share_frame_fence()
     check_gpu_skinning_persistent_queue()
     check_persistent_save_preview_readback()
     check_world()
