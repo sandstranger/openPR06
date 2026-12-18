@@ -1364,7 +1364,7 @@ bool idUploadManager::RetireFrameFence( int slot, uint64_t fenceFrame, uint64_t 
 	// CPU for up to fifty separate one-millisecond polls. Flushing here also
 	// guarantees the fence is submitted when no swap has flushed the command stream.
 	const GLenum status = glClientWaitSync(
-		frameFence.fence, GL_SYNC_FLUSH_COMMANDS_BIT, RENDERER_UPLOAD_FENCE_WAIT_NS );
+		frameFence.fence, 0, RENDERER_UPLOAD_FENCE_WAIT_NS );
 	if ( R_RendererUpload_FenceSignaled( status ) ) {
 		glDeleteSync( frameFence.fence );
 		frameFence.fence = NULL;
