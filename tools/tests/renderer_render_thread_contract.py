@@ -173,9 +173,15 @@ def check_gles3_upload_policy() -> None:
     create = function_body(upload, "bool idUploadManager::CreateFrameBuffers(")
     require(create, "const GLbitfield persistentFlags = persistentBaseFlags |",
             "immutable storage uses only storage flags")
-    require(create, "GL_MAP_FLUSH_EXPLICIT_BIT",
-            "explicit flush is a mapping flag, not an immutable storage flag")
-    if "GL_DYNAMIC_STORAGE_BIT" in create:
+    storage_flags_start = create.index("const GLbitfield persistentFlags")
+    map_flags_start = create.index("const GLbitfield mapFlags")
+    storage_flags = create[storage_flags_start:map_flags_start]
+    map_flags = create[map_flags_start:create.index("if (!R_RendererUpload_StorageErrorsClear())")]
+    if "GL_MAP_FLUSH_EXPLICIT_BIT" in storage_flags:
+        raise AssertionError("GL_MAP_FLUSH_EXPLICIT_BIT belongs only to MapBufferRange flags")
+    require(map_flags, "GL_MAP_FLUSH_EXPLICIT_BIT",
+            "non-coherent persistent mappings request explicit range flushes")
+    if "GL_DYNAMIC_STORAGE_BIT" in storage_flags:
         raise AssertionError("persistent upload storage must not request BufferSubData access")
 
     flush = function_body(upload, "void idUploadManager::FlushPersistentFrame(")
@@ -193,6 +199,8 @@ def check_gles3_upload_policy() -> None:
         raise AssertionError("fence polling must not force a command flush")
 
     flush_staged = function_body(upload, "void idUploadManager::FlushStagedFrame(")
+    if "path == UPLOAD_PATH_PERSISTENT" in flush_staged or "frame.mapped +" in flush_staged:
+        raise AssertionError("persistent slots must never be filled through a staging copy")
     require(flush_staged, "glBufferDataARB( GL_ARRAY_BUFFER_ARB, (GLsizeiptrARB)stats.ringSizeBytes, NULL, GL_STREAM_DRAW_ARB );",
             "the non-persistent map-range fallback still orphans storage before staged upload")
     require_order(flush_staged,

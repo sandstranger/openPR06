@@ -1610,10 +1610,11 @@ bool idUploadManager::CanQueueGpuSkinning( int frameBufferIndex ) const {
 ====================
 idUploadManager::FlushStagedFrame
 
-On the thread that has the context, before the frame's draws: respecifies the
-slot's storage once a frame (the GPU may still read the previous frame's data
-from it) and uploads what the front end staged since the last flush (a frame
-the backend runs in parts - captures, loading screens - flushes again).
+Only the orphaned map-range fallback uses CPU staging. On the context owner,
+before the frame's draws, it respecifies the slot's storage once and uploads
+what the front end staged since the last flush (captures and other partial
+backend command streams may flush again). Persistent slots bypass this path:
+the front end writes directly to their mapped storage.
 ====================
 */
 void idUploadManager::FlushPersistentFrame( int frameBufferIndex ) {
@@ -1643,22 +1644,6 @@ void idUploadManager::FlushStagedFrame( int frameBufferIndex ) {
 	stagedFrame_t &slot = staged[frameBufferIndex];
 	frameBuffer_t &frame = frameBuffers[frameBufferIndex];
 	if ( frame.vbo == 0 ) {
-		return;
-	}
-
-	if ( path == UPLOAD_PATH_PERSISTENT ) {
-		// The producer filled cacheable CPU memory. Copy only the newly appended
-		// portion into the retired persistent slot, then let FlushPersistentFrame
-		// publish the combined range once. GPU-reserved ranges are still written
-		// later by the skinning compute shader.
-		if ( frame.mapped == NULL || slot.used <= slot.flushed ) {
-			return;
-		}
-		const int bytes = slot.used - slot.flushed;
-		SIMDProcessor->Memcpy( frame.mapped + slot.flushed, slot.data.Ptr() + slot.flushed, bytes );
-		frame.mappedWrittenBytes = Max( frame.mappedWrittenBytes, slot.used );
-		slot.flushed = slot.used;
-		slot.orphaned = true;
 		return;
 	}
 
