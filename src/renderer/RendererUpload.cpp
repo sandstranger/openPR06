@@ -30,7 +30,8 @@ static const int RENDERER_UPLOAD_MAX_MEGS = 128;
 static const uint64_t RENDERER_UPLOAD_INVALID_FRAME = ~static_cast<uint64_t>( 0 );
 // One driver-side wait avoids waking the CPU once per millisecond while preserving
 // the existing 50 ms upper bound before the conservative glFinish fallback.
-static const GLuint64 RENDERER_UPLOAD_FENCE_WAIT_NS = 50000000ull;
+static const GLuint64 RENDERER_UPLOAD_FENCE_WAIT_NS = 16666666ull;
+static const GLuint64 RENDERER_UPLOAD_FENCE_EMERGENCY_WAIT_NS = 50000000ull;
 
 // buffer-name pool limits: per-frame regenerated surfaces are tens to a few
 // hundred KB, so a generous per-buffer cap keeps PurgeAll's world-sized
@@ -1360,11 +1361,17 @@ bool idUploadManager::RetireFrameFence( int slot, uint64_t fenceFrame, uint64_t 
 		return true;
 	}
 
-	// Let the driver sleep on this fence until it signals instead of waking the
-	// CPU for up to fifty separate one-millisecond polls. Flushing here also
-	// guarantees the fence is submitted when no swap has flushed the command stream.
-	const GLenum status = glClientWaitSync(
+	// Match Doom 3's two-stage wait: one frame interval, then an extended wait.
+	// The zero flags match the reference implementation; command submission is
+	// handled by the normal backend stream.
+	GLenum status = glClientWaitSync(
 		frameFence.fence, 0, RENDERER_UPLOAD_FENCE_WAIT_NS );
+	if ( status == GL_TIMEOUT_EXPIRED ) {
+		stats.frameFenceTimeouts++;
+		common->Warning( "Renderer upload manager: GPU frame fence timeout; waiting longer" );
+		status = glClientWaitSync(
+			frameFence.fence, 0, RENDERER_UPLOAD_FENCE_EMERGENCY_WAIT_NS );
+	}
 	if ( R_RendererUpload_FenceSignaled( status ) ) {
 		glDeleteSync( frameFence.fence );
 		frameFence.fence = NULL;
@@ -1373,11 +1380,12 @@ bool idUploadManager::RetireFrameFence( int slot, uint64_t fenceFrame, uint64_t 
 		stats.frameFencesRetired++;
 		return true;
 	}
-	if ( status == GL_TIMEOUT_EXPIRED ) {
-		stats.frameFenceTimeouts++;
-	}
 
-	// A failed wait or the full 50 ms timeout needs a completion proof before reuse.
+	// Do not recycle mapped storage without a completion proof. This last-resort
+	// path is reached only when both waits failed or the extended wait timed out.
+	if ( status == GL_TIMEOUT_EXPIRED ) {
+		common->Warning( "Renderer upload manager: GPU frame fence still timed out; forcing completion before slot reuse" );
+	}
 	return finishAndRetire();
 }
 
