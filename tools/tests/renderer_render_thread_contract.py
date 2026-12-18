@@ -154,10 +154,12 @@ def check_gles3_upload_policy() -> None:
             "!driverQuirkPersistentDisabled",
             "the ANGLE driver quirk is applied before persistent storage selection")
     init = function_body(upload, "void idUploadManager::Init(")
+    require(init, "const bool persistentUploadsAllowedForPlatform = false;",
+            "GLES3 keeps the staged map-range path instead of persistent mapping")
+    require(init, "&& persistentUploadsAllowedForPlatform;",
+            "persistent storage cannot be selected by the GLES3 upload policy")
     require(init, "const bool lowOverheadPersistentDefault = persistentUploadsRequested;",
-            "GLES3 may select persistent mapping when buffer storage and sync are available")
-    if "persistent mapping disabled on GLES3" in init:
-        raise AssertionError("GLES3 must not disable persistent mapping at compile time")
+            "the selected upload path is reflected in the persistent-default diagnostic")
     staged = function_body(upload, "bool idUploadManager::StagingWanted(")
     require(staged, "path != UPLOAD_PATH_PERSISTENT",
             "only the map-range fallback stages frontend writes")
