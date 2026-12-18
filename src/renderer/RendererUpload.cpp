@@ -1151,9 +1151,12 @@ bool idUploadManager::CreateFrameBuffers( uploadPath_t requestedPath ) {
 	}
 
 	const GLbitfield persistentBaseFlags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT;
-	const GLbitfield visibilityFlag = persistentCoherent ? GL_MAP_COHERENT_BIT : GL_MAP_FLUSH_EXPLICIT_BIT;
-	const GLbitfield persistentFlags = persistentBaseFlags | visibilityFlag | GL_DYNAMIC_STORAGE_BIT;
-	const GLbitfield mapFlags = persistentBaseFlags | visibilityFlag;
+	// GL_MAP_FLUSH_EXPLICIT_BIT is a mapping flag only. It must never be passed
+	// to BufferStorageEXT; on the storage call only coherent visibility is valid.
+	const GLbitfield persistentFlags = persistentBaseFlags |
+		( persistentCoherent ? GL_MAP_COHERENT_BIT : 0 ) | GL_DYNAMIC_STORAGE_BIT;
+	const GLbitfield mapFlags = persistentBaseFlags |
+		( persistentCoherent ? GL_MAP_COHERENT_BIT : GL_MAP_FLUSH_EXPLICIT_BIT );
 	if (!R_RendererUpload_StorageErrorsClear()) return false;
 
 	for ( int i = 0; i < frameBufferCount; ++i ) {
