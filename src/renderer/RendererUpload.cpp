@@ -891,41 +891,39 @@ void idUploadManager::BeginFrame( int ) {
 	const int preferredFrameBuffer = static_cast<int>( currentFrame % static_cast<uint64_t>( frameBufferCount ) );
 	currentFrameBuffer = preferredFrameBuffer;
 	const unsigned long long retirementBegin = R_RendererMetrics_CpuClock();
-	if ( path == UPLOAD_PATH_PERSISTENT && currentFrame >= static_cast<uint64_t>( frameBufferCount ) ) {
-		// The previous backend must have submitted the receipt for this exact
-		// slot generation before the frontend writes into its persistent map.
-		// The GL job joins an in-flight backend and runs on the context owner.
+	const bool stageThisFrame = StagingWanted();
+	// In threaded GLES3 mode, the frontend must never wait for the worker just
+	// to acquire a persistent slot. It writes to staged[slot].data instead;
+	// the backend retires the old GPU use before copying into the mapped VBO.
+	const bool deferPersistentRetirement = path == UPLOAD_PATH_PERSISTENT && stageThisFrame;
+	if ( path == UPLOAD_PATH_PERSISTENT &&
+			currentFrame >= static_cast<uint64_t>( frameBufferCount ) &&
+			!deferPersistentRetirement ) {
+		// Direct-mapped (non-threaded) callers must retire the previous slot
+		// generation before they write into its persistent mapping.
 		const uint64_t previousFrame = currentFrame - static_cast<uint64_t>( frameBufferCount );
-		bool slotSelected = false;
+		bool slotSelected = SelectFrameBufferForFrame( preferredFrameBuffer, previousFrame, currentFrame );
 #if defined( OPR06_GL_RENDER_THREAD_MODULE )
-		const bool contextReady = R_GLRenderThread_RunOnThreadWithContext(
-			[this, preferredFrameBuffer, previousFrame, currentFrame, &slotSelected] {
-				slotSelected = SelectFrameBufferForFrame( preferredFrameBuffer, previousFrame, currentFrame );
-			},
-			"renderer upload persistent frame-slot acquire" );
-		if ( !contextReady ) {
-			common->FatalError( "Renderer upload manager: GL context unavailable while acquiring slot %d for frame %llu (previous frame %llu)",
-				preferredFrameBuffer,
-				static_cast<unsigned long long>( currentFrame ),
-				static_cast<unsigned long long>( previousFrame ) );
+		if ( r_glRenderThread.GetInteger() != 0 ) {
+			const bool contextReady = R_GLRenderThread_RunOnThreadWithContext(
+				[this, preferredFrameBuffer, previousFrame, currentFrame, &slotSelected] {
+					slotSelected = SelectFrameBufferForFrame( preferredFrameBuffer, previousFrame, currentFrame );
+				},
+				"renderer upload persistent frame-slot acquire" );
+			if ( !contextReady ) {
+				common->FatalError( "Renderer upload manager: GL context unavailable while acquiring slot %d for frame %llu (previous frame %llu)",
+					preferredFrameBuffer,
+					static_cast<unsigned long long>( currentFrame ),
+					static_cast<unsigned long long>( previousFrame ) );
+			}
 		}
-		if ( !slotSelected ) {
-			common->FatalError( "Renderer upload manager: slot %d could not be retired from frame %llu before reuse by frame %llu (sync=%d buffers=%d)",
-				preferredFrameBuffer,
-				static_cast<unsigned long long>( previousFrame ),
-				static_cast<unsigned long long>( currentFrame ),
-				hasSync ? 1 : 0,
-				frameBufferCount );
-		}
-#else
-		slotSelected = SelectFrameBufferForFrame( preferredFrameBuffer, previousFrame, currentFrame );
+#endif
 		if ( !slotSelected ) {
 			common->FatalError( "Renderer upload manager: slot %d was not retired from frame %llu before reuse by frame %llu",
 				preferredFrameBuffer,
 				static_cast<unsigned long long>( previousFrame ),
 				static_cast<unsigned long long>( currentFrame ) );
 		}
-#endif
 	}
 	R_RendererMetrics_EndUploadRetirement( retirementBegin );
 	stats.frameBufferIndex = currentFrameBuffer;
@@ -938,7 +936,7 @@ void idUploadManager::BeginFrame( int ) {
 	// manager as a whole: in render-thread mode 2 the frontend can already be
 	// building N+1 while the backend still consumes N.
 	stagedFrame_t &slot = staged[currentFrameBuffer];
-	slot.active = StagingWanted();
+	slot.active = stageThisFrame;
 	slot.used = 0;
 	slot.flushed = 0;
 	slot.orphaned = false;
@@ -1478,15 +1476,32 @@ void idUploadManager::CompleteUnusedFrame( int frameBufferIndex, uint64_t frameS
 	}
 
 	frameFenceSlot_t &frameFence = frameFences[frameBufferIndex];
-	if ( frameFence.fence != NULL ||
-			frameFence.frame != RENDERER_UPLOAD_INVALID_FRAME ||
-			publishedFenceFrames[frameBufferIndex].load( std::memory_order_acquire ) != RENDERER_UPLOAD_INVALID_FRAME ) {
-		// Do not overwrite any still-owned generation. The next acquire uses
-		// the conservative finish-and-retire path if no receipt is available.
+	const uint64_t publishedFrame = publishedFenceFrames[frameBufferIndex].load( std::memory_order_acquire );
+	if ( frameFence.frame == frameSerial && publishedFrame == frameSerial ) {
 		return;
 	}
 
-	// No backend stream can reference this frame's upload slot.
+	// An unused frame does not add GPU work to this slot. Carry the prior
+	// generation's fence forward instead of losing its receipt and forcing a
+	// global glFinish when this slot is reused four frames later.
+	if ( frameSerial >= static_cast<uint64_t>( frameBufferCount ) ) {
+		const uint64_t previousFrame = frameSerial - static_cast<uint64_t>( frameBufferCount );
+		if ( frameFence.frame == previousFrame && publishedFrame == previousFrame ) {
+			frameFence.frame = frameSerial;
+			publishedFenceFrames[frameBufferIndex].store( frameSerial, std::memory_order_release );
+			return;
+		}
+	}
+
+	if ( frameFence.fence != NULL ||
+			frameFence.frame != RENDERER_UPLOAD_INVALID_FRAME ||
+			publishedFrame != RENDERER_UPLOAD_INVALID_FRAME ) {
+		// An unexpected owner must not be overwritten. The next acquire will
+		// recover conservatively with a full completion barrier.
+		return;
+	}
+
+	// No earlier GPU use or backend stream can reference this frame's slot.
 	frameFence.frame = frameSerial;
 	publishedFenceFrames[frameBufferIndex].store( frameSerial, std::memory_order_release );
 }
@@ -1540,8 +1555,15 @@ be rewritten by the next front end under its own upload, so it needs two.
 */
 bool idUploadManager::StagingWanted( void ) const {
 #if defined( OPR06_GLES3 )
-	// Persistent storage is written directly through its mapped slot. Only the
-	// orphaned map-range fallback needs CPU staging before backend submission.
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
+	// A threaded frontend cannot write a slot that may still be in use by the
+	// GPU. Keep persistent uploads mapped, but stage this frame's bytes in CPU
+	// memory until its backend has retired the slot fence.
+	if ( path == UPLOAD_PATH_PERSISTENT && r_glRenderThread.GetInteger() != 0 ) {
+		return frameBufferCount >= 2;
+	}
+#endif
+	// GLES3's orphaned map-range fallback is staged even without a render thread.
 	return path != UPLOAD_PATH_DISABLED && path != UPLOAD_PATH_PERSISTENT && frameBufferCount >= 2;
 #elif defined( OPR06_GL_RENDER_THREAD_MODULE )
 	return r_glRenderThread.GetInteger() != 0 && path != UPLOAD_PATH_DISABLED && path != UPLOAD_PATH_PERSISTENT
@@ -1647,6 +1669,25 @@ void idUploadManager::FlushStagedFrame( int frameBufferIndex ) {
 	if ( slot.used <= slot.flushed && ( slot.orphaned || !slot.reserved ) ) {
 		return;
 	}
+
+	if ( path == UPLOAD_PATH_PERSISTENT ) {
+		// The frontend wrote into a private CPU staging copy while the render
+		// thread owned the GL context. The old fence is retired before we reach
+		// this point, so it is now safe to copy into the persistent VBO.
+		if ( slot.used > slot.flushed ) {
+			if ( frame.mapped == NULL ) {
+				common->FatalError( "Renderer upload manager: persistent frame slot %d lost its mapping", frameBufferIndex );
+				return;
+			}
+			const int pendingBytes = slot.used - slot.flushed;
+			SIMDProcessor->Memcpy( frame.mapped + slot.flushed, slot.data.Ptr() + slot.flushed, pendingBytes );
+			if ( slot.used > frame.mappedWrittenBytes ) {
+				frame.mappedWrittenBytes = slot.used;
+			}
+			slot.flushed = slot.used;
+		}
+		return;
+	}
 	idVertexCache::InvalidateBufferBindings();
 	idVertexCache::BindArrayBuffer( frame.vbo );
 	if ( !slot.orphaned ) {
@@ -1682,9 +1723,41 @@ void R_RendererUpload_BeginFrame( int frameCount ) {
 }
 
 void idUploadManager::BackEndFrameBegin( int frameBufferIndex ) {
-	// the queued skinning is taken before the static buffers it reads: the front end of the next frame may be queuing
-	// more of both meanwhile (r_glRenderThread 2), and it queues a surface's buffers first
 	const bool validFrame = frameBufferIndex >= 0 && frameBufferIndex < frameBufferCount;
+#if defined( OPR06_GLES3 ) && defined( OPR06_GL_RENDER_THREAD_MODULE )
+	if ( validFrame && path == UPLOAD_PATH_PERSISTENT && staged[frameBufferIndex].active ) {
+		// The immutable backend snapshot identifies this slot's generation; do
+		// not read currentFrameSerial, which the frontend may already have advanced.
+		const frameData_t *backendFrame = R_BackEndFrameData();
+		const uint64_t frameSerial = backendFrame != NULL
+			? backendFrame->uploadFrameSerial : RENDERER_UPLOAD_INVALID_FRAME;
+		if ( frameSerial == RENDERER_UPLOAD_INVALID_FRAME ||
+				frameSerial % static_cast<uint64_t>( frameBufferCount ) != static_cast<uint64_t>( frameBufferIndex ) ) {
+			if ( R_RenderThread_OnRenderThread() ) {
+				R_RenderThread_Error( "Renderer upload manager: backend has no matching persistent upload frame serial", true );
+				return;
+			}
+			common->FatalError( "Renderer upload manager: backend has no matching persistent upload frame serial" );
+			return;
+		}
+		if ( frameSerial >= static_cast<uint64_t>( frameBufferCount ) ) {
+			const uint64_t previousFrame = frameSerial - static_cast<uint64_t>( frameBufferCount );
+			if ( !RetireFrameFence( frameBufferIndex, previousFrame, frameSerial ) ) {
+				if ( R_RenderThread_OnRenderThread() ) {
+					R_RenderThread_Error( "Renderer upload manager: persistent slot %d could not retire frame %llu",
+						frameBufferIndex, static_cast<unsigned long long>( previousFrame ), true );
+					return;
+				}
+				common->FatalError( "Renderer upload manager: persistent slot %d could not retire frame %llu",
+					frameBufferIndex, static_cast<unsigned long long>( previousFrame ) );
+				return;
+			}
+		}
+	}
+#endif
+	// Only after the old GPU use is retired may the backend consume this slot's
+	// staged bytes or run GPU skinning into its reserved output range.
+	// the frontend of the next frame may be queuing more of both meanwhile
 	const bool skinning = validFrame ? R_GpuSkinningGL_TakeQueued( frameBufferIndex ) : false;
 	allocator.ExecuteDeferred();
 	// For GLES3 persistent uploads, staged bytes are copied into the mapping
