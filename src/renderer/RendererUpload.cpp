@@ -28,8 +28,8 @@ static const int RENDERER_UPLOAD_GLES3_FRAME_BUFFERS = 4;
 static const int RENDERER_UPLOAD_MIN_MEGS = 1;
 static const int RENDERER_UPLOAD_MAX_MEGS = 128;
 static const uint64_t RENDERER_UPLOAD_INVALID_FRAME = ~static_cast<uint64_t>( 0 );
-// One driver-side wait avoids waking the CPU once per millisecond while preserving
-// the existing 50 ms upper bound before the conservative glFinish fallback.
+// Mirror Doom 3's frame-fence policy: wait one frame interval, then allow a
+// longer 50 ms emergency wait before the conservative glFinish fallback.
 static const GLuint64 RENDERER_UPLOAD_FENCE_WAIT_NS = 16666666ull;
 static const GLuint64 RENDERER_UPLOAD_FENCE_EMERGENCY_WAIT_NS = 50000000ull;
 
