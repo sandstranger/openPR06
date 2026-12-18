@@ -1549,21 +1549,36 @@ the backend runs in parts - captures, loading screens - flushes again).
 */
 void idUploadManager::FlushPersistentFrame( int frameBufferIndex ) {
 	if ( path != UPLOAD_PATH_PERSISTENT || persistentCoherent ||
-			frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ) {
+			frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ||
+			glFlushMappedBufferRange == NULL ) {
 		return;
 	}
 	frameBuffer_t &frame = frameBuffers[frameBufferIndex];
-	if ( frame.vbo == 0 || frame.mapped == NULL ||
-			frame.mappedWrittenBytes <= frame.mappedFlushedBytes ) {
+	const int flushBegin = frame.mappedFlushedBytes;
+	const int flushEnd = frame.mappedWrittenBytes;
+	if ( frame.vbo == 0 || frame.mapped == NULL || flushEnd <= flushBegin ) {
 		return;
 	}
+
 	idVertexCache::InvalidateBufferBindings();
 	idVertexCache::BindArrayBuffer( frame.vbo );
-	glFlushMappedBufferRange( GL_ARRAY_BUFFER, frame.mappedFlushedBytes,
-		frame.mappedWrittenBytes - frame.mappedFlushedBytes );
+	glFlushMappedBufferRange( GL_ARRAY_BUFFER, flushBegin, flushEnd - flushBegin );
+	// Do not retire the CPU-written range unless the GL call really succeeded.
+	// In particular, a flush attempted without the owning context must remain
+	// pending so the backend can publish it later instead of silently skipping it.
+	const GLenum flushError = glGetError();
 	idVertexCache::BindArrayBuffer( 0 );
 	R_GLStateCache_InvalidateBufferBinding( GL_ARRAY_BUFFER, "renderer upload persistent flush" );
-	frame.mappedFlushedBytes = frame.mappedWrittenBytes;
+	if ( flushError != GL_NO_ERROR ) {
+		static bool warned = false;
+		if ( !warned ) {
+			warned = true;
+			common->Warning( "Renderer upload manager: persistent mapped range flush failed; keeping %d bytes pending",
+				flushEnd - flushBegin );
+		}
+		return;
+	}
+	frame.mappedFlushedBytes = flushEnd;
 }
 
 void idUploadManager::FlushStagedFrame( int frameBufferIndex ) {
@@ -1622,7 +1637,17 @@ void R_RendererUpload_FlushStagedFrame( int frameBufferIndex ) {
 }
 
 void R_RendererUpload_FlushFrameWrites( void ) {
-	rg_uploadManager.FlushPersistentFrame( rg_uploadManager.FrameBufferIndex() );
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
+	// Frontend writes are flushed by BackEndFrameBegin after the command stream
+	// reaches the context owner. Calling GL here on the main thread while the
+	// render thread owns the context can fail and must not consume the dirty range.
+	if ( r_glRenderThread.GetInteger() != 0 && !R_RenderThread_OnRenderThread() ) {
+		return;
+	}
+#endif
+	// currentFrameBuffer belongs to the frontend and may already name the next
+	// frame. The backend's immutable frame record is the only correct slot here.
+	rg_uploadManager.FlushPersistentFrame( R_BackEndFrameData()->uploadFrameBuffer );
 }
 
 void R_RendererUpload_FenceFrame( int frameBufferIndex, uint64_t frameSerial ) {

@@ -144,6 +144,24 @@ def check_upload_shutdown_admission() -> None:
     require_order(job, "GLimp_ReleaseContextOnThisThread();", "R_RenderThread_RunOnThread(",
                   "release the context immediately before waking the worker")
 
+
+def check_persistent_upload_flush() -> None:
+    upload = read(RENDERER / "RendererUpload.cpp")
+    flush = function_body(upload, "void idUploadManager::FlushPersistentFrame(")
+    require_order(flush, "idVertexCache::BindArrayBuffer( frame.vbo )", "glFlushMappedBufferRange(",
+                  "flush the mapped range of the requested slot")
+    require_order(flush, "glFlushMappedBufferRange(", "const GLenum flushError = glGetError();",
+                  "check the GL result before retiring a dirty mapped range")
+    require_order(flush, "if ( flushError != GL_NO_ERROR )", "frame.mappedFlushedBytes = flushEnd;",
+                  "a failed or context-less flush stays dirty for the next backend attempt")
+    wrapper = function_body(upload, "void R_RendererUpload_FlushFrameWrites(")
+    require(wrapper, "r_glRenderThread.GetInteger() != 0 && !R_RenderThread_OnRenderThread()",
+            "frontend mapped writes defer GL publication to the context-owning backend")
+    require_order(wrapper, "R_BackEndFrameData()->uploadFrameBuffer", "FlushPersistentFrame(",
+                  "backend flushes the immutable slot belonging to its command stream")
+    if "rg_uploadManager.FrameBufferIndex()" in wrapper:
+        raise AssertionError("backend flush must not use the frontend's mutable current slot")
+
 def check_world() -> None:
     for path, signature in (("RenderWorld_load.cpp", "void idRenderWorldLocal::FreeDefs("),
                             ("tr_lightrun.cpp", "void R_FreeDerivedData("),
@@ -318,6 +336,7 @@ def main() -> int:
     check_thread()
     check_frame()
     check_upload_shutdown_admission()
+    check_persistent_upload_flush()
     check_world()
     check_vulkan()
     check_console()
