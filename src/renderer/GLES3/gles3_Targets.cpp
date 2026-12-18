@@ -1496,6 +1496,58 @@ GLuint RB_GLES3_FrameColorResolved( int &width, int &height ) {
 	return gles3Frame.colorTexture;
 }
 
+/*
+====================
+RB_GLES3_FrameCanResolveToWindowFetch / RB_GLES3_ResolveFrameToWindowFetch
+
+Standalone tone mapping with the multisampled-renderbuffer path: resolve the samples directly into the default
+framebuffer, then read the resolved pixel with EXT_shader_framebuffer_fetch. This avoids resolving into the
+intermediate colour texture only to sample it immediately in the composite. The EXT_multisampled_render_to_texture
+path is deliberately left alone: its colour is already a resolved texture and the sampled composite is one pass.
+====================
+*/
+bool RB_GLES3_FrameCanResolveToWindowFetch( void ) {
+	return gles3Frame.active && backEnd.renderTexture == NULL && !gles3SceneActive && gles3NumCaptures == 0
+		&& gles3Frame.mode == GLES3_MSAA_RENDERBUFFERS && gles3Frame.samples > 1
+		&& R_GLES3_FramebufferFetchMode() != 0;
+}
+
+bool RB_GLES3_ResolveFrameToWindowFetch( void ) {
+	if ( !RB_GLES3_FrameCanResolveToWindowFetch() ) {
+		return false;
+	}
+	RB_GLES3_ClearPendingSurface();
+	idRenderTexture::BindNull();
+	glDisable( GL_SCISSOR_TEST );
+	R_GLStateCache().BindFramebuffer( GL_READ_FRAMEBUFFER, gles3Frame.fbo );
+	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, 0 );
+	RB_GLES3_ResolveBlit( 0, 0, gles3Frame.width, gles3Frame.height, 0, 0, GL_COLOR_BUFFER_BIT );
+	R_CountMSAAResolve( false );
+	glEnable( GL_SCISSOR_TEST );
+
+	// The resolve is now the window's colour. The MSAA attachments are dead; the composite only needs its pixel.
+	RB_GLES3_DiscardFrameSamples( true );
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, 0 );
+	gles3Frame.active = false;
+	gles3Frame.clearPending = false;
+	gles3BackdropImage = NULL;
+	R_GLES3_NotePendingClear();
+	R_SetDefaultFramebufferStandIn( 0 );
+	idRenderTexture::BindNull();
+	gles3WindowFrame = true;
+	gles3WindowClearPending = false;	// do not clear the resolved image
+	gles3WindowOpaque = true;			// the frame's RGBA8 alpha is one
+	RB_GLES3_InvalidateGeometryState();
+	backEnd.glState.forceGlState = true;
+
+	static bool logged = false;
+	if ( !logged ) {
+		logged = true;
+		common->Printf( "GLES3: MSAA samples resolved directly into the window (no intermediate colour texture)\n" );
+	}
+	return true;
+}
+
 GLuint RB_GLES3_FrameDepthTexture( void ) {
 	return gles3Frame.active && backEnd.renderTexture == NULL && gles3Frame.depthTexture ? gles3Frame.depthStencil : 0;
 }

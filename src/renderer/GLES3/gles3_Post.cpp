@@ -2277,10 +2277,33 @@ void RB_GLES3_ScenePostProcess( bool endsView, bool currentRenderNext ) {
 	// the scene, once: in place for the composite alone where the context fetches the framebuffer, else the surface's
 	// colour texture, else a copy
 	gles3PostScene_t scene;
-	gles3Program_t *fetchComposite = composite != NULL && !depthOfField && !motionBlur && !output.toWindow && !output.toCurrentRender
+	// With MSAA renderbuffers, resolve straight into the window first, then tone-map the resolved pixel
+	// through framebuffer fetch. The on-tile MSRTT path already exposes its resolved colour texture and keeps
+	// its single sampled composite pass.
+	const bool resolveMsaaToWindow = output.toWindow && toneMap && !bloomRequested
+		&& !r_hdrAutoExposure.GetBool() && debugView == 0 && RB_GLES3_FrameCanResolveToWindowFetch();
+	gles3Program_t *fetchComposite = composite != NULL && !depthOfField && !motionBlur
+		&& ( !output.toWindow || resolveMsaaToWindow ) && !output.toCurrentRender
 		&& R_GLES3_FramebufferFetchMode() != 0
 		? R_GLES3_Program( GLES3_PROG_POST_COMPOSITE, GLES3_VAR_FRAMEBUFFER_FETCH ) : NULL;
-	const bool inPlace = fetchComposite != NULL && RB_GLES3_PostSceneInPlace( view, viewWidth, viewHeight, scene );
+	bool inPlace = false;
+	if ( fetchComposite != NULL && resolveMsaaToWindow ) {
+		if ( RB_GLES3_ResolveFrameToWindowFetch() ) {
+			memset( &scene, 0, sizeof( scene ) );
+			scene.textureWidth = viewWidth;
+			scene.textureHeight = viewHeight;
+			scene.scaleS = scene.scaleT = 1.0f;
+			output.toWindow = false;	// the resolve already put the scene into the window
+			inPlace = true;
+			static bool loggedMsaaFetch = false;
+			if ( !loggedMsaaFetch ) {
+				loggedMsaaFetch = true;
+				common->Printf( "GLES3: MSAA renderbuffer resolve goes straight to the window; tone mapping uses framebuffer fetch\n" );
+			}
+		}
+	} else {
+		inPlace = fetchComposite != NULL && RB_GLES3_PostSceneInPlace( view, viewWidth, viewHeight, scene );
+	}
 	bool sceneRead = inPlace;
 	if ( inPlace ) {
 		output.whole = false;		// the composite over the surface as it is
