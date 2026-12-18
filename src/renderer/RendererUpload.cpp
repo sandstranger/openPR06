@@ -1760,8 +1760,8 @@ void idUploadManager::BackEndFrameBegin( int frameBufferIndex ) {
 			R_RendererMetrics_EndUploadRetirement( retirementBegin );
 			if ( !retired ) {
 				if ( R_RenderThread_OnRenderThread() ) {
-					R_RenderThread_Error( "Renderer upload manager: persistent slot %d could not retire frame %llu",
-						frameBufferIndex, static_cast<unsigned long long>( previousFrame ), true );
+					R_RenderThread_Error( va( "Renderer upload manager: persistent slot %d could not retire frame %llu",
+						frameBufferIndex, static_cast<unsigned long long>( previousFrame ) ), true );
 					return;
 				}
 				common->FatalError( "Renderer upload manager: persistent slot %d could not retire frame %llu",
