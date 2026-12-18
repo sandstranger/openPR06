@@ -154,15 +154,27 @@ def check_gles3_upload_policy() -> None:
             "!driverQuirkPersistentDisabled",
             "the ANGLE driver quirk is applied before persistent storage selection")
     init = function_body(upload, "void idUploadManager::Init(")
-    require(init, "const bool persistentUploadsAllowedForPlatform = false;",
-            "GLES3 keeps the staged map-range path instead of persistent mapping")
-    require(init, "&& persistentUploadsAllowedForPlatform;",
-            "persistent storage cannot be selected by the GLES3 upload policy")
     require(init, "const bool lowOverheadPersistentDefault = persistentUploadsRequested;",
-            "the selected upload path is reflected in the persistent-default diagnostic")
+            "GLES3 may retain persistent storage when the driver exposes the full contract")
     staged = function_body(upload, "bool idUploadManager::StagingWanted(")
-    require(staged, "path != UPLOAD_PATH_PERSISTENT",
-            "only the map-range fallback stages frontend writes")
+    require(staged, "return path != UPLOAD_PATH_DISABLED && frameBufferCount >= 2;",
+            "GLES3 stages CPU writes even when their destination is persistently mapped")
+    flush_staged = function_body(upload, "void idUploadManager::FlushStagedFrame(")
+    require(flush_staged, "if ( path == UPLOAD_PATH_PERSISTENT )",
+            "persistent GLES3 uses a staged copy into the still-mapped VBO")
+    require_order(flush_staged, "SIMDProcessor->Memcpy( frame.mapped + slot.flushed",
+                  "frame.mappedWrittenBytes = Max(", "staged data is copied before its mapped dirty range is published")
+    backend = function_body(upload, "void idUploadManager::BackEndFrameBegin(")
+    require_order(backend, "FlushStagedFrame( frameBufferIndex );", "FlushPersistentFrame( frameBufferIndex );",
+                  "the frame batch is copied before one persistent-range flush")
+    vertex_cache = read(RENDERER / "VertexCache.cpp")
+    alloc = function_body(vertex_cache, "vertCache_t *idVertexCache::AllocFrameTemp(")
+    require(alloc, "#if !defined( OPR06_GLES3 )",
+            "GLES3 does not flush every individual frame-temp allocation")
+    geometry = read(RENDERER / "GLES3" / "gles3_Geometry.cpp")
+    bind = function_body(geometry, "bool RB_GLES3_BindDrawVerts( const srfTriangles_t *tri, bool needsLighting )")
+    require_order(bind, "R_CreatePackedSurfaceFrameCaches(", "R_RendererUpload_FlushFrameWrites();",
+                  "backend-generated packed geometry is flushed after creation and before it is consumed")
 
 
 def check_upload_frame_isolation() -> None:
