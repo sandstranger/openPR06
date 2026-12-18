@@ -174,6 +174,7 @@ extern idCVar r_jitter;
 extern idCVar r_crt;
 extern idCVar r_crtAmount;
 extern idCVar r_gles3LateWindow;
+extern idCVar r_gles3WindowFrames;
 extern idCVar r_gles3ExposurePasses;
 extern idCVar r_crtScanlineStrength;
 extern idCVar r_crtMaskStrength;
@@ -453,6 +454,17 @@ static bool RB_GLES3_ToneMapRequested( void ) {
 	return r_hdrToneMap.GetBool() || r_hdrDebugView.GetInteger() != 0;
 }
 
+// A standalone filmic pass needs only the current pixel. Keep it on the window's tile
+// through framebuffer fetch instead of creating, storing and sampling a full-screen target.
+static bool RB_GLES3_ToneMapCanUseWindowFetch( void ) {
+	return r_hdrToneMap.GetBool()
+		&& r_hdrDebugView.GetInteger() == 0
+		&& !RB_GLES3_BloomRequested()
+		&& !r_hdrAutoExposure.GetBool()
+		&& r_gles3WindowFrames.GetBool()
+		&& R_GLES3_FramebufferFetchMode() != 0;
+}
+
 // the scene's range read: the scene target in RGBA16F
 bool RB_GLES3_SceneHDRWanted( void ) {
 	return r_hdrSceneTarget.GetBool() && !r_skipPostProcess.GetBool() && ( RB_GLES3_BloomRequested() || RB_GLES3_ToneMapRequested() );
@@ -550,8 +562,10 @@ bool RB_GLES3_PostNeedsFrameTarget( void ) {
 		return false;
 	}
 	const int postAA = r_postAA.GetInteger();
-	// (bloom and tone mapping without the HDR scene target too: they read the scene, which the window is not for)
-	return RB_GLES3_BloomRequested() || RB_GLES3_ToneMapRequested() || ( postAA >= 1 && postAA <= 4 ) || R_TemporalPresentation_TemporalAARequested()
+	// Bloom and auto exposure read neighbouring pixels, and unsupported fetch paths
+	// need a sampled scene. A tone-map-only composite can stay on the window's tile.
+	const bool toneMapNeedsScene = RB_GLES3_ToneMapRequested() && !RB_GLES3_ToneMapCanUseWindowFetch();
+	return RB_GLES3_BloomRequested() || toneMapNeedsScene || ( postAA >= 1 && postAA <= 4 ) || R_TemporalPresentation_TemporalAARequested()
 		|| r_motionBlur.GetBool() || ( r_crt.GetBool() && r_crtAmount.GetFloat() > 0.001f );
 }
 
@@ -598,11 +612,9 @@ bool RB_GLES3_PostViewNeedsFrameTarget( const viewDef_t *view ) {
 ====================
 RB_GLES3_PostSceneInPlace
 
-The scene with no copy: the view's own colour texture (the bloom's and the exposure's passes read it once the view's
-pass has ended), the composite reading its pixel on the tile through the framebuffer fetch. The copy cost a read and a
-write of the whole scene (8 bytes a pixel in RGBA16F) and the composite another read of it. Only a view at the corner
-of a target without samples (a fetch with samples runs the composite once a sample), and only for the composite
-alone: depth of field and motion blur read the neighbours of a pixel and write over the view.
+No-copy composite: framebuffer fetch reads the pixel being shaded. This works both on a
+single-sample frame target and when the main scene was drawn directly into the window.
+The latter is used for tone mapping alone, so the scene never leaves the tile.
 ====================
 */
 static bool RB_GLES3_PostSceneInPlace( const viewDef_t *view, int viewWidth, int viewHeight, gles3PostScene_t &scene ) {
@@ -614,16 +626,30 @@ static bool RB_GLES3_PostSceneInPlace( const viewDef_t *view, int viewWidth, int
 	int width = 0;
 	int height = 0;
 	const GLuint texture = RB_GLES3_FrameColorInPlace( width, height );
-	if ( texture == 0 || width < viewWidth || height < viewHeight ) {
+	if ( texture == 0 ) {
+		// No frame target: only the direct-window path can provide the current pixel for fetch.
+		if ( !RB_GLES3_WindowFrameActive() || backEnd.renderTexture != NULL ) {
+			return false;
+		}
+		width = viewWidth;
+		height = viewHeight;
+	} else if ( width < viewWidth || height < viewHeight ) {
 		return false;
 	}
 	RB_GLES3_ClearPendingSurface();
-	scene.texture = texture;
+	scene.texture = texture; // zero for the direct-window framebuffer-fetch path
 	scene.textureWidth = width;
 	scene.textureHeight = height;
 	scene.scaleS = static_cast<float>( viewWidth ) / static_cast<float>( width );
 	scene.scaleT = static_cast<float>( viewHeight ) / static_cast<float>( height );
-	scene.hdr = RB_GLES3_FrameColorFormat() == GL_RGBA16F;
+	scene.hdr = texture != 0 && RB_GLES3_FrameColorFormat() == GL_RGBA16F;
+	if ( texture == 0 ) {
+		static bool loggedWindowFetch = false;
+		if ( !loggedWindowFetch ) {
+			loggedWindowFetch = true;
+			common->Printf( "GLES3: standalone tone mapping uses window framebuffer fetch; no scene copy or frame target\n" );
+		}
+	}
 	return true;
 }
 
