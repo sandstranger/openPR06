@@ -28,8 +28,9 @@ static const int RENDERER_UPLOAD_GLES3_FRAME_BUFFERS = 4;
 static const int RENDERER_UPLOAD_MIN_MEGS = 1;
 static const int RENDERER_UPLOAD_MAX_MEGS = 128;
 static const uint64_t RENDERER_UPLOAD_INVALID_FRAME = ~static_cast<uint64_t>( 0 );
-static const int RENDERER_UPLOAD_FENCE_WAIT_RETRIES = 50;
-static const GLuint64 RENDERER_UPLOAD_FENCE_WAIT_NS = 1000000ull;
+// One driver-side wait avoids waking the CPU once per millisecond while preserving
+// the existing 50 ms upper bound before the conservative glFinish fallback.
+static const GLuint64 RENDERER_UPLOAD_FENCE_WAIT_NS = 50000000ull;
 
 // buffer-name pool limits: per-frame regenerated surfaces are tens to a few
 // hundred KB, so a generous per-buffer cap keeps PurgeAll's world-sized
@@ -1355,31 +1356,24 @@ bool idUploadManager::RetireFrameFence( int slot, uint64_t fenceFrame, uint64_t 
 		return true;
 	}
 
-	bool stallRecorded = false;
-	for ( int retry = 0; retry < RENDERER_UPLOAD_FENCE_WAIT_RETRIES; ++retry ) {
-		const GLenum status = glClientWaitSync(
-			frameFence.fence, 0, RENDERER_UPLOAD_FENCE_WAIT_NS );
-		if ( R_RendererUpload_FenceSignaled( status ) ) {
-			glDeleteSync( frameFence.fence );
-			frameFence.fence = NULL;
-			frameFence.frame = RENDERER_UPLOAD_INVALID_FRAME;
-			publishedFenceFrames[slot].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
-			stats.frameFencesRetired++;
-			return true;
-		}
-		if ( status != GL_TIMEOUT_EXPIRED ) {
-			return finishAndRetire();
-		}
+	// Let the driver sleep on this fence until it signals instead of waking the
+	// CPU for up to fifty separate one-millisecond polls. Flushing here also
+	// guarantees the fence is submitted when no swap has flushed the command stream.
+	const GLenum status = glClientWaitSync(
+		frameFence.fence, GL_SYNC_FLUSH_COMMANDS_BIT, RENDERER_UPLOAD_FENCE_WAIT_NS );
+	if ( R_RendererUpload_FenceSignaled( status ) ) {
+		glDeleteSync( frameFence.fence );
+		frameFence.fence = NULL;
+		frameFence.frame = RENDERER_UPLOAD_INVALID_FRAME;
+		publishedFenceFrames[slot].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
+		stats.frameFencesRetired++;
+		return true;
+	}
+	if ( status == GL_TIMEOUT_EXPIRED ) {
 		stats.frameFenceTimeouts++;
-		if ( !stallRecorded ) {
-			stats.frameFenceWaits++;
-			stats.frameStalls++;
-			R_RendererMetrics_AddBufferStall();
-			stallRecorded = true;
-		}
 	}
 
-	// Bounded wait elapsed. glFinish provides the completion proof before reuse.
+	// A failed wait or the full 50 ms timeout needs a completion proof before reuse.
 	return finishAndRetire();
 }
 
