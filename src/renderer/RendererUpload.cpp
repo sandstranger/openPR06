@@ -1433,9 +1433,12 @@ void idUploadManager::FenceFrame( int frameBufferIndex, uint64_t frameSerial ) {
 		return;
 	}
 
-	if ( frame.vbo == 0 ) {
-		// No GPU resource references this slot. Preserve an earlier receipt if
-		// another command stream for this same frontend frame already used it.
+	if ( frame.vbo == 0 || ring[frameBufferIndex].Used() <= 0 ) {
+		// No upload allocation or GPU-output reservation references this slot.
+		// Do not submit a GPU fence for an empty frame: the receipt is enough
+		// for the next acquire, and avoids manufacturing sync work for frames
+		// that never touched the persistent stream. Preserve an earlier receipt
+		// if another command stream for this same frontend frame already used it.
 		if ( !sameFrameReceipt ) {
 			frameFence.frame = frameSerial;
 			publishedFenceFrames[frameBufferIndex].store( frameSerial, std::memory_order_release );
