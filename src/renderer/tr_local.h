@@ -840,7 +840,6 @@ void	R_RenderThread_Init( void );
 bool	R_RenderThread_Begin( const emptyCommand_t *cmds );
 void	R_RenderThread_Sync( const char *reason );
 bool	R_RenderThread_InFlight( void );
-int	R_RenderThread_InFlightUploadFrameBuffer( void );
 bool R_RenderThread_OverlapRequested( void );
 bool R_RenderThread_FrontEndMayOverlap( void );
 void R_RenderThread_SyncFrontEnd( const char *reason );
@@ -851,7 +850,6 @@ ID_INLINE void	R_RenderThread_Init( void ) {}
 ID_INLINE bool	R_RenderThread_Begin( const emptyCommand_t * ) { return false; }
 ID_INLINE void	R_RenderThread_Sync( const char * ) {}
 ID_INLINE bool	R_RenderThread_InFlight( void ) { return false; }
-ID_INLINE int	R_RenderThread_InFlightUploadFrameBuffer( void ) { return -1; }
 ID_INLINE bool R_RenderThread_OverlapRequested( void ) { return false; }
 ID_INLINE bool R_RenderThread_FrontEndMayOverlap( void ) { return false; }
 ID_INLINE void R_RenderThread_SyncFrontEnd( const char * ) {}
