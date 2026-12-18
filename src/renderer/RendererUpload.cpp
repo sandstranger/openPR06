@@ -1417,10 +1417,12 @@ void idUploadManager::FenceFrame( int frameBufferIndex, uint64_t frameSerial ) {
 	frameBuffer_t &frame = frameBuffers[frameBufferIndex];
 	frameFenceSlot_t &frameFence = frameFences[frameBufferIndex];
 	const uint64_t publishedFrame = publishedFenceFrames[frameBufferIndex].load( std::memory_order_acquire );
-	if ( frameFence.fence != NULL || frameFence.frame != RENDERER_UPLOAD_INVALID_FRAME ||
-			publishedFrame != RENDERER_UPLOAD_INVALID_FRAME ) {
-		// Reaching the backend with an older receipt means the frontend reused
-		// the slot without acquiring its previous generation first.
+	const bool sameFrameReceipt = frameFence.frame == frameSerial && publishedFrame == frameSerial;
+	if ( !sameFrameReceipt && ( frameFence.fence != NULL ||
+			frameFence.frame != RENDERER_UPLOAD_INVALID_FRAME ||
+			publishedFrame != RENDERER_UPLOAD_INVALID_FRAME ) ) {
+		// A different serial still owns this slot: only BeginFrame's acquire
+		// path may retire that generation before the frontend writes into it.
 #if defined( OPR06_GL_RENDER_THREAD_MODULE )
 		if ( R_RenderThread_OnRenderThread() ) {
 			R_RenderThread_Error( "Renderer upload manager: backend reached a slot with an unretired fence", true );
@@ -1432,24 +1434,39 @@ void idUploadManager::FenceFrame( int frameBufferIndex, uint64_t frameSerial ) {
 	}
 
 	if ( frame.vbo == 0 ) {
-		// No GPU resource references this slot; publish a completed receipt.
-		frameFence.frame = frameSerial;
-		publishedFenceFrames[frameBufferIndex].store( frameSerial, std::memory_order_release );
+		// No GPU resource references this slot. Preserve an earlier receipt if
+		// another command stream for this same frontend frame already used it.
+		if ( !sameFrameReceipt ) {
+			frameFence.frame = frameSerial;
+			publishedFenceFrames[frameBufferIndex].store( frameSerial, std::memory_order_release );
+		}
 		return;
 	}
 
-	frameFence.fence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
-	if ( frameFence.fence != NULL ) {
+	// A synchronous capture can execute an additional backend command stream
+	// inside the same frontend frame (e.g. the manual-save thumbnail). Replace
+	// that frame's earlier fence with one after this later stream. GL command
+	// ordering makes the newer fence cover every earlier use of the same slot.
+	GLsync nextFence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
+	if ( nextFence != NULL ) {
+		if ( frameFence.fence != NULL ) {
+			glDeleteSync( frameFence.fence );
+		}
+		frameFence.fence = nextFence;
 		frameFence.frame = frameSerial;
 		publishedFenceFrames[frameBufferIndex].store( frameSerial, std::memory_order_release );
 		stats.frameFencesSubmitted++;
 	} else {
-		// Fence creation failure is not completion. Drain the queue first, then
-		// publish this generation as completed (a null fence is not "unknown").
+		// Fence creation failure is not completion. Drain every command from
+		// both backend streams before replacing the old receipt with a marker.
 		stats.frameFenceSubmissionFailures++;
 		stats.frameStalls++;
 		R_RendererMetrics_AddBufferStall();
 		glFinish();
+		if ( frameFence.fence != NULL ) {
+			glDeleteSync( frameFence.fence );
+		}
+		frameFence.fence = NULL;
 		frameFence.frame = frameSerial;
 		publishedFenceFrames[frameBufferIndex].store( frameSerial, std::memory_order_release );
 	}
