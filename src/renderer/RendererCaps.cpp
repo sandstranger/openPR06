@@ -634,7 +634,7 @@ renderFeatureSet_t RendererFeatureSet_Build( const renderBackendCaps_t &caps, re
 	features.modernGL41 = tier >= RENDERER_TIER_MODERN_GL41;
 	features.gpuDriven = tier >= RENDERER_TIER_GPU_DRIVEN_GL43;
 	features.lowOverhead = tier >= RENDERER_TIER_LOW_OVERHEAD_GL45;
-	features.persistentMappedUploads = features.lowOverhead && caps.hasBufferStorage;
+	features.persistentMappedUploads = caps.hasBufferStorage && caps.hasMapBufferRange && caps.hasSync;
 	features.directStateAccess = features.lowOverhead && caps.hasDSA;
 	features.multiBind = features.lowOverhead && caps.hasMultiBind;
 	features.bindlessTextures = features.lowOverhead && caps.hasBindlessTexture;

@@ -334,7 +334,7 @@ static bool R_GpuSkinningGL_QueueAmbientCache( srfTriangles_t *tri, const gpuSki
 	if ( packed || R_DeformedSurfaceUsesFrameTemp( tri ) ) {
 		tri->ambientCache = vertexCache.ReserveFrameTemp( outputBytes );
 		if ( tri->ambientCache != NULL ) {
-			queueIndex = R_RendererUpload_StagedFrameBuffer();
+			queueIndex = R_RendererUpload_FrameBufferIndex();
 		}
 	}
 	if ( tri->ambientCache == NULL && !packed ) {

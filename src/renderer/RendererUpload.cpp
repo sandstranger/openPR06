@@ -14,13 +14,19 @@
 extern idCVar r_glRenderThread;	// gl_RenderThread.cpp
 #endif
 
+// -1: automatic (Mali uses explicit flush; other GPUs prefer coherent mapping),
+//  0: explicit flush, 1: coherent mapping.
+idCVar r_rendererUploadPersistentCoherent(
+	"r_rendererUploadPersistentCoherent", "-1",
+	CVAR_RENDERER | CVAR_ARCHIVE | CVAR_INTEGER,
+	"persistent upload visibility: -1 auto, 0 explicit flush, 1 coherent" );
+
 static const int RENDERER_UPLOAD_MIN_FRAME_BUFFERS = 3;
+static const int RENDERER_UPLOAD_GLES3_FRAME_BUFFERS = 4;
 static const int RENDERER_UPLOAD_MIN_MEGS = 1;
 static const int RENDERER_UPLOAD_MAX_MEGS = 128;
-#if !defined( OPR06_GLES3 )
 static const int RENDERER_UPLOAD_FENCE_WAIT_RETRIES = 2;
 static const GLuint64 RENDERER_UPLOAD_FENCE_WAIT_NS = 1000000ull;
-#endif
 
 // buffer-name pool limits: per-frame regenerated surfaces are tens to a few
 // hundred KB, so a generous per-buffer cap keeps PurgeAll's world-sized
@@ -38,6 +44,18 @@ static uint64_t R_RendererUpload_NextStorageGeneration() {
 		if (rg_uploadStorageGeneration.compare_exchange_weak(value, value + 1)) return value;
 	}
 	return 0;
+}
+
+static bool R_RendererUpload_DefaultCoherentMapping() {
+#if defined( OPR06_GLES3 )
+	const char *renderer = reinterpret_cast<const char *>( glGetString( GL_RENDERER ) );
+	// Coherent mappings have been a slower path on Mali in this tile renderer.
+	// Keep the BFG-style explicit-flush path there; use coherent writes elsewhere.
+	if ( renderer != NULL && idStr::FindText( renderer, "Mali", false ) >= 0 ) {
+		return false;
+	}
+#endif
+	return true;
 }
 
 // Drain a bounded number of native errors. They are failures for this storage
@@ -546,6 +564,7 @@ idUploadManager::idUploadManager() {
 	frameBufferCount = 0;
 	initialized = false;
 	hasSync = false;
+	persistentCoherent = false;
 }
 
 void idUploadManager::Init( const renderBackendCaps_t &caps ) {
@@ -560,25 +579,28 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 		glConfig.renderFeatures.persistentMappedUploads &&
 		r_rendererUploadPersistent.GetBool() &&
 		!driverQuirkPersistentDisabled;
-#if defined( OPR06_GLES3 )
-	const bool syncAvailable = false;	// no fence anywhere in the tile renderer's stream (see below)
-#else
 	const bool syncAvailable = caps.hasSync && glFenceSync != NULL && glClientWaitSync != NULL && glDeleteSync != NULL;
-#endif
-	// Persistent mappings reuse the same storage.  Without a complete fence
-	// contract the CPU can overwrite bytes that the GPU is still consuming.
-#if defined( OPR06_GLES3 )
-	// PREY's OpenGL ES 3.0 tile renderer streams the way the app's Doom 3 BFG port settled on for Mali: every frame's
-	// temps in a CPU copy, given to the slot once (classic orphaning, StagingWanted), never a persistent mapping
-	// (coherent ones are slow there, the GPU must not read storage the CPU still writes) and so no fence either
-	const bool usePersistent = false;
-#else
-	const bool usePersistent = lowOverheadPersistentDefault && syncAvailable && caps.hasBufferStorage && caps.hasMapBufferRange && glBufferStorage != NULL && glMapBufferRange != NULL;
-#endif
+	const int coherentChoice = idMath::ClampInt( -1, 1, r_rendererUploadPersistentCoherent.GetInteger() );
+	persistentCoherent = coherentChoice < 0
+		? R_RendererUpload_DefaultCoherentMapping()
+		: coherentChoice != 0;
+	// Persistent mappings reuse the same storage. Without a complete fence
+	// contract the CPU could overwrite bytes the GPU is still consuming.
+	if ( !persistentCoherent && glFlushMappedBufferRange == NULL && coherentChoice < 0 ) {
+		persistentCoherent = true;
+	}
+	const bool usePersistent = lowOverheadPersistentDefault && syncAvailable &&
+		caps.hasBufferStorage && caps.hasMapBufferRange &&
+		glBufferStorage != NULL && glMapBufferRange != NULL &&
+		( persistentCoherent || glFlushMappedBufferRange != NULL );
 	const bool useMapRange = caps.hasMapBufferRange && glMapBufferRange != NULL;
 	const int ringMegs = idMath::ClampInt( RENDERER_UPLOAD_MIN_MEGS, RENDERER_UPLOAD_MAX_MEGS, storage.requestedMegs );
 	const int ringBytes = ringMegs * 1024 * 1024;
+	#if defined( OPR06_GLES3 )
+	frameBufferCount = RENDERER_UPLOAD_GLES3_FRAME_BUFFERS;
+#else
 	frameBufferCount = idMath::ClampInt( RENDERER_UPLOAD_MIN_FRAME_BUFFERS, RENDERER_UPLOAD_MAX_FRAME_BUFFERS, storage.requestedBuffers );
+#endif
 	uploadPath_t requestedPath = UPLOAD_PATH_DISABLED;
 
 	if ( caps.hasVBO ) {
@@ -603,6 +625,7 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 	stats.ringSizeBytes = activeRingBytes;
 	stats.ringBufferCount = frameBufferCount;
 	stats.persistentMapped = requestedPath == UPLOAD_PATH_PERSISTENT;
+	stats.persistentCoherent = stats.persistentMapped && persistentCoherent;
 	stats.lowOverheadPersistentDefault = lowOverheadPersistentDefault;
 	stats.mapRangeFallback = requestedPath == UPLOAD_PATH_MAP_RANGE;
 	stats.legacyBridge = true;
@@ -623,12 +646,20 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 	}
 
 	bool created = requestedPath != UPLOAD_PATH_DISABLED && storage.generation && CreateFrameBuffers(requestedPath);
-	if (!created && requestedPath == UPLOAD_PATH_PERSISTENT && storage.generation) {
-			common->Warning( "Renderer upload manager: persistent mapped stream failed, falling back to map-range streaming" );
-			ShutdownFrameBuffers();
-			requestedPath = useMapRange ? UPLOAD_PATH_MAP_RANGE : UPLOAD_PATH_SUBDATA;
-			storage.persistentFallback = true;
-			created = CreateFrameBuffers(requestedPath);
+	if ( !created && requestedPath == UPLOAD_PATH_PERSISTENT &&
+			coherentChoice < 0 && storage.generation && glFlushMappedBufferRange != NULL ) {
+		common->Warning( "Renderer upload manager: persistent mapping mode failed; retrying the other visibility mode" );
+		ShutdownFrameBuffers();
+		persistentCoherent = !persistentCoherent;
+		created = CreateFrameBuffers( UPLOAD_PATH_PERSISTENT );
+	}
+	if ( !created && requestedPath == UPLOAD_PATH_PERSISTENT && storage.generation ) {
+		common->Warning( "Renderer upload manager: persistent mapped stream failed, falling back to map-range streaming" );
+		ShutdownFrameBuffers();
+		requestedPath = useMapRange ? UPLOAD_PATH_MAP_RANGE : UPLOAD_PATH_SUBDATA;
+		storage.persistentFallback = true;
+		persistentCoherent = false;
+		created = CreateFrameBuffers(requestedPath);
 	}
 	if (!created) {
 		ShutdownFrameBuffers();
@@ -640,6 +671,7 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 			common->Warning("Renderer upload manager: frame storage allocation failed; using legacy uploads");
 	}
 	stats.persistentMapped = path == UPLOAD_PATH_PERSISTENT;
+	stats.persistentCoherent = stats.persistentMapped && persistentCoherent;
 	stats.mapRangeFallback = path == UPLOAD_PATH_MAP_RANGE;
 	hasSync = path == UPLOAD_PATH_PERSISTENT && syncAvailable;
 	stats.fenceSyncAvailable = hasSync;
@@ -658,19 +690,20 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 
 	const char *bridgeMode = "disabled";
 	if ( path == UPLOAD_PATH_PERSISTENT ) {
-		bridgeMode = "GL45 persistent-mapped capable";
+		bridgeMode = "persistent-mapped";
 	} else if ( path != UPLOAD_PATH_DISABLED ) {
 		bridgeMode = "streaming";
 	}
 
 	common->Printf(
-		"Renderer upload manager: %s legacy bridge, frameStream=%s, staticAllocator=%s, buffers=%d, ring=%dKB, sync=%s\n",
+		"Renderer upload manager: %s legacy bridge, frameStream=%s, staticAllocator=%s, buffers=%d, ring=%dKB, sync=%s, coherent=%s\n",
 		bridgeMode,
 		PathName(),
 		stats.staticBufferAllocator ? "yes" : "no",
 		frameBufferCount,
 		stats.ringSizeBytes / 1024,
-		hasSync ? "yes" : "no" );
+		hasSync ? "yes" : "no",
+		stats.persistentMapped ? ( stats.persistentCoherent ? "yes" : "no (explicit flush)" ) : "n/a" );
 }
 
 void idUploadManager::Shutdown( void ) {
@@ -684,6 +717,7 @@ void idUploadManager::Shutdown( void ) {
 	frameBufferCount = 0;
 	initialized = false;
 	hasSync = false;
+	persistentCoherent = false;
 	storage = {};
 }
 
@@ -715,16 +749,14 @@ void idUploadManager::ResizeFrameStream( void ) {
 	const uploadPath_t previousPath = path;
 	const bool syncAvailable = hasSync;
 	const int ringBytes = idMath::ClampInt( RENDERER_UPLOAD_MIN_MEGS, RENDERER_UPLOAD_MAX_MEGS, storage.requestedMegs ) * 1024 * 1024;
+	#if defined( OPR06_GLES3 )
+	const int bufferCount = RENDERER_UPLOAD_GLES3_FRAME_BUFFERS;
+#else
 	const int bufferCount = idMath::ClampInt( RENDERER_UPLOAD_MIN_FRAME_BUFFERS, RENDERER_UPLOAD_MAX_FRAME_BUFFERS, storage.requestedBuffers );
-
-	// The GPU may still be reading earlier frames out of the old storage. One
-	// finish, on a settings change, is cheaper to reason about than a fence
-	// per slot, and the map-range and subdata paths keep no fences. The tile
-	// renderer maps nothing persistently: a deleted buffer's storage lives on
-	// in the driver until the GPU is done with it, no wait is needed.
-#if !defined( OPR06_GLES3 )
-	glFinish();
 #endif
+
+	// ShutdownFrameBuffers retires persistent storage before unmapping it.
+	// Orphaned map-range/subdata storage remains alive in the driver as needed.
 	ShutdownFrameBuffers();
 
 	frameBufferCount = bufferCount;
@@ -736,11 +768,20 @@ void idUploadManager::ResizeFrameStream( void ) {
 
 	uploadPath_t requestedPath = previousPath;
 	bool created = storage.generation && CreateFrameBuffers( requestedPath );
+	if ( !created && requestedPath == UPLOAD_PATH_PERSISTENT &&
+			r_rendererUploadPersistentCoherent.GetInteger() < 0 &&
+			storage.generation && glFlushMappedBufferRange != NULL ) {
+		common->Warning( "Renderer upload manager: persistent mapping mode failed at the new size; retrying the other visibility mode" );
+		ShutdownFrameBuffers();
+		persistentCoherent = !persistentCoherent;
+		created = CreateFrameBuffers( UPLOAD_PATH_PERSISTENT );
+	}
 	if ( !created && requestedPath == UPLOAD_PATH_PERSISTENT && storage.generation ) {
 		common->Warning( "Renderer upload manager: persistent mapped stream failed at the new size, falling back to map-range streaming" );
 		ShutdownFrameBuffers();
 		requestedPath = glMapBufferRange != NULL ? UPLOAD_PATH_MAP_RANGE : UPLOAD_PATH_SUBDATA;
 		storage.persistentFallback = true;
+		persistentCoherent = false;
 		created = CreateFrameBuffers( requestedPath );
 	}
 	if ( !created ) {
@@ -752,6 +793,7 @@ void idUploadManager::ResizeFrameStream( void ) {
 	}
 
 	stats.persistentMapped = path == UPLOAD_PATH_PERSISTENT;
+	stats.persistentCoherent = stats.persistentMapped && persistentCoherent;
 	stats.mapRangeFallback = path == UPLOAD_PATH_MAP_RANGE;
 	hasSync = path == UPLOAD_PATH_PERSISTENT && syncAvailable;
 	stats.fenceSyncAvailable = hasSync;
@@ -815,6 +857,8 @@ void idUploadManager::BeginFrame( int frameCount ) {
 	R_RendererMetrics_EndUploadRetirement( retirementBegin );
 	stats.frameBufferIndex = currentFrameBuffer;
 	frameBuffer_t &frame = frameBuffers[currentFrameBuffer];
+	frame.mappedWrittenBytes = 0;
+	frame.mappedFlushedBytes = 0;
 
 	if ( StagingWanted() ) {
 		// the backend of this frame orphans the slot and uploads what the front end stages
@@ -859,7 +903,6 @@ void idUploadManager::BeginFrame( int frameCount ) {
 }
 
 void idUploadManager::EndFrame( void ) {
-	FenceCurrentFrame();
 	stats.frameRingUsedBytes = ring.Used();
 	stats.frameRingHighWaterBytes = ring.HighWater();
 	// ring overflow is already accumulated per-allocation into
@@ -932,6 +975,10 @@ bool idUploadManager::AllocFrameTemp( void *data, int bytes, int alignment, rend
 
 	if ( persistentWrite ) {
 		SIMDProcessor->Memcpy( frame.mapped + offset, data, bytes );
+		const int writtenEnd = offset + bytes;
+		if ( writtenEnd > frame.mappedWrittenBytes ) {
+			frame.mappedWrittenBytes = writtenEnd;
+		}
 		stats.framePersistentWrites++;
 	} else if ( path == UPLOAD_PATH_MAP_RANGE && glMapBufferRange != NULL && glUnmapBuffer != NULL ) {
 		void *mapped = glMapBufferRange(
@@ -986,7 +1033,13 @@ surface bind nothing more than those of a streamed one.
 */
 bool idUploadManager::ReserveFrameTemp( int bytes, int alignment, rendererUploadAllocation_t &allocation ) {
 	memset( &allocation, 0, sizeof( allocation ) );
-	if ( !initialized || !stagingThisFrame || frameBuffers[currentFrameBuffer].vbo == 0 ) {
+	bool allowPersistentGpuOutput = false;
+#if defined( OPR06_GLES3 )
+	allowPersistentGpuOutput = path == UPLOAD_PATH_PERSISTENT;
+#endif
+	if ( !initialized || ( !stagingThisFrame && !allowPersistentGpuOutput ) ||
+			currentFrameBuffer < 0 || currentFrameBuffer >= frameBufferCount ||
+			frameBuffers[currentFrameBuffer].vbo == 0 ) {
 		return false;
 	}
 	const int offset = ring.ReserveTop( bytes, alignment );
@@ -994,7 +1047,9 @@ bool idUploadManager::ReserveFrameTemp( int bytes, int alignment, rendererUpload
 		stats.frameOverflowBytes += Max( bytes, 0 );
 		return false;
 	}
-	staged[currentFrameBuffer].reserved = true;
+	if ( stagingThisFrame ) {
+		staged[currentFrameBuffer].reserved = true;
+	}
 	allocation.vbo = frameBuffers[currentFrameBuffer].vbo;
 	allocation.offset = offset;
 	allocation.size = bytes;
@@ -1070,11 +1125,17 @@ bool idUploadManager::CreateFrameBuffers( uploadPath_t requestedPath ) {
 		return false;
 	}
 
-	const GLbitfield persistentFlags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT | GL_DYNAMIC_STORAGE_BIT;
-	const GLbitfield mapFlags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT;
+	const GLbitfield persistentBaseFlags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT;
+	const GLbitfield visibilityFlag = persistentCoherent ? GL_MAP_COHERENT_BIT : GL_MAP_FLUSH_EXPLICIT_BIT;
+	const GLbitfield persistentFlags = persistentBaseFlags | visibilityFlag | GL_DYNAMIC_STORAGE_BIT;
+	const GLbitfield mapFlags = persistentBaseFlags | visibilityFlag;
 	if (!R_RendererUpload_StorageErrorsClear()) return false;
 
 	for ( int i = 0; i < frameBufferCount; ++i ) {
+		frameBuffers[i].mapped = NULL;
+		frameBuffers[i].fence = NULL;
+		frameBuffers[i].mappedWrittenBytes = 0;
+		frameBuffers[i].mappedFlushedBytes = 0;
 		glGenBuffersARB( 1, &frameBuffers[i].vbo );
 		if (!R_RendererUpload_StorageErrorsClear() || frameBuffers[i].vbo == 0) return false;
 		idVertexCache::InvalidateBufferBindings();
@@ -1102,6 +1163,10 @@ bool idUploadManager::CreateFrameBuffers( uploadPath_t requestedPath ) {
 void idUploadManager::ShutdownFrameBuffers( void ) {
 	// a frame on the render thread may be uploading from a staged slot
 	R_RenderThread_Sync( "upload frame stream" );
+	if ( path == UPLOAD_PATH_PERSISTENT && glConfig.isInitialized ) {
+		// The context still owns these mappings; retire all users before unmapping.
+		glFinish();
+	}
 	storageReady = false;
 	stagingThisFrame = false;
 	for ( int i = 0; i < RENDERER_UPLOAD_MAX_FRAME_BUFFERS; ++i ) {
@@ -1115,14 +1180,12 @@ void idUploadManager::ShutdownFrameBuffers( void ) {
 	// GL_ARRAY_BUFFER behind it), so force the unmap binds below to be real
 	idVertexCache::InvalidateBufferBindings();
 	for ( int i = 0; i < RENDERER_UPLOAD_MAX_FRAME_BUFFERS; ++i ) {
-#if !defined( OPR06_GLES3 )
 		if ( frameBuffers[i].fence != NULL ) {
 			if ( glConfig.isInitialized && glDeleteSync != NULL ) {
 				glDeleteSync( frameBuffers[i].fence );
 			}
 			frameBuffers[i].fence = NULL;
 		}
-#endif
 		if ( frameBuffers[i].vbo != 0 ) {
 			if ( frameBuffers[i].mapped != NULL ) {
 				if ( glConfig.isInitialized && glUnmapBuffer != NULL ) {
@@ -1133,6 +1196,8 @@ void idUploadManager::ShutdownFrameBuffers( void ) {
 			}
 			R_RendererUpload_DeleteBufferName( frameBuffers[i].vbo );
 		}
+		frameBuffers[i].mappedWrittenBytes = 0;
+		frameBuffers[i].mappedFlushedBytes = 0;
 	}
 	idVertexCache::InvalidateBufferBindings();
 	if ( glConfig.isInitialized ) {
@@ -1158,7 +1223,6 @@ bool R_RendererUpload_QueryStorage(rendererUploadStorage_t& output) {
 	return rg_uploadManager.QueryStorage(output);
 }
 
-#if !defined( OPR06_GLES3 )
 static bool R_RendererUpload_FenceSignaled( GLenum result ) {
 	return result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED;
 }
@@ -1229,17 +1293,23 @@ bool idUploadManager::RetireFrameFence( frameBuffer_t &frame, bool allowBlocking
 
 	stats.frameStalls++;
 	R_RendererMetrics_AddBufferStall();
+#if defined( OPR06_GLES3 )
+	// ES clients use bounded waits; if the slot is still busy, finish rather than
+	// relying on GL_TIMEOUT_IGNORED in glClientWaitSync.
+	stats.frameFenceWaitFailures++;
+	glFinish();
+#else
 	const GLenum finalWait = glClientWaitSync( frame.fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED );
 	if ( !R_RendererUpload_FenceSignaled( finalWait ) ) {
 		stats.frameFenceWaitFailures++;
 		glFinish();
 	}
+#endif
 	glDeleteSync( frame.fence );
 	frame.fence = NULL;
 	stats.frameFencesRetired++;
 	return true;
 }
-#endif
 
 bool idUploadManager::SelectFrameBufferForFrame( int preferredFrameBuffer ) {
 	if ( frameBufferCount <= 0 ) {
@@ -1247,17 +1317,18 @@ bool idUploadManager::SelectFrameBufferForFrame( int preferredFrameBuffer ) {
 	}
 	preferredFrameBuffer = idMath::ClampInt( 0, frameBufferCount - 1, preferredFrameBuffer );
 	currentFrameBuffer = preferredFrameBuffer;
-#if defined( OPR06_GLES3 )
-	// the tile renderer's slots are respecified (orphaned) before each reuse: the driver gives the frame fresh
-	// storage while the GPU still reads the old one, nothing to wait for or to ask the GPU about
-	return true;
-#else
+	// Orphaned map-range/subdata slots are safe to reuse after storage is replaced.
+	if ( path != UPLOAD_PATH_PERSISTENT ) {
+		return true;
+	}
+	if ( !hasSync ) {
+		return false;
+	}
 	if ( RetireFrameFence( frameBuffers[currentFrameBuffer], false ) ) {
 		return true;
 	}
 
-	// A ring slot does not have to be reused in modulo order.  Prefer any
-	// already-idle slot before making the CPU wait for the nominal one.
+	// Prefer another idle slot rather than waiting on the modulo-preferred one.
 	for ( int i = 1; i < frameBufferCount; ++i ) {
 		const int candidate = ( preferredFrameBuffer + i ) % frameBufferCount;
 		if ( RetireFrameFence( frameBuffers[candidate], false ) ) {
@@ -1266,18 +1337,16 @@ bool idUploadManager::SelectFrameBufferForFrame( int preferredFrameBuffer ) {
 			return true;
 		}
 	}
-
 	currentFrameBuffer = preferredFrameBuffer;
 	return RetireFrameFence( frameBuffers[currentFrameBuffer], true );
-#endif
 }
 
-void idUploadManager::FenceCurrentFrame( void ) {
-#if !defined( OPR06_GLES3 )
-	if ( path == UPLOAD_PATH_DISABLED || !hasSync || stagingThisFrame ) {
+void idUploadManager::FenceFrame( int frameBufferIndex ) {
+	if ( path != UPLOAD_PATH_PERSISTENT || !hasSync ||
+			frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ) {
 		return;
 	}
-	frameBuffer_t &frame = frameBuffers[currentFrameBuffer];
+	frameBuffer_t &frame = frameBuffers[frameBufferIndex];
 	if ( frame.vbo == 0 || frame.fence != NULL ) {
 		return;
 	}
@@ -1285,15 +1354,11 @@ void idUploadManager::FenceCurrentFrame( void ) {
 	if ( frame.fence != NULL ) {
 		stats.frameFencesSubmitted++;
 	} else {
-		// Persistent storage must never be considered reusable without proof
-		// that the GPU has finished consuming it. A failed fence allocation is
-		// rare and already an error path, so finish conservatively here.
 		stats.frameFenceSubmissionFailures++;
 		stats.frameStalls++;
 		R_RendererMetrics_AddBufferStall();
 		glFinish();
 	}
-#endif
 }
 
 void idUploadManager::UpdateAllocatorStats( void ) {
@@ -1352,6 +1417,10 @@ bool idUploadManager::StagingWanted( void ) const {
 #endif
 }
 
+int idUploadManager::FrameBufferIndex( void ) const {
+	return ( stagingThisFrame || path == UPLOAD_PATH_PERSISTENT ) ? currentFrameBuffer : -1;
+}
+
 int idUploadManager::StagedFrameBuffer( void ) const {
 	return stagingThisFrame ? currentFrameBuffer : -1;
 }
@@ -1366,8 +1435,27 @@ from it) and uploads what the front end staged since the last flush (a frame
 the backend runs in parts - captures, loading screens - flushes again).
 ====================
 */
+void idUploadManager::FlushPersistentFrame( int frameBufferIndex ) {
+	if ( path != UPLOAD_PATH_PERSISTENT || persistentCoherent ||
+			frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ) {
+		return;
+	}
+	frameBuffer_t &frame = frameBuffers[frameBufferIndex];
+	if ( frame.vbo == 0 || frame.mapped == NULL ||
+			frame.mappedWrittenBytes <= frame.mappedFlushedBytes ) {
+		return;
+	}
+	idVertexCache::InvalidateBufferBindings();
+	idVertexCache::BindArrayBuffer( frame.vbo );
+	glFlushMappedBufferRange( GL_ARRAY_BUFFER, frame.mappedFlushedBytes,
+		frame.mappedWrittenBytes - frame.mappedFlushedBytes );
+	idVertexCache::BindArrayBuffer( 0 );
+	R_GLStateCache_InvalidateBufferBinding( GL_ARRAY_BUFFER, "renderer upload persistent flush" );
+	frame.mappedFlushedBytes = frame.mappedWrittenBytes;
+}
+
 void idUploadManager::FlushStagedFrame( int frameBufferIndex ) {
-	if ( frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ) {
+	if ( !stagingThisFrame || frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ) {
 		return;
 	}
 	stagedFrame_t &slot = staged[frameBufferIndex];
@@ -1393,14 +1481,16 @@ void idUploadManager::FlushStagedFrame( int frameBufferIndex ) {
 
 void R_RendererUpload_BeginFrame( int frameCount ) {
 	rg_uploadManager.BeginFrame( frameCount );
-	frameData->uploadFrameBuffer = rg_uploadManager.StagedFrameBuffer();
+	frameData->uploadFrameBuffer = rg_uploadManager.FrameBufferIndex();
 }
 
 void idUploadManager::BackEndFrameBegin( int frameBufferIndex ) {
 	// the queued skinning is taken before the static buffers it reads: the front end of the next frame may be queuing
 	// more of both meanwhile (r_glRenderThread 2), and it queues a surface's buffers first
-	const bool skinning = R_GpuSkinningGL_TakeQueued( frameBufferIndex );
+	const bool validFrame = frameBufferIndex >= 0 && frameBufferIndex < frameBufferCount;
+	const bool skinning = validFrame ? R_GpuSkinningGL_TakeQueued( frameBufferIndex ) : false;
 	allocator.ExecuteDeferred();
+	FlushPersistentFrame( frameBufferIndex );
 	FlushStagedFrame( frameBufferIndex );
 	if ( skinning ) {
 		R_GpuSkinningGL_RunQueued();
@@ -1409,6 +1499,10 @@ void idUploadManager::BackEndFrameBegin( int frameBufferIndex ) {
 
 void R_RendererUpload_FlushStagedFrame( int frameBufferIndex ) {
 	rg_uploadManager.BackEndFrameBegin( frameBufferIndex );
+}
+
+void R_RendererUpload_FenceFrame( int frameBufferIndex ) {
+	rg_uploadManager.FenceFrame( frameBufferIndex );
 }
 
 bool R_RendererUpload_FrameTempsStaged( void ) {
@@ -1429,6 +1523,10 @@ bool R_RendererUpload_ReserveFrameTemp( int bytes, int alignment, rendererUpload
 
 int R_RendererUpload_StagedFrameBuffer( void ) {
 	return rg_uploadManager.StagedFrameBuffer();
+}
+
+int R_RendererUpload_FrameBufferIndex( void ) {
+	return rg_uploadManager.FrameBufferIndex();
 }
 
 bool R_RendererUpload_AllocStaticBuffer( void *data, int bytes, bool indexBuffer, bool streamDraw, unsigned int &vbo ) {

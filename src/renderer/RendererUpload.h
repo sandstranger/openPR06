@@ -44,6 +44,7 @@ typedef struct rendererUploadStats_s {
 	int		ringSizeBytes;
 	int		ringBufferCount;
 	bool	persistentMapped;
+	bool	persistentCoherent;	// coherent writes need no explicit flush
 	bool	lowOverheadPersistentDefault;
 	bool	mapRangeFallback;
 	bool	legacyBridge;
@@ -175,10 +176,14 @@ public:
 	bool StaticBufferAllocatorAvailable( void ) const;
 	int FrameCapacity( void ) const;
 	bool QueryStorage( rendererUploadStorage_t &output ) const;
-	// the slot this frame's front end writes when it is staged, else -1 (frameData_t::uploadFrameBuffer)
+	// the slot owned by this frame when staged or persistent, else -1
+	int FrameBufferIndex( void ) const;
 	int StagedFrameBuffer( void ) const;
-	// backend: uploads what the front end staged in that slot since the last flush
+	// backend: publish explicit-flush persistent writes and upload any CPU-staged data
+	void FlushPersistentFrame( int frameBufferIndex );
 	void FlushStagedFrame( int frameBufferIndex );
+	// called after the frame's final draws, before swap
+	void FenceFrame( int frameBufferIndex );
 	// backend, first: the static buffers created and freed without GL, then the slot's frame temps
 	void BackEndFrameBegin( int frameBufferIndex );
 
@@ -197,9 +202,9 @@ private:
 	struct frameBuffer_t {
 		unsigned int	vbo;
 		byte			*mapped;
-#if !defined( OPR06_GLES3 )
-		GLsync			fence;		// the persistent path's alone: the tile renderer never maps persistently, never fences
-#endif
+		GLsync			fence;
+		int				mappedWrittenBytes;	// persistent CPU-write high-water mark
+		int				mappedFlushedBytes;	// explicit-flush high-water mark
 	};
 
 	// r_glRenderThread: the front end writes a frame's temps into its slot's CPU copy, with no GL call (the
@@ -215,11 +220,9 @@ private:
 	bool CreateFrameBuffers( uploadPath_t requestedPath );
 	void ShutdownFrameBuffers( void );
 	void ResizeFrameStream( void );
-#if !defined( OPR06_GLES3 )
 	bool RetireFrameFence( frameBuffer_t &frame, bool allowBlocking );
-#endif
 	bool SelectFrameBufferForFrame( int preferredFrameBuffer );
-	void FenceCurrentFrame( void );
+
 	void UpdateAllocatorStats( void );
 	bool StagingWanted( void ) const;
 	const char *PathName( void ) const;
@@ -236,6 +239,7 @@ private:
 	int						frameBufferCount;
 	bool					initialized;
 	bool					hasSync;
+	bool					persistentCoherent = false;
 	rendererUploadStorage_t storage{};
 	bool storageReady = false;
 };
@@ -246,6 +250,7 @@ void R_RendererUpload_BeginFrame( int frameCount );
 void R_RendererUpload_EndFrame( void );
 // the backend, before a frame's draws: uploads the frame temps its front end staged (r_glRenderThread)
 void R_RendererUpload_FlushStagedFrame( int frameBufferIndex );
+void R_RendererUpload_FenceFrame( int frameBufferIndex );
 // this frame's temps are staged: one built while the previous frame renders is as safe as an inline one
 bool R_RendererUpload_FrameTempsStaged( void );
 bool R_RendererUpload_AllocFrameTemp( void *data, int bytes, int alignment, rendererUploadAllocation_t &allocation );
@@ -254,6 +259,7 @@ bool R_RendererUpload_AllocFrameTemp( void *data, int bytes, int alignment, rend
 bool R_RendererUpload_ReserveFrameTemp( int bytes, int alignment, rendererUploadAllocation_t &allocation );
 // the slot this frame's front end stages into, -1 when it does not
 int R_RendererUpload_StagedFrameBuffer( void );
+int R_RendererUpload_FrameBufferIndex( void );
 bool R_RendererUpload_AllocStaticBuffer( void *data, int bytes, bool indexBuffer, bool streamDraw, unsigned int &vbo );
 void R_RendererUpload_FreeStaticBuffer( unsigned int &vbo, int bytes, bool indexBuffer );
 void R_RendererUpload_RecordLegacyUpload( int bytes );

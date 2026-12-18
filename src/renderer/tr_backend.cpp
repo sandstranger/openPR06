@@ -1816,9 +1816,8 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 	R_ClassicFogBlendDomain_ResetFrame();
 	R_ClassicSubviewDomain_ResetFrame();
 	R_ModernClusteredLighting_ResetDecalsForFrame();
-#if defined( OPR06_GL_RENDER_THREAD_MODULE )
-	// what the front end did without GL (r_glRenderThread): its static buffers and staged frame temps, before
-	// any draw reads them - even for a frame with nothing to draw, or the buffers' first use would find them empty
+#if defined( OPR06_GL_RENDER_THREAD_MODULE ) || defined( OPR06_GLES3 ) || defined( OPENQ4_RENDERER_GL_MODULE ) || defined( OPENQ4_RENDERER_GLES_MODULE )
+	// Apply frontend uploads (or flush persistent non-coherent ranges) before any draw reads the frame slot.
 	R_RendererUpload_FlushStagedFrame( R_BackEndFrameData()->uploadFrameBuffer );
 #endif
 	if ( cmds->commandId == RC_NOP && !cmds->next ) {
@@ -2123,6 +2122,7 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 			R_ModernGLExecutor_DrawGBufferDebugOverlay();
 			R_ModernGLExecutor_DrawDeferredDebugOverlay();
 			R_ModernClusteredLighting_DrawDebugOverlay();
+			R_RendererUpload_FenceFrame( R_BackEndFrameData()->uploadFrameBuffer );
 			R_RendererMetrics_BeginGpuTimer( RENDERER_GPU_TIMER_SWAP_BUFFERS );
 			const int presentStart = Sys_Milliseconds();
 			RB_SwapBuffers( cmds );
