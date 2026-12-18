@@ -850,10 +850,10 @@ void idRenderSystemLocal::ShutdownSpecialEffects( void ) {
 	}
 
 	specialBlurDepthImage = NULL;
-	specialBlurDepthStencilImage = NULL;
+	specialBlurDepthAttachmentImage = NULL;
 	specialBlurImage = NULL;
 	specialALDepthImage = NULL;
-	specialALDepthStencilImage = NULL;
+	specialALDepthAttachmentImage = NULL;
 	specialALLightImage = NULL;
 
 	ResetSpecialEffects();
@@ -877,7 +877,7 @@ void idRenderSystemLocal::CaptureDepthRenderToImage( const char *imageName ) {
 		idImageOpts opts;
 		memset( &opts, 0, sizeof( opts ) );
 		opts.textureType = TT_2D;
-		opts.format = FMT_DEPTH_STENCIL;
+		opts.format = FMT_DEPTH;
 		opts.width = Max( 1, renderCrops[ currentRenderCrop ].width );
 		opts.height = Max( 1, renderCrops[ currentRenderCrop ].height );
 		opts.numLevels = 1;
@@ -3663,7 +3663,7 @@ bool idRenderSystemLocal::EnsureScenePostAATargets( int width, int height ) {
 	for ( int i = 0; i < 2; i++ ) {
 		opts.format = FMT_RGBA8;
 		idImage *albedo = CreateImage( va( "_postProcessAlbedo%d", i ), &opts, TF_LINEAR );
-		opts.format = FMT_DEPTH_STENCIL;
+		opts.format = FMT_DEPTH;
 		idImage *depth = CreateImage( va( "_postProcessDepth%d", i ), &opts, TF_LINEAR );
 		scenePostAATargets[i] = ( albedo != NULL && depth != NULL ) ? CreateRenderTexture( albedo, depth, NULL, NULL ) : NULL;
 	}
