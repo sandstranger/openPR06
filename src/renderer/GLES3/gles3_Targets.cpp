@@ -1496,6 +1496,8 @@ GLuint RB_GLES3_FrameColorResolved( int &width, int &height ) {
 	return gles3Frame.colorTexture;
 }
 
+static void RB_GLES3_ResolveBlit( int x, int y, int width, int height, int dstX, int dstY, GLbitfield mask );
+
 /*
 ====================
 RB_GLES3_FrameCanResolveToWindowFetch / RB_GLES3_ResolveFrameToWindowFetch
@@ -1701,7 +1703,6 @@ the scene's and no copy of it into the frame. The view's region is drawn into th
 view; the scene's depth and stencil are never stored. False: the view draws into the frame.
 ====================
 */
-static void RB_GLES3_ResolveBlit( int x, int y, int width, int height, int dstX, int dstY, GLbitfield mask );
 static void RB_GLES3_SceneTakeFrameSubviews( GLuint frameColor );
 
 bool RB_GLES3_BeginSceneTarget( void ) {
