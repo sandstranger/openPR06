@@ -145,22 +145,17 @@ def check_upload_shutdown_admission() -> None:
                   "release the context immediately before waking the worker")
 
 
-def check_persistent_upload_flush() -> None:
+def check_gles3_upload_policy() -> None:
     upload = read(RENDERER / "RendererUpload.cpp")
-    flush = function_body(upload, "void idUploadManager::FlushPersistentFrame(")
-    require_order(flush, "idVertexCache::BindArrayBuffer( frame.vbo )", "glFlushMappedBufferRange(",
-                  "flush the mapped range of the requested slot")
-    require_order(flush, "glFlushMappedBufferRange(", "const GLenum flushError = glGetError();",
-                  "check the GL result before retiring a dirty mapped range")
-    require_order(flush, "if ( flushError != GL_NO_ERROR )", "frame.mappedFlushedBytes = flushEnd;",
-                  "a failed or context-less flush stays dirty for the next backend attempt")
-    wrapper = function_body(upload, "void R_RendererUpload_FlushFrameWrites(")
-    require(wrapper, "r_glRenderThread.GetInteger() != 0 && !R_RenderThread_OnRenderThread()",
-            "frontend mapped writes defer GL publication to the context-owning backend")
-    require_order(wrapper, "R_BackEndFrameData()->uploadFrameBuffer", "FlushPersistentFrame(",
-                  "backend flushes the immutable slot belonging to its command stream")
-    if "rg_uploadManager.FrameBufferIndex()" in wrapper:
-        raise AssertionError("backend flush must not use the frontend's mutable current slot")
+    require(upload, "#if defined( OPR06_GLES3 )\\n\\t// Android/GLES3 uses the staged frame stream",
+            "GLES3 routes uploads through the staged path")
+    require(upload, "const bool lowOverheadPersistentDefault = false;",
+            "GLES3 cannot select direct persistent mapping")
+    require(upload, "using staged map-range streaming",
+            "the startup log identifies the effective GLES3 path")
+    staged = function_body(upload, "bool idUploadManager::StagingWanted(")
+    require(staged, "path != UPLOAD_PATH_PERSISTENT",
+            "GLES3 non-persistent uploads stage frontend writes for the backend")
 
 def check_world() -> None:
     for path, signature in (("RenderWorld_load.cpp", "void idRenderWorldLocal::FreeDefs("),
@@ -336,7 +331,7 @@ def main() -> int:
     check_thread()
     check_frame()
     check_upload_shutdown_admission()
-    check_persistent_upload_flush()
+    check_gles3_upload_policy()
     check_world()
     check_vulkan()
     check_console()

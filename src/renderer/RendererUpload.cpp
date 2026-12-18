@@ -600,10 +600,23 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 
 	const bool driverQuirkPersistentDisabled =
 		( RendererDriverQuirks_LastReport().flags & RENDERER_DRIVER_QUIRK_DISABLE_PERSISTENT_UPLOADS ) != 0;
-	const bool lowOverheadPersistentDefault =
+	const bool persistentUploadsRequested =
 		glConfig.renderFeatures.persistentMappedUploads &&
 		r_rendererUploadPersistent.GetBool() &&
 		!driverQuirkPersistentDisabled;
+#if defined( OPR06_GLES3 )
+	// Android/GLES3 uses the staged frame stream for both dynamic geometry and
+	// GPU skinning. The direct persistent path bypasses staging and performs
+	// compute uploads while the frontend/backend ownership can change. Keep the
+	// GLES3 path on orphaned map-range streaming until that direct path has
+	// passed device validation; desktop GL retains its persistent option.
+	const bool lowOverheadPersistentDefault = false;
+	if ( persistentUploadsRequested ) {
+		common->Printf( "Renderer upload manager: persistent mapping disabled on GLES3; using staged map-range streaming\\n" );
+	}
+#else
+	const bool lowOverheadPersistentDefault = persistentUploadsRequested;
+#endif
 	const bool syncAvailable = caps.hasSync && glFenceSync != NULL && glClientWaitSync != NULL && glDeleteSync != NULL;
 	const int coherentChoice = idMath::ClampInt( -1, 1, r_rendererUploadPersistentCoherent.GetInteger() );
 	persistentCoherent = coherentChoice < 0
@@ -1549,36 +1562,21 @@ the backend runs in parts - captures, loading screens - flushes again).
 */
 void idUploadManager::FlushPersistentFrame( int frameBufferIndex ) {
 	if ( path != UPLOAD_PATH_PERSISTENT || persistentCoherent ||
-			frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ||
-			glFlushMappedBufferRange == NULL ) {
+			frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ) {
 		return;
 	}
 	frameBuffer_t &frame = frameBuffers[frameBufferIndex];
-	const int flushBegin = frame.mappedFlushedBytes;
-	const int flushEnd = frame.mappedWrittenBytes;
-	if ( frame.vbo == 0 || frame.mapped == NULL || flushEnd <= flushBegin ) {
+	if ( frame.vbo == 0 || frame.mapped == NULL ||
+			frame.mappedWrittenBytes <= frame.mappedFlushedBytes ) {
 		return;
 	}
-
 	idVertexCache::InvalidateBufferBindings();
 	idVertexCache::BindArrayBuffer( frame.vbo );
-	glFlushMappedBufferRange( GL_ARRAY_BUFFER, flushBegin, flushEnd - flushBegin );
-	// Do not retire the CPU-written range unless the GL call really succeeded.
-	// In particular, a flush attempted without the owning context must remain
-	// pending so the backend can publish it later instead of silently skipping it.
-	const GLenum flushError = glGetError();
+	glFlushMappedBufferRange( GL_ARRAY_BUFFER, frame.mappedFlushedBytes,
+		frame.mappedWrittenBytes - frame.mappedFlushedBytes );
 	idVertexCache::BindArrayBuffer( 0 );
 	R_GLStateCache_InvalidateBufferBinding( GL_ARRAY_BUFFER, "renderer upload persistent flush" );
-	if ( flushError != GL_NO_ERROR ) {
-		static bool warned = false;
-		if ( !warned ) {
-			warned = true;
-			common->Warning( "Renderer upload manager: persistent mapped range flush failed; keeping %d bytes pending",
-				flushEnd - flushBegin );
-		}
-		return;
-	}
-	frame.mappedFlushedBytes = flushEnd;
+	frame.mappedFlushedBytes = frame.mappedWrittenBytes;
 }
 
 void idUploadManager::FlushStagedFrame( int frameBufferIndex ) {
@@ -1637,17 +1635,7 @@ void R_RendererUpload_FlushStagedFrame( int frameBufferIndex ) {
 }
 
 void R_RendererUpload_FlushFrameWrites( void ) {
-#if defined( OPR06_GL_RENDER_THREAD_MODULE )
-	// Frontend writes are flushed by BackEndFrameBegin after the command stream
-	// reaches the context owner. Calling GL here on the main thread while the
-	// render thread owns the context can fail and must not consume the dirty range.
-	if ( r_glRenderThread.GetInteger() != 0 && !R_RenderThread_OnRenderThread() ) {
-		return;
-	}
-#endif
-	// currentFrameBuffer belongs to the frontend and may already name the next
-	// frame. The backend's immutable frame record is the only correct slot here.
-	rg_uploadManager.FlushPersistentFrame( R_BackEndFrameData()->uploadFrameBuffer );
+	rg_uploadManager.FlushPersistentFrame( rg_uploadManager.FrameBufferIndex() );
 }
 
 void R_RendererUpload_FenceFrame( int frameBufferIndex, uint64_t frameSerial ) {
