@@ -147,6 +147,12 @@ def check_upload_shutdown_admission() -> None:
 
 def check_gles3_upload_policy() -> None:
     upload = read(RENDERER / "RendererUpload.cpp")
+    quirks = read(RENDERER / "RendererCaps.cpp")
+    require(quirks, '"ANGLE",\n\t\t"",\n\t\tRENDERER_DRIVER_QUIRK_DISABLE_PERSISTENT_UPLOADS',
+            "ANGLE avoids persistent mapped buffers and uses the orphaned map-range stream")
+    require(function_body(upload, "void idUploadManager::Init("),
+            "!driverQuirkPersistentDisabled",
+            "the ANGLE driver quirk is applied before persistent storage selection")
     init = function_body(upload, "void idUploadManager::Init(")
     require(init, "const bool lowOverheadPersistentDefault = persistentUploadsRequested;",
             "GLES3 may select persistent mapping when buffer storage and sync are available")
