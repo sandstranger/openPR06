@@ -1682,6 +1682,18 @@ void idUploadManager::FlushStagedFrame( int frameBufferIndex ) {
 	R_GLStateCache_InvalidateBufferBinding( GL_ARRAY_BUFFER, "renderer upload staged flush" );
 }
 
+void idUploadManager::FlushFrameWrites( int frameBufferIndex ) {
+	if ( frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ) {
+		return;
+	}
+	// Persistent GLES3 slots stage in cacheable memory first, then publish the
+	// appended CPU batch into the mapped VBO before its first GPU consumer.
+	if ( path == UPLOAD_PATH_PERSISTENT && staged[frameBufferIndex].active ) {
+		FlushStagedFrame( frameBufferIndex );
+	}
+	FlushPersistentFrame( frameBufferIndex );
+}
+
 void R_RendererUpload_BeginFrame( int frameCount ) {
 	if ( !rg_uploadFrameAdmissionOpen.load( std::memory_order_acquire ) ) {
 		return;
