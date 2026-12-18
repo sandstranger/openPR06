@@ -736,6 +736,9 @@ vertCache_t *idVertexCache::AllocFrameTemp( void *data, int size, bool indexBuff
 	rendererUploadAllocation_t uploadAllocation;
 	const int alignment = indexBuffer ? 4 : 16;
 	if ( R_RendererUpload_AllocFrameTemp( data, size, alignment, uploadAllocation ) ) {
+		// Backend-generated dynamic geometry can be appended after the frame-start flush.
+		// Publish this range now, while this function still owns the GL context.
+		R_RendererUpload_FlushFrameWrites();
 		return FrameTempHeader( uploadAllocation.vbo, uploadAllocation.offset, size, indexBuffer );
 	}
 

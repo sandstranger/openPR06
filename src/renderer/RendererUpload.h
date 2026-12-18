@@ -268,6 +268,8 @@ void R_RendererUpload_BeginFrame( int frameCount );
 void R_RendererUpload_EndFrame( void );
 // the backend, before a frame's draws: uploads the frame temps its front end staged (r_glRenderThread)
 void R_RendererUpload_FlushStagedFrame( int frameBufferIndex );
+// Publish persistent-mapped CPU writes appended since the previous flush. Call on the GL context owner before GPU use.
+void R_RendererUpload_FlushFrameWrites( void );
 void R_RendererUpload_FenceFrame( int frameBufferIndex, uint64_t frameSerial );
 void R_RendererUpload_CompleteUnusedFrame( int frameBufferIndex, uint64_t frameSerial );
 // this frame's temps are staged: one built while the previous frame renders is as safe as an inline one

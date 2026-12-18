@@ -651,6 +651,9 @@ bool R_BackendGpuSkinning_PrepareAmbientCache( srfTriangles_t *tri, bool needsLi
 			savedSSBOs[binding].size, savedSSBOs[binding].range );
 	}
 
+	// These palette/source/weight writes happen during backend execution, after the
+	// frame-start flush. Publish them before the compute shader reads the upload ring.
+	R_RendererUpload_FlushFrameWrites();
 	R_GLStateCache().UseProgram( gpuSkinningGL.program );
 	R_GLStateCache().BindBufferBase( GL_SHADER_STORAGE_BUFFER, 0, sourceAllocation.vbo );
 	R_GLStateCache().BindBufferBase( GL_SHADER_STORAGE_BUFFER, 1, skinAllocation.vbo );

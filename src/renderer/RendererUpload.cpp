@@ -1621,6 +1621,10 @@ void R_RendererUpload_FlushStagedFrame( int frameBufferIndex ) {
 	rg_uploadManager.BackEndFrameBegin( frameBufferIndex );
 }
 
+void R_RendererUpload_FlushFrameWrites( void ) {
+	rg_uploadManager.FlushPersistentFrame( rg_uploadManager.FrameBufferIndex() );
+}
+
 void R_RendererUpload_FenceFrame( int frameBufferIndex, uint64_t frameSerial ) {
 	rg_uploadManager.FenceFrame( frameBufferIndex, frameSerial );
 }
