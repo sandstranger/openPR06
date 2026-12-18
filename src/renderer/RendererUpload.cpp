@@ -569,6 +569,7 @@ idUploadManager::idUploadManager() {
 		publishedFenceFrames[i].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_relaxed );
 	}
 	path = UPLOAD_PATH_DISABLED;
+	frameIndex = 0;
 	currentFrameBuffer = 0;
 	frameBufferCount = 0;
 	initialized = false;
@@ -722,6 +723,7 @@ void idUploadManager::Shutdown( void ) {
 	ring.Shutdown();
 	memset( &stats, 0, sizeof( stats ) );
 	path = UPLOAD_PATH_DISABLED;
+	frameIndex = 0;
 	currentFrameBuffer = 0;
 	frameBufferCount = 0;
 	initialized = false;
@@ -821,7 +823,7 @@ void idUploadManager::ResizeFrameStream( void ) {
 		PathName(), frameBufferCount, stats.ringSizeBytes / 1024 );
 }
 
-void idUploadManager::BeginFrame( int frameCount ) {
+void idUploadManager::BeginFrame( int ) {
 	// the stream follows its two settings on the running device
 	if ( initialized && ( r_rendererUploadMegs.GetInteger() != storage.requestedMegs
 			|| r_rendererUploadFrameBuffers.GetInteger() != storage.requestedBuffers ) ) {
@@ -859,9 +861,9 @@ void idUploadManager::BeginFrame( int frameCount ) {
 		return;
 	}
 
-	const uint64_t currentFrame = frameCount >= 0
-		? static_cast<uint64_t>( frameCount )
-		: static_cast<uint64_t>( static_cast<uint32_t>( frameCount ) );
+	// Allocate the serial before frontend writes. The backend may complete
+	// asynchronously, so it only publishes this slot's fence after its draws.
+	const uint64_t currentFrame = frameIndex++;
 	const int preferredFrameBuffer = static_cast<int>( currentFrame % static_cast<uint64_t>( frameBufferCount ) );
 	currentFrameBuffer = preferredFrameBuffer;
 	const unsigned long long retirementBegin = R_RendererMetrics_CpuClock();

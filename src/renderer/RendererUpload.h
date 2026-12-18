@@ -246,6 +246,7 @@ private:
 	stagedFrame_t			staged[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
 	bool					stagingThisFrame = false;
 	uploadPath_t			path;
+	uint64_t				frameIndex = 0; // frontend serial; backend publishes its fence later
 	int						currentFrameBuffer;
 	int						frameBufferCount;
 	bool					initialized;
