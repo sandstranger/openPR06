@@ -944,7 +944,8 @@ void idUploadManager::BeginFrame( int ) {
 	// A frame that held this slot and was never drawn leaves its skinning behind.
 	R_GpuSkinningGL_DropFrame( currentFrameBuffer );
 	if ( slot.active ) {
-		// The backend of this frame orphans the slot and uploads what the front end stages.
+		// The backend publishes the staged bytes into this slot. Persistent
+		// storage stays mapped; the map-range fallback orphans its storage.
 		storageReady = frame.vbo != 0;
 		return;
 	}
@@ -1711,8 +1712,8 @@ void idUploadManager::FlushFrameWrites( int frameBufferIndex ) {
 	if ( frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ) {
 		return;
 	}
-	// Persistent slots are populated directly through their mapped pointer.
-	// Publish only the dirty range before its next GPU consumer.
+	// Direct-mapped (non-staged) persistent slots are populated through their
+	// mapped pointer. Publish only the dirty range before its next GPU consumer.
 	FlushPersistentFrame( frameBufferIndex );
 }
 
@@ -1743,7 +1744,14 @@ void idUploadManager::BackEndFrameBegin( int frameBufferIndex ) {
 			common->FatalError( "Renderer upload manager: backend has no matching persistent upload frame serial" );
 			return;
 		}
-		if ( frameSerial >= static_cast<uint64_t>( frameBufferCount ) ) {
+		const uint64_t publishedFrame = publishedFenceFrames[frameBufferIndex].load( std::memory_order_acquire );
+		const bool sameFrameAlreadySubmitted =
+			frameFences[frameBufferIndex].frame == frameSerial && publishedFrame == frameSerial;
+		// A synchronous capture may execute another backend stream for the
+		// same frontend frame. Its earlier fence covers this slot generation;
+		// GL command ordering lets the later FenceFrame replace it afterwards.
+		if ( !sameFrameAlreadySubmitted &&
+				frameSerial >= static_cast<uint64_t>( frameBufferCount ) ) {
 			const uint64_t previousFrame = frameSerial - static_cast<uint64_t>( frameBufferCount );
 			if ( !RetireFrameFence( frameBufferIndex, previousFrame, frameSerial ) ) {
 				if ( R_RenderThread_OnRenderThread() ) {
