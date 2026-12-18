@@ -2319,6 +2319,11 @@ void idInteraction::CreateInteraction( const idRenderModel *model ) {
 			// if the light has an optimized shadow volume, don't create shadows for any models that are part of the base areas
 			if ( !sint->shadowStencilUsesPrelight ) {
 
+				// openPR06: a noSelfShadow material's volume also behind its lit side. The volume behind the dark side
+				// alone leaves lit what lies inside the caster: a floor the player's boots sink into showed lit cuts
+				// in the player's own shadow (its body is not drawn in its view to cover them); shadow maps shade it.
+				// Such a surface does not take its own shadow, so the caps on its lit side cost it no acne.
+				sint->cullInfo.shadowBothCaps = shader->TestMaterialFlag( MF_NOSELFSHADOW );
 				// this is the only place during gameplay (outside the utilities) that R_CreateShadowVolume() is called
 				sint->shadowTris = R_CreateShadowVolume( entityDef, tri, lightDef, shadowGen, sint->cullInfo );
 				sint->shadowVolumeBuiltEmpty = ( sint->shadowTris == NULL );

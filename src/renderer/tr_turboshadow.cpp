@@ -331,6 +331,77 @@ srfTriangles_t *R_CreatePackedTurboShadowVolume( const idRenderEntityLocal *ent,
 
 /*
 =====================
+R_TurboShadowAddLitSideVolume
+
+openPR06 (srfCullInfo_t::shadowBothCaps): the volume behind the light facing triangles added to the one behind the
+others, so the union covers all that lies behind any face of the caster, as a shadow map does. litFacing: 1 for the
+light facing triangles inside the light (the caps of this volume); a dangling edge's missing face counts as 0, so the
+open edges of the capped triangles close it. Its walls are those of the dark side volume where both have a sil edge
+(the same place and side); walls first, then the caps, as the volume's counts expect.
+=====================
+*/
+static void R_TurboShadowAddLitSideVolume( const srfTriangles_t *tri, srfTriangles_t *newTri, const byte *litFacing ) {
+	const int numFaces = tri->numIndexes / 3;
+	int numWalls = 0, numCaps = 0;
+	for ( int i = 0; i < tri->numSilEdges; i++ ) {
+		const silEdge_t &sil = tri->silEdges[i];
+		const int f2 = sil.p2 >= numFaces ? 0 : litFacing[sil.p2];
+		numWalls += litFacing[sil.p1] != f2 ? 1 : 0;
+	}
+	for ( int j = 0; j < numFaces; j++ ) {
+		numCaps += litFacing[j];
+	}
+	if ( numWalls + numCaps == 0 ) {
+		return;
+	}
+	const int oldWalls = newTri->numShadowIndexesNoCaps;
+	const int oldTotal = newTri->numIndexes;
+	const int newTotal = oldTotal + ( numWalls + numCaps ) * 6;
+	R_ResizeStaticTriSurfIndexes( newTri, newTotal );
+	glIndex_t *indexes = newTri->indexes;
+	memmove( indexes + oldWalls + numWalls * 6, indexes + oldWalls, ( oldTotal - oldWalls ) * sizeof( glIndex_t ) );
+	glIndex_t *w = indexes + oldWalls;
+	for ( int i = 0; i < tri->numSilEdges; i++ ) {
+		const silEdge_t &sil = tri->silEdges[i];
+		const int f1 = litFacing[sil.p1];
+		const int f2 = sil.p2 >= numFaces ? 0 : litFacing[sil.p2];
+		if ( f1 == f2 ) {
+			continue;
+		}
+		const int v1 = sil.v1 << 1;
+		const int v2 = sil.v2 << 1;
+		w[0] = v1;
+		w[1] = v2 ^ f1;
+		w[2] = v2 ^ f2;
+		w[3] = v1 ^ f2;
+		w[4] = v1 ^ f1;
+		w[5] = v2 ^ 1;
+		w += 6;
+	}
+	glIndex_t *c = indexes + oldTotal + numWalls * 6;
+	for ( int j = 0; j < numFaces; j++ ) {
+		if ( !litFacing[j] ) {
+			continue;
+		}
+		const int i0 = tri->indexes[j * 3 + 0] << 1;
+		const int i1 = tri->indexes[j * 3 + 1] << 1;
+		const int i2 = tri->indexes[j * 3 + 2] << 1;
+		// wound the other way round from the dark side volume's caps: its front cap faces away from its triangle
+		c[0] = i0;
+		c[1] = i1;
+		c[2] = i2;
+		c[3] = i2 ^ 1;
+		c[4] = i1 ^ 1;
+		c[5] = i0 ^ 1;
+		c += 6;
+	}
+	newTri->numIndexes = newTotal;
+	newTri->numShadowIndexesNoCaps = oldWalls + numWalls * 6;
+	newTri->numShadowIndexesNoFrontCaps = newTotal;
+}
+
+/*
+=====================
 R_CreateVertexProgramTurboShadowVolume
 
 are dangling edges that are outside the light frustum still making planes?
@@ -353,6 +424,26 @@ srfTriangles_t *R_CreateVertexProgramTurboShadowVolume( const idRenderEntityLoca
 	int numFaces = tri->numIndexes / 3;
 	int	numShadowingFaces = 0;
 	facing = cullInfo.facing;
+
+	// openPR06: the lit side volume's caps (R_TurboShadowAddLitSideVolume), before the cull below marks facing
+	const byte *litFacing = NULL;
+	if ( cullInfo.shadowBothCaps ) {
+		static thread_local idList<byte> litFacingScratch;
+		litFacingScratch.SetNum( numFaces + 1, false );
+		const bool culls = r_useShadowProjectedCull.GetBool() && cullInfo.cullBits != LIGHT_CULL_ALL_FRONT;
+		for ( j = 0; j < numFaces; j++ ) {
+			byte lit = facing[j];
+			if ( lit && culls ) {
+				const glIndex_t *ix = tri->indexes + j * 3;
+				if ( cullInfo.cullBits[ix[0]] & cullInfo.cullBits[ix[1]] & cullInfo.cullBits[ix[2]] ) {
+					lit = 0;
+				}
+			}
+			litFacingScratch[j] = lit;
+		}
+		litFacingScratch[numFaces] = 0;
+		litFacing = litFacingScratch.Ptr();
+	}
 
 	// if all the triangles are inside the light frustum
 	if ( cullInfo.cullBits == LIGHT_CULL_ALL_FRONT || !r_useShadowProjectedCull.GetBool() ) {
@@ -383,7 +474,7 @@ srfTriangles_t *R_CreateVertexProgramTurboShadowVolume( const idRenderEntityLoca
 		}
 	}
 
-	if ( !numShadowingFaces ) {
+	if ( !numShadowingFaces && litFacing == NULL ) {
 		// no faces are inside the light frustum and still facing the right way
 		return NULL;
 	}
@@ -470,6 +561,10 @@ srfTriangles_t *R_CreateVertexProgramTurboShadowVolume( const idRenderEntityLoca
 		shadowIndexes[5] = i2 ^ 1;
 
 		shadowIndexes += 6;
+	}
+
+	if ( litFacing != NULL ) {
+		R_TurboShadowAddLitSideVolume( tri, newTri, litFacing );
 	}
 
 	return newTri;

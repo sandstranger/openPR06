@@ -62,6 +62,10 @@ typedef struct {
 
 	// Clip planes in surface space used to calculate the cull bits.
 	idPlane					localClipPlanes[6];
+
+	// openPR06: the turbo shadow volume of the surface also behind its light facing triangles, not only behind the
+	// others (R_CreateVertexProgramTurboShadowVolume): set by the interaction for noSelfShadow materials
+	bool					shadowBothCaps;
 } srfCullInfo_t;
 
 /*
