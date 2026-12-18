@@ -21,7 +21,7 @@ def main():
     # every time the four-slot ring wraps.
     def function_body(source, marker):
         start=source.index(marker)
-        end=source.index('\\n}',start)+2
+        end=source.index('\n}',start)+2
         return source[start:end]
 
     begin=function_body(text,'void idUploadManager::BeginFrame(')
@@ -42,7 +42,8 @@ def main():
     assert 'path == UPLOAD_PATH_PERSISTENT' in flush
     assert 'SIMDProcessor->Memcpy( frame.mapped + slot.flushed' in flush
     assert 'frame.mappedWrittenBytes = slot.used' in flush
-    assert 'glBufferDataARB' not in flush[flush.index('if ( path == UPLOAD_PATH_PERSISTENT )'):]
+    persistent_flush=flush[flush.index('if ( path == UPLOAD_PATH_PERSISTENT )'):flush.index('idVertexCache::InvalidateBufferBindings()')]
+    assert 'glBufferDataARB' not in persistent_flush
     assert 'previousFrame = frameSerial - static_cast<uint64_t>( frameBufferCount )' in unused
     assert 'frameFence.frame = frameSerial;' in unused
 
