@@ -187,6 +187,7 @@ public:
 	// backend: publish explicit-flush persistent writes and upload any CPU-staged data
 	void FlushPersistentFrame( int frameBufferIndex );
 	void FlushStagedFrame( int frameBufferIndex );
+	void FlushFrameWrites( int frameBufferIndex );
 	// called after the frame's final draws, before swap
 	void FenceFrame( int frameBufferIndex, uint64_t frameSerial );
 	void CompleteUnusedFrame( int frameBufferIndex, uint64_t frameSerial );
