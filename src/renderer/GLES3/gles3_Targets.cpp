@@ -344,7 +344,7 @@ struct gles3FrameTarget_t {
 	int				width;
 	int				height;
 	int				samples;
-	GLenum			colorFormat;			// GL_RGBA8 for the frame; GL_RGBA16F for the HDR scene target where it is made
+	GLenum			colorFormat;			// GL_RGBA8, the frame's and the scene's (R_GLES3_EnsureFrameTarget)
 	gles3MsaaMode_t	mode;
 	GLuint			colorTexture;
 	GLuint			colorRenderbuffer;		// GLES3_MSAA_RENDERBUFFERS
@@ -753,7 +753,7 @@ int RB_GLES3_FrameSamples( void ) {
 	return gles3Frame.active ? gles3Frame.samples : 0;
 }
 
-// the colour format the view draws into (GL_RGBA16F inside the HDR scene target), 0 without the frame target
+// the colour format the view draws into (GL_RGBA8 since 2026-12-18), 0 without the frame target
 GLenum RB_GLES3_FrameColorFormat( void ) {
 	return gles3Frame.active ? gles3Frame.colorFormat : 0;
 }

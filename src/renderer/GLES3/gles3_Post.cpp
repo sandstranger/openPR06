@@ -318,7 +318,7 @@ struct gles3MotionFrame_t {
 };
 
 // auto exposure (draw_common.cpp's rbHDR*) on the GPU alone: the luminance pyramid's last level eases the exposure
-// from one of these 1x1 RG32F targets into the other (r the exposure, g the average luminance) and the composite reads
+// from one of these 1x1 R16F targets into the other and the composite reads
 // it in its vertex shader. No readback, no fence, no mapped buffer: the CPU never waits for nor polls the GPU for it.
 // Held across frames like the depth of field focus (RB_GLES3_PostAgeHeldTargets)
 static GLuint					gles3ExposureTexture[2];
@@ -659,9 +659,8 @@ static bool RB_GLES3_DrawBloomLevels( const gles3PostScene_t &scene, int viewWid
 	if ( extract == NULL || downsample == NULL || upsample == NULL ) {
 		return false;
 	}
-	// the levels hold colour alone, never negative: R11F_G11F_B10F, half the bytes of RGBA16F, where the context
-	// renders into it (a driver that refuses it gets RGBA16F from then on)
-	const GLenum format = !scene.hdr ? GL_RGBA8 : R_GLES3_PackedFloatTargetAvailable() ? GL_R11F_G11F_B10F : GL_RGBA16F;
+	// RGBA8, as the scene they come from (R_GLES3_EnsureFrameTarget)
+	const GLenum format = GL_RGBA8;
 	const int count = idMath::ClampInt( 1, GLES3_BLOOM_LEVELS, r_bloomMipCount.GetInteger() );
 	const float radius = Max( r_bloomRadius.GetFloat(), 0.1f );
 	float weightSum = 0.0f;
@@ -737,7 +736,7 @@ static bool RB_GLES3_DrawBloomLevels( const gles3PostScene_t &scene, int viewWid
 RB_GLES3_UpdateAutoExposure
 
 draw_common.cpp's RB_UpdateHDRAutoExposure on the tile, all of it on the GPU: the log luminance pyramid (R16F), and
-its last level, the one texel, eases the exposure from the last frame's into the other of the two RG32F targets
+its last level, the one texel, eases the exposure from the last frame's into the other of the two R16F targets
 (postLuminance's PROGRAM_B). Returns the texture whose r is the adapted exposure, for the composite to read; 0: none,
 the exposure is r_hdrExposure alone. Nothing is read back to the CPU: no fence to poll, no buffer to map, and the
 exposure is this frame's luminance instead of one a frame or more old.
@@ -755,8 +754,9 @@ static bool RB_GLES3_ExposureTarget( int index ) {
 		glGenFramebuffers( 1, &gles3ExposureFbo[index] );
 	}
 	if ( gles3ExposureTexture[index] == 0 ) {
-		// 32 bits: a frame's ease falls below a half float's step once the exposure is a few percent from its target
-		const gles3TargetDesc_t desc = { false, 1, 1, GL_RG32F, 0, false, false };
+		// R16F: the adaptation takes at least a half float's step a frame (postLuminance), so it never sticks short of
+		// its target
+		const gles3TargetDesc_t desc = { false, 1, 1, GL_R16F, 0, false, false };
 		gles3ExposureTexture[index] = R_GLES3_AcquireTarget( desc, "auto exposure" );
 		if ( gles3ExposureTexture[index] == 0 ) {
 			return false;
@@ -764,7 +764,7 @@ static bool RB_GLES3_ExposureTarget( int index ) {
 		R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3ExposureFbo[index] );
 		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gles3ExposureTexture[index], 0 );
 		if ( glCheckFramebufferStatus( GL_FRAMEBUFFER ) != GL_FRAMEBUFFER_COMPLETE ) {
-			common->Warning( "GLES3: no auto exposure: the context renders into no RG32F target" );
+			common->Warning( "GLES3: no auto exposure: the context renders into no R16F target" );
 			R_GLES3_ReleaseTarget( gles3ExposureTexture[index], false );
 			gles3ExposureTexture[index] = 0;
 			gles3ExposureBroken = true;
@@ -868,8 +868,7 @@ static GLuint RB_GLES3_UpdateAutoExposure( const gles3PostScene_t &scene, int vi
 		// request only)
 		float texel[4] = {};
 		glReadPixels( 0, 0, 1, 1, GL_RGBA, GL_FLOAT, texel );
-		common->Printf( "GLES3 HDR: luminance=%.7f adapted=%.7f effective=%.7f\n", texel[1], texel[0],
-			r_hdrExposure.GetFloat() * texel[0] );
+		common->Printf( "GLES3 HDR: adapted=%.7f effective=%.7f\n", texel[0], r_hdrExposure.GetFloat() * texel[0] );
 	}
 	return gles3ExposureTexture[next];
 }
@@ -1095,10 +1094,10 @@ static bool RB_GLES3_DrawDepthOfField( const viewDef_t *view, int viewWidth, int
 	for ( int i = 0; i < static_cast<int>( sizeof( passes ) / sizeof( passes[0] ) ); i++ ) {
 		const dofPass_t &pass = passes[i];
 		gles3PostTarget_t &target = gles3DofTargets[pass.target];
-		// the tile passes write ( near CoC max, CoC max, 0, 1 ) in pixels and their readers (TileDilatePass, the
-		// gather's near reach) take .r and .g: RG16F. The prefilter, gather and postfilter keep colour and a signed
-		// CoC or the near cover in .a: RGBA16F
-		const GLenum format = pass.tiles ? GL_RG16F : GL_RGBA16F;
+		// the tile passes write ( near CoC max, CoC max ) over maxRadius and their readers (TileDilatePass, the gather's
+		// near reach) take .r and .g: RG8. The prefilter, gather and postfilter keep colour (0..1, as the RGBA8 scene)
+		// and the signed CoC (postDOF's EncodeCoc) or the near cover in .a: RGBA8
+		const GLenum format = pass.tiles ? GL_RG8 : GL_RGBA8;
 		if ( !RB_GLES3_PostTarget( target, pass.tiles ? settings.tileWidth : settings.gatherWidth,
 				pass.tiles ? settings.tileHeight : settings.gatherHeight, format, names[pass.target] ) ) {
 			return false;
@@ -1124,7 +1123,7 @@ static bool RB_GLES3_DrawDepthOfField( const viewDef_t *view, int viewWidth, int
 		GL_Cull( CT_TWO_SIDED );
 		glDisable( GL_STENCIL_TEST );
 	} else {
-		if ( !RB_GLES3_PostTarget( chain, viewWidth, viewHeight, scene.hdr ? GL_RGBA16F : GL_RGBA8, "post chain" ) ) {
+		if ( !RB_GLES3_PostTarget( chain, viewWidth, viewHeight, GL_RGBA8, "post chain" ) ) {
 			return false;
 		}
 		RB_GLES3_PostBeginPass( chain );
@@ -1561,7 +1560,8 @@ static bool RB_GLES3_DrawMotionVectors( const viewDef_t *view, int viewWidth, in
 	// pixel by its own and keeps them at the view's size
 	const int vectorsWidth = temporal ? viewWidth : Max( 1, ( viewWidth + 1 ) / 2 );
 	const int vectorsHeight = temporal ? viewHeight : Max( 1, ( viewHeight + 1 ) / 2 );
-	if ( program == NULL || !RB_GLES3_PostTarget( gles3MotionVectors, vectorsWidth, vectorsHeight, GL_RGBA16F, "motion vectors" ) ) {
+	// RGB10_A2: the velocity encoded (postMotionVectors' EncodeVelocity), the reactive mark, a 2 bit flag
+	if ( program == NULL || !RB_GLES3_PostTarget( gles3MotionVectors, vectorsWidth, vectorsHeight, GL_RGB10_A2, "motion vectors" ) ) {
 		return false;
 	}
 	motionBlurStats_t &stats = R_TemporalPresentation_MotionBlurStats();
@@ -1571,7 +1571,7 @@ static bool RB_GLES3_DrawMotionVectors( const viewDef_t *view, int viewWidth, in
 	bool missed = false;
 	RB_GLES3_InvalidateGeometryState();
 	RB_GLES3_BeginOffscreenView( vectorsWidth, vectorsHeight, false );
-	glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
+	glClearColor( 0.5f, 0.5f, 0.0f, 0.0f );	// no motion, no mark, no vector (EncodeVelocity's zero is 0.5)
 	glClear( GL_COLOR_BUFFER_BIT );
 	glDisable( GL_STENCIL_TEST );
 	GL_State( GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_DEPTHMASK | GLS_DEPTHFUNC_ALWAYS );
@@ -1750,7 +1750,7 @@ static bool RB_GLES3_DrawMotionBlur( const viewDef_t *view, int viewWidth, int v
 		RB_GLES3_PostBeginOutput( view, viewWidth, viewHeight, scene );
 		glDisable( GL_STENCIL_TEST );
 	} else {
-		if ( !RB_GLES3_PostTarget( chain, viewWidth, viewHeight, scene.hdr ? GL_RGBA16F : GL_RGBA8, "post chain" ) ) {
+		if ( !RB_GLES3_PostTarget( chain, viewWidth, viewHeight, GL_RGBA8, "post chain" ) ) {
 			return false;
 		}
 		RB_GLES3_PostBeginPass( chain );
@@ -2530,10 +2530,9 @@ static bool RB_GLES3_EnsureTemporalHistory( int width, int height, unsigned int 
 	if ( h.texture[0] == 0 || h.texture[1] == 0 || h.width != width || h.height != height ) {
 		// held from the pool while temporal AA runs, back to it once it is off for r_gles3TargetAge frames
 		// (RB_GLES3_PostAgeHeldTargets); the history starts again in whatever the pool hands out
-		// the resolve reads the history's colour alone (its alpha is the scene's, read by nothing): R11F_G11F_B10F, half
-		// the bytes of RGBA16F written and read every frame, where the context renders into it
-		const bool packed = R_GLES3_PackedFloatTargetAvailable();
-		const gles3TargetDesc_t desc = { false, width, height, packed ? GL_R11F_G11F_B10F : GL_RGBA16F, 0, false, true };
+		// the resolve reads the history's colour alone (its alpha is the scene's, read by nothing), 0..1 as the RGBA8
+		// scene: RGB10_A2, ten bits a channel in the bytes of RGBA8
+		const gles3TargetDesc_t desc = { false, width, height, GL_RGB10_A2, 0, false, true };
 		for ( int i = 0; i < 2; i++ ) {
 			R_GLES3_ReleaseTarget( h.texture[i], false );
 			h.texture[i] = 0;
@@ -2546,10 +2545,6 @@ static bool RB_GLES3_EnsureTemporalHistory( int width, int height, unsigned int 
 			R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, h.fbo[i] );
 			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, h.texture[i], 0 );
 			if ( h.texture[i] == 0 || glCheckFramebufferStatus( GL_FRAMEBUFFER ) != GL_FRAMEBUFFER_COMPLETE ) {
-				if ( packed ) {
-					// the driver does not complete the packed format: RGBA16F from now on, next frame
-					R_GLES3_RefusePackedFloatTarget();
-				}
 				common->Warning( "GLES3: the %dx%d temporal AA history could not be made", width, height );
 				for ( int k = 0; k < 2; k++ ) {
 					R_GLES3_ReleaseTarget( h.texture[k], false );
@@ -2562,7 +2557,7 @@ static bool RB_GLES3_EnsureTemporalHistory( int width, int height, unsigned int 
 		h.width = width;
 		h.height = height;
 		RB_GLES3_ResetTemporalHistory();
-		common->Printf( "GLES3: temporal AA history %dx%d %s\n", width, height, packed ? "R11F_G11F_B10F" : "RGBA16F" );
+		common->Printf( "GLES3: temporal AA history %dx%d RGB10_A2\n", width, height );
 	}
 	return true;
 }
@@ -2719,7 +2714,7 @@ bool RB_GLES3_TemporalResolve( GLuint sceneColor, const float sceneTransform[4],
 	if ( !temporal ) {
 		RB_GLES3_ClearTemporalEntities();
 		if ( !backEnd.currentDepthCopied || !RB_GLES3_PostTarget( gles3TemporalSpatial, outputWidth, outputHeight,
-				RB_GLES3_FrameColorFormat() == GL_RGBA16F ? GL_RGBA16F : GL_RGBA8, "temporal spatial" ) ) {
+				GL_RGBA8, "temporal spatial" ) ) {
 			R_TemporalPresentation_RecordResolve( TEMPORAL_RESOLVE_FALLBACK, "scene depth not current", -1 );
 			return false;
 		}
@@ -2811,7 +2806,7 @@ bool RB_GLES3_TemporalResolve( GLuint sceneColor, const float sceneTransform[4],
 		!velocityAttempted ? -1 : ( !velocityValid ? 0 : ( velocityComplete ? 2 : 1 ) ) );
 
 	// r_temporalAADebug: the resolve's diagnostic drawn instead, from the same inputs
-	if ( debugMode > 0 && RB_GLES3_PostTarget( gles3TemporalSpatial, outputWidth, outputHeight, GL_RGBA16F, "temporal debug" ) ) {
+	if ( debugMode > 0 && RB_GLES3_PostTarget( gles3TemporalSpatial, outputWidth, outputHeight, GL_RGBA8, "temporal debug" ) ) {
 		RB_GLES3_PostBeginPass( gles3TemporalSpatial );
 		RB_GLES3_DrawTemporalResolve( view, sceneColor, sceneTransform, sceneWidth, sceneHeight, outputWidth, outputHeight,
 			h.texture[writeIndex ^ 1], useHistory, velocityValid, registerScene, &motionPolicy, frame, debugMode );
@@ -3085,9 +3080,10 @@ static gles3Program_t *RB_GLES3_VolumetricBeginLight( const gles3VolumetricLight
 
 // a target of the march, bound and cleared on its first light
 static bool RB_GLES3_VolumetricTarget( gles3PostTarget_t &target, const char *owner ) {
-	// the composites read the colour alone: R11F_G11F_B10F, half the bytes of RGBA16F, where the context renders into it
+	// the composites read the colour alone, its light sums past 1: R11F_G11F_B10F (the bytes of RGBA8), RGBA8 where the
+	// context does not render into it
 	const bool packed = R_GLES3_PackedFloatTargetAvailable();
-	if ( !RB_GLES3_PostTarget( target, gles3Vol.targetWidth, gles3Vol.targetHeight, packed ? GL_R11F_G11F_B10F : GL_RGBA16F, owner ) ) {
+	if ( !RB_GLES3_PostTarget( target, gles3Vol.targetWidth, gles3Vol.targetHeight, packed ? GL_R11F_G11F_B10F : GL_RGBA8, owner ) ) {
 		if ( packed ) {
 			R_GLES3_RefusePackedFloatTarget();
 			RB_GLES3_PostReleaseTarget( target );

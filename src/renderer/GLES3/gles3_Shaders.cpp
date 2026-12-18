@@ -1614,7 +1614,7 @@ void main() {
 	perceptual scene path: no PBR linear scene here), or r_hdrDebugView.
 	u_tex0 the scene (_currentRender; FRAMEBUFFER_FETCH: none, the scene's pixel read on the tile as fragColor),
 	u_tex1 the bloom (every level, weighted, upsampled into the first: postBlur)
-	PROGRAM_A: u_tex2 the auto exposure (r of the 1x1 target postLuminance's last level eased it into, read once a
+	PROGRAM_A: u_tex2 the auto exposure (r of the 1x1 R16F target postLuminance's last level eased it into, read once a
 	vertex: nothing of it comes back to the CPU), the exposure rp_user1.w times it
 	rp_user0: x the bloom's weight
 	rp_user1: y the bloom's intensity (0: none), z tone mapping, w the exposure (r_hdrExposure)
@@ -1761,8 +1761,8 @@ void main() {
 	r_gles3ExposurePasses: n x n quads (a 2n x 2n block) in one fragment, and the last level every texel of the source
 	rp_user0: xy one texel of the source (the last level: its size), z the taps' distance in its texels, w the quads
 	a side (0 or 2: the four taps; -1: every texel of the source, at most 16 x 16, one by one)
-	PROGRAM_B, the last level (one texel, RG32F): the GL module's adaptation (draw_common.cpp's RB_UpdateHDRAutoExposure)
-	on the GPU, the exposure eased from the one before it (u_tex1, r); r the adapted exposure, g the average luminance
+	PROGRAM_B, the last level (one texel, R16F): the GL module's adaptation (draw_common.cpp's RB_UpdateHDRAutoExposure)
+	on the GPU, the exposure eased from the one before it (u_tex1, r) into r
 	rp_user1: x key value, y min exposure, z max exposure, w the ease towards a higher exposure this frame
 	rp_user2: x the ease towards a lower one, y 1: the target exposure as it is (the first frame, a pause past a second)
 */
@@ -1821,8 +1821,16 @@ void main() {
 	float previous = texelFetch( u_tex1, ivec2( 0 ), 0 ).r;
 	float ease = targetExposure > previous ? rp_user1.w : rp_user2.x;
 	bool restart = rp_user2.y > 0.5 || isnan( previous ) || isinf( previous ) || previous <= 0.0;
-	float adapted = restart ? targetExposure : previous + ( targetExposure - previous ) * ease;
-	fragColor = vec4( adapted, averageLuminance, 0.0, 1.0 );
+	// R16F: near its target a frame's ease falls below the half float's step (about 1/1024 of the value) and would
+	// round back to where it was: at least that step towards the target, never past it
+	float delta = targetExposure - previous;
+	float stepSize = delta * ease;
+	float minStep = previous * ( 1.0 / 1024.0 );
+	if ( ease > 0.0 && abs( stepSize ) < minStep ) {
+		stepSize = sign( delta ) * min( abs( delta ), minStep );
+	}
+	float adapted = restart ? targetExposure : previous + stepSize;
+	fragColor = vec4( adapted, 0.0, 0.0, 1.0 );
 #else
 	fragColor = vec4( value, value, value, 1.0 );
 #endif
@@ -2389,7 +2397,7 @@ void main() {
 ===============================================================================
 */
 static const char *const gles3PostDOFFS = R"glsl(
-// highp: CoC, focus distances and depth in float targets (the prelude's samplers are lowp)
+// highp: CoC, focus distances and depth (the prelude's samplers are lowp)
 uniform highp sampler2D u_tex0;		// Scene: the pass' primary input
 uniform highp sampler2D u_tex1;		// DepthBuffer: the view's depth
 uniform highp sampler2D u_tex2;		// AuxA: the focus target, or the dilated tiles (gather)
@@ -2440,6 +2448,21 @@ const vec3 kLuma = vec3( 0.2126, 0.7152, 0.0722 );
 
 float RawDepth( vec2 uv ) {
 	return texture( u_tex1, uv * depthUVScale ).x;
+}
+
+// RGBA8 and RG8 targets (gles3_Post.cpp): the prefilter's signed CoC in its alpha, -maxRadius..maxRadius onto 0..254
+// (in focus exactly 127), the tiles' CoC over maxRadius. Linear: a bilinear tap of them is a tap of the CoC
+float CocRange() {
+	return max( maxRadius, 0.001 );
+}
+float EncodeCoc( float coc ) {
+	return clamp( coc / CocRange(), -1.0, 1.0 ) * ( 127.0 / 255.0 ) + 127.0 / 255.0;
+}
+float DecodeCoc( float a ) {
+	return ( a * 255.0 - 127.0 ) / 127.0 * CocRange();
+}
+vec4 EncodeTile( float nearMax, float absMax ) {
+	return vec4( clamp( nearMax / CocRange(), 0.0, 1.0 ), clamp( absMax / CocRange(), 0.0, 1.0 ), 0.0, 1.0 );
 }
 
 // The view weapon draws into the depth range [0, 0.5].
@@ -2515,7 +2538,7 @@ vec4 PrefilterPass( vec2 uv ) {
 	float focus = FocusDistance();
 	if ( gatherScale > 0.99 ) {
 		vec3 color = max( texture( u_tex0, uv * sceneUVScale ).rgb, vec3( 0.0 ) );
-		return vec4( color, CircleOfConfusion( RawDepth( uv ), focus ) );
+		return vec4( color, EncodeCoc( CircleOfConfusion( RawDepth( uv ), focus ) ) );
 	}
 	// four bilinear taps over the view pixels a gather texel covers: 2 x 2 at half size, 4 x 4 at a quarter (GLES3)
 	vec2 h = ( 0.25 / max( gatherScale, 0.25 ) ) * viewInvSize;
@@ -2539,7 +2562,7 @@ vec4 PrefilterPass( vec2 uv ) {
 	float w2 = 1.0 - 0.9 * clamp( abs( k2 - coc ) / scale, 0.0, 1.0 );
 	float w3 = 1.0 - 0.9 * clamp( abs( k3 - coc ) / scale, 0.0, 1.0 );
 	vec3 color = ( c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3 ) / ( w0 + w1 + w2 + w3 );
-	return vec4( color, coc );
+	return vec4( color, EncodeCoc( coc ) );
 }
 
 // Per 8x8 tile of the gather: the largest near CoC and the largest of all.
@@ -2550,12 +2573,12 @@ vec4 TileMaxPass( vec2 uv ) {
 	for ( int y = 0; y < kTileSize; y++ ) {
 		for ( int x = 0; x < kTileSize; x++ ) {
 			vec2 sampleUV = ( origin + vec2( float( x ), float( y ) ) + 0.5 ) * srcInvSize;
-			float coc = texture( u_tex0, sampleUV ).a;
+			float coc = DecodeCoc( texture( u_tex0, sampleUV ).a );
 			nearMax = max( nearMax, -coc );
 			absMax = max( absMax, abs( coc ) );
 		}
 	}
-	return vec4( nearMax, absMax, 0.0, 1.0 );
+	return EncodeTile( nearMax, absMax );
 }
 
 // A near tile's blur reaches the tiles within its own radius.
@@ -2571,7 +2594,7 @@ vec4 TileDilatePass( vec2 uv ) {
 			if ( x < -reach || x > reach ) {
 				continue;
 			}
-			vec4 tile = texture( u_tex0, uv + vec2( float( x ), float( y ) ) * srcInvSize );
+			vec2 tile = texture( u_tex0, uv + vec2( float( x ), float( y ) ) * srcInvSize ).rg * CocRange();
 			float gap = ( max( abs( float( x ) ), abs( float( y ) ) ) - 1.0 ) * tileSize;
 			if ( tile.r * gatherScale >= gap ) {
 				nearMax = max( nearMax, tile.r );
@@ -2579,7 +2602,7 @@ vec4 TileDilatePass( vec2 uv ) {
 			absMax = max( absMax, tile.g );
 		}
 	}
-	return vec4( nearMax, absMax, 0.0, 1.0 );
+	return EncodeTile( nearMax, absMax );
 }
 
 // Scales a disc sample out to the aperture polygon's edge at this angle.
@@ -2605,8 +2628,8 @@ int GatherCount( float radius ) {
 
 vec4 GatherPass( vec2 uv ) {
 	vec4 center = texture( u_tex0, uv );
-	float centerCoc = center.a;
-	float nearReach = texture( u_tex2, uv * tileUVScale ).r;
+	float centerCoc = DecodeCoc( center.a );
+	float nearReach = texture( u_tex2, uv * tileUVScale ).r * CocRange();
 	float radius = min( max( abs( centerCoc ), nearReach ), maxRadius ) * gatherScale;
 	if ( radius < 0.5 ) {
 		return vec4( center.rgb, 0.0 );
@@ -2629,6 +2652,7 @@ vec4 GatherPass( vec2 uv ) {
 		}
 		float r = sqrt( float( i ) + 0.5 ) * spiralScale;
 		vec4 s = texture( u_tex0, uv + dir * ( r * ApertureScale( float( i ) * kGoldenAngle ) ) * srcInvSize );
+		s.a = DecodeCoc( s.a );
 		float sampleSize = abs( s.a ) * gatherScale;
 		if ( s.a > centerCoc ) {
 			sampleSize = min( sampleSize, centerSize * 2.0 );
@@ -2769,6 +2793,11 @@ in highp vec4 v_previousClip;
 layout(location = 0) out vec4 fragColor;
 #define motionMode rp_post4
 #define viewportSize rp_post5.xy
+// RGB10_A2 (gles3_Post.cpp): xy the velocity in pixels as 0.5 + 0.5 * sign * sqrt( |v| / 256 ) (a tenth of a pixel
+// near standstill, the readers' DecodeVelocity), z the reactive mark, a 1 where a vector was written. 0.5 is no motion
+vec2 EncodeVelocity( vec2 v ) {
+	return sign( v ) * sqrt( clamp( abs( v ) / 256.0, 0.0, 1.0 ) ) * 0.5 + 0.5;
+}
 void main() {
 	if ( v_currentClip.w <= 0.00001 ) {
 		discard;
@@ -2801,13 +2830,13 @@ void main() {
 	}
 	if ( v_previousClip.w <= 0.00001 ) {
 		// visible, but with no previous clip position: reject its history
-		fragColor = vec4( 0.0, 0.0, 1.0, 0.0 );
+		fragColor = vec4( 0.5, 0.5, 1.0, 0.0 );
 		return;
 	}
 
 	vec2 previousUV = v_previousClip.xy / v_previousClip.w * 0.5 + 0.5;
 	vec2 velocityPixels = ( currentUV - previousUV ) * viewportSize;
-	fragColor = vec4( velocityPixels, 0.0, 1.0 );
+	fragColor = vec4( EncodeVelocity( velocityPixels ), 0.0, 1.0 );
 }
 )glsl";
 
@@ -2896,6 +2925,11 @@ vec2 ProjectPreviousViewToUV( vec3 previousViewPos ) {
 	return ndc * 0.5 + 0.5;
 }
 
+// the motion vectors' RGB10_A2 (postMotionVectors' EncodeVelocity)
+vec2 DecodeVelocity( vec2 e ) {
+	vec2 s = e * 2.0 - 1.0;
+	return sign( s ) * s * s * 256.0;
+}
 vec3 MotionDebugColor( vec2 velocityPixels, float speedPixels ) {
 	float maxPixels = max( motionBlurParams.y, 1.0 );
 	float magnitude = clamp( speedPixels / maxPixels, 0.0, 1.0 );
@@ -2928,7 +2962,7 @@ void main() {
 	vec4 objectVelocity = texture( u_tex2, uv );
 	bool objectVectorValid = motionBlurObjectParams.x > 0.5 && objectVelocity.a > 0.5;
 	bool cameraVectorValid = motionBlurObjectParams.y > 0.5;
-	vec2 velocityPixels = objectVectorValid ? objectVelocity.xy : ( cameraVectorValid ? cameraVelocityPixels : vec2( 0.0 ) );
+	vec2 velocityPixels = objectVectorValid ? DecodeVelocity( objectVelocity.xy ) : ( cameraVectorValid ? cameraVelocityPixels : vec2( 0.0 ) );
 	// z: shutter / smoothed frame interval, so the blur length follows the
 	// camera's speed rather than the frame rate (1 = per-frame, as before).
 	velocityPixels *= ( motionBlurObjectParams.z > 0.0 ) ? motionBlurObjectParams.z : 1.0;
@@ -3469,6 +3503,11 @@ layout(location = 0) out vec4 fragColor;
 #define ScreenEffects1 rp_user1
 #define PreserveFarDepth rp_user2.x
 // the scene region of the scene target, kept off the texels around it
+// the motion vectors' RGB10_A2 (postMotionVectors' EncodeVelocity)
+vec2 DecodeVelocity( vec2 e ) {
+	vec2 s = e * 2.0 - 1.0;
+	return sign( s ) * s * s * 256.0;
+}
 vec4 SceneTex( vec2 uv ) {
 	uv = clamp( uv, 0.5 * InvSceneSize, vec2( 1.0 ) - 0.5 * InvSceneSize );
 	return texture( u_tex0, uv * rp_user3.xy + rp_user3.zw );
@@ -3695,7 +3734,7 @@ void main() {
 	bool objectValid = objectVelocity.a > 0.5;
 	bool cameraValid = MotionParams.y > 0.5 && MotionParams.z > 0.5;
 	vec2 previousUV = cameraValid ? outputUV + ( CameraPreviousUV( sceneUV, depthMin ) - sceneUV ) : outputUV;
-	if ( objectValid ) previousUV = outputUV - objectVelocity.xy * InvSceneSize;
+	if ( objectValid ) previousUV = outputUV - DecodeVelocity( objectVelocity.xy ) * InvSceneSize;
 	bool inside = previousUV.x >= 0.0 && previousUV.y >= 0.0 && previousUV.x <= 1.0 && previousUV.y <= 1.0;
 	bool historyUsable = TemporalParams.z > 0.5 && inside && ( objectValid || cameraValid );
 	vec3 historyRaw = historyUsable ? SampleHistory( previousUV ) : current.rgb;
