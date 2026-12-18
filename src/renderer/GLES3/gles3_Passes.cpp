@@ -271,6 +271,7 @@ void RB_GLES3_CaptureCurrentRender( void ) {
 	RB_GLES3_CopyFrameToImage( globalImages->currentRenderImage, RB_TileOffsetX() + backEnd.viewDef->viewport.x1,
 		RB_TileOffsetY() + backEnd.viewDef->viewport.y1, width, height, 0 );
 	backEnd.currentRenderCopied = true;
+	RB_GLES3_FrameSamplesEndAtCapture();
 }
 
 void RB_GLES3_CaptureCurrentDepth( void ) {
@@ -278,6 +279,7 @@ void RB_GLES3_CaptureCurrentDepth( void ) {
 	const int height = backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
 	backEnd.currentDepthCopied = RB_GLES3_CopyFrameDepthToImage( globalImages->currentDepthImage,
 		RB_TileOffsetX() + backEnd.viewDef->viewport.x1, RB_TileOffsetY() + backEnd.viewDef->viewport.y1, width, height );
+	RB_GLES3_FrameSamplesEndAtCapture();
 }
 
 static bool RB_GLES3_StageUsesImage( const shaderStage_t *pStage, const idImage *image ) {

@@ -788,6 +788,7 @@ static int R_GLES3_StencilClearValue( void ) {
 
 static GLuint RB_GLES3_FrameReadFramebuffer( int x, int y, int width, int height );
 static void RB_GLES3_DiscardFrameSamples( bool depthStencil );
+static void RB_GLES3_RestoreFrameSamples( void );
 
 static GLuint R_GLES3_BoundDrawFramebuffer( void ) {
 	GLuint drawFbo = 0;
@@ -1558,6 +1559,8 @@ bool RB_GLES3_ColorMapWindowInPlace( float brightness, float gamma ) {
 bool RB_GLES3_BeginFrame( GLenum drawBuffer, const emptyCommand_t *frameCommands ) {
 	// a capture an earlier backend run left open (its commands cut short)
 	RB_GLES3_PopAllCaptures();
+	// the samples the last frame gave up at its capture (RB_GLES3_FrameSamplesEndAtCapture)
+	RB_GLES3_RestoreFrameSamples();
 	R_GLES3_TargetPoolBeginFrame();
 	R_GLES3_AgeSceneTarget();
 	// the targets held across frames go back to the pool once their passes stop running
@@ -2166,6 +2169,91 @@ bool RB_GLES3_CopyFrameDepthToImage( idImage *image, int x, int y, int width, in
 	RB_GLES3_RebindDrawTarget();
 	backEnd.c_copyDepthBuffer++;
 	return true;
+}
+
+/*
+====================
+RB_GLES3_FrameSamplesEndAtCapture / RB_GLES3_RestoreFrameSamples
+
+MSAA on the tile (EXT_multisampled_render_to_texture): the main view's samples end at its first capture of the frame
+(_currentRender, _currentDepth: the heat haze, the glass, the depth reject). The capture ends the pass, and the pass
+after it, drawing into the samples again, began by writing the resolved colour, depth and stencil back into every
+sample of the whole frame (ANGLE's unresolve: full screen draws at 4 samples) every frame, at any r_screenFraction.
+What is drawn after the capture (the translucent and post process surfaces, the glow, the interface) goes into the
+resolved colour and a single sampled copy of the depth, as in a frame without MSAA: those blended edges lose the
+samples, every opaque surface keeps them. The stencil is cleared, not copied: the lights, which test it, are drawn.
+r_gles3SamplesToCapture 0: the samples to the frame's end.
+====================
+*/
+static idCVar r_gles3SamplesToCapture( "r_gles3SamplesToCapture", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
+	"MSAA on the tile: the main view's samples end at its first capture of the frame (_currentRender, _currentDepth), "
+	"what follows single sampled, so its pass never writes the resolved frame back into every sample" );
+static bool		gles3FrameSingle = false;		// the frame's samples given up for the rest of the frame
+static GLuint	gles3FrameSingleDepth = 0;		// the single sampled depth stencil renderbuffer the frame draws into then
+static int		gles3FrameSingleSamples = 0;	// the frame's samples before
+
+void RB_GLES3_FrameSamplesEndAtCapture( void ) {
+	const viewDef_t *view = backEnd.viewDef;
+	if ( gles3FrameSingle || !r_gles3SamplesToCapture.GetBool() || !gles3Frame.active || gles3Frame.mode != GLES3_MSAA_ON_TILE
+			|| gles3Frame.samples <= 1 || gles3Frame.depthTexture || gles3Frame.depthStencil == 0 || gles3Frame.colorTexture == 0
+			|| gles3SceneActive || gles3NumCaptures > 0 || backEnd.renderTexture != NULL
+			|| gles3Frame.generation != tr.glContextGeneration || view == NULL || view->viewEntitys == NULL
+			|| view->isSubview || view->superView != NULL || view->subviewSurface != NULL
+			|| ( view->renderFlags & RF_PORTAL_SKY ) != 0 || !RB_GLES3_ViewCoversFrame( view )
+			|| RB_TileOffsetX() != 0 || RB_TileOffsetY() != 0 ) {
+		return;
+	}
+	const gles3TargetDesc_t desc = { true, gles3Frame.width, gles3Frame.height, GL_DEPTH24_STENCIL8, 0, false, false };
+	const GLuint depth = R_GLES3_AcquireTarget( desc, "frame depth stencil after its capture" );
+	if ( depth == 0 ) {
+		return;
+	}
+	RB_GLES3_ClearPendingSurface();
+	// the depth out of the samples (the capture ended their pass)
+	const GLuint copyFbo = R_GLES3_CopyFramebuffer();
+	glDisable( GL_SCISSOR_TEST );
+	R_GLStateCache().BindFramebuffer( GL_READ_FRAMEBUFFER, gles3Frame.fbo );
+	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, copyFbo );
+	glFramebufferRenderbuffer( GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth );
+	glBlitFramebuffer( 0, 0, gles3Frame.width, gles3Frame.height, 0, 0, gles3Frame.width, gles3Frame.height,
+		GL_DEPTH_BUFFER_BIT, GL_NEAREST );
+	glFramebufferRenderbuffer( GL_DRAW_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0 );
+	R_CountMSAAResolve( true );
+	// the frame's resolved colour over that depth; the stencil's clear starts the pass
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
+	glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gles3Frame.colorTexture, 0 );
+	glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, depth );
+	glStencilMask( 0xff );
+	glClearStencil( R_GLES3_StencilClearValue() );
+	glClear( GL_STENCIL_BUFFER_BIT );
+	glEnable( GL_SCISSOR_TEST );
+	gles3FrameSingle = true;
+	gles3FrameSingleSamples = gles3Frame.samples;
+	gles3FrameSingleDepth = depth;
+	gles3Frame.samples = 0;
+	RB_GLES3_RebindDrawTarget();
+	backEnd.glState.forceGlState = true;
+	static bool logged = false;
+	if ( !logged ) {
+		logged = true;
+		common->Printf( "GLES3: the frame's samples end at the main view's first capture (r_gles3SamplesToCapture)\n" );
+	}
+}
+
+static void RB_GLES3_RestoreFrameSamples( void ) {
+	if ( !gles3FrameSingle ) {
+		return;
+	}
+	gles3FrameSingle = false;
+	gles3Frame.samples = gles3FrameSingleSamples;
+	if ( gles3Frame.fbo != 0 && gles3Frame.generation == tr.glContextGeneration ) {
+		R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
+		glFramebufferTexture2DMultisampleEXT( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gles3Frame.colorTexture,
+			0, gles3Frame.samples );
+		glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, gles3Frame.depthStencil );
+		R_GLES3_ReleaseTarget( gles3FrameSingleDepth, true );
+	}
+	gles3FrameSingleDepth = 0;
 }
 
 /*
