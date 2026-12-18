@@ -1821,6 +1821,7 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 	R_RendererUpload_FlushStagedFrame( R_BackEndFrameData()->uploadFrameBuffer );
 #endif
 	if ( cmds->commandId == RC_NOP && !cmds->next ) {
+		R_RendererUpload_FenceFrame( R_BackEndFrameData()->uploadFrameBuffer );
 		return;
 	}
 
@@ -2122,7 +2123,6 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 			R_ModernGLExecutor_DrawGBufferDebugOverlay();
 			R_ModernGLExecutor_DrawDeferredDebugOverlay();
 			R_ModernClusteredLighting_DrawDebugOverlay();
-			R_RendererUpload_FenceFrame( R_BackEndFrameData()->uploadFrameBuffer );
 			R_RendererMetrics_BeginGpuTimer( RENDERER_GPU_TIMER_SWAP_BUFFERS );
 			const int presentStart = Sys_Milliseconds();
 			RB_SwapBuffers( cmds );
@@ -2200,6 +2200,10 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 	// go back to the default texture so the editor doesn't mess up a bound image
 	GL_SelectTexture( 0 );
 	R_BindTextureForDirectAccess( GL_TEXTURE_2D, 0 );
+
+	// One fence per frame slot, after every draw in this command stream. This
+	// also covers offscreen/capture frames that never execute RC_SWAP_BUFFERS.
+	R_RendererUpload_FenceFrame( R_BackEndFrameData()->uploadFrameBuffer );
 
 	// stop rendering on this thread
 	R_RendererMetrics_EndGpuBackendFrame();

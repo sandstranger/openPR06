@@ -4,6 +4,7 @@
 #ifndef __RENDERER_UPLOAD_H__
 #define __RENDERER_UPLOAD_H__
 #include <stdint.h>
+#include <atomic>
 #include <mutex>
 #include <vector>
 
@@ -202,9 +203,15 @@ private:
 	struct frameBuffer_t {
 		unsigned int	vbo;
 		byte			*mapped;
-		GLsync			fence;
 		int				mappedWrittenBytes;	// persistent CPU-write high-water mark
 		int				mappedFlushedBytes;	// explicit-flush high-water mark
+	};
+
+	// Separate four-slot frame-fence ring, modelled on Doom 3 BFG's
+	// idGLFrameFenceRing. GLsync objects are touched only on the context owner.
+	struct frameFenceSlot_t {
+		GLsync			fence;
+		uint64_t		frame;
 	};
 
 	// r_glRenderThread: the front end writes a frame's temps into its slot's CPU copy, with no GL call (the
@@ -220,8 +227,8 @@ private:
 	bool CreateFrameBuffers( uploadPath_t requestedPath );
 	void ShutdownFrameBuffers( void );
 	void ResizeFrameStream( void );
-	bool RetireFrameFence( frameBuffer_t &frame, bool allowBlocking );
-	bool SelectFrameBufferForFrame( int preferredFrameBuffer );
+	bool RetireFrameFence( int slot, uint64_t fenceFrame, uint64_t currentFrame );
+	bool SelectFrameBufferForFrame( int preferredFrameBuffer, uint64_t fenceFrame, uint64_t currentFrame );
 
 	void UpdateAllocatorStats( void );
 	bool StagingWanted( void ) const;
@@ -232,6 +239,10 @@ private:
 	idLegacyStreamBuffer	legacy;
 	rendererUploadStats_t	stats;
 	frameBuffer_t			frameBuffers[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
+	frameFenceSlot_t		frameFences[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
+	// Frontend publishes frame serials; the render thread owns GLsync itself.
+	std::atomic<uint64_t>	frameSlotFrames[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
+	std::atomic<uint64_t>	publishedFenceFrames[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
 	stagedFrame_t			staged[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
 	bool					stagingThisFrame = false;
 	uploadPath_t			path;

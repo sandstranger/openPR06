@@ -27,8 +27,9 @@ static const int RENDERER_UPLOAD_MIN_FRAME_BUFFERS = 3;
 static const int RENDERER_UPLOAD_GLES3_FRAME_BUFFERS = 4;
 static const int RENDERER_UPLOAD_MIN_MEGS = 1;
 static const int RENDERER_UPLOAD_MAX_MEGS = 128;
-static const int RENDERER_UPLOAD_FENCE_WAIT_RETRIES = 2;
-static const GLuint64 RENDERER_UPLOAD_FENCE_WAIT_NS = 1000000ull;
+static const uint64_t RENDERER_UPLOAD_INVALID_FRAME = ~static_cast<uint64_t>( 0 );
+static const GLuint64 RENDERER_UPLOAD_FENCE_WAIT_NS = 16666666ull;
+static const GLuint64 RENDERER_UPLOAD_FENCE_EMERGENCY_WAIT_NS = 50000000ull;
 
 // buffer-name pool limits: per-frame regenerated surfaces are tens to a few
 // hundred KB, so a generous per-buffer cap keeps PurgeAll's world-sized
@@ -561,6 +562,12 @@ const rendererUploadStats_t &idLegacyStreamBuffer::Stats( void ) const {
 idUploadManager::idUploadManager() {
 	memset( &stats, 0, sizeof( stats ) );
 	memset( frameBuffers, 0, sizeof( frameBuffers ) );
+	memset( frameFences, 0, sizeof( frameFences ) );
+	for ( int i = 0; i < RENDERER_UPLOAD_MAX_FRAME_BUFFERS; ++i ) {
+		frameFences[i].frame = RENDERER_UPLOAD_INVALID_FRAME;
+		frameSlotFrames[i].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_relaxed );
+		publishedFenceFrames[i].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_relaxed );
+	}
 	path = UPLOAD_PATH_DISABLED;
 	currentFrameBuffer = 0;
 	frameBufferCount = 0;
@@ -852,33 +859,46 @@ void idUploadManager::BeginFrame( int frameCount ) {
 		return;
 	}
 
-	const int preferredFrameBuffer = frameCount % frameBufferCount;
+	const uint64_t currentFrame = frameCount >= 0
+		? static_cast<uint64_t>( frameCount )
+		: static_cast<uint64_t>( static_cast<uint32_t>( frameCount ) );
+	const int preferredFrameBuffer = static_cast<int>( currentFrame % static_cast<uint64_t>( frameBufferCount ) );
 	currentFrameBuffer = preferredFrameBuffer;
 	const unsigned long long retirementBegin = R_RendererMetrics_CpuClock();
-	if ( path == UPLOAD_PATH_PERSISTENT && frameBuffers[preferredFrameBuffer].fence != NULL ) {
-		// The frontend can overlap the backend. Do not poll a GL fence from this
-		// thread: after the handoff the context may be unowned or already moving
-		// to the render thread. Retire only a previously submitted slot on the
-		// context-owning thread, and wait for the preceding backend frame first.
-		bool slotSelected = false;
+	if ( path == UPLOAD_PATH_PERSISTENT ) {
+		const uint64_t publishedFrame = publishedFenceFrames[preferredFrameBuffer].load( std::memory_order_acquire );
+		if ( publishedFrame != RENDERER_UPLOAD_INVALID_FRAME ) {
+			// frameCount is the frame-fence ring's serial. Reuse only its
+			// modulo-selected slot and wait for the exact prior frame tagged there.
+			if ( publishedFrame >= currentFrame ||
+					publishedFrame % static_cast<uint64_t>( frameBufferCount ) != static_cast<uint64_t>( preferredFrameBuffer ) ) {
+				common->Error( "Renderer upload manager: invalid frame-fence ownership for slot %d", preferredFrameBuffer );
+			}
+			bool slotSelected = false;
 #if defined( OPR06_GL_RENDER_THREAD_MODULE )
-		const bool contextReady = R_GLRenderThread_RunOnThreadWithContext(
-			[this, preferredFrameBuffer, &slotSelected] {
-				slotSelected = SelectFrameBufferForFrame( preferredFrameBuffer );
-			},
-			"renderer upload persistent slot retirement" );
-		if ( !contextReady || !slotSelected ) {
-			common->Error( "Renderer upload manager: could not safely retire a persistent upload slot" );
-		}
+			const bool contextReady = R_GLRenderThread_RunOnThreadWithContext(
+				[this, preferredFrameBuffer, publishedFrame, currentFrame, &slotSelected] {
+					slotSelected = SelectFrameBufferForFrame( preferredFrameBuffer, publishedFrame, currentFrame );
+				},
+				"renderer upload persistent frame-fence retirement" );
+			if ( !contextReady || !slotSelected ) {
+				common->Error( "Renderer upload manager: could not retire fence %llu for frame slot %d",
+					static_cast<unsigned long long>( publishedFrame ), preferredFrameBuffer );
+			}
 #else
-		slotSelected = SelectFrameBufferForFrame( preferredFrameBuffer );
-		if ( !slotSelected ) {
-			common->Error( "Renderer upload manager: could not safely retire a persistent upload slot" );
-		}
+			slotSelected = SelectFrameBufferForFrame( preferredFrameBuffer, publishedFrame, currentFrame );
+			if ( !slotSelected ) {
+				common->Error( "Renderer upload manager: could not retire fence %llu for frame slot %d",
+					static_cast<unsigned long long>( publishedFrame ), preferredFrameBuffer );
+			}
 #endif
+			if ( publishedFenceFrames[preferredFrameBuffer].load( std::memory_order_acquire )
+					!= RENDERER_UPLOAD_INVALID_FRAME ) {
+				common->Error( "Renderer upload manager: frame fence for slot %d remained published after retirement", preferredFrameBuffer );
+			}
+		}
+		frameSlotFrames[preferredFrameBuffer].store( currentFrame, std::memory_order_release );
 	}
-	// No fence means the preferred slot has not been submitted to the GPU (or
-	// its previous fence was already retired), so this path needs no GL call.
 	R_RendererMetrics_EndUploadRetirement( retirementBegin );
 	stats.frameBufferIndex = currentFrameBuffer;
 	frameBuffer_t &frame = frameBuffers[currentFrameBuffer];
@@ -1161,7 +1181,6 @@ bool idUploadManager::CreateFrameBuffers( uploadPath_t requestedPath ) {
 
 	for ( int i = 0; i < frameBufferCount; ++i ) {
 		frameBuffers[i].mapped = NULL;
-		frameBuffers[i].fence = NULL;
 		frameBuffers[i].mappedWrittenBytes = 0;
 		frameBuffers[i].mappedFlushedBytes = 0;
 		glGenBuffersARB( 1, &frameBuffers[i].vbo );
@@ -1208,12 +1227,15 @@ void idUploadManager::ShutdownFrameBuffers( void ) {
 	// GL_ARRAY_BUFFER behind it), so force the unmap binds below to be real
 	idVertexCache::InvalidateBufferBindings();
 	for ( int i = 0; i < RENDERER_UPLOAD_MAX_FRAME_BUFFERS; ++i ) {
-		if ( frameBuffers[i].fence != NULL ) {
+		if ( frameFences[i].fence != NULL ) {
 			if ( glConfig.isInitialized && glDeleteSync != NULL ) {
-				glDeleteSync( frameBuffers[i].fence );
+				glDeleteSync( frameFences[i].fence );
 			}
-			frameBuffers[i].fence = NULL;
+			frameFences[i].fence = NULL;
 		}
+		frameFences[i].frame = RENDERER_UPLOAD_INVALID_FRAME;
+		frameSlotFrames[i].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
+		publishedFenceFrames[i].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
 		if ( frameBuffers[i].vbo != 0 ) {
 			if ( frameBuffers[i].mapped != NULL ) {
 				if ( glConfig.isInitialized && glUnmapBuffer != NULL ) {
@@ -1266,107 +1288,82 @@ static void R_RendererUpload_FailSafeFenceWait( rendererUploadStats_t &stats ) {
 	glFinish();
 }
 
-bool idUploadManager::RetireFrameFence( frameBuffer_t &frame, bool allowBlocking ) {
-	if ( frame.fence == NULL || !hasSync ) {
-		return true;
+bool idUploadManager::RetireFrameFence( int slot, uint64_t fenceFrame, uint64_t currentFrame ) {
+	if ( !hasSync || slot < 0 || slot >= frameBufferCount ) {
+		return false;
 	}
-
-	const GLenum quickWait = glClientWaitSync( frame.fence, 0, 0 );
-	if ( R_RendererUpload_FenceSignaled( quickWait ) ) {
-		glDeleteSync( frame.fence );
-		frame.fence = NULL;
-		stats.frameFencesRetired++;
-		return true;
+	if ( fenceFrame >= currentFrame || ( fenceFrame % static_cast<uint64_t>( frameBufferCount ) ) != static_cast<uint64_t>( slot ) ) {
+		return false;
 	}
-	if ( quickWait == GL_WAIT_FAILED ) {
-		R_RendererUpload_FailSafeFenceWait( stats );
-		glDeleteSync( frame.fence );
-		frame.fence = NULL;
-		stats.frameFencesRetired++;
-		return true;
-	}
-	if ( quickWait != GL_TIMEOUT_EXPIRED ) {
-		R_RendererUpload_FailSafeFenceWait( stats );
-		glDeleteSync( frame.fence );
-		frame.fence = NULL;
-		stats.frameFencesRetired++;
-		return true;
-	}
-
-	stats.frameFenceTimeouts++;
-	if ( !allowBlocking ) {
+	if ( publishedFenceFrames[slot].load( std::memory_order_acquire ) != fenceFrame ) {
 		return false;
 	}
 
-	stats.frameFenceWaits++;
-	for ( int retry = 0; retry < RENDERER_UPLOAD_FENCE_WAIT_RETRIES; ++retry ) {
-		const GLenum boundedWait = glClientWaitSync( frame.fence, GL_SYNC_FLUSH_COMMANDS_BIT, RENDERER_UPLOAD_FENCE_WAIT_NS );
-		if ( R_RendererUpload_FenceSignaled( boundedWait ) ) {
-			glDeleteSync( frame.fence );
-			frame.fence = NULL;
-			stats.frameFencesRetired++;
-			return true;
+	frameFenceSlot_t &frameFence = frameFences[slot];
+	if ( frameFence.fence == NULL || frameFence.frame != fenceFrame ) {
+		// The published frame serial is the receipt for this GLsync. If the
+		// receipt and the context-owned object disagree, fail safe rather than
+		// treating an unproven slot as idle.
+		R_RendererUpload_FailSafeFenceWait( stats );
+		if ( frameFence.fence != NULL ) {
+			glDeleteSync( frameFence.fence );
+			frameFence.fence = NULL;
 		}
-		if ( boundedWait == GL_WAIT_FAILED ) {
-			R_RendererUpload_FailSafeFenceWait( stats );
-			glDeleteSync( frame.fence );
-			frame.fence = NULL;
-			stats.frameFencesRetired++;
-			return true;
-		}
-		if ( boundedWait == GL_TIMEOUT_EXPIRED ) {
-			stats.frameFenceTimeouts++;
-		}
+		frameFence.frame = RENDERER_UPLOAD_INVALID_FRAME;
+		publishedFenceFrames[slot].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
+		stats.frameFencesRetired++;
+		return true;
 	}
 
-	stats.frameStalls++;
-	R_RendererMetrics_AddBufferStall();
-#if defined( OPR06_GLES3 )
-	// ES clients use bounded waits; if the slot is still busy, finish rather than
-	// relying on GL_TIMEOUT_IGNORED in glClientWaitSync.
-	stats.frameFenceWaitFailures++;
-	glFinish();
-#else
-	const GLenum finalWait = glClientWaitSync( frame.fence, GL_SYNC_FLUSH_COMMANDS_BIT, GL_TIMEOUT_IGNORED );
-	if ( !R_RendererUpload_FenceSignaled( finalWait ) ) {
-		stats.frameFenceWaitFailures++;
-		glFinish();
+	bool stallRecorded = false;
+	GLuint64 waitNs = RENDERER_UPLOAD_FENCE_WAIT_NS;
+	for ( ;; ) {
+		const GLenum status = glClientWaitSync(
+			frameFence.fence, GL_SYNC_FLUSH_COMMANDS_BIT, waitNs );
+		if ( R_RendererUpload_FenceSignaled( status ) ) {
+			glDeleteSync( frameFence.fence );
+			frameFence.fence = NULL;
+			frameFence.frame = RENDERER_UPLOAD_INVALID_FRAME;
+			publishedFenceFrames[slot].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
+			stats.frameFencesRetired++;
+			return true;
+		}
+		if ( status == GL_TIMEOUT_EXPIRED ) {
+			stats.frameFenceTimeouts++;
+			if ( !stallRecorded ) {
+				stats.frameFenceWaits++;
+				stats.frameStalls++;
+				R_RendererMetrics_AddBufferStall();
+				stallRecorded = true;
+			}
+			// Match BFG's longer second-stage wait, but never discard an
+			// unsignalled fence: the slot remains owned until GPU completion.
+			waitNs = RENDERER_UPLOAD_FENCE_EMERGENCY_WAIT_NS;
+			continue;
+		}
+
+		R_RendererUpload_FailSafeFenceWait( stats );
+		glDeleteSync( frameFence.fence );
+		frameFence.fence = NULL;
+		frameFence.frame = RENDERER_UPLOAD_INVALID_FRAME;
+		publishedFenceFrames[slot].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
+		stats.frameFencesRetired++;
+		return true;
 	}
-#endif
-	glDeleteSync( frame.fence );
-	frame.fence = NULL;
-	stats.frameFencesRetired++;
-	return true;
 }
 
-bool idUploadManager::SelectFrameBufferForFrame( int preferredFrameBuffer ) {
-	if ( frameBufferCount <= 0 ) {
+bool idUploadManager::SelectFrameBufferForFrame( int preferredFrameBuffer, uint64_t fenceFrame, uint64_t currentFrame ) {
+	if ( frameBufferCount <= 0 || preferredFrameBuffer < 0 || preferredFrameBuffer >= frameBufferCount ) {
 		return false;
 	}
-	preferredFrameBuffer = idMath::ClampInt( 0, frameBufferCount - 1, preferredFrameBuffer );
 	currentFrameBuffer = preferredFrameBuffer;
-	// Orphaned map-range/subdata slots are safe to reuse after storage is replaced.
 	if ( path != UPLOAD_PATH_PERSISTENT ) {
 		return true;
 	}
 	if ( !hasSync ) {
 		return false;
 	}
-	if ( RetireFrameFence( frameBuffers[currentFrameBuffer], false ) ) {
-		return true;
-	}
-
-	// Prefer another idle slot rather than waiting on the modulo-preferred one.
-	for ( int i = 1; i < frameBufferCount; ++i ) {
-		const int candidate = ( preferredFrameBuffer + i ) % frameBufferCount;
-		if ( RetireFrameFence( frameBuffers[candidate], false ) ) {
-			currentFrameBuffer = candidate;
-			stats.frameFenceFallbacks++;
-			return true;
-		}
-	}
-	currentFrameBuffer = preferredFrameBuffer;
-	return RetireFrameFence( frameBuffers[currentFrameBuffer], true );
+	return RetireFrameFence( preferredFrameBuffer, fenceFrame, currentFrame );
 }
 
 void idUploadManager::FenceFrame( int frameBufferIndex ) {
@@ -1375,13 +1372,46 @@ void idUploadManager::FenceFrame( int frameBufferIndex ) {
 		return;
 	}
 	frameBuffer_t &frame = frameBuffers[frameBufferIndex];
-	if ( frame.vbo == 0 || frame.fence != NULL ) {
+	if ( frame.vbo == 0 ) {
 		return;
 	}
-	frame.fence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
-	if ( frame.fence != NULL ) {
+
+	const uint64_t frameSerial = frameSlotFrames[frameBufferIndex].load( std::memory_order_acquire );
+	if ( frameSerial == RENDERER_UPLOAD_INVALID_FRAME ) {
+		common->Warning( "Renderer upload manager: frame slot %d has no published frame serial; finishing defensively", frameBufferIndex );
+		stats.frameFenceSubmissionFailures++;
+		stats.frameStalls++;
+		R_RendererMetrics_AddBufferStall();
+		glFinish();
+		return;
+	}
+
+	frameFenceSlot_t &frameFence = frameFences[frameBufferIndex];
+	const uint64_t publishedFrame = publishedFenceFrames[frameBufferIndex].load( std::memory_order_acquire );
+	if ( frameFence.fence != NULL || publishedFrame != RENDERER_UPLOAD_INVALID_FRAME ) {
+		// A strict frame ring must have retired this exact slot before reuse.
+		// Do not silently overwrite an older GLsync if that invariant is broken.
+		common->Warning( "Renderer upload manager: frame slot %d reached backend with an unretired fence; finishing defensively", frameBufferIndex );
+		glFinish();
+		if ( frameFence.fence != NULL ) {
+			glDeleteSync( frameFence.fence );
+			frameFence.fence = NULL;
+		}
+		frameFence.frame = RENDERER_UPLOAD_INVALID_FRAME;
+		publishedFenceFrames[frameBufferIndex].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
+		stats.frameFenceSubmissionFailures++;
+		stats.frameStalls++;
+		R_RendererMetrics_AddBufferStall();
+	}
+
+	frameFence.fence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
+	if ( frameFence.fence != NULL ) {
+		frameFence.frame = frameSerial;
+		publishedFenceFrames[frameBufferIndex].store( frameSerial, std::memory_order_release );
 		stats.frameFencesSubmitted++;
 	} else {
+		frameFence.frame = RENDERER_UPLOAD_INVALID_FRAME;
+		publishedFenceFrames[frameBufferIndex].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
 		stats.frameFenceSubmissionFailures++;
 		stats.frameStalls++;
 		R_RendererMetrics_AddBufferStall();
