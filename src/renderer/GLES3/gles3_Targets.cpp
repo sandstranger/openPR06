@@ -64,7 +64,7 @@ idCVar r_gles3TargetAge( "r_gles3TargetAge", "10", CVAR_RENDERER | CVAR_INTEGER,
 idCVar r_gles3FramebufferFetch( "r_gles3FramebufferFetch", "1", CVAR_RENDERER | CVAR_BOOL,
 	"the scene's composite (bloom, tone mapping) reads its pixel on the tile (EXT_shader_framebuffer_fetch) instead of a copy of the whole scene; 0 = the copy" );
 idCVar r_gles3WindowFrames( "r_gles3WindowFrames", "1", CVAR_RENDERER | CVAR_BOOL,
-	"a frame that needs nothing of the frame target (no MSAA, HDR scene, SMAA, temporal AA, depth of field, motion blur, CRT, resolution scale, captures, depth copies or screenshot) draws straight into the window, its brightness and gamma applied at the end of that pass (framebuffer fetch): no frame target stored and drawn into the window again; 0 = every frame through the frame target" );
+	"a frame that needs nothing of the frame target (no MSAA, sampled HDR scene, SMAA, temporal AA, depth of field, motion blur, CRT, resolution scale, captures, depth copies or screenshot) draws straight into the window; standalone tone mapping uses framebuffer fetch when available: no frame target stored and drawn into the window again; 0 = every frame through the frame target" );
 idCVar r_gles3LateWindow( "r_gles3LateWindow", "1", CVAR_RENDERER | CVAR_BOOL,
 	"the last effect of the main view (SMAA, temporal AA, the resolution scale, depth of field, motion blur, bloom, tone mapping) draws straight into the window and the rest of the frame with it, the effects read the frame's own colour and depth; 0 = copies of them, the effect back into the frame target and a present" );
 idCVar r_gles3GlowOnePass( "r_gles3GlowOnePass", "1", CVAR_RENDERER | CVAR_BOOL,
@@ -1267,12 +1267,13 @@ static void R_GLES3_AgeSceneTarget( void ) {
 ====================
 RB_GLES3_FrameTargetNeeded
 
-Whether the frame whose commands follow needs the frame target: its samples (MSAA on the tile), the HDR scene target
-and what reads it (bloom, tone mapping, SMAA, temporal AA, depth of field, motion blur: gles3_Post.cpp), the CRT, a
-scene drawn below the screen's size (the resolution scale's copy), the subviews copied into images (the capture
-targets stand in for the frame), the depth copies (soft particles, the heat haze's test: a blit out of the frame),
-a screenshot, or brightness and gamma where the context fetches no framebuffer. Without any, the frame draws straight
-into the window: no frame target stored, and no present reading it back and writing the window.
+Whether the frame whose commands follow needs the frame target: its samples (MSAA on the tile), a sampled
+HDR scene (bloom, auto exposure or debug; standalone tone mapping uses framebuffer fetch on the window when available),
+SMAA, temporal AA, depth of field, motion blur, the CRT, a scene drawn below the screen's size (the resolution scale's
+copy), the subviews copied into images (the capture targets stand in for the frame), the depth copies (soft particles,
+the heat haze's test: a blit out of the frame), a screenshot, or brightness and gamma where the context fetches no
+framebuffer. Without any, the frame draws straight into the window: no frame target stored, and no present reading it
+back and writing the window.
 ====================
 */
 static bool RB_GLES3_FrameTargetNeeded( const emptyCommand_t *cmds ) {
