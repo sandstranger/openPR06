@@ -1525,6 +1525,17 @@ bool RB_GLES3_ResolveFrameToWindowFetch( void ) {
 	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, 0 );
 	RB_GLES3_ResolveBlit( 0, 0, gles3Frame.width, gles3Frame.height, 0, 0, GL_COLOR_BUFFER_BIT );
 	R_CountMSAAResolve( false );
+
+	// Match MoveFrameToWindow's depth/stencil clear without clearing the resolved colour we just blitted.
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, 0 );
+	glDisable( GL_SCISSOR_TEST );
+	glColorMask( GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE );
+	glDepthMask( GL_TRUE );
+	glStencilMask( 0xff );
+	glClearDepthf( 1.0f );
+	glClearStencil( R_GLES3_StencilClearValue() );
+	glClear( GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT );
+	glColorMask( GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE );
 	glEnable( GL_SCISSOR_TEST );
 
 	// The resolve is now the window's colour. The MSAA attachments are dead; the composite only needs its pixel.
