@@ -1821,7 +1821,8 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 	R_RendererUpload_FlushStagedFrame( R_BackEndFrameData()->uploadFrameBuffer );
 #endif
 	if ( cmds->commandId == RC_NOP && !cmds->next ) {
-		R_RendererUpload_FenceFrame( R_BackEndFrameData()->uploadFrameBuffer );
+		R_RendererUpload_FenceFrame( R_BackEndFrameData()->uploadFrameBuffer,
+		R_BackEndFrameData()->uploadFrameSerial );
 		return;
 	}
 
@@ -2203,7 +2204,8 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 
 	// One fence per frame slot, after every draw in this command stream. This
 	// also covers offscreen/capture frames that never execute RC_SWAP_BUFFERS.
-	R_RendererUpload_FenceFrame( R_BackEndFrameData()->uploadFrameBuffer );
+	R_RendererUpload_FenceFrame( R_BackEndFrameData()->uploadFrameBuffer,
+		R_BackEndFrameData()->uploadFrameSerial );
 
 	// stop rendering on this thread
 	R_RendererMetrics_EndGpuBackendFrame();

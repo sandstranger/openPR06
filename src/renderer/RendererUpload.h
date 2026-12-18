@@ -179,6 +179,7 @@ public:
 	bool QueryStorage( rendererUploadStorage_t &output ) const;
 	// the slot owned by this frame when staged or persistent, else -1
 	int FrameBufferIndex( void ) const;
+	uint64_t FrameSerial( void ) const;
 	int StagedFrameBuffer( void ) const;
 	// backend: publish explicit-flush persistent writes and upload any CPU-staged data
 	void FlushPersistentFrame( int frameBufferIndex );
@@ -240,13 +241,13 @@ private:
 	rendererUploadStats_t	stats;
 	frameBuffer_t			frameBuffers[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
 	frameFenceSlot_t		frameFences[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
-	// Frontend publishes frame serials; the render thread owns GLsync itself.
-	std::atomic<uint64_t>	frameSlotFrames[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
+	// GLsync stays on the context owner; the backend publishes its exact frame receipt.
 	std::atomic<uint64_t>	publishedFenceFrames[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
 	stagedFrame_t			staged[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
 	bool					stagingThisFrame = false;
 	uploadPath_t			path;
-	uint64_t				frameIndex = 0; // frontend serial; backend publishes its fence later
+	uint64_t				frameIndex = 0;
+	uint64_t				currentFrameSerial = ~static_cast<uint64_t>( 0 );
 	int						currentFrameBuffer;
 	int						frameBufferCount;
 	bool					initialized;
@@ -262,7 +263,7 @@ void R_RendererUpload_BeginFrame( int frameCount );
 void R_RendererUpload_EndFrame( void );
 // the backend, before a frame's draws: uploads the frame temps its front end staged (r_glRenderThread)
 void R_RendererUpload_FlushStagedFrame( int frameBufferIndex );
-void R_RendererUpload_FenceFrame( int frameBufferIndex );
+void R_RendererUpload_FenceFrame( int frameBufferIndex, uint64_t frameSerial );
 // this frame's temps are staged: one built while the previous frame renders is as safe as an inline one
 bool R_RendererUpload_FrameTempsStaged( void );
 bool R_RendererUpload_AllocFrameTemp( void *data, int bytes, int alignment, rendererUploadAllocation_t &allocation );

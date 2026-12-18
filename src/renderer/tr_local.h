@@ -29,6 +29,8 @@ If you have questions concerning this license or the applicable additional terms
 #ifndef __TR_LOCAL_H__
 #define __TR_LOCAL_H__
 
+#include <stdint.h>
+
 #include "../imagetools/BinaryImage.h"
 #include "../imagetools/ImageTools.h"
 #include "Image.h"
@@ -797,9 +799,10 @@ typedef struct {
 	struct frameLightReceipt_s *lightReceipts;
 	int backendAllocCount, backendFreeCount, backendTangentIndexes, backendShadowVolumes;
 	size_t backendStaticAllocBytes;
-	// the upload slot whose staged frame temps this frame's backend uploads first, -1 when not staged
-	// (RendererUpload.cpp, r_glRenderThread)
+	// The upload slot and immutable serial owned by this backend frame.
+	// Captured at frontend BeginFrame; never re-read from shared slot state.
 	int uploadFrameBuffer;
+	uint64_t uploadFrameSerial;
 } frameData_t;
 
 extern	frameData_t	*frameData;
