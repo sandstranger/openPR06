@@ -6435,6 +6435,7 @@ static void R_ShutdownRenderTargetsBeforeImagePurge( void ) {
 }
 
 static void R_ShutdownDeviceForRestart( void ) {
+	R_RendererUpload_BeginShutdown();
 	R_RenderThread_Shutdown();
 	// The save preview and the video capture ring hold buffer names and
 	// fences of this device. Kept across the restart, they named whatever
@@ -7386,6 +7387,7 @@ void idRenderSystemLocal::Shutdown( void ) {
 	if ( !imageOwnerShutdown.Allowed() ) return;
 	r_initialRendererDevicePending = false;
 	common->Printf( "idRenderSystem::Shutdown()\n" );
+	R_RendererUpload_BeginShutdown();
 	R_RenderThread_Shutdown();
 	R_FrameSnapshot_StopWorkers();
 	R_RendererMetrics_ResetGpuFrameTiming( "renderer shutdown" );
@@ -7609,6 +7611,7 @@ idRenderSystemLocal::ShutdownOpenGL
 ========================
 */
 void idRenderSystemLocal::ShutdownOpenGL( void ) {
+	R_RendererUpload_BeginShutdown();
 	R_RenderThread_Shutdown();
 	CancelSavePreview();
 	EndVideoCapture();

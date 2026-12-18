@@ -121,6 +121,23 @@ def check_frame() -> None:
                  "dynamic snapshots rebuilt in place")
 
 
+def check_upload_shutdown_admission() -> None:
+    upload = read(RENDERER / "RendererUpload.cpp")
+    begin_frame = function_body(upload, "void R_RendererUpload_BeginFrame(")
+    require(begin_frame, "rendererUploadFrameAdmission_t", "a slot acquire cannot start after shutdown closes admission")
+    shutdown = function_body(upload, "void R_RendererUpload_BeginShutdown(")
+    require_order(shutdown, "rg_uploadFrameAdmissionOpen = false;", "rg_uploadFrameAdmissionCondition.wait(",
+                  "shutdown closes admission before waiting for active slot acquires")
+    require(shutdown, "rg_uploadFrameAdmissions == 0", "shutdown waits for every admitted acquire")
+    init = read(RENDERER / "RenderSystem_init.cpp")
+    for signature in ("void idRenderSystemLocal::Shutdown( void )",
+                      "static void R_ShutdownDeviceForRestart( void )",
+                      "void idRenderSystemLocal::ShutdownOpenGL( void )"):
+        body = function_body(init, signature)
+        require_order(body, "R_RendererUpload_BeginShutdown();", "R_RenderThread_Shutdown();",
+                      f"{signature} closes upload admission before stopping the GL render thread")
+
+
 def check_world() -> None:
     for path, signature in (("RenderWorld_load.cpp", "void idRenderWorldLocal::FreeDefs("),
                             ("tr_lightrun.cpp", "void R_FreeDerivedData("),
@@ -294,6 +311,7 @@ def check_backend_image_loads() -> None:
 def main() -> int:
     check_thread()
     check_frame()
+    check_upload_shutdown_admission()
     check_world()
     check_vulkan()
     check_console()

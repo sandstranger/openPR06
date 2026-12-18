@@ -8,6 +8,7 @@
 #include "GpuSkinning.h"
 #include "RendererResourceSettings.h"
 #include <atomic>
+#include <condition_variable>
 #include <functional>
 #include <limits>
 
@@ -40,6 +41,55 @@ static const int RENDERER_UPLOAD_POOL_MAX_TOTAL_BYTES = 32 << 20;
 
 static idUploadManager rg_uploadManager;
 static std::atomic<uint64_t> rg_uploadStorageGeneration{1};
+
+// A persistent slot acquire may need a synchronous job on the GL render
+// thread. Stop admitting those jobs before the render thread is joined, and
+// let an acquire already in progress finish while its context owner is alive.
+static std::mutex rg_uploadFrameAdmissionMutex;
+static std::condition_variable rg_uploadFrameAdmissionCondition;
+static bool rg_uploadFrameAdmissionOpen = false;
+static unsigned int rg_uploadFrameAdmissions = 0;
+
+class rendererUploadFrameAdmission_t {
+public:
+	rendererUploadFrameAdmission_t() : admitted( false ) {
+		std::lock_guard<std::mutex> lock( rg_uploadFrameAdmissionMutex );
+		if ( rg_uploadFrameAdmissionOpen ) {
+			++rg_uploadFrameAdmissions;
+			admitted = true;
+		}
+	}
+
+	~rendererUploadFrameAdmission_t() {
+		if ( !admitted ) {
+			return;
+		}
+		std::lock_guard<std::mutex> lock( rg_uploadFrameAdmissionMutex );
+		if ( --rg_uploadFrameAdmissions == 0 ) {
+			rg_uploadFrameAdmissionCondition.notify_all();
+		}
+	}
+
+	bool IsAdmitted() const {
+		return admitted;
+	}
+
+private:
+	bool admitted;
+};
+
+void R_RendererUpload_BeginShutdown( void ) {
+	std::unique_lock<std::mutex> lock( rg_uploadFrameAdmissionMutex );
+	rg_uploadFrameAdmissionOpen = false;
+	rg_uploadFrameAdmissionCondition.wait( lock, [] {
+		return rg_uploadFrameAdmissions == 0;
+	} );
+}
+
+static void R_RendererUpload_EnableFrameAdmission() {
+	std::lock_guard<std::mutex> lock( rg_uploadFrameAdmissionMutex );
+	rg_uploadFrameAdmissionOpen = true;
+}
 
 static uint64_t R_RendererUpload_NextStorageGeneration() {
 	uint64_t value = rg_uploadStorageGeneration.load();
@@ -885,11 +935,19 @@ void idUploadManager::BeginFrame( int ) {
 				slotSelected = SelectFrameBufferForFrame( preferredFrameBuffer, previousFrame, currentFrame );
 			},
 			"renderer upload persistent frame-slot acquire" );
-		if ( !contextReady || !slotSelected ) {
-			common->FatalError( "Renderer upload manager: slot %d was not retired from frame %llu before reuse by frame %llu",
+		if ( !contextReady ) {
+			common->FatalError( "Renderer upload manager: GL context unavailable while acquiring slot %d for frame %llu (previous frame %llu)",
+				preferredFrameBuffer,
+				static_cast<unsigned long long>( currentFrame ),
+				static_cast<unsigned long long>( previousFrame ) );
+		}
+		if ( !slotSelected ) {
+			common->FatalError( "Renderer upload manager: slot %d could not be retired from frame %llu before reuse by frame %llu (sync=%d buffers=%d)",
 				preferredFrameBuffer,
 				static_cast<unsigned long long>( previousFrame ),
-				static_cast<unsigned long long>( currentFrame ) );
+				static_cast<unsigned long long>( currentFrame ),
+				hasSync ? 1 : 0,
+				frameBufferCount );
 		}
 #else
 		slotSelected = SelectFrameBufferForFrame( preferredFrameBuffer, previousFrame, currentFrame );
@@ -1467,11 +1525,14 @@ const char *idUploadManager::PathName( void ) const {
 }
 
 void R_RendererUpload_Init( const renderBackendCaps_t &caps ) {
+	R_RendererUpload_BeginShutdown();
 	R_RecordRendererStartupPhase( RENDERER_STARTUP_PHASE_R_RENDERER_UPLOAD_INIT );
 	rg_uploadManager.Init( caps );
+	R_RendererUpload_EnableFrameAdmission();
 }
 
 void R_RendererUpload_Shutdown( void ) {
+	R_RendererUpload_BeginShutdown();
 	rg_uploadManager.Shutdown();
 }
 
@@ -1566,6 +1627,10 @@ void idUploadManager::FlushStagedFrame( int frameBufferIndex ) {
 }
 
 void R_RendererUpload_BeginFrame( int frameCount ) {
+	rendererUploadFrameAdmission_t admission;
+	if ( !admission.IsAdmitted() ) {
+		return;
+	}
 	rg_uploadManager.BeginFrame( frameCount );
 	frameData->uploadFrameBuffer = rg_uploadManager.FrameBufferIndex();
 	frameData->uploadFrameSerial = rg_uploadManager.FrameSerial();
