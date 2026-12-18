@@ -24,6 +24,13 @@ static const rendererDriverQuirkRule_t rg_driverQuirkRules[] = {
 		"Microsoft software OpenGL path is limited to the legacy compatibility renderer"
 	},
 	{
+		"",
+		"ANGLE",
+		"",
+		RENDERER_DRIVER_QUIRK_DISABLE_PERSISTENT_UPLOADS,
+		"ANGLE uses the orphaned map-range upload stream instead of persistent mapped buffers"
+	},
+	{
 		"Microsoft",
 		"OpenGL-D3D",
 		"",
