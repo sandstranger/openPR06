@@ -1267,12 +1267,12 @@ public:
 	int						specialEffectsEnabled;
 	float					specialEffectParms[ SPECIAL_EFFECT_MAX ][ MAX_ENTITY_SHADER_PARMS ];
 	idImage *				specialBlurDepthImage;
-	idImage *				specialBlurDepthStencilImage;
+	idImage *				specialBlurDepthAttachmentImage;
 	idImage *				specialBlurImage;
 	idRenderTexture *		specialBlurDepthRenderTexture;
 	idRenderTexture *		specialBlurRenderTexture;
 	idImage *				specialALDepthImage;
-	idImage *				specialALDepthStencilImage;
+	idImage *				specialALDepthAttachmentImage;
 	idRenderTexture *		specialALDepthRenderTexture;
 	idImage *				specialALLightImage;
 
