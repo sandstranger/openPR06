@@ -106,7 +106,7 @@ int idRingBuffer::Capacity() const{return capacityBytes;}
 idLegacyStreamBuffer::idLegacyStreamBuffer() {}
 void idLegacyStreamBuffer::Init(bool){}
 void idUploadManager::UpdateAllocatorStats(){}
-bool idUploadManager::SelectFrameBufferForFrame(int){return true;}
+bool idUploadManager::SelectFrameBufferForFrame(int, uint64_t, uint64_t){return true;}
 // @PRODUCTION@
 
 static rendererUploadStorage_t Sentinel(){return {999,99,99,99,99,99,true};}

@@ -185,7 +185,7 @@ public:
 	void FlushPersistentFrame( int frameBufferIndex );
 	void FlushStagedFrame( int frameBufferIndex );
 	// called after the frame's final draws, before swap
-	void FenceFrame( int frameBufferIndex );
+	void FenceFrame( int frameBufferIndex, uint64_t frameSerial );
 	// backend, first: the static buffers created and freed without GL, then the slot's frame temps
 	void BackEndFrameBegin( int frameBufferIndex );
 
