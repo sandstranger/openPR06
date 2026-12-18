@@ -600,18 +600,10 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 
 	const bool driverQuirkPersistentDisabled =
 		( RendererDriverQuirks_LastReport().flags & RENDERER_DRIVER_QUIRK_DISABLE_PERSISTENT_UPLOADS ) != 0;
-#if defined( OPR06_GLES3 )
-	// Native GLES uses the staged, orphaned map-range stream. Persistent
-	// mapping disables that staging path and regresses mobile frame pacing.
-	const bool persistentUploadsAllowedForPlatform = false;
-#else
-	const bool persistentUploadsAllowedForPlatform = true;
-#endif
 	const bool persistentUploadsRequested =
 		glConfig.renderFeatures.persistentMappedUploads &&
 		r_rendererUploadPersistent.GetBool() &&
-		!driverQuirkPersistentDisabled &&
-		persistentUploadsAllowedForPlatform;
+		!driverQuirkPersistentDisabled;
 	const bool lowOverheadPersistentDefault = persistentUploadsRequested;
 	const bool syncAvailable = caps.hasSync && glFenceSync != NULL && glClientWaitSync != NULL && glDeleteSync != NULL;
 	const int coherentChoice = idMath::ClampInt( -1, 1, r_rendererUploadPersistentCoherent.GetInteger() );
@@ -677,12 +669,6 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 		common->Printf(
 			"Renderer upload manager: persistent mapped uploads disabled by driver quirk; using the orphaned map-range stream without persistent-path fences for capture interoperability\n" );
 	}
-#if defined( OPR06_GLES3 )
-	if ( glConfig.renderFeatures.persistentMappedUploads && r_rendererUploadPersistent.GetBool() ) {
-		common->Printf(
-			"Renderer upload manager: persistent mapping disabled for GLES3; using staged orphaned map-range uploads\n" );
-	}
-#endif
 
 	bool created = requestedPath != UPLOAD_PATH_DISABLED && storage.generation && CreateFrameBuffers(requestedPath);
 	if ( !created && requestedPath == UPLOAD_PATH_PERSISTENT &&
@@ -1557,9 +1543,10 @@ be rewritten by the next front end under its own upload, so it needs two.
 */
 bool idUploadManager::StagingWanted( void ) const {
 #if defined( OPR06_GLES3 )
-	// Stage only the streaming fallback. A supported persistent path writes
-	// into its retired slot and is flushed by the backend.
-	return path != UPLOAD_PATH_DISABLED && path != UPLOAD_PATH_PERSISTENT && frameBufferCount >= 2;
+	// Keep CPU writes cacheable even when the destination is persistently
+	// mapped. The backend copies the completed frame batch into that mapping
+	// and publishes one dirty range instead of flushing every small allocation.
+	return path != UPLOAD_PATH_DISABLED && frameBufferCount >= 2;
 #elif defined( OPR06_GL_RENDER_THREAD_MODULE )
 	return r_glRenderThread.GetInteger() != 0 && path != UPLOAD_PATH_DISABLED && path != UPLOAD_PATH_PERSISTENT
 		&& frameBufferCount >= 2;
@@ -1656,7 +1643,27 @@ void idUploadManager::FlushStagedFrame( int frameBufferIndex ) {
 	}
 	stagedFrame_t &slot = staged[frameBufferIndex];
 	frameBuffer_t &frame = frameBuffers[frameBufferIndex];
-	if ( frame.vbo == 0 || ( slot.used <= slot.flushed && ( slot.orphaned || !slot.reserved ) ) ) {
+	if ( frame.vbo == 0 ) {
+		return;
+	}
+
+	if ( path == UPLOAD_PATH_PERSISTENT ) {
+		// The producer filled cacheable CPU memory. Copy only the newly appended
+		// portion into the retired persistent slot, then let FlushPersistentFrame
+		// publish the combined range once. GPU-reserved ranges are still written
+		// later by the skinning compute shader.
+		if ( frame.mapped == NULL || slot.used <= slot.flushed ) {
+			return;
+		}
+		const int bytes = slot.used - slot.flushed;
+		SIMDProcessor->Memcpy( frame.mapped + slot.flushed, slot.data.Ptr() + slot.flushed, bytes );
+		frame.mappedWrittenBytes = Max( frame.mappedWrittenBytes, slot.used );
+		slot.flushed = slot.used;
+		slot.orphaned = true;
+		return;
+	}
+
+	if ( slot.used <= slot.flushed && ( slot.orphaned || !slot.reserved ) ) {
 		return;
 	}
 	idVertexCache::InvalidateBufferBindings();
@@ -1690,8 +1697,11 @@ void idUploadManager::BackEndFrameBegin( int frameBufferIndex ) {
 	const bool validFrame = frameBufferIndex >= 0 && frameBufferIndex < frameBufferCount;
 	const bool skinning = validFrame ? R_GpuSkinningGL_TakeQueued( frameBufferIndex ) : false;
 	allocator.ExecuteDeferred();
-	FlushPersistentFrame( frameBufferIndex );
+	// For GLES3 persistent uploads, staged bytes are copied into the mapping
+	// here before one range flush. The streaming fallback keeps its orphan +
+	// subdata behavior in the same helper.
 	FlushStagedFrame( frameBufferIndex );
+	FlushPersistentFrame( frameBufferIndex );
 	if ( skinning ) {
 		R_GpuSkinningGL_RunQueued();
 	}
@@ -1706,7 +1716,7 @@ void R_RendererUpload_FlushStagedFrame( int frameBufferIndex ) {
 }
 
 void R_RendererUpload_FlushFrameWrites( void ) {
-	rg_uploadManager.FlushPersistentFrame( rg_uploadManager.ActiveFrameBufferIndex() );
+	rg_uploadManager.FlushFrameWrites( rg_uploadManager.ActiveFrameBufferIndex() );
 }
 
 void R_RendererUpload_FenceFrame( int frameBufferIndex, uint64_t frameSerial ) {
