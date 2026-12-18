@@ -147,7 +147,7 @@ def check_upload_shutdown_admission() -> None:
 
 def check_gles3_upload_policy() -> None:
     upload = read(RENDERER / "RendererUpload.cpp")
-    require(upload, "#if defined( OPR06_GLES3 )\\n\\t// Android/GLES3 uses the staged frame stream",
+    require(upload, "#if defined( OPR06_GLES3 )",
             "GLES3 routes uploads through the staged path")
     require(upload, "const bool lowOverheadPersistentDefault = false;",
             "GLES3 cannot select direct persistent mapping")

@@ -612,7 +612,7 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 	// passed device validation; desktop GL retains its persistent option.
 	const bool lowOverheadPersistentDefault = false;
 	if ( persistentUploadsRequested ) {
-		common->Printf( "Renderer upload manager: persistent mapping disabled on GLES3; using staged map-range streaming\\n" );
+		common->Printf( "Renderer upload manager: persistent mapping disabled on GLES3; using staged map-range streaming\n" );
 	}
 #else
 	const bool lowOverheadPersistentDefault = persistentUploadsRequested;
