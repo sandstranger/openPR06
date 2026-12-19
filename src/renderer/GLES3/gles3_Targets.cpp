@@ -54,6 +54,9 @@
 #include "../RenderTexture.h"
 
 #include <SDL3/SDL_video.h>
+#if defined( OPR06_ANDROID_RENDERER )
+#include "AngleShaderCache.h"	// angle_enabled, angle_msrtss_native (AndroidGraphicsLayer)
+#endif
 
 idCVar r_gles3FrameTarget( "r_gles3FrameTarget", "1", CVAR_RENDERER | CVAR_BOOL,
 	"the frame draws into a target of its own and is presented to the window at the swap (MSAA on the tile, captures without the window); 0 = straight into the window, without MSAA" );
@@ -2290,11 +2293,34 @@ What is drawn after the capture (the translucent and post process surfaces, the 
 resolved colour and a single sampled copy of the depth, as in a frame without MSAA: those blended edges lose the
 samples, every opaque surface keeps them. The stencil is cleared, not copied: the lights, which test it, are drawn.
 r_gles3SamplesToCapture 0: the samples to the frame's end.
+
+Only where that write back is ANGLE's emulation of EXT_multisampled_render_to_texture. A native GLES driver, and ANGLE
+on the driver's VK_EXT_multisampled_render_to_single_sampled (ARM, Qualcomm from 512.822, the older Qualcomm drivers
+whose feature AngleFeatures.cpp turns on), load the resolved image into the samples on the tile as any resumed pass
+loads its target: there the full screen depth blit and the stencil clear below were work the frame did not need,
+and what followed the capture lost its samples (RB_GLES3_MsaaResumeEmulated).
 ====================
 */
 static idCVar r_gles3SamplesToCapture( "r_gles3SamplesToCapture", "1", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"MSAA on the tile: the main view's samples end at its first capture of the frame (_currentRender, _currentDepth), "
 	"what follows single sampled, so its pass never writes the resolved frame back into every sample" );
+// whether a pass resumed over the frame's samples has them written back by ANGLE's emulation (full screen draws), the
+// case the samples end at the capture for; asked once
+static bool RB_GLES3_MsaaResumeEmulated( void ) {
+#if defined( OPR06_ANDROID_RENDERER )
+	static int emulated = -1;
+	if ( emulated < 0 ) {
+		emulated = ( angle_enabled() && !angle_msrtss_native() ) ? 1 : 0;
+		common->Printf( "GLES3: MSAA on the tile %s\n", emulated
+			? "emulated by ANGLE: the main view's samples end at its first capture"
+			: "the driver's: the main view keeps its samples past its captures" );
+	}
+	return emulated != 0;
+#else
+	return true;
+#endif
+}
+
 static bool		gles3FrameSingle = false;		// the frame's samples given up for the rest of the frame
 static GLuint	gles3FrameSingleDepth = 0;		// the single sampled depth stencil renderbuffer the frame draws into then
 static int		gles3FrameSingleSamples = 0;	// the frame's samples before
@@ -2302,6 +2328,7 @@ static int		gles3FrameSingleSamples = 0;	// the frame's samples before
 void RB_GLES3_FrameSamplesEndAtCapture( void ) {
 	const viewDef_t *view = backEnd.viewDef;
 	if ( gles3FrameSingle || !r_gles3SamplesToCapture.GetBool() || !gles3Frame.active || gles3Frame.mode != GLES3_MSAA_ON_TILE
+			|| !RB_GLES3_MsaaResumeEmulated()
 			|| gles3Frame.samples <= 1 || gles3Frame.depthTexture || gles3Frame.depthStencil == 0 || gles3Frame.colorTexture == 0
 			|| gles3SceneActive || gles3NumCaptures > 0 || backEnd.renderTexture != NULL
 			|| gles3Frame.generation != tr.glContextGeneration || view == NULL || view->viewEntitys == NULL
