@@ -62,7 +62,11 @@ private:
 	renderEntity_t				renderEntity;			// used to present a model to the renderer
 	int							renderEntityHandle;		// handle to static renderer model
 
+#ifdef ANDROID
+	static const int			MAX_SMOKE_PARTICLES = 5714; // 10000 / 1.75f
+#else
 	static const int			MAX_SMOKE_PARTICLES = 10000;
+#endif
 	singleSmoke_t				smokes[MAX_SMOKE_PARTICLES];
 
 	idList<activeSmokeStage_t>	activeStages;
