@@ -218,6 +218,7 @@ private:
 	struct frameFenceSlot_t {
 		GLsync			fence;
 		uint64_t		frame;
+		bool			completionUnknown;	// fence creation failed; next reuse must insert an ordered recovery fence
 	};
 
 	// r_glRenderThread: the front end writes a frame's temps into its slot's CPU copy, with no GL call (the
