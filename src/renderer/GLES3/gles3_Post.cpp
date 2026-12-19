@@ -30,10 +30,9 @@
 	- one pass over the view adds the weighted levels to the scene and tone
 	  maps the sum (bloom.fs).
 
-	Auto exposure (r_hdrAutoExposure, with tone mapping): the log luminance of
-	the copy quartered a side a pass down to one R8 texel: logarithmic luminance and exposure are encoded to UNORM8
-	pack buffers whose fences are only polled (a reading from a few frames
-	ago, never a stall), and adapted as the GL module does.
+	Auto exposure (r_hdrAutoExposure, with tone mapping): the log-luminance pyramid and adapted exposure stay on the GPU.
+	Its intermediate log luminance is mapped from [-10, 0] to UNORM8; the 1x1 exposure history stores log2(exposure)
+	mapped from [-7, 5] to UNORM8. No PBO readback or CPU wait is involved.
 
 	Ambient occlusion (r_ssao, every r_ssaoMethod; draw_common.cpp's
 	RB_CaptureSSAOWorldDepthImage, RB_DrawSSAOOcclusion and RB_STD_SSAO):
@@ -894,7 +893,7 @@ static GLuint RB_GLES3_UpdateAutoExposure( const gles3PostScene_t &scene, int vi
 		// request only)
 		float texel[4] = {};
 		glReadPixels( 0, 0, 1, 1, GL_RGBA, GL_FLOAT, texel );
-		const float adaptedExposure = idMath::Exp( ( texel[0] * 12.0f - 7.0f ) * idMath::LN_2 );
+		const float adaptedExposure = idMath::Exp( ( texel[0] * 12.0f - 7.0f ) * 0.6931471805599453f );
 		common->Printf( "GLES3 HDR: adapted=%.7f effective=%.7f\n", adaptedExposure, r_hdrExposure.GetFloat() * adaptedExposure );
 	}
 	return gles3ExposureTexture[next];
