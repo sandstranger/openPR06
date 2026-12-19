@@ -107,6 +107,8 @@ struct gles3PerfCounter_t {
 	idStr		name;
 	uint64_t	sum;
 	uint64_t	last;
+	bool		perFrame;	// ANGLE resets it at every present (ContextVk::resetPerFramePerfCounters), the others grow
+	bool		havePrevious;
 };
 static idList<gles3PerfCounter_t>	gles3PerfCounters;
 static idList<GLuint>				gles3PerfData;
@@ -114,14 +116,14 @@ static GLuint	gles3PerfMonitor = 0;		// 0: ANGLE's own monitor (it takes no othe
 static int		gles3PerfGeneration = -1;
 static int		gles3PerfFrames = 0;
 static bool		gles3PerfUnavailable = false;
-static bool		gles3PerfTriedMonitor = false;
+static bool		gles3PerfActive = false;		// glBeginPerfMonitorAMD: ANGLE fills its counters only while a monitor runs
 
 static void RB_GLES3_PerfCountersSetup( void ) {
 	gles3PerfGeneration = tr.glContextGeneration;
 	gles3PerfCounters.Clear();
 	gles3PerfMonitor = 0;
 	gles3PerfFrames = 0;
-	gles3PerfTriedMonitor = false;
+	gles3PerfActive = false;
 	gles3PerfUnavailable = !GLAD_GL_AMD_performance_monitor || glGetPerfMonitorGroupsAMD == NULL
 		|| glGetPerfMonitorCountersAMD == NULL || glGetPerfMonitorCounterStringAMD == NULL || glGetPerfMonitorCounterDataAMD == NULL;
 	if ( gles3PerfUnavailable ) {
@@ -155,9 +157,24 @@ static void RB_GLES3_PerfCountersSetup( void ) {
 			counter.name = name[0] != '\0' ? name : va( "group %u counter %u", groups[g], counters[c] );
 			counter.sum = 0;
 			counter.last = 0;
+			static const char *const perFrame[] = { "renderPasses", "writeDescriptorSets", "flushedOutsideRenderPassCommandBuffers",
+				"resolveImageCommands", "descriptorSetAllocations" };
+			counter.perFrame = false;
+			for ( const char *name : perFrame ) {
+				counter.perFrame |= counter.name == name;
+			}
+			counter.havePrevious = false;
 		}
 	}
-	common->Printf( "r_gles3AngleCounters: %d counters in %d groups\n", gles3PerfCounters.Num(), groups.Num() );
+	// a monitor that runs: ANGLE updates its counters for a read only while one is active
+	// (ContextVk::getPerfMonitorCounters returns the last values otherwise, zeros at first)
+	if ( glGenPerfMonitorsAMD != NULL && glBeginPerfMonitorAMD != NULL ) {
+		glGenPerfMonitorsAMD( 1, &gles3PerfMonitor );
+		glBeginPerfMonitorAMD( gles3PerfMonitor );
+		gles3PerfActive = true;
+	}
+	common->Printf( "r_gles3AngleCounters: %d counters in %d groups, monitor %u %s\n", gles3PerfCounters.Num(), groups.Num(),
+		gles3PerfMonitor, gles3PerfActive ? "running" : "not started (no glBeginPerfMonitorAMD)" );
 }
 
 // The counters as they are now (group, counter and a 64 bit value each, GL_AMD_performance_monitor's layout of an
@@ -183,7 +200,13 @@ static bool RB_GLES3_ReadPerfCounters( void ) {
 		for ( int c = 0; c < gles3PerfCounters.Num(); c++ ) {
 			gles3PerfCounter_t &counter = gles3PerfCounters[c];
 			if ( counter.group == gles3PerfData[i] && counter.counter == gles3PerfData[i + 1] ) {
-				counter.sum += value;
+				// a frame's own count, or what a growing counter gained since the last frame
+				if ( counter.perFrame ) {
+					counter.sum += value;
+				} else if ( counter.havePrevious ) {
+					counter.sum += value >= counter.last ? value - counter.last : value;
+				}
+				counter.havePrevious = true;
 				counter.last = value;
 				break;
 			}
@@ -196,6 +219,11 @@ static void RB_GLES3_AngleCounters( void ) {
 	const int every = r_gles3AngleCounters.GetInteger();
 	if ( every <= 0 ) {
 		gles3PerfFrames = 0;
+		if ( gles3PerfActive && gles3PerfGeneration == tr.glContextGeneration && glEndPerfMonitorAMD != NULL ) {
+			glEndPerfMonitorAMD( gles3PerfMonitor );
+		}
+		gles3PerfActive = false;
+		gles3PerfGeneration = -1;		// set up again (and begun) the next time
 		return;
 	}
 	if ( gles3PerfGeneration != tr.glContextGeneration ) {
@@ -205,25 +233,15 @@ static void RB_GLES3_AngleCounters( void ) {
 		return;
 	}
 	if ( !RB_GLES3_ReadPerfCounters() ) {
-		// monitor 0 refused: a monitor of its own, every counter selected, begun once
-		if ( gles3PerfTriedMonitor || glGenPerfMonitorsAMD == NULL || glSelectPerfMonitorCountersAMD == NULL || glBeginPerfMonitorAMD == NULL ) {
-			common->Printf( "r_gles3AngleCounters: the counters could not be read\n" );
-			gles3PerfUnavailable = true;
-			return;
-		}
-		gles3PerfTriedMonitor = true;
-		glGenPerfMonitorsAMD( 1, &gles3PerfMonitor );
-		for ( int c = 0; c < gles3PerfCounters.Num(); c++ ) {
-			GLuint counter = gles3PerfCounters[c].counter;
-			glSelectPerfMonitorCountersAMD( gles3PerfMonitor, GL_TRUE, gles3PerfCounters[c].group, 1, &counter );
-		}
-		glBeginPerfMonitorAMD( gles3PerfMonitor );
+		common->Printf( "r_gles3AngleCounters: the counters could not be read\n" );
+		gles3PerfUnavailable = true;
 		return;
 	}
 	if ( ++gles3PerfFrames < every ) {
 		return;
 	}
-	common->Printf( "ANGLE counters, the mean of a frame over %d frames (the last value):\n", gles3PerfFrames );
+	common->Printf( "ANGLE counters a frame, the mean over %d frames (the value now: a frame's for the five ANGLE resets at the "
+		"present, the total for the others):\n", gles3PerfFrames );
 	for ( int c = 0; c < gles3PerfCounters.Num(); c++ ) {
 		gles3PerfCounter_t &counter = gles3PerfCounters[c];
 		if ( counter.sum != 0 || counter.last != 0 ) {
