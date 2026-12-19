@@ -34,6 +34,7 @@ include("${OPR06_ANDROID}/cmake/openpr06_targets_${ANDROID_ABI}.cmake")
 # every target: built for this app -- the tile renderer instead of the GLES module upstream builds, the launcher's
 # on-screen controls instead of the built-in touch ones, the launcher's paths and queries (android/src)
 add_compile_definitions(OPR06_APP_LAUNCHER)
+add_compile_options(-ffast-math -ffp-contract=fast -fno-finite-math-only)
 
 # The Meson flags of a target (<VAR>_<LANG>_{DEFINES,INCLUDES,OPTIONS}) for its C and C++ sources. -std becomes
 # the target's standard; "-include <header>" stays one option (CMake de-duplicates single options).
