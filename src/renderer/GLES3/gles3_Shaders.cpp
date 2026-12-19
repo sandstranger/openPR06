@@ -1614,7 +1614,7 @@ void main() {
 	perceptual scene path: no PBR linear scene here), or r_hdrDebugView.
 	u_tex0 the scene (_currentRender; FRAMEBUFFER_FETCH: none, the scene's pixel read on the tile as fragColor),
 	u_tex1 the bloom (every level, weighted, upsampled into the first: postBlur)
-	PROGRAM_A: u_tex2 the auto exposure (r of the 1x1 R16F target postLuminance's last level eased it into, read once a
+	PROGRAM_A: u_tex2 the auto exposure (log2 exposure encoded into the 1x1 R8 target by postLuminance, decoded once at
 	vertex: nothing of it comes back to the CPU), the exposure rp_user1.w times it
 	rp_user0: x the bloom's weight
 	rp_user1: y the bloom's intensity (0: none), z tone mapping, w the exposure (r_hdrExposure)
@@ -1628,13 +1628,14 @@ out vec2 v_texCoord;
 #if defined( PROGRAM_A )
 uniform highp sampler2D u_tex2;
 flat out highp float v_autoExposure;
+float DecodeAutoExposure( float encoded ) { return exp2( encoded * 12.0 - 7.0 ); }
 #endif
 void main() {
 	vec2 p = vec2( float( ( gl_VertexID << 1 ) & 2 ), float( gl_VertexID & 2 ) );
 	gl_Position = vec4( p * 2.0 - 1.0, 0.0, 1.0 );
 	v_texCoord = p * rp_texMatrixS.xy + rp_texMatrixS.zw;
 #if defined( PROGRAM_A )
-	v_autoExposure = texelFetch( u_tex2, ivec2( 0 ), 0 ).r;
+	v_autoExposure = DecodeAutoExposure( texelFetch( u_tex2, ivec2( 0 ), 0 ).r );
 #endif
 }
 )glsl";
@@ -1757,11 +1758,11 @@ void main() {
 /*
 	postLuminance: hdr_luminance.fs, the auto exposure's pyramid, a quarter of the source a side each level: four
 	bilinear taps one texel of the source from the centre (each the average of a 2 x 2 quad, the four of them the
-	4 x 4 block), the log of their luminance on the first level (PROGRAM_A), their average on the others; into R16F.
+	4 x 4 block), log luminance mapped from [-10, 0] to [0, 1] on the first level (PROGRAM_A), their average on the others; into R8.
 	r_gles3ExposurePasses: n x n quads (a 2n x 2n block) in one fragment, and the last level every texel of the source
 	rp_user0: xy one texel of the source (the last level: its size), z the taps' distance in its texels, w the quads
 	a side (0 or 2: the four taps; -1: every texel of the source, at most 16 x 16, one by one)
-	PROGRAM_B, the last level (one texel, R16F): the GL module's adaptation (draw_common.cpp's RB_UpdateHDRAutoExposure)
+	PROGRAM_B, the last level (one texel, R8): the GL module's adaptation, with log2(exposure) mapped from [-7, 5] to [0, 1]
 	on the GPU, the exposure eased from the one before it (u_tex1, r) into r
 	rp_user1: x key value, y min exposure, z max exposure, w the ease towards a higher exposure this frame
 	rp_user2: x the ease towards a lower one, y 1: the target exposure as it is (the first frame, a pause past a second)
@@ -1776,11 +1777,28 @@ uniform vec4 rp_user2;
 #endif
 in vec2 v_texCoord;
 layout(location = 0) out vec4 fragColor;
+// R8 encodings preserve the scalar ranges that a normalized attachment cannot store directly.
+const float kLogLuminanceMin = -10.0;
+const float kLogLuminanceRange = 10.0;
+const float kExposureLog2Min = -7.0;
+const float kExposureLog2Range = 12.0;
+float EncodeLogLuminance( float value ) {
+	return clamp( ( value - kLogLuminanceMin ) / kLogLuminanceRange, 0.0, 1.0 );
+}
+float DecodeLogLuminance( float encoded ) {
+	return encoded * kLogLuminanceRange + kLogLuminanceMin;
+}
+float EncodeExposure( float exposure ) {
+	return clamp( ( log2( max( exposure, exp2( kExposureLog2Min ) ) ) - kExposureLog2Min ) / kExposureLog2Range, 0.0, 1.0 );
+}
+float DecodeExposure( float encoded ) {
+	return exp2( encoded * kExposureLog2Range + kExposureLog2Min );
+}
 float SampleValue( vec2 uv ) {
 	vec3 sampleColor = texture( u_tex0, uv ).rgb;
 #if defined( PROGRAM_A )
 	sampleColor = max( sampleColor, vec3( 0.0 ) );
-	return log( max( dot( sampleColor, vec3( 0.2126, 0.7152, 0.0722 ) ), 0.0001 ) );
+	return EncodeLogLuminance( log( max( dot( sampleColor, vec3( 0.2126, 0.7152, 0.0722 ) ), 0.0001 ) ) );
 #else
 	return sampleColor.r;
 #endif
@@ -1816,21 +1834,23 @@ void main() {
 	if ( isnan( value ) ) {
 		value = 0.0;
 	}
-	float averageLuminance = max( exp( clamp( value, -16.0, 16.0 ) ), 0.0001 );
+	float logAverageLuminance = DecodeLogLuminance( value );
+	float averageLuminance = max( exp( clamp( logAverageLuminance, -16.0, 16.0 ) ), 0.0001 );
 	float targetExposure = clamp( rp_user1.x / averageLuminance, rp_user1.y, rp_user1.z );
-	float previous = texelFetch( u_tex1, ivec2( 0 ), 0 ).r;
-	float ease = targetExposure > previous ? rp_user1.w : rp_user2.x;
-	bool restart = rp_user2.y > 0.5 || isnan( previous ) || isinf( previous ) || previous <= 0.0;
-	// R16F: near its target a frame's ease falls below the half float's step (about 1/1024 of the value) and would
-	// round back to where it was: at least that step towards the target, never past it
-	float delta = targetExposure - previous;
+	float previousEncoded = texelFetch( u_tex1, ivec2( 0 ), 0 ).r;
+	float previousExposure = DecodeExposure( previousEncoded );
+	float ease = targetExposure > previousExposure ? rp_user1.w : rp_user2.x;
+	bool restart = rp_user2.y > 0.5 || isnan( previousExposure ) || isinf( previousExposure ) || previousEncoded <= 0.0;
+	// Advance at least one R8 code value while easing, otherwise the normalized exposure history can stick.
+	float targetEncoded = EncodeExposure( targetExposure );
+	float delta = targetEncoded - previousEncoded;
 	float stepSize = delta * ease;
-	float minStep = previous * ( 1.0 / 1024.0 );
+	const float minStep = 1.0 / 255.0;
 	if ( ease > 0.0 && abs( stepSize ) < minStep ) {
 		stepSize = sign( delta ) * min( abs( delta ), minStep );
 	}
-	float adapted = restart ? targetExposure : previous + stepSize;
-	fragColor = vec4( adapted, 0.0, 0.0, 1.0 );
+	float adaptedEncoded = restart ? targetEncoded : clamp( previousEncoded + stepSize, 0.0, 1.0 );
+	fragColor = vec4( adaptedEncoded, 0.0, 0.0, 1.0 );
 #else
 	fragColor = vec4( value, value, value, 1.0 );
 #endif
@@ -2486,7 +2506,7 @@ float FocusDistance() {
 	if ( manualFocus > 0.0 ) {
 		return manualFocus;
 	}
-	return exp2( texture( u_tex2, vec2( 0.5, 0.5 ) ).r );
+	return exp2( texture( u_tex2, vec2( 0.5, 0.5 ) ).r * 16.0 );
 }
 
 // DepthOfFieldCore_CircleOfConfusion
@@ -2513,7 +2533,7 @@ void Order( inout float a, inout float b ) {
 	a = low;
 }
 
-// 1x1: the autofocus distance (log2 world units), eased toward the median
+// 1x1 R8: autofocus log2 distance normalized to [0, 1], eased toward the median
 // depth of five taps around the focus point so one thin edge cannot grab it.
 vec4 FocusPass() {
 	vec2 offset = vec2( 0.012, 0.012 * viewInvSize.y / viewInvSize.x );
@@ -2526,9 +2546,18 @@ vec4 FocusPass() {
 	Order( d0, d2 ); Order( d1, d4 ); Order( d1, d3 ); Order( d1, d2 );
 	float measured = log2( clamp( d2, 1.0, 65536.0 ) );
 	if ( focusHistory > 0.5 ) {
-		measured = mix( texture( u_tex2, vec2( 0.5, 0.5 ) ).r, measured, focusBlend );
+		// The R8 history stores log2(distance) normalized to [0, 1]. Keep easing moving across its quantization steps.
+		float previous = texture( u_tex2, vec2( 0.5, 0.5 ) ).r;
+		float target = measured * ( 1.0 / 16.0 );
+		float delta = target - previous;
+		float stepSize = delta * focusBlend;
+		const float minStep = 1.0 / 255.0;
+		if ( focusBlend > 0.0 && abs( stepSize ) < minStep ) {
+			stepSize = sign( delta ) * min( abs( delta ), minStep );
+		}
+		measured = clamp( previous + stepSize, 0.0, 1.0 ) * 16.0;
 	}
-	return vec4( measured, 0.0, 0.0, 1.0 );
+	return vec4( measured * ( 1.0 / 16.0 ), 0.0, 0.0, 1.0 );
 }
 
 // Colour and CoC at the gather resolution. At half resolution the four view
