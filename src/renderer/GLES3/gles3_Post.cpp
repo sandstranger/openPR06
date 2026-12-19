@@ -1922,9 +1922,10 @@ static bool RB_GLES3_DepthOnlyTarget( gles3PostTarget_t &target, int width, int 
 		glGenFramebuffers( 1, &target.fbo );
 		created = true;
 	}
-	// 16 bits: half the bytes of DEPTH_COMPONENT24 (stored as 32 bits). r_znear 3 to r_ssaoMaxDistance 220 a step is at
-	// most 0.25 units, under r_ssaoBias's 2; the volumetric and the cel outline read it as coarsely as their small size
-	const gles3TargetDesc_t depth = { false, width, height, GL_DEPTH_COMPONENT16, 0, false, false };
+	// 24 bits: the volumetric lighting and the cel outline read it over the whole view, not only the SSAO's 220 units;
+	// 16 bits stepped by tens of units in the distance (r_znear 3: a step grows with z squared) and the outline's test
+	// saw its steps as edges (two bytes more a texel: the SSAO's and the outline's depths are a quarter and half a side)
+	const gles3TargetDesc_t depth = { false, width, height, GL_DEPTH_COMPONENT24, 0, false, false };
 	if ( target.color == 0 || !RB_GLES3_PostSameDesc( depth, target.desc ) ) {
 		R_GLES3_ReleaseTarget( target.color, false );
 		target.color = R_GLES3_AcquireTarget( depth, owner );
@@ -3219,11 +3220,11 @@ void RB_GLES3_PrepareVolumetric( void ) {
 	state.fogCount = R_Volumetric_CollectFogVolumes( view, state.settings, state.fog, state.stats.fogVolumesDark );
 	state.stats.fogVolumes = state.fogCount;
 
-	// the view's world depth: the rays end there. A phone's budget: half the march's size a side, a quarter of the view's
-	// when the march is half size or less (r_volumetricResolution), the SSAO's same pass when it is at its quarter too;
-	// half the view's for a full size march (the SSAO's at r_ssaoResolution's full). The march and the composite read it
-	// by the scene's texture coordinates, of any size
-	const int depthDivisor = state.settings.resolutionDivisor >= 2 ? 4 : 2;
+	// the view's world depth: the rays end there, and the composite takes each pixel's distance and its depth test from
+	// it, so at the view's size whatever the march's (r_volumetricResolution). Smaller, on the hardware stand against the
+	// full size: a half size depth left dark lines along every edge (pixels taking the fog of the surface across the
+	// edge) and stepped thin rails; a quarter twice as wide. The SSAO's pass when it asks the same size
+	const int depthDivisor = 1;
 	const int depth = RB_GLES3_EnsureWorldDepth( view, Max( 1, ( state.sceneWidth + depthDivisor - 1 ) / depthDivisor ),
 		Max( 1, ( state.sceneHeight + depthDivisor - 1 ) / depthDivisor ) );
 	if ( depth <= 0 ) {
@@ -3587,10 +3588,12 @@ void RB_GLES3_PrepareCelWorldDepth( void ) {
 	if ( width <= 0 || height <= 0 ) {
 		return;
 	}
-	// at a quarter of the view's size a side (a phone's budget): a sixteenth of the fragments and the depth stored (the ink
-	// keeps its width in view pixels, at least one texel: RB_GLES3_CelWorldOutline reads it in its texels)
-	const int count = RB_GLES3_FilteredDepthPass( view, gles3CelWorldDepth, RB_GLES3_CelWorldSurf, Max( 1, ( width + 3 ) / 4 ),
-		Max( 1, ( height + 3 ) / 4 ), "cel world depth" );
+	// at half the view's size a side: a quarter of the fragments and the depth stored (the ink keeps its width in view
+	// pixels, at least one texel: RB_GLES3_CelWorldOutline reads it in its texels). Not a quarter: compared with the GL
+	// module's outline on the hardware stand, its ink came out twice as thick, stepped on diagonals, and a floor seen
+	// at a grazing angle got bars across it; at half it matches the full size's
+	const int count = RB_GLES3_FilteredDepthPass( view, gles3CelWorldDepth, RB_GLES3_CelWorldSurf, Max( 1, ( width + 1 ) / 2 ),
+		Max( 1, ( height + 1 ) / 2 ), "cel world depth" );
 	if ( count == 0 ) {
 		return;
 	}
@@ -3653,7 +3656,7 @@ void RB_GLES3_CelWorldOutline( void ) {
 		idVec4 color;
 		R_CelWorldOutlineColor( color );
 		R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
-		// the quarter size world depth (RB_GLES3_PrepareCelWorldDepth): its texels, the ink's radius in them
+		// the half size world depth (RB_GLES3_PrepareCelWorldDepth): its texels, the ink's radius in them
 		R_GLES3_SetParm( RP_POST_0, 1.0f / gles3CelWorldDepth.width, 1.0f / gles3CelWorldDepth.height, 0.0f, 0.0f );
 		R_GLES3_SetParm( RP_POST_1, 1.0f / projection[0], 1.0f / projection[5], projection[8], projection[9] );
 		R_GLES3_SetParm( RP_POST_2, projection[10], projection[14], 0.0f, 0.0f );

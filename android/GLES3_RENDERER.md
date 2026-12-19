@@ -151,8 +151,8 @@ Every step above is written; none was run on a device before it was committed (t
 - What every effect costs on a phone, cut (2026-12-14, not yet run on a device). Rule: the value a setting holds is
   drawn as set, never capped in the code (sizes, samples, taps, steps, levels, MSAA, anisotropy, filtering all
   follow their cvars and the menu); only how an effect does its work is cheaper. SSAO: R8 targets (were RGBA16F),
-  its filter weighed by the world depth, the resolve one bilinear fetch, the world depth DEPTH_COMPONENT16 at the
-  occlusion's size, shared with the volumetric lighting when the sizes match; bloom dual filtered
+  its filter weighed by the world depth, the resolve one bilinear fetch, the world depth (DEPTH_COMPONENT24 since
+  2026-12-19, was 16) at the occlusion's size, shared with the volumetric lighting when the sizes match; bloom dual filtered
   (2 x levels - 1 passes instead of 3 a level from half size); auto exposure 4 x 4 a pass; motion blur vectors at
   half size (the temporal resolve keeps full); temporal AA history and the volumetric targets R11F_G11F_B10F; SSGI
   4 taps over the eight's reach; a 2 x 2 volumetric upsample; cel world depth (the ink keeps its width in view
@@ -174,7 +174,24 @@ Every step above is written; none was run on a device before it was committed (t
   march: the SSAO's pass still shared), the march itself as r_volumetricResolution sets it; the depth of field's
   gather (and its tiles) at a quarter of the view, half at r_dofQuality 3 (`gatherReduction` in DepthOfFieldCore.h,
   2 under OPR06_GLES3); the cel world depth at a quarter. Unchanged: the scene, SMAA, temporal AA, the post chain,
-  the motion vectors, the volumetric targets, glow.
+  the motion vectors, the volumetric targets, glow. The volumetric and cel depth cuts were taken back the same day
+  after the hardware stand (next item).
+- Hardware stand (2026-12-19, WSL: Mesa d3d12 on the NVIDIA GPU, OpenGL ES 3.2 by MESA_GLES_VERSION_OVERRIDE; the
+  game's own frames, 14 effect modes over 18 views of salvage, spindlea, harvesterb, the build before the two
+  commits above against after, two runs each, what two runs of one build differ in masked). Same: no effect, tone
+  mapping (bit for bit), sharpen (1 level), r_correctspecular 0's arithmetic (4). Bloom, SSAO, depth of field: small,
+  not visible. Auto exposure: the old adaptation program never compiled (minStep), it adapts now. Broken before
+  either commit and in both builds, on llvmpipe as well: the cel world outline and the volumetric lighting hatched
+  every slanted surface. The outline took edges from the second derivative of view z, which curves along any slanted
+  plane (taps a half or quarter texel apart read it as an edge), its taps' positions at the pixel instead of the
+  texel the depth belongs to, and the D16 depth stepped by tens of units in the distance; the volumetric composite
+  took one depth a texel, a block of pixels, and its depth test one unit nearer failed on half of a slanted wall.
+  Now: 1/z's second derivative (zero across any plane) on the depth's own grid, every tap at a texel's centre; the
+  composites' own distance and depth test from 1/z between the four texels round the pixel (the texel's own across
+  a step, the nearest of the four for the test); the world depths DEPTH_COMPONENT24. Sizes against the GL module and
+  the full size on the stand: the cel world depth back at half (a quarter doubled the ink, stepped diagonals, barred
+  grazing floors; half matches full); the volumetric world depth at the view's size whatever the march's (half left
+  dark lines along edges and stepped thin rails, a quarter wider ones); the SSAO stays at a quarter (not visible).
 - Shaders for the tile, discard audit (2026-12-19, compiled + glslang, not yet run on a device). Every discard was
   looked at against Arm's 10.12 (a discard costs where the program writes depth or stencil: those wait for the late
   test). Kept, being the alpha test itself: the depth pre-pass's ALPHA_TEST (and its alpha to coverage variant) and

@@ -4180,8 +4180,36 @@ vec3 ReconstructViewPosition( vec2 uv, float depth ) {
 		viewZ );
 }
 
+// The pixel's own distance from the reduced world depth, for the depth test: 1/z (linear across any plane in screen
+// space) between the four texels round it. Its texel's distance steps by more than the test's one unit along a slanted
+// wall, and the ink fell in stripes; next to the sky or across a step in depth, the texel's own as before.
+float PixelViewDistance( vec2 uv, float texelDistance ) {
+	vec2 size = 1.0 / invTexSize;
+	vec2 p = uv * size - 0.5;
+	vec2 base = floor( p );
+	vec2 f = p - base;
+	vec2 lo = clamp( base, vec2( 0.0 ), size - 1.0 );
+	vec2 hi = clamp( base + 1.0, vec2( 0.0 ), size - 1.0 );
+	vec4 d = vec4( texelFetch( u_tex1, ivec2( lo ), 0 ).x, texelFetch( u_tex1, ivec2( hi.x, lo.y ), 0 ).x,
+		texelFetch( u_tex1, ivec2( lo.x, hi.y ), 0 ).x, texelFetch( u_tex1, ivec2( hi ), 0 ).x );
+	if ( max( max( d.x, d.y ), max( d.z, d.w ) ) >= kSkyDepth ) {
+		return texelDistance;
+	}
+	vec4 r = vec4( 1.0 / max( -ViewSpaceZFromDepth( d.x ), 0.01 ), 1.0 / max( -ViewSpaceZFromDepth( d.y ), 0.01 ),
+		1.0 / max( -ViewSpaceZFromDepth( d.z ), 0.01 ), 1.0 / max( -ViewSpaceZFromDepth( d.w ), 0.01 ) );
+	float rMin = min( min( r.x, r.y ), min( r.z, r.w ) );
+	float rMax = max( max( r.x, r.y ), max( r.z, r.w ) );
+	if ( rMax > rMin * 1.25 ) {
+		return texelDistance;
+	}
+	return 1.0 / mix( mix( r.x, r.y, f.x ), mix( r.z, r.w, f.x ), f.y );
+}
+
 void main() {
-	vec2 uv = v_texCoord;
+	// The edges are found on the depth's own grid (half the view's size a side): this pixel's texel and its
+	// neighbours, every tap at a texel's centre, where the depth read there belongs, so the points of a plane
+	// reconstruct on the plane.
+	vec2 uv = ( floor( v_texCoord / invTexSize ) + 0.5 ) * invTexSize;
 	float centerDepth = SampleDepth( uv );
 
 	// Nothing behind this pixel belongs to the world, so there is no world edge
@@ -4192,10 +4220,11 @@ void main() {
 
 	// A model entity, or the first-person weapon, owns this pixel (the GL module's PixelIsForeground): the depth
 	// test against the view's depth, the world's one unit nearer, leaves it to the occluder's own outline shell.
-	float worldViewDepth = -ViewSpaceZFromDepth( centerDepth );
+	float worldViewDepth = PixelViewDistance( v_texCoord, -ViewSpaceZFromDepth( centerDepth ) );
 	gl_FragDepth = clamp( ( depthProjection.y / max( worldViewDepth - 1.0, 0.01 ) - depthProjection.x ) * 0.5 + 0.5, 0.0, 1.0 );
 
-	vec2 texel = invTexSize * max( celEdgeParams.x, 1.0 );
+	// whole texels: the taps stay on texel centres
+	vec2 texel = invTexSize * max( floor( celEdgeParams.x + 0.5 ), 1.0 );
 	vec2 offsetX = vec2( texel.x, 0.0 );
 	vec2 offsetY = vec2( 0.0, texel.y );
 
@@ -4222,12 +4251,15 @@ void main() {
 	skyNeighbour = max( skyNeighbour, step( kSkyDepth, downDepth ) );
 	skyNeighbour = max( skyNeighbour, step( kSkyDepth, upDepth ) );
 
-	// Second derivative of view-space depth: flat surfaces and even steep ramps
-	// cancel out, only genuine steps survive. Scaling the threshold by view
-	// distance keeps a line the same weight near and far.
+	// Second derivative of 1/z, which is linear across any plane in screen space: a flat surface or a ramp at any
+	// slant is exactly 0 and only genuine steps survive (z itself curves along a slanted plane; with taps a quarter
+	// size's texel apart, that curve read as an edge over every slanted wall). Times z squared it is back in world
+	// units: a step of s units scores about s. Scaling the threshold by view distance keeps a line the same weight
+	// near and far.
+	float invCenter = 1.0 / viewDistance;
 	float depthEdge = max(
-		abs( ( -leftPos.z ) + ( -rightPos.z ) - 2.0 * viewDistance ),
-		abs( ( -downPos.z ) + ( -upPos.z ) - 2.0 * viewDistance ) );
+		abs( 1.0 / max( -leftPos.z, 1.0 ) + 1.0 / max( -rightPos.z, 1.0 ) - 2.0 * invCenter ),
+		abs( 1.0 / max( -downPos.z, 1.0 ) + 1.0 / max( -upPos.z, 1.0 ) - 2.0 * invCenter ) ) * viewDistance * viewDistance;
 	float depthTolerance = max( celEdgeParams.y, 0.00001 ) * viewDistance;
 	float silhouette = smoothstep( depthTolerance, depthTolerance * 2.0, depthEdge );
 	silhouette = max( silhouette, skyNeighbour );
@@ -4650,6 +4682,42 @@ float ViewZFromDepth( vec2 uv, float d ) {
 float ViewZ( vec2 uv ) {
 	return ViewZFromDepth( uv, textureLod( u_tex0, uv, 0.0 ).r );
 }
+// The pixel's own view z from the reduced world depth: 1/z (linear across any plane in screen space) between the four
+// texels round it, so the fog's distance and the depth written follow a slanted surface pixel by pixel. Its texel's z
+// steps by more than the depth test's one unit along a slanted wall: half its pixels failed the test and the fog fell in
+// stripes. Next to the sky or across a step in depth, the texel's own as before, and for the depth test (testZ) the
+// nearest of the four: whichever side of the step the pixel is on, the world there is not nearer than that.
+float PixelViewZ( vec2 uv, float texelZ, out float testZ ) {
+	testZ = texelZ;
+	vec2 size = vec2( textureSize( u_tex0, 0 ) );
+	vec2 p = uv * size - 0.5;
+	vec2 base = floor( p );
+	vec2 f = p - base;
+	vec2 lo = clamp( base, vec2( 0.0 ), size - 1.0 );
+	vec2 hi = clamp( base + 1.0, vec2( 0.0 ), size - 1.0 );
+	vec2 lohi = vec2( lo.x, hi.y ), hilo = vec2( hi.x, lo.y );
+	vec4 d = vec4( texelFetch( u_tex0, ivec2( lo ), 0 ).r, texelFetch( u_tex0, ivec2( hilo ), 0 ).r,
+		texelFetch( u_tex0, ivec2( lohi ), 0 ).r, texelFetch( u_tex0, ivec2( hi ), 0 ).r );
+	if ( max( max( d.x, d.y ), max( d.z, d.w ) ) >= 0.99999 ) {
+		return texelZ;
+	}
+	// 1/z itself, ViewZFromDepth's denominator at each texel's centre
+	vec4 r = vec4( dot( uDepthRow, vec4( ( lo + 0.5 ) / size * 2.0 - 1.0, d.x * 2.0 - 1.0, 1.0 ) ),
+		dot( uDepthRow, vec4( ( hilo + 0.5 ) / size * 2.0 - 1.0, d.y * 2.0 - 1.0, 1.0 ) ),
+		dot( uDepthRow, vec4( ( lohi + 0.5 ) / size * 2.0 - 1.0, d.z * 2.0 - 1.0, 1.0 ) ),
+		dot( uDepthRow, vec4( ( hi + 0.5 ) / size * 2.0 - 1.0, d.w * 2.0 - 1.0, 1.0 ) ) );
+	float rMin = min( min( r.x, r.y ), min( r.z, r.w ) );
+	float rMax = max( max( r.x, r.y ), max( r.z, r.w ) );
+	if ( rMin <= 1.0e-6 ) {
+		return texelZ;
+	}
+	if ( rMax > rMin * 1.25 ) {
+		testZ = min( 1.0 / rMax, texelZ );
+		return texelZ;
+	}
+	testZ = min( 1.0 / mix( mix( r.x, r.y, f.x ), mix( r.z, r.w, f.x ), f.y ), uParams0.w );
+	return testZ;
+}
 void main() {
 	vec2 pixel = gl_FragCoord.xy - uTargetInfo.xy;
 	vec2 sceneUV = clamp( pixel / uSceneInfo.xy, vec2( 0.0 ), vec2( 1.0 ) );
@@ -4658,7 +4726,8 @@ void main() {
 	float rayLen = sqrt( dot( rayXY, rayXY ) + 1.0 );
 	float centerDepth = textureLod( u_tex0, sceneUV, 0.0 ).r;
 	bool isSky = centerDepth >= 0.99999;
-	float centerZ = ViewZFromDepth( sceneUV, centerDepth );
+	float testZ;
+	float centerZ = isSky ? ViewZFromDepth( sceneUV, centerDepth ) : PixelViewZ( sceneUV, ViewZFromDepth( sceneUV, centerDepth ), testZ );
 	float centerDist = min( centerZ * rayLen, uParams0.w );
 	vec3 scatter = vec3( 0.0 );
 	if ( uParams1.x > 0.5 ) {
@@ -4698,7 +4767,7 @@ void main() {
 	}
 	// the view's own depth decides (the GL module reads it): the world's here, one unit nearer, LEQUAL against the
 	// view's, leaves the view weapon and what the view drew in front of the world untouched
-	gl_FragDepth = isSky ? centerDepth : clamp( ( rp_post6.y / max( centerZ - 1.0, 0.01 ) - rp_post6.x ) * 0.5 + 0.5, 0.0, 1.0 );
+	gl_FragDepth = isSky ? centerDepth : clamp( ( rp_post6.y / max( testZ - 1.0, 0.01 ) - rp_post6.x ) * 0.5 + 0.5, 0.0, 1.0 );
 	fragColor = vec4( scatter, uParams1.z > 0.5 ? 0.0 : transmittance );
 }
 )glsl";
