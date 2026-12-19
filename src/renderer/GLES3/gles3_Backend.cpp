@@ -80,11 +80,167 @@ static idCVar r_gles3ShowStats( "r_gles3ShowStats", "0", CVAR_RENDERER | CVAR_BO
 	"shadows, post and 2D), the instanced and merged draws, the framebuffer, program and texture binds, the multi "
 	"light draws, the shadow maps and their cache, the back end's CPU time" );
 
+/*
+===============================================================================
+
+	ANGLE's own counters (r_gles3AngleCounters)
+
+	ANGLE, the Vulkan backend under OpenGL ES on the phones, counts what it did in a frame: its render passes, the
+	attachments it loaded, stored, cleared, resolved and unresolved (emulated EXT_multisampled_render_to_texture
+	writes the resolved image back into the samples with full screen draws), buffers it copied because the GPU still
+	used them, descriptor writes, pipeline cache misses... and gives them through GL_AMD_performance_monitor.
+	r_gles3AngleCounters N prints every N frames each counter's mean a frame and its last value, read at the
+	frame's end before the swap (ANGLE resets its per frame counters there, the others keep growing). Two readings,
+	a fast state and a slow one, show what ANGLE does differently without a GPU profiler. Nothing runs at 0.
+
+===============================================================================
+*/
+
+static idCVar r_gles3AngleCounters( "r_gles3AngleCounters", "0", CVAR_RENDERER | CVAR_INTEGER,
+	"every N frames: the counters of ANGLE (GL_AMD_performance_monitor: render passes, attachment loads, stores, "
+	"resolves and unresolves, ghosted buffers...), their mean a frame over the N frames and their last value; 0 off",
+	0, 100000 );
+
+struct gles3PerfCounter_t {
+	GLuint		group;
+	GLuint		counter;
+	idStr		name;
+	uint64_t	sum;
+	uint64_t	last;
+};
+static idList<gles3PerfCounter_t>	gles3PerfCounters;
+static idList<GLuint>				gles3PerfData;
+static GLuint	gles3PerfMonitor = 0;		// 0: ANGLE's own monitor (it takes no other), else one made after 0 failed
+static int		gles3PerfGeneration = -1;
+static int		gles3PerfFrames = 0;
+static bool		gles3PerfUnavailable = false;
+static bool		gles3PerfTriedMonitor = false;
+
+static void RB_GLES3_PerfCountersSetup( void ) {
+	gles3PerfGeneration = tr.glContextGeneration;
+	gles3PerfCounters.Clear();
+	gles3PerfMonitor = 0;
+	gles3PerfFrames = 0;
+	gles3PerfTriedMonitor = false;
+	gles3PerfUnavailable = !GLAD_GL_AMD_performance_monitor || glGetPerfMonitorGroupsAMD == NULL
+		|| glGetPerfMonitorCountersAMD == NULL || glGetPerfMonitorCounterStringAMD == NULL || glGetPerfMonitorCounterDataAMD == NULL;
+	if ( gles3PerfUnavailable ) {
+		common->Printf( "r_gles3AngleCounters: this context has no GL_AMD_performance_monitor\n" );
+		return;
+	}
+	GLint numGroups = 0;
+	glGetPerfMonitorGroupsAMD( &numGroups, 0, NULL );
+	idList<GLuint> groups;
+	groups.SetNum( Max( numGroups, 0 ) );
+	if ( numGroups > 0 ) {
+		glGetPerfMonitorGroupsAMD( &numGroups, numGroups, groups.Ptr() );
+	}
+	for ( int g = 0; g < groups.Num(); g++ ) {
+		GLint numCounters = 0;
+		GLint maxActive = 0;
+		glGetPerfMonitorCountersAMD( groups[g], &numCounters, &maxActive, 0, NULL );
+		idList<GLuint> counters;
+		counters.SetNum( Max( numCounters, 0 ) );
+		if ( numCounters > 0 ) {
+			glGetPerfMonitorCountersAMD( groups[g], &numCounters, &maxActive, numCounters, counters.Ptr() );
+		}
+		for ( int c = 0; c < counters.Num(); c++ ) {
+			char name[128] = {};
+			GLsizei length = 0;
+			glGetPerfMonitorCounterStringAMD( groups[g], counters[c], sizeof( name ) - 1, &length, name );
+			name[ Min( Max( static_cast<int>( length ), 0 ), static_cast<int>( sizeof( name ) ) - 1 ) ] = '\0';
+			gles3PerfCounter_t &counter = gles3PerfCounters.Alloc();
+			counter.group = groups[g];
+			counter.counter = counters[c];
+			counter.name = name[0] != '\0' ? name : va( "group %u counter %u", groups[g], counters[c] );
+			counter.sum = 0;
+			counter.last = 0;
+		}
+	}
+	common->Printf( "r_gles3AngleCounters: %d counters in %d groups\n", gles3PerfCounters.Num(), groups.Num() );
+}
+
+// The counters as they are now (group, counter and a 64 bit value each, GL_AMD_performance_monitor's layout of an
+// UNSIGNED_INT64 counter): false when the monitor gave nothing
+static bool RB_GLES3_ReadPerfCounters( void ) {
+	while ( glGetError() != GL_NO_ERROR ) {
+	}
+	GLint size = 0;
+	glGetPerfMonitorCounterDataAMD( gles3PerfMonitor, GL_PERFMON_RESULT_SIZE_AMD, sizeof( size ), reinterpret_cast<GLuint *>( &size ), NULL );
+	if ( glGetError() != GL_NO_ERROR || size <= 0 ) {
+		return false;
+	}
+	gles3PerfData.SetNum( ( size + 3 ) / 4 );
+	GLint written = 0;
+	glGetPerfMonitorCounterDataAMD( gles3PerfMonitor, GL_PERFMON_RESULT_AMD, size, gles3PerfData.Ptr(), &written );
+	if ( glGetError() != GL_NO_ERROR || written <= 0 ) {
+		return false;
+	}
+	const int words = Min( static_cast<int>( written / 4 ), gles3PerfData.Num() );
+	for ( int i = 0; i + 4 <= words; i += 4 ) {
+		uint64_t value = 0;
+		memcpy( &value, &gles3PerfData[i + 2], sizeof( value ) );
+		for ( int c = 0; c < gles3PerfCounters.Num(); c++ ) {
+			gles3PerfCounter_t &counter = gles3PerfCounters[c];
+			if ( counter.group == gles3PerfData[i] && counter.counter == gles3PerfData[i + 1] ) {
+				counter.sum += value;
+				counter.last = value;
+				break;
+			}
+		}
+	}
+	return true;
+}
+
+static void RB_GLES3_AngleCounters( void ) {
+	const int every = r_gles3AngleCounters.GetInteger();
+	if ( every <= 0 ) {
+		gles3PerfFrames = 0;
+		return;
+	}
+	if ( gles3PerfGeneration != tr.glContextGeneration ) {
+		RB_GLES3_PerfCountersSetup();
+	}
+	if ( gles3PerfUnavailable || gles3PerfCounters.Num() == 0 ) {
+		return;
+	}
+	if ( !RB_GLES3_ReadPerfCounters() ) {
+		// monitor 0 refused: a monitor of its own, every counter selected, begun once
+		if ( gles3PerfTriedMonitor || glGenPerfMonitorsAMD == NULL || glSelectPerfMonitorCountersAMD == NULL || glBeginPerfMonitorAMD == NULL ) {
+			common->Printf( "r_gles3AngleCounters: the counters could not be read\n" );
+			gles3PerfUnavailable = true;
+			return;
+		}
+		gles3PerfTriedMonitor = true;
+		glGenPerfMonitorsAMD( 1, &gles3PerfMonitor );
+		for ( int c = 0; c < gles3PerfCounters.Num(); c++ ) {
+			GLuint counter = gles3PerfCounters[c].counter;
+			glSelectPerfMonitorCountersAMD( gles3PerfMonitor, GL_TRUE, gles3PerfCounters[c].group, 1, &counter );
+		}
+		glBeginPerfMonitorAMD( gles3PerfMonitor );
+		return;
+	}
+	if ( ++gles3PerfFrames < every ) {
+		return;
+	}
+	common->Printf( "ANGLE counters, the mean of a frame over %d frames (the last value):\n", gles3PerfFrames );
+	for ( int c = 0; c < gles3PerfCounters.Num(); c++ ) {
+		gles3PerfCounter_t &counter = gles3PerfCounters[c];
+		if ( counter.sum != 0 || counter.last != 0 ) {
+			common->Printf( "  %-48s %12.1f (%llu)\n", counter.name.c_str(), static_cast<double>( counter.sum ) / gles3PerfFrames,
+				static_cast<unsigned long long>( counter.last ) );
+		}
+		counter.sum = 0;
+	}
+	gles3PerfFrames = 0;
+}
+
 gles3FrameStats_t gles3FrameStats = { GLES3_DRAW_POST };
 gles3FrameStats_t gles3LastFrameStats = { GLES3_DRAW_POST };
 static unsigned long long gles3FrameStatsStart = 0;	// microseconds: the frame's first view
 
 void RB_GLES3_EndFrameStats( void ) {
+	RB_GLES3_AngleCounters();
 	if ( r_gles3ShowStats.GetBool() ) {
 		const gles3FrameStats_t &s = gles3FrameStats;
 		const glStateCacheStats_t &cache = R_GLStateCache().Stats();
