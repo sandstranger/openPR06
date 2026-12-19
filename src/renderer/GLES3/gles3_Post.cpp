@@ -22,9 +22,9 @@
 	  samples, not at all: the bloom and the exposure read the scene's own
 	  texture and the composite its pixel on the tile (RB_GLES3_PostSceneInPlace);
 	- dual filtered for a phone (RB_GLES3_DrawBloomLevels): the bright part
-	  straight into a quarter of the view's size, r_bloomMipCount levels each
+	  straight into an eighth of the view's size, r_bloomMipCount - 1 levels each
 	  half the one above, then back up, each the tent of the one below plus its
-	  own weighted: 2 x levels - 1 passes at a sixteenth of the view or less,
+	  own weighted: 2 x levels - 1 passes at a sixty-fourth of the view or less,
 	  each into a small target of the pool it overwrites whole (nothing loaded
 	  from memory), R11F_G11F_B10F with an HDR scene;
 	- one pass over the view adds the weighted levels to the scene and tone
@@ -41,8 +41,9 @@
 	  view's pass then stays on its tiles): the world's depth (the GL
 	  module's filter: no view weapon, depth hacked model, translucent,
 	  sky, GUI or effect) into a DEPTH_COMPONENT16 texture of the occlusion's
-	  size (half the view's a side with r_ssaoResolution's half; shared with
-	  the volumetric lighting when it asks the same), the occlusion target (R8,
+	  size (a quarter of the view's a side with r_ssaoResolution's half, half
+	  with its full; shared with the volumetric lighting when it asks the
+	  same), the occlusion target (R8,
 	  r_ssaoSamples samples a pixel) from it and its separable filter, which
 	  weighs by that depth (as Doom 3 BFG's tile SSAO);
 	- after the fog, the resolve over the view: a DST_COLOR, ZERO blend on
@@ -669,11 +670,13 @@ static bool RB_GLES3_BloomTarget( gles3PostTarget_t &target, int width, int heig
 RB_GLES3_DrawBloomLevels
 
 The view's bloom, dual filtered for a phone (Bandwidth-Efficient Rendering, Bjørge 2015): the scene's bright part
-straight into a quarter of the view's size (four bilinear taps over each 4 x 4 block), r_bloomMipCount levels each half
-the one above (one downsample pass each), then back up the levels, each the tent of the one below plus its own
-weighted (postBlur): 2 x levels - 1 passes, all at a sixteenth of the view or less. The GL module's chain started at
-half the view's size and blurred every level along each axis (three passes a level). levels[0] holds the bloom with
-every level in it, weights[0] its weight 1; false when a target could not be made (the composite then adds none).
+straight into an eighth of the view's size (sixteen bilinear taps over each 8 x 8 block: every pixel of the scene read
+once), r_bloomMipCount - 1 levels each half the one above (one downsample pass each; the quarter level the setting
+counts first is not drawn, its weight is the eighth's), then back up the levels, each the tent of the one below plus
+its own weighted (postBlur): 2 x levels - 1 passes, all at a sixty-fourth of the view or less. The GL module's chain
+started at half the view's size and blurred every level along each axis (three passes a level). levels[0] holds the
+bloom with every level in it, weights[0] its weight 1; false when a target could not be made (the composite then adds
+none).
 ====================
 */
 static bool RB_GLES3_DrawBloomLevels( const gles3PostScene_t &scene, int viewWidth, int viewHeight,
@@ -686,20 +689,24 @@ static bool RB_GLES3_DrawBloomLevels( const gles3PostScene_t &scene, int viewWid
 	}
 	// RGBA8, as the scene they come from (R_GLES3_EnsureFrameTarget)
 	const GLenum format = GL_RGBA8;
-	const int count = idMath::ClampInt( 1, GLES3_BLOOM_LEVELS, r_bloomMipCount.GetInteger() );
+	// a phone's budget: r_bloomMipCount's chain begins at a quarter of the view's size a side, here at an eighth. The
+	// quarter level is not drawn and its weight goes to the eighth: the levels below are the sizes they were, the bloom
+	// reaches as far, only its finest detail is the eighth's
+	const int requested = idMath::ClampInt( 1, GLES3_BLOOM_LEVELS, r_bloomMipCount.GetInteger() );
+	const int count = Max( 1, requested - 1 );
 	const float radius = Max( r_bloomRadius.GetFloat(), 0.1f );
 	float weightSum = 0.0f;
-	for ( int level = 0; level < count; level++ ) {
+	for ( int level = 0; level < requested; level++ ) {
 		weightSum += gles3BloomBaseWeights[level];
 	}
 	float levelWeights[GLES3_BLOOM_LEVELS] = {};
-	for ( int level = 0; level < count; level++ ) {
-		levelWeights[level] = gles3BloomBaseWeights[level] / weightSum;
+	for ( int level = 0; level < requested; level++ ) {
+		levelWeights[ Max( 0, level - 1 ) ] += gles3BloomBaseWeights[level] / weightSum;
 	}
 
-	// down: the bright part at a quarter of the view's size, then each level half the one above
-	int width = Max( 1, ( viewWidth + 3 ) / 4 );
-	int height = Max( 1, ( viewHeight + 3 ) / 4 );
+	// down: the bright part at an eighth of the view's size, then each level half the one above
+	int width = Max( 1, ( viewWidth + 7 ) / 8 );
+	int height = Max( 1, ( viewHeight + 7 ) / 8 );
 	for ( int level = 0; level < count; level++ ) {
 		if ( level > 0 ) {
 			width = Max( 1, ( width + 1 ) / 2 );
@@ -711,10 +718,12 @@ static bool RB_GLES3_DrawBloomLevels( const gles3PostScene_t &scene, int viewWid
 		}
 		RB_GLES3_PostBeginPass( main );
 		if ( level == 0 ) {
-			// the extract's taps are 0.75 of rp_user0.xy from the centre: one texel of the scene, each bilinear tap
-			// the average of a 2 x 2 quad, the four of them the 4 x 4 block
-			R_GLES3_SetParm( RP_USER_0, 1.0f / ( 0.75f * scene.textureWidth ), 1.0f / ( 0.75f * scene.textureHeight ),
+			// the extract's 4 x 4 taps are 1 and 3 texels of the scene (rp_user0.xy) from the centre, each bilinear tap the
+			// average of a 2 x 2 quad, the sixteen of them the 8 x 8 block; none past the view's region (rp_user1.xy: the
+			// centre of its last texel)
+			R_GLES3_SetParm( RP_USER_0, 1.0f / scene.textureWidth, 1.0f / scene.textureHeight,
 				r_bloomThreshold.GetFloat(), r_bloomSoftKnee.GetFloat() );
+			R_GLES3_SetParm( RP_USER_1, scene.scaleS - 0.5f / scene.textureWidth, scene.scaleT - 0.5f / scene.textureHeight, 0.0f, 0.0f );
 			R_GLES3_UseProgram( extract );
 			RB_GLES3_PostBindScene( scene, 0 );
 			R_GLES3_SetParm( RP_TEXMATRIX_S, scene.scaleS, scene.scaleT, 0.0f, 0.0f );
@@ -815,17 +824,22 @@ static GLuint RB_GLES3_UpdateAutoExposure( const gles3PostScene_t &scene, int vi
 	// the pyramid, a quarter a side each level (4 x 4 texels into one): half the passes of halving, the first at a
 	// sixteenth of the view's pixels. r_gles3ExposurePasses: 16 x 16 into one a level (8 x 8 bilinear quads, the same
 	// average of the quads' log luminance), and once at most 16 x 16 are left their average one by one into the texel:
-	// three passes at 720p instead of six. The levels' sizes first: the last one, the texel, is the adaptation's pass
+	// three passes at 720p instead of six. A phone's budget: the first level half that size a side, its taps twice as
+	// far apart (rp_user0.z 2: each still the average of a 2 x 2 quad, every other quad a side of the scene read, a
+	// quarter of its pixels for the log average). The levels' sizes first: the last one, the texel, is the adaptation's
+	// pass
 	const bool fewPasses = r_gles3ExposurePasses.GetBool();
 	const int reduction = fewPasses ? 16 : 4;
 	const float quads = fewPasses ? 8.0f : 0.0f;
+	const float firstTapSpacing = 2.0f;
 	int levelWidth[GLES3_LUMINANCE_LEVELS];
 	int levelHeight[GLES3_LUMINANCE_LEVELS];
 	int levels = 0;
 	for ( int width = viewWidth, height = viewHeight; levels < GLES3_LUMINANCE_LEVELS; ) {
 		const bool everyTexel = fewPasses && levels > 0 && width <= 16 && height <= 16;
-		width = everyTexel ? 1 : Max( 1, ( width + reduction - 1 ) / reduction );
-		height = everyTexel ? 1 : Max( 1, ( height + reduction - 1 ) / reduction );
+		const int step = levels == 0 ? reduction * 2 : reduction;
+		width = everyTexel ? 1 : Max( 1, ( width + step - 1 ) / step );
+		height = everyTexel ? 1 : Max( 1, ( height + step - 1 ) / step );
 		levelWidth[levels] = width;
 		levelHeight[levels] = height;
 		levels++;
@@ -870,7 +884,7 @@ static GLuint RB_GLES3_UpdateAutoExposure( const gles3PostScene_t &scene, int vi
 		}
 		R_GLES3_UseProgram( program );
 		if ( source == NULL ) {
-			R_GLES3_SetParm( RP_USER_0, 1.0f / scene.textureWidth, 1.0f / scene.textureHeight, 1.0f, quads );
+			R_GLES3_SetParm( RP_USER_0, 1.0f / scene.textureWidth, 1.0f / scene.textureHeight, firstTapSpacing, quads );
 			RB_GLES3_PostBindScene( scene, 0 );
 			R_GLES3_SetParm( RP_TEXMATRIX_S, scene.scaleS, scene.scaleT, 0.0f, 0.0f );
 			RB_GLES3_DrawFullscreenTriangle();
@@ -1909,7 +1923,7 @@ static bool RB_GLES3_DepthOnlyTarget( gles3PostTarget_t &target, int width, int 
 		created = true;
 	}
 	// 16 bits: half the bytes of DEPTH_COMPONENT24 (stored as 32 bits). r_znear 3 to r_ssaoMaxDistance 220 a step is at
-	// most 0.25 units, under r_ssaoBias's 2; the volumetric and the cel outline read it as coarsely as their half size
+	// most 0.25 units, under r_ssaoBias's 2; the volumetric and the cel outline read it as coarsely as their small size
 	const gles3TargetDesc_t depth = { false, width, height, GL_DEPTH_COMPONENT16, 0, false, false };
 	if ( target.color == 0 || !RB_GLES3_PostSameDesc( depth, target.desc ) ) {
 		R_GLES3_ReleaseTarget( target.color, false );
@@ -2047,11 +2061,13 @@ void RB_GLES3_PrepareSSAO( void ) {
 	}
 
 	// the world's depth: its own pass, the depth stored for the passes below, at the occlusion target's size (the
-	// filter and the resolve read it texel for texel): with r_ssaoResolution's half a quarter of the fragments and of
-	// the depth stored and read
+	// filter and the resolve read it texel for texel). A phone's budget: half the size r_ssaoResolution asks a side, a
+	// quarter of the view's for its half (a sixteenth of the fragments and of the depth stored and read), half for its
+	// full
 	const bool half = R_SSAOHalfResolution();
-	const int targetWidth = half ? ( width + 1 ) / 2 : width;
-	const int targetHeight = half ? ( height + 1 ) / 2 : height;
+	const int divisor = half ? 4 : 2;
+	const int targetWidth = Max( 1, ( width + divisor - 1 ) / divisor );
+	const int targetHeight = Max( 1, ( height + divisor - 1 ) / divisor );
 	const int count = RB_GLES3_EnsureWorldDepth( view, targetWidth, targetHeight );
 	gles3SSAODepthTexture = gles3SSAODepth.color;
 	gles3SSAODepthStep = static_cast<float>( width ) / static_cast<float>( targetWidth );
@@ -2123,8 +2139,8 @@ void RB_GLES3_PrepareSSAO( void ) {
 	if ( !logged ) {
 		logged = true;
 		static const char *const methods[SSAO_METHOD_COUNT] = { "SSAO", "HBAO", "GTAO", "reference" };
-		common->Printf( "GLES3: first SSAO pass drew (%s, %s resolution, %s, %d world surfaces)\n", methods[R_SSAOMethod()],
-			half ? "half" : "full", R_SSAOFiltered() ? "filtered" : "unfiltered", count );
+		common->Printf( "GLES3: first SSAO pass drew (%s, 1/%d resolution, %dx%d, %s, %d world surfaces)\n", methods[R_SSAOMethod()],
+			divisor, targetWidth, targetHeight, R_SSAOFiltered() ? "filtered" : "unfiltered", count );
 	}
 }
 
@@ -3203,11 +3219,13 @@ void RB_GLES3_PrepareVolumetric( void ) {
 	state.fogCount = R_Volumetric_CollectFogVolumes( view, state.settings, state.fog, state.stats.fogVolumesDark );
 	state.stats.fogVolumes = state.fogCount;
 
-	// the view's world depth: the rays end there. At half the view's size a side when the march is half size or less
-	// (r_volumetricResolution), the SSAO's same pass when it is half size too; at the view's size for a full size march
-	const bool halfDepth = state.settings.resolutionDivisor >= 2;
-	const int depth = RB_GLES3_EnsureWorldDepth( view, halfDepth ? Max( 1, ( state.sceneWidth + 1 ) / 2 ) : state.sceneWidth,
-		halfDepth ? Max( 1, ( state.sceneHeight + 1 ) / 2 ) : state.sceneHeight );
+	// the view's world depth: the rays end there. A phone's budget: half the march's size a side, a quarter of the view's
+	// when the march is half size or less (r_volumetricResolution), the SSAO's same pass when it is at its quarter too;
+	// half the view's for a full size march (the SSAO's at r_ssaoResolution's full). The march and the composite read it
+	// by the scene's texture coordinates, of any size
+	const int depthDivisor = state.settings.resolutionDivisor >= 2 ? 4 : 2;
+	const int depth = RB_GLES3_EnsureWorldDepth( view, Max( 1, ( state.sceneWidth + depthDivisor - 1 ) / depthDivisor ),
+		Max( 1, ( state.sceneHeight + depthDivisor - 1 ) / depthDivisor ) );
 	if ( depth <= 0 ) {
 		if ( depth < 0 ) {
 			RB_GLES3_BindViewTarget();
@@ -3569,10 +3587,10 @@ void RB_GLES3_PrepareCelWorldDepth( void ) {
 	if ( width <= 0 || height <= 0 ) {
 		return;
 	}
-	// at half the view's size a side: a quarter of the fragments and the depth stored (the ink keeps its width in view
-	// pixels: RB_GLES3_CelWorldOutline reads it in its texels)
-	const int count = RB_GLES3_FilteredDepthPass( view, gles3CelWorldDepth, RB_GLES3_CelWorldSurf, Max( 1, ( width + 1 ) / 2 ),
-		Max( 1, ( height + 1 ) / 2 ), "cel world depth" );
+	// at a quarter of the view's size a side (a phone's budget): a sixteenth of the fragments and the depth stored (the ink
+	// keeps its width in view pixels, at least one texel: RB_GLES3_CelWorldOutline reads it in its texels)
+	const int count = RB_GLES3_FilteredDepthPass( view, gles3CelWorldDepth, RB_GLES3_CelWorldSurf, Max( 1, ( width + 3 ) / 4 ),
+		Max( 1, ( height + 3 ) / 4 ), "cel world depth" );
 	if ( count == 0 ) {
 		return;
 	}
@@ -3635,7 +3653,7 @@ void RB_GLES3_CelWorldOutline( void ) {
 		idVec4 color;
 		R_CelWorldOutlineColor( color );
 		R_GLES3_SetParm( RP_TEXMATRIX_S, 1.0f, 1.0f, 0.0f, 0.0f );
-		// the half size world depth (RB_GLES3_PrepareCelWorldDepth): its texels, the ink's radius in them
+		// the quarter size world depth (RB_GLES3_PrepareCelWorldDepth): its texels, the ink's radius in them
 		R_GLES3_SetParm( RP_POST_0, 1.0f / gles3CelWorldDepth.width, 1.0f / gles3CelWorldDepth.height, 0.0f, 0.0f );
 		R_GLES3_SetParm( RP_POST_1, 1.0f / projection[0], 1.0f / projection[5], projection[8], projection[9] );
 		R_GLES3_SetParm( RP_POST_2, projection[10], projection[14], 0.0f, 0.0f );

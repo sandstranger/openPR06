@@ -152,12 +152,11 @@ Every step above is written; none was run on a device before it was committed (t
   drawn as set, never capped in the code (sizes, samples, taps, steps, levels, MSAA, anisotropy, filtering all
   follow their cvars and the menu); only how an effect does its work is cheaper. SSAO: R8 targets (were RGBA16F),
   its filter weighed by the world depth, the resolve one bilinear fetch, the world depth DEPTH_COMPONENT16 at the
-  occlusion's size (r_ssaoResolution), shared with the volumetric lighting when the sizes match (half size depth
-  for a half size or smaller march); bloom dual filtered (quarter size extract, r_bloomMipCount levels,
-  2 x levels - 1 passes instead of 3 a level from half size); auto exposure 4 x 4 a pass; motion blur vectors at
+  occlusion's size, shared with the volumetric lighting when the sizes match; bloom dual filtered
+  (2 x levels - 1 passes instead of 3 a level from half size); auto exposure 4 x 4 a pass; motion blur vectors at
   half size (the temporal resolve keeps full); temporal AA history and the volumetric targets R11F_G11F_B10F; SSGI
-  4 taps over the eight's reach; a 2 x 2 volumetric upsample; cel world depth at half size (the ink keeps its width
-  in view pixels); glow image 128 (view drawn at 256) with r_glowSteps mapped to the same reach; PCSS blocker search
+  4 taps over the eight's reach; a 2 x 2 volumetric upsample; cel world depth (the ink keeps its width in view
+  pixels); glow image 128 (view drawn at 256) with r_glowSteps mapped to the same reach; PCSS blocker search
   4 taps; MSAA sample limits asked once a context; render-to-image views (remote cameras, portals, the render map
   captures of tr_subview.cpp, no setting of their own) at half their size a side, at least 128; the interactions run
   one side of r_correctspecular and r_normalizebumpmap (uniform branches, they are 0 or 1) instead of both mixed, the
@@ -165,6 +164,17 @@ Every step above is written; none was run on a device before it was committed (t
   atmosphere, liquid) do their colour and lighting math in mediump as the stock interaction (their ARB originals ran
   with ARB_precision_hint_fastest), the light and eye vectors normalized from the highp varyings, texture coordinates
   and the liquid's scroll highp.
+- Effect targets halved a side once more (2026-12-19, user's order, compiled, not yet run on a device), the settings
+  untouched: bloom extract at an eighth of the view (16 taps over each 8 x 8 block, every pixel read once; the
+  quarter level r_bloomMipCount counts first is not drawn, its weight goes to the eighth, the levels below keep their
+  sizes, so the bloom reaches as far); the auto exposure's first pyramid level half its size a side, its taps twice
+  as far apart (a quarter of the scene's pixels in the log average); the SSAO's occlusion, filter and world depth at
+  a quarter of the view a side (half with r_ssaoResolution 1 / 32 samples), each texel's AO taken at the middle of
+  its block; the volumetric march's world depth at half the march's size (a quarter of the view for a half size
+  march: the SSAO's pass still shared), the march itself as r_volumetricResolution sets it; the depth of field's
+  gather (and its tiles) at a quarter of the view, half at r_dofQuality 3 (`gatherReduction` in DepthOfFieldCore.h,
+  2 under OPR06_GLES3); the cel world depth at a quarter. Unchanged: the scene, SMAA, temporal AA, the post chain,
+  the motion vectors, the volumetric targets, glow.
 - No copy of the scene for the composite (2026-12-14, not yet run on a device): with bloom or tone mapping alone and
   EXT_shader_framebuffer_fetch (coherent, or the non-coherent one with glFramebufferFetchBarrierEXT) on a target
   without samples, the bloom and the exposure read the scene's own colour texture and the composite reads its pixel

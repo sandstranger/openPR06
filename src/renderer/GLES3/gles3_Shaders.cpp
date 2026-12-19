@@ -1497,16 +1497,19 @@ void main() {
 	bloom.fs) for a tile GPU. Every pass but the last is a small render target
 	of the pool, overwritten whole; the last draws over the view once.
 
-	postBloomExtract: the scene into the first bloom level, at half the view's
-	size: the 4 x 4 kernel of bloom_downsample.fs's even path (four linear taps
-	at +-0.75 texels), then bloom_extract.fs's soft knee threshold.
+	postBloomExtract: the scene into the first bloom level, at an eighth of the
+	view's size: the 8 x 8 block under the texel, 4 x 4 linear taps 1 and 3
+	texels from its centre (each the average of a 2 x 2 quad: every pixel of
+	the scene read once), then bloom_extract.fs's soft knee threshold.
 	rp_user0: xy one texel of the scene image, z r_bloomThreshold, w r_bloomSoftKnee
+	rp_user1: xy the centre of the last texel of the view's region (no tap past it)
 
 ===============================================================================
 */
 static const char *const gles3PostBloomExtractFS = R"glsl(
 uniform highp sampler2D u_tex0;
 uniform vec4 rp_user0;
+uniform vec4 rp_user1;
 in vec2 v_texCoord;
 layout(location = 0) out vec4 fragColor;
 float BloomBrightness( vec3 color ) {
@@ -1533,12 +1536,14 @@ float BrightContribution( vec3 color ) {
 	return max( hard, soft ) / brightness;
 }
 void main() {
-	vec2 o = rp_user0.xy * 0.75;
-	vec3 color = texture( u_tex0, v_texCoord + vec2( -o.x, -o.y ) ).rgb;
-	color += texture( u_tex0, v_texCoord + vec2(  o.x, -o.y ) ).rgb;
-	color += texture( u_tex0, v_texCoord + vec2( -o.x,  o.y ) ).rgb;
-	color += texture( u_tex0, v_texCoord + vec2(  o.x,  o.y ) ).rgb;
-	color = max( color * 0.25, vec3( 0.0 ) );
+	vec3 color = vec3( 0.0 );
+	for ( int j = 0; j < 4; j++ ) {
+		for ( int i = 0; i < 4; i++ ) {
+			vec2 uv = v_texCoord + vec2( float( 2 * i - 3 ), float( 2 * j - 3 ) ) * rp_user0.xy;
+			color += texture( u_tex0, min( uv, rp_user1.xy ) ).rgb;
+		}
+	}
+	color = max( color * ( 1.0 / 16.0 ), vec3( 0.0 ) );
 	fragColor = vec4( color * BrightContribution( color ), 1.0 );
 }
 )glsl";
@@ -1844,7 +1849,7 @@ void main() {
 	// Preserve the linear exposure adaptation; enforce the relative delta of one R8 log2 code value so it cannot stick.
 	float delta = targetExposure - previousExposure;
 	float stepSize = delta * ease;
-	const float minStep = previousExposure * ( kExposureLog2Range * 0.69314718056 / 255.0 );
+	float minStep = previousExposure * ( kExposureLog2Range * 0.69314718056 / 255.0 );
 	if ( ease > 0.0 && abs( stepSize ) < minStep ) {
 		stepSize = sign( delta ) * min( abs( delta ), minStep );
 	}
@@ -1860,8 +1865,9 @@ void main() {
 ===============================================================================
 
 	postSSAO: the GL module's ssao.fs (r_ssao, r_ssaoMethod 0 SSAO, 1 HBAO, 2 GTAO, 3 the reference), its modes the
-	tile renderer draws (gles3_Post.cpp): 3 the occlusion target (R8, half the view's size a side, from the world depth
-	of that size) and 5 one axis of its separable filter (weighed by that depth), both before the view's pass;
+	tile renderer draws (gles3_Post.cpp): 3 the occlusion target (R8, a quarter of the view's size a side, half with
+	r_ssaoResolution's full, from the world depth of that size) and 5 one axis of its separable filter (weighed by that
+	depth), both before the view's pass;
 	PROGRAM_A, mode 4, the resolve, one bilinear fetch multiplied into the view on its tiles (or the debug view). The scene is never read: the resolve writes the factor under a DST_COLOR, ZERO blend
 	and discards where it is 1.
 
@@ -1896,7 +1902,7 @@ layout(location = 0) out vec4 fragColor;
 #define ssaoDebugView rp_user5.z
 #define ssaoMultiply rp_user5.w
 #define aoInfo rp_user6
-// view pixels per texel of the depth (2 for the half size depth of a half resolution occlusion target)
+// view pixels per texel of the depth (4 for the quarter size depth of the occlusion target, 2 with r_ssaoResolution's full)
 #define depthStep max( aoInfo.w, 1.0 )
 const float kGoldenAngle = 2.39996323;
 const float kTwoPi = 6.28318531;
@@ -2282,15 +2288,17 @@ vec3 ComputeAmbientOcclusion( vec2 uv, vec3 centerPos, float patternIndex ) {
 	return vec3( mix( 1.0, ao, fade ), slope );
 }
 
-// View pixels per occlusion texel: 1 at full resolution, 2 at half, where the
-// target is the view's size rounded up to even and halved.
+// View pixels per occlusion texel a side: 1, 2 or 4 (gles3_Post.cpp: the view's
+// size divided, rounded up).
 float OcclusionScale() {
 	return floor( halfInfo.z / halfInfo.x + 0.5 );
 }
 
-// The view pixel whose AO an occlusion texel holds.
+// The view pixel whose AO an occlusion texel holds: the one at the middle of
+// the scale x scale block it covers, where the resolve's bilinear fetch finds
+// the texel's centre (the block's corner put the AO 1.5 pixels off at a quarter).
 vec2 OcclusionPixel( vec2 texel, float scale ) {
-	return min( texel * scale, halfInfo.zw - 1.0 );
+	return min( texel * scale + floor( scale * 0.5 ), halfInfo.zw - 1.0 );
 }
 
 // Mode 3, drawn over the occlusion target with unit texture coordinates.

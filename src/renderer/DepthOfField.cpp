@@ -144,6 +144,13 @@ bool R_DepthOfField_ResolveView( const viewDef_t *viewDef, int viewWidth, int vi
 	in.fovX = viewDef->renderView.fov_x;
 	in.viewWidth = viewWidth;
 	in.viewHeight = viewHeight;
+#if defined( OPR06_GLES3 )
+	// PREY's tile renderer, a phone's budget: the gather at half the size r_dofQuality asks a side (a quarter of the
+	// view's, half at quality 3); gles3PostDOFFS' prefilter reads the 4 x 4 pixels of a quarter size texel
+	in.gatherReduction = 2;
+#else
+	in.gatherReduction = 1;
+#endif
 	return DepthOfFieldCore_Resolve( in, settings );
 }
 

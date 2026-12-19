@@ -104,6 +104,7 @@ struct depthOfFieldInputs_t {
 	float	fovX;					// the view's horizontal field of view, degrees
 	int		viewWidth;
 	int		viewHeight;
+	int		gatherReduction;		// the gather's size a side divided by it once more (PREY's tile renderer: 2); 0 or 1: none
 };
 
 struct depthOfFieldSettings_t {
@@ -310,8 +311,11 @@ inline bool DepthOfFieldCore_Resolve( const depthOfFieldInputs_t &in, depthOfFie
 	if ( out.maxRadius < 0.5f ) {
 		return false;
 	}
-	out.gatherWidth = out.fullResolution ? in.viewWidth : ( in.viewWidth + 1 ) / 2;
-	out.gatherHeight = out.fullResolution ? in.viewHeight : ( in.viewHeight + 1 ) / 2;
+	// the view's size, or half of it a side; divided once more by the back end's reduction (rounded up), the sample
+	// spacing, the tiles and their dilation below follow the gather's size
+	const int gatherDivisor = ( out.fullResolution ? 1 : 2 ) * ( in.gatherReduction > 1 ? in.gatherReduction : 1 );
+	out.gatherWidth = ( in.viewWidth + gatherDivisor - 1 ) / gatherDivisor;
+	out.gatherHeight = ( in.viewHeight + gatherDivisor - 1 ) / gatherDivisor;
 	out.gatherScale = static_cast<float>( out.gatherWidth ) / static_cast<float>( in.viewWidth );
 	if ( spacedSamples ) {
 		out.samples = DepthOfFieldCore_SpacedSamples( out.maxRadius * out.gatherScale, out.samples );
