@@ -9487,14 +9487,14 @@ static bool RB_EnsureRVSpecialBlurResources( void ) {
 	const int height = 256;
 
 	tr.specialBlurDepthImage = RB_CreateOrUpdateSpecialImage( "DepthTexture", width, height, FMT_RGBA16F, TF_LINEAR );
-	tr.specialBlurDepthAttachmentImage = RB_CreateOrUpdateSpecialImage( "_rvspecialBlurDepthAttachment", width, height, FMT_DEPTH, TF_NEAREST );
+	tr.specialBlurDepthStencilImage = RB_CreateOrUpdateSpecialImage( "_rvspecialBlurDepthDS", width, height, FMT_DEPTH_STENCIL, TF_NEAREST );
 	tr.specialBlurImage = RB_CreateOrUpdateSpecialImage( "BlurTexture1", width, height, FMT_RGBA16F, TF_LINEAR );
-	if ( tr.specialBlurDepthImage == NULL || tr.specialBlurDepthAttachmentImage == NULL || tr.specialBlurImage == NULL ) {
+	if ( tr.specialBlurDepthImage == NULL || tr.specialBlurDepthStencilImage == NULL || tr.specialBlurImage == NULL ) {
 		return false;
 	}
 
 	if ( tr.specialBlurDepthRenderTexture == NULL ) {
-		tr.specialBlurDepthRenderTexture = tr.CreateRenderTexture( tr.specialBlurDepthImage, tr.specialBlurDepthAttachmentImage );
+		tr.specialBlurDepthRenderTexture = tr.CreateRenderTexture( tr.specialBlurDepthImage, tr.specialBlurDepthStencilImage );
 	} else if ( tr.specialBlurDepthRenderTexture->GetWidth() != width || tr.specialBlurDepthRenderTexture->GetHeight() != height ) {
 		tr.ResizeRenderTexture( tr.specialBlurDepthRenderTexture, width, height );
 	}
@@ -9513,13 +9513,13 @@ static bool RB_EnsureRVSpecialALResources( void ) {
 	const int height = 512;
 
 	tr.specialALDepthImage = RB_CreateOrUpdateSpecialImage( "_rvspecialALDepth", width, height, FMT_RGBA16F, TF_NEAREST );
-	tr.specialALDepthAttachmentImage = RB_CreateOrUpdateSpecialImage( "_rvspecialALDepthAttachment", width, height, FMT_DEPTH, TF_NEAREST );
-	if ( tr.specialALDepthImage == NULL || tr.specialALDepthAttachmentImage == NULL ) {
+	tr.specialALDepthStencilImage = RB_CreateOrUpdateSpecialImage( "_rvspecialALDepthDS", width, height, FMT_DEPTH_STENCIL, TF_NEAREST );
+	if ( tr.specialALDepthImage == NULL || tr.specialALDepthStencilImage == NULL ) {
 		return false;
 	}
 
 	if ( tr.specialALDepthRenderTexture == NULL ) {
-		tr.specialALDepthRenderTexture = tr.CreateRenderTexture( tr.specialALDepthImage, tr.specialALDepthAttachmentImage );
+		tr.specialALDepthRenderTexture = tr.CreateRenderTexture( tr.specialALDepthImage, tr.specialALDepthStencilImage );
 	} else if ( tr.specialALDepthRenderTexture->GetWidth() != width || tr.specialALDepthRenderTexture->GetHeight() != height ) {
 		tr.ResizeRenderTexture( tr.specialALDepthRenderTexture, width, height );
 	}
@@ -9778,7 +9778,7 @@ static void RB_RVSpecialBeginCapture( idRenderTexture *renderTexture, int width,
 
 	glClearColor( 0.0f, 0.0f, 0.0f, 0.0f );
 	glClearDepth( 1.0f );
-	glClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT );
+	glClear( GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT );
 
 	GL_State( GLS_DEFAULT );
 	glDisable( GL_BLEND );

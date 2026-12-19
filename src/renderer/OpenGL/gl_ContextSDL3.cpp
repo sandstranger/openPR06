@@ -516,9 +516,8 @@ static void SDL3_BuildFramebufferDesc(const glimpParms_t &parms, const rendererC
 	desc.greenBits = 8;
 	desc.blueBits = 8;
 	desc.alphaBits = 8;
-	// The SDL window is depth-only; off-screen targets request stencil explicitly when needed.
-	desc.depthBits = 16;
-	desc.stencilBits = 0;
+	desc.depthBits = 24;
+	desc.stencilBits = 8;
 	desc.doubleBuffer = true;
 	desc.stereo = parms.stereo;
 	desc.multiSamples = multiSamples;
