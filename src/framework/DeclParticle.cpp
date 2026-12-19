@@ -265,7 +265,7 @@ void idDeclParticle::ParseParametric( idLexer &src, idParticleParm *parm, bool n
 ================
 R_PlatformParticleCount
 
-A stage's particle count as the platform draws it: on Android two thirds of it, at least one (the app's Doom 3 BFG
+A stage's particle count as the platform draws it: on Android count / 1.75, at least one (the app's Doom 3 BFG
 port, b126e53f: Arm's best practices for the tile GPUs, whose fill rate particles' overdraw eats). The stage reads
 its count back (indexFrac divides by it), so a stage of one keeps it.
 ================
@@ -273,7 +273,7 @@ its count back (indexFrac divides by it), so a stage of one keeps it.
 static int R_PlatformParticleCount( int count ) {
 #if defined( __ANDROID__ )
 	if ( count > 1 ) {
-		return Max( 1, idMath::Ftoi( count * 0.67f ) );
+		return Max( 1, idMath::Ftoi( count / 1.75f ) );
 	}
 #endif
 	return count;
