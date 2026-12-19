@@ -28,7 +28,7 @@ int BSE_GetSegmentParticleCap(void) {
 #if defined(__ANDROID__)
 	// Match idDeclParticle's Android budget: reduce per-stage/per-effect particle fill by 1.5x.
 	if (configuredCap > 1) {
-		return Max(1, idMath::Ftoi(configuredCap * (1.0f / 1.5f)));
+		return Max(1, idMath::Ftoi(configuredCap * (1.0f / 1.75f)));
 	}
 #endif
 	return configuredCap;
