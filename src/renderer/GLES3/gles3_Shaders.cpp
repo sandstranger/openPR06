@@ -1841,16 +1841,15 @@ void main() {
 	float previousExposure = DecodeExposure( previousEncoded );
 	float ease = targetExposure > previousExposure ? rp_user1.w : rp_user2.x;
 	bool restart = rp_user2.y > 0.5 || isnan( previousExposure ) || isinf( previousExposure ) || previousEncoded <= 0.0;
-	// Advance at least one R8 code value while easing, otherwise the normalized exposure history can stick.
-	float targetEncoded = EncodeExposure( targetExposure );
-	float delta = targetEncoded - previousEncoded;
+	// Preserve the linear exposure adaptation; enforce the relative delta of one R8 log2 code value so it cannot stick.
+	float delta = targetExposure - previousExposure;
 	float stepSize = delta * ease;
-	const float minStep = 1.0 / 255.0;
+	const float minStep = previousExposure * ( kExposureLog2Range * 0.69314718056 / 255.0 );
 	if ( ease > 0.0 && abs( stepSize ) < minStep ) {
 		stepSize = sign( delta ) * min( abs( delta ), minStep );
 	}
-	float adaptedEncoded = restart ? targetEncoded : clamp( previousEncoded + stepSize, 0.0, 1.0 );
-	fragColor = vec4( adaptedEncoded, 0.0, 0.0, 1.0 );
+	float adapted = restart ? targetExposure : previousExposure + stepSize;
+	fragColor = vec4( EncodeExposure( adapted ), 0.0, 0.0, 1.0 );
 #else
 	fragColor = vec4( value, value, value, 1.0 );
 #endif
