@@ -24,9 +24,18 @@
 	(a plane in the model's space is the world plane over the rows; a vector
 	is the world vector over their transpose).
 
-	Tile GPUs: discard only in the ALPHA_TEST variants (a fragment shader
-	that may discard keeps the GPU from culling hidden fragments early), the
-	colour math in mediump, coordinates and light vectors in highp.
+	Tile GPUs (Arm's GPU best practices 10.12): a discard costs where the
+	program writes depth or stencil, which then waits for the late test. There
+	it is only the alpha test itself (the depth pre-pass, which draws the alpha
+	tested surfaces after every opaque one; the shadow casters, whose
+	gl_FragDepth already takes the late test) and the stencil volume batches'
+	scissor (off by default). Everywhere else the pass writes no depth or
+	stencil and blends (the lights, fog, particles, the post process, the
+	composites over the view): there a discard is the early out that leaves
+	the maps unread and the blend undone, the depth and stencil tests still
+	ahead of the program, so it stays; writing a neutral colour instead would
+	cost the blend. The colour math in mediump, coordinates, depth and light
+	vectors in highp.
 
 ===============================================================================
 */
@@ -625,13 +634,20 @@ void main() {
 )glsl";
 
 static const char *const gles3InteractionFS = GLES3_GLSL_SHADOW_FS GLES3_GLSL_BUMP GLES3_GLSL_MATERIAL_TEXTURE R"glsl(
+// _specularTable at ( nh, nh ) as arithmetic, no texture read on the lit pixel: Image_intrinsic.cpp's
+// R_SpecularTableImage, max( ( f - 0.75 ) * 4, 0 )^2 over 256 texels of f = x / 255, linearly filtered where the
+// lookup puts nh (texel x at ( x + 0.5 ) / 256)
+mediump float SpecularTable( mediump float nh ) {
+	mediump float t = max( clamp( nh * ( 256.0 / 255.0 ) - 0.5 / 255.0, 0.0, 1.0 ) * 4.0 - 3.0, 0.0 );
+	return t * t;
+}
 #if defined( LIGHT_SLOTS )
 uniform sampler2D u_tex1;		// bump
 uniform lowp sampler2DArray u_tex2;	// the lights' falloff images
 uniform lowp sampler2DArray u_tex3;	// their projection images
 uniform sampler2D u_tex4;		// diffuse
 uniform sampler2D u_tex5;		// specular
-uniform sampler2D u_tex6;		// specular table
+// (unit 6, the specular table: SpecularTable() computes it)
 #if !defined( PROGRAM_A ) && !defined( PROGRAM_B )
 // (with a shadow map these are GLES3_GLSL_SHADOW_FS's)
 layout(std140, binding = 0) uniform LightData { highp vec4 u_lights[1024]; };
@@ -685,7 +701,7 @@ mediump vec3 SlotLight( highp int light, vec3 lightVector, mediump vec3 halfAngl
 		specularTerm = vec3( pow( max( clamp( dot( h, n ), 0.0, 1.0 ), 0.000001 ), rp_specularParms.x ) * rp_specularParms.y );
 	} else {
 		mediump float nh = clamp( dot( normalize( halfAngle ), n ), 0.0, 1.0 );
-		specularTerm = texture( u_tex6, vec2( nh, nh ) ).rgb;
+		specularTerm = vec3( SpecularTable( nh ) );
 	}
 #endif
 	vec3 lit = max( ( diffuse + specularTerm * specular ) * ( dot( l, n ) * lightMap ) * lightColor.rgb, vec3( 0.0 ) );
@@ -757,7 +773,7 @@ uniform sampler2D u_tex3;		// light projection
 #endif
 uniform sampler2D u_tex4;		// diffuse
 uniform sampler2D u_tex5;		// specular
-uniform sampler2D u_tex6;		// specular table
+// (unit 6, the specular table: SpecularTable() computes it)
 #if defined( LIGHT_INSTANCES )
 flat in mediump vec4 v_diffuseColor;	// the instance's (RB_GLES3_DrawLightInstances)
 flat in mediump vec4 v_specularColor;
@@ -853,7 +869,7 @@ void main() {
 		specularTerm = vec3( pow( max( clamp( dot( h, n ), 0.0, 1.0 ), 0.000001 ), rp_specularParms.x ) * rp_specularParms.y );
 	} else {
 		mediump float nh = clamp( dot( normalize( v_halfAngle ), n ), 0.0, 1.0 );
-		specularTerm = texture( u_tex6, vec2( nh, nh ) ).rgb;
+		specularTerm = vec3( SpecularTable( nh ) );
 	}
 #endif
 #if defined( CEL )
@@ -1650,11 +1666,13 @@ static const char *const gles3PostCompositeFS = R"glsl(
 uniform highp sampler2D u_tex0;
 #endif
 uniform highp sampler2D u_tex1;
-uniform vec4 rp_user0;
-uniform vec4 rp_user1;
-uniform vec4 rp_user2;
-uniform vec4 rp_user3;
-uniform vec4 rp_user4;
+// the colour math in mediump (the fragment's halves on a phone's GPU: twice the ALU rate, half the registers): the
+// scene RGBA8, the bloom a few times that, the result 8 bits; rp_user4.zw and the coordinates stay highp
+uniform mediump vec4 rp_user0;
+uniform mediump vec4 rp_user1;
+uniform mediump vec4 rp_user2;
+uniform mediump vec4 rp_user3;
+uniform highp vec4 rp_user4;
 in vec2 v_texCoord;
 #if defined( PROGRAM_A )
 flat in highp float v_autoExposure;
@@ -1666,49 +1684,49 @@ layout(location = 0) inout vec4 fragColor;	// the scene's pixel on the tile, the
 #else
 layout(location = 0) out vec4 fragColor;
 #endif
-vec3 SampleBloom( vec2 uv ) {
+mediump vec3 SampleBloom( highp vec2 uv ) {
 	return max( texture( u_tex1, uv ).rgb, vec3( 0.0 ) ) * rp_user0.x;
 }
-vec3 HighlightCompress( vec3 color ) {
-	float luma = dot( color, vec3( 0.2126, 0.7152, 0.0722 ) );
-	float peak = max( max( color.r, color.g ), color.b );
-	float highlight = smoothstep( 0.98, 1.0, peak );
+mediump vec3 HighlightCompress( mediump vec3 color ) {
+	mediump float luma = dot( color, vec3( 0.2126, 0.7152, 0.0722 ) );
+	mediump float peak = max( max( color.r, color.g ), color.b );
+	mediump float highlight = smoothstep( 0.98, 1.0, peak );
 	color = mix( color, vec3( luma ), clamp( highlight * rp_user3.w, 0.0, 1.0 ) );
 	peak = max( max( color.r, color.g ), color.b );
 	if ( peak > 1.0 && rp_user4.x > 0.0 ) {
-		float compressedPeak = 1.0 + ( peak - 1.0 ) / ( 1.0 + rp_user4.x * ( peak - 1.0 ) );
+		mediump float compressedPeak = 1.0 + ( peak - 1.0 ) / ( 1.0 + rp_user4.x * ( peak - 1.0 ) );
 		color *= compressedPeak / peak;
 	}
 	return color;
 }
-vec3 ToneMapHDR( vec3 color ) {
+mediump vec3 ToneMapHDR( mediump vec3 color ) {
 	color = max( color, vec3( 0.0 ) );
 #if defined( PROGRAM_A )
-	float safeExposure = max( rp_user1.w * v_autoExposure, 0.001 );
+	mediump float safeExposure = max( rp_user1.w * v_autoExposure, 0.001 );
 #else
-	float safeExposure = max( rp_user1.w, 0.001 );
+	mediump float safeExposure = max( rp_user1.w, 0.001 );
 #endif
-	vec3 exposedColor = color * safeExposure;
-	float safeWhitePoint = max( rp_user2.x, 1.0 );
-	float shoulderStart = 0.5;
-	float exposedWhitePoint = max( safeWhitePoint * safeExposure, 1.0 );
-	float shoulderRange = exposedWhitePoint - shoulderStart;
-	float curvature = 1.0 / ( 1.0 - shoulderStart ) - 1.0 / shoulderRange;
-	vec3 shoulderT = max( exposedColor - vec3( shoulderStart ), vec3( 0.0 ) );
-	vec3 shoulderColor = vec3( shoulderStart ) + shoulderT / ( vec3( 1.0 ) + curvature * shoulderT );
-	vec3 mappedColor = mix( exposedColor, shoulderColor, step( vec3( shoulderStart ), exposedColor ) );
+	mediump vec3 exposedColor = color * safeExposure;
+	mediump float safeWhitePoint = max( rp_user2.x, 1.0 );
+	const mediump float shoulderStart = 0.5;
+	mediump float exposedWhitePoint = max( safeWhitePoint * safeExposure, 1.0 );
+	mediump float shoulderRange = exposedWhitePoint - shoulderStart;
+	mediump float curvature = 1.0 / ( 1.0 - shoulderStart ) - 1.0 / shoulderRange;
+	mediump vec3 shoulderT = max( exposedColor - vec3( shoulderStart ), vec3( 0.0 ) );
+	mediump vec3 shoulderColor = vec3( shoulderStart ) + shoulderT / ( vec3( 1.0 ) + curvature * shoulderT );
+	mediump vec3 mappedColor = mix( exposedColor, shoulderColor, step( vec3( shoulderStart ), exposedColor ) );
 	return clamp( HighlightCompress( mappedColor ), 0.0, 1.0 );
 }
-vec3 ApplyColorAdjustments( vec3 color ) {
+mediump vec3 ApplyColorAdjustments( mediump vec3 color ) {
 	color = max( color + vec3( rp_user2.y ), vec3( 0.0 ) );
 	if ( abs( rp_user2.z - 1.0 ) > 1.0e-4 ) {
 		color = pow( color, vec3( 1.0 / max( rp_user2.z, 0.001 ) ) );
 	}
 	color *= rp_user2.w;
-	float luma = dot( color, vec3( 0.2126, 0.7152, 0.0722 ) );
-	float maxChannel = max( max( color.r, color.g ), color.b );
-	float minChannel = min( min( color.r, color.g ), color.b );
-	float vibranceMix = clamp( 1.0 + rp_user3.x * ( 1.0 - ( maxChannel - minChannel ) ), 0.0, 2.0 );
+	mediump float luma = dot( color, vec3( 0.2126, 0.7152, 0.0722 ) );
+	mediump float maxChannel = max( max( color.r, color.g ), color.b );
+	mediump float minChannel = min( min( color.r, color.g ), color.b );
+	mediump float vibranceMix = clamp( 1.0 + rp_user3.x * ( 1.0 - ( maxChannel - minChannel ) ), 0.0, 2.0 );
 	color = mix( vec3( luma ), color, vibranceMix );
 	luma = dot( color, vec3( 0.2126, 0.7152, 0.0722 ) );
 	color = mix( vec3( luma ), color, rp_user3.y );
@@ -1735,17 +1753,17 @@ vec3 DebugHeatmap( float scenePeak ) {
 }
 void main() {
 #if defined( FRAMEBUFFER_FETCH )
-	vec4 sceneSample = fragColor;
+	mediump vec4 sceneSample = fragColor;
 #else
-	vec4 sceneSample = texture( u_tex0, v_texCoord );
+	mediump vec4 sceneSample = texture( u_tex0, v_texCoord );
 #endif
-	vec3 sceneColor = max( sceneSample.rgb, vec3( 0.0 ) );
-	vec3 color = sceneColor;
+	mediump vec3 sceneColor = max( sceneSample.rgb, vec3( 0.0 ) );
+	mediump vec3 color = sceneColor;
 	if ( rp_user1.y > 0.0001 ) {
 		color += SampleBloom( v_texCoord / rp_user4.zw ) * rp_user1.y;
 	}
 	if ( rp_user4.y > 0.5 ) {
-		float scenePeak = max( max( sceneColor.r, sceneColor.g ), sceneColor.b );
+		mediump float scenePeak = max( max( sceneColor.r, sceneColor.g ), sceneColor.b );
 		if ( rp_user4.y > 1.5 ) {
 			fragColor = vec4( vec3( clamp( ( log2( max( scenePeak, 0.0001 ) ) + 10.0 ) / 10.0, 0.0, 1.0 ) ), sceneSample.a );
 		} else {
@@ -4279,56 +4297,30 @@ layout(location = 0) out vec4 fragColor;
 #define invTexSize rp_post0.xy
 #define invLowResSize rp_post0.zw
 #define sharpenAmount rp_post1.x
-// the scene's own edge where the copy of it clamped
+// the scene's own edge where the copy of it clamped. Its region lies texel for texel in the texture (its corner a whole
+// texel) and the texture filters linearly: one lookup is the scene's bilinear upsample at uv, its edge texels repeated
+// past half a texel in (the hand-made four-tap bilinear this replaced read 4 x 9 texels a pixel, the same values)
 vec4 Scene( vec2 uv ) {
 	return texture( u_tex0, clamp( uv, 0.5 * invLowResSize, 1.0 - 0.5 * invLowResSize ) * rp_post2.xy + rp_post2.zw );
-}
-vec3 SampleLowRes( vec2 uv ) {
-	vec2 lowInv = max( invLowResSize, vec2( 0.000001, 0.000001 ) );
-	vec2 lowSize = 1.0 / lowInv;
-
-	vec2 p = uv * lowSize - vec2( 0.5, 0.5 );
-	vec2 i = floor( p );
-	vec2 f = p - i;
-
-	vec2 uv00 = ( i + vec2( 0.5, 0.5 ) ) * lowInv;
-	vec2 uv10 = uv00 + vec2( lowInv.x, 0.0 );
-	vec2 uv01 = uv00 + vec2( 0.0, lowInv.y );
-	vec2 uv11 = uv00 + lowInv;
-
-	uv00 = clamp( uv00, vec2( 0.0, 0.0 ), vec2( 1.0, 1.0 ) );
-	uv10 = clamp( uv10, vec2( 0.0, 0.0 ), vec2( 1.0, 1.0 ) );
-	uv01 = clamp( uv01, vec2( 0.0, 0.0 ), vec2( 1.0, 1.0 ) );
-	uv11 = clamp( uv11, vec2( 0.0, 0.0 ), vec2( 1.0, 1.0 ) );
-
-	vec3 c00 = Scene( uv00 ).rgb;
-	vec3 c10 = Scene( uv10 ).rgb;
-	vec3 c01 = Scene( uv01 ).rgb;
-	vec3 c11 = Scene( uv11 ).rgb;
-
-	vec3 c0 = mix( c00, c10, f.x );
-	vec3 c1 = mix( c01, c11, f.x );
-	return mix( c0, c1, f.y );
 }
 
 void main() {
 	vec2 uv = v_texCoord;
 	vec4 scene = Scene( uv );
-
-	vec3 center = SampleLowRes( uv );
 	if ( sharpenAmount <= 0.0001 ) {
-		fragColor = vec4( center, scene.a );
+		fragColor = scene;
 		return;
 	}
 
-	vec3 north = SampleLowRes( uv + vec2( 0.0, invTexSize.y ) );
-	vec3 south = SampleLowRes( uv - vec2( 0.0, invTexSize.y ) );
-	vec3 east = SampleLowRes( uv + vec2( invTexSize.x, 0.0 ) );
-	vec3 west = SampleLowRes( uv - vec2( invTexSize.x, 0.0 ) );
-	vec3 northEast = SampleLowRes( uv + vec2( invTexSize.x, invTexSize.y ) );
-	vec3 northWest = SampleLowRes( uv + vec2( -invTexSize.x, invTexSize.y ) );
-	vec3 southEast = SampleLowRes( uv + vec2( invTexSize.x, -invTexSize.y ) );
-	vec3 southWest = SampleLowRes( uv + vec2( -invTexSize.x, -invTexSize.y ) );
+	vec3 center = scene.rgb;
+	vec3 north = Scene( uv + vec2( 0.0, invTexSize.y ) ).rgb;
+	vec3 south = Scene( uv - vec2( 0.0, invTexSize.y ) ).rgb;
+	vec3 east = Scene( uv + vec2( invTexSize.x, 0.0 ) ).rgb;
+	vec3 west = Scene( uv - vec2( invTexSize.x, 0.0 ) ).rgb;
+	vec3 northEast = Scene( uv + vec2( invTexSize.x, invTexSize.y ) ).rgb;
+	vec3 northWest = Scene( uv + vec2( -invTexSize.x, invTexSize.y ) ).rgb;
+	vec3 southEast = Scene( uv + vec2( invTexSize.x, -invTexSize.y ) ).rgb;
+	vec3 southWest = Scene( uv + vec2( -invTexSize.x, -invTexSize.y ) ).rgb;
 
 	vec3 blur = ( center * 4.0 +
 		( north + south + east + west ) * 2.0 +

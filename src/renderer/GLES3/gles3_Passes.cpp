@@ -1505,16 +1505,26 @@ void RB_GLES3_FillDepthBuffer( drawSurf_t **drawSurfs, int numDrawSurfs ) {
 	}
 	// the alpha tested surfaces of one geometry and material as instances
 	RB_GLES3_BuildPassGroups( drawSurfs, numDrawSurfs, GLES3_PASS_DEPTH_PERFORATED, gles3DepthHandled );
-	for ( int i = 0; i < numDrawSurfs; i++ ) {
-		if ( gles3DepthHandled[i] ) {
-			continue;
-		}
-		const drawSurf_t *surf = drawSurfs[i];
-		drawSurf_t copy;
-		bool began;
-		if ( RB_GLES3_PassGroupBegin( i, surf, copy, began ) ) {
-			RB_GLES3_T_FillDepthBuffer( surf );
-			RB_GLES3_PassGroupEnd( began );
+	// the opaque surfaces left (the view weapon, posed and deformed models) before every alpha tested one: the alpha
+	// test's discard leaves its fragments' depth to the late test, and those behind what is already drawn are rejected
+	// before their program runs (Arm's GPU best practices, 10.12). The depth is the nearest whatever the order; the
+	// groups hold alpha tested surfaces alone
+	for ( int perforated = 0; perforated < 2; perforated++ ) {
+		for ( int i = 0; i < numDrawSurfs; i++ ) {
+			if ( gles3DepthHandled[i] ) {
+				continue;
+			}
+			const drawSurf_t *surf = drawSurfs[i];
+			if ( ( surf->material != NULL && surf->material->Coverage() == MC_PERFORATED ) != ( perforated != 0 ) ) {
+				continue;
+			}
+			gles3DepthHandled[i] = true;
+			drawSurf_t copy;
+			bool began;
+			if ( RB_GLES3_PassGroupBegin( i, surf, copy, began ) ) {
+				RB_GLES3_T_FillDepthBuffer( surf );
+				RB_GLES3_PassGroupEnd( began );
+			}
 		}
 	}
 	GL_Cull( CT_FRONT_SIDED );

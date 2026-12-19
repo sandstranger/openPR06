@@ -175,6 +175,21 @@ Every step above is written; none was run on a device before it was committed (t
   gather (and its tiles) at a quarter of the view, half at r_dofQuality 3 (`gatherReduction` in DepthOfFieldCore.h,
   2 under OPR06_GLES3); the cel world depth at a quarter. Unchanged: the scene, SMAA, temporal AA, the post chain,
   the motion vectors, the volumetric targets, glow.
+- Shaders for the tile, discard audit (2026-12-19, compiled + glslang, not yet run on a device). Every discard was
+  looked at against Arm's 10.12 (a discard costs where the program writes depth or stencil: those wait for the late
+  test). Kept, being the alpha test itself: the depth pre-pass's ALPHA_TEST (and its alpha to coverage variant) and
+  the shadow casters' (their gl_FragDepth takes the late test anyway: linear depth in D16, kept on purpose). Kept as
+  the early out they are, in passes that write no depth or stencil and blend: the lights' (dark light, facing away,
+  scissor and triangle mask of light instances, the diffuse alpha), soft particles, SSAO/cel/volumetric/DoF
+  composites, motion vectors, SMAA (its targets cleared on the tile), the volumetric march, translucent moments,
+  heat haze, PREY's lit programs; a neutral colour there would cost the blend. The stencil volume batches' scissor
+  (off by default) left. Changed: the depth pre-pass draws the opaque surfaces it has left (the view weapon, posed
+  and deformed models) before every alpha tested one, so the alpha tested fragments behind them fail the early test;
+  the interaction's _specularTable (r_correctspecular 0) is arithmetic (SpecularTable(): the same ramp at the texel
+  the linear lookup filters, within 1/255 of the RGBA8 table), one dependent fetch a lit pixel less; the bloom/tone
+  mapping composite's colour math mediump (full screen, the coordinates highp); r_resolutionScaleMode 2's sharpen
+  reads 9 texels a pixel instead of 36 (its hand-made four-tap bilinear was the hardware's linear filter at the same
+  clamped coordinates).
 - No copy of the scene for the composite (2026-12-14, not yet run on a device): with bloom or tone mapping alone and
   EXT_shader_framebuffer_fetch (coherent, or the non-coherent one with glFramebufferFetchBarrierEXT) on a target
   without samples, the bloom and the exposure read the scene's own colour texture and the composite reads its pixel
