@@ -1832,7 +1832,7 @@ void main() {
 	}
 #if defined( PROGRAM_B )
 	if ( isnan( value ) ) {
-		value = 0.0;
+		value = EncodeLogLuminance( 0.0 );
 	}
 	float logAverageLuminance = DecodeLogLuminance( value );
 	float averageLuminance = max( exp( clamp( logAverageLuminance, -16.0, 16.0 ) ), 0.0001 );
