@@ -31,7 +31,7 @@
 	  maps the sum (bloom.fs).
 
 	Auto exposure (r_hdrAutoExposure, with tone mapping): the log luminance of
-	the copy quartered a side a pass down to one R16F texel, read back through a ring of pixel
+	the copy quartered a side a pass down to one R8 texel: logarithmic luminance and exposure are encoded to UNORM8
 	pack buffers whose fences are only polled (a reading from a few frames
 	ago, never a stall), and adapted as the GL module does.
 
@@ -319,7 +319,7 @@ struct gles3MotionFrame_t {
 };
 
 // auto exposure (draw_common.cpp's rbHDR*) on the GPU alone: the luminance pyramid's last level eases the exposure
-// from one of these 1x1 R16F targets into the other and the composite reads
+// from one of these 1x1 R8 targets into the other (log-encoded) and the composite decodes
 // it in its vertex shader. No readback, no fence, no mapped buffer: the CPU never waits for nor polls the GPU for it.
 // Held across frames like the depth of field focus (RB_GLES3_PostAgeHeldTargets)
 static GLuint					gles3ExposureTexture[2];
@@ -761,8 +761,8 @@ static bool RB_GLES3_DrawBloomLevels( const gles3PostScene_t &scene, int viewWid
 ====================
 RB_GLES3_UpdateAutoExposure
 
-draw_common.cpp's RB_UpdateHDRAutoExposure on the tile, all of it on the GPU: the log luminance pyramid (R16F), and
-its last level, the one texel, eases the exposure from the last frame's into the other of the two R16F targets
+draw_common.cpp's RB_UpdateHDRAutoExposure on the tile, all of it on the GPU: the log luminance pyramid (R8-encoded), and
+its last level, the one texel, eases the log-encoded exposure from the last frame's into the other of the two R8 targets
 (postLuminance's PROGRAM_B). Returns the texture whose r is the adapted exposure, for the composite to read; 0: none,
 the exposure is r_hdrExposure alone. Nothing is read back to the CPU: no fence to poll, no buffer to map, and the
 exposure is this frame's luminance instead of one a frame or more old.
@@ -780,9 +780,9 @@ static bool RB_GLES3_ExposureTarget( int index ) {
 		glGenFramebuffers( 1, &gles3ExposureFbo[index] );
 	}
 	if ( gles3ExposureTexture[index] == 0 ) {
-		// R16F: the adaptation takes at least a half float's step a frame (postLuminance), so it never sticks short of
-		// its target
-		const gles3TargetDesc_t desc = { false, 1, 1, GL_R16F, 0, false, false };
+		// R8 stores log2(exposure) over the complete supported 0.01..32 range; postLuminance advances by at least one code
+		// value when easing so quantization cannot leave the adaptation permanently short of its target.
+		const gles3TargetDesc_t desc = { false, 1, 1, GL_R8, 0, false, false };
 		gles3ExposureTexture[index] = R_GLES3_AcquireTarget( desc, "auto exposure" );
 		if ( gles3ExposureTexture[index] == 0 ) {
 			return false;
@@ -790,7 +790,7 @@ static bool RB_GLES3_ExposureTarget( int index ) {
 		R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3ExposureFbo[index] );
 		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gles3ExposureTexture[index], 0 );
 		if ( glCheckFramebufferStatus( GL_FRAMEBUFFER ) != GL_FRAMEBUFFER_COMPLETE ) {
-			common->Warning( "GLES3: no auto exposure: the context renders into no R16F target" );
+			common->Warning( "GLES3: no auto exposure: the context renders into no R8 target" );
 			R_GLES3_ReleaseTarget( gles3ExposureTexture[index], false );
 			gles3ExposureTexture[index] = 0;
 			gles3ExposureBroken = true;
@@ -864,7 +864,7 @@ static GLuint RB_GLES3_UpdateAutoExposure( const gles3PostScene_t &scene, int vi
 			R_GLES3_SetParm( RP_USER_1, r_hdrKeyValue.GetFloat(), minExposure, maxExposure, easeUp );
 			R_GLES3_SetParm( RP_USER_2, easeDown, restart ? 1.0f : 0.0f, 0.0f, 0.0f );
 		} else {
-			if ( !RB_GLES3_PostTarget( target, levelWidth[level], levelHeight[level], GL_R16F, "auto exposure" ) ) {
+			if ( !RB_GLES3_PostTarget( target, levelWidth[level], levelHeight[level], GL_R8, "auto exposure" ) ) {
 				return previous;
 			}
 			RB_GLES3_PostBeginPass( target );
@@ -894,7 +894,8 @@ static GLuint RB_GLES3_UpdateAutoExposure( const gles3PostScene_t &scene, int vi
 		// request only)
 		float texel[4] = {};
 		glReadPixels( 0, 0, 1, 1, GL_RGBA, GL_FLOAT, texel );
-		common->Printf( "GLES3 HDR: adapted=%.7f effective=%.7f\n", texel[0], r_hdrExposure.GetFloat() * texel[0] );
+		const float adaptedExposure = idMath::Exp( ( texel[0] * 12.0f - 7.0f ) * idMath::LN_2 );
+		common->Printf( "GLES3 HDR: adapted=%.7f effective=%.7f\n", adaptedExposure, r_hdrExposure.GetFloat() * adaptedExposure );
 	}
 	return gles3ExposureTexture[next];
 }
@@ -1028,8 +1029,8 @@ static bool RB_GLES3_DofFocusTarget( int index ) {
 		glGenFramebuffers( 1, &gles3DofFocusFbo[index] );
 	}
 	if ( gles3DofFocusTexture[index] == 0 ) {
-		// FocusPass writes the log2 focus distance in .r, every reader takes .r alone (FocusDistance, the history)
-		const gles3TargetDesc_t desc = { false, 1, 1, GL_R16F, 0, false, false };
+		// FocusPass stores log2(distance) normalized over [0, 16], preserving 1..65536 world units in R8.
+		const gles3TargetDesc_t desc = { false, 1, 1, GL_R8, 0, false, false };
 		gles3DofFocusTexture[index] = R_GLES3_AcquireTarget( desc, "depth of field focus" );
 		if ( gles3DofFocusTexture[index] == 0 ) {
 			return false;
