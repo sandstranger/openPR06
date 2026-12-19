@@ -1276,7 +1276,40 @@ framebuffer. Without any, the frame draws straight into the window: no frame tar
 back and writing the window.
 ====================
 */
+/*
+====================
+R_GLES3_WindowHasStencil
+
+Whether the window has the stencil PREY's shadow volumes, the lights' depth bounds and the depth pass need: asked of the
+window itself once a context. glConfig cannot tell (RenderSystem_init.cpp takes 8 bits where the context reports none);
+a window without one (a D16 window, 2026-12-18) drew every frame without a target with no stencil shadow at all. Then
+every frame goes through the frame target, whose depth stencil is its own.
+====================
+*/
+static int	gles3WindowStencilBits = -1;
+static int	gles3WindowStencilGeneration = -1;
+
+static bool R_GLES3_WindowHasStencil( void ) {
+	if ( gles3WindowStencilGeneration != tr.glContextGeneration ) {
+		gles3WindowStencilGeneration = tr.glContextGeneration;
+		GLint previous = 0;
+		glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &previous );
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, 0 );
+		GLint bits = 0;
+		glGetFramebufferAttachmentParameteriv( GL_DRAW_FRAMEBUFFER, GL_STENCIL, GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE, &bits );
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, static_cast<GLuint>( previous ) );
+		gles3WindowStencilBits = bits;
+		if ( bits <= 0 ) {
+			common->Printf( "GLES3: the window has no stencil: every frame draws into the frame target (stencil shadows)\n" );
+		}
+	}
+	return gles3WindowStencilBits > 0;
+}
+
 static bool RB_GLES3_FrameTargetNeeded( const emptyCommand_t *cmds ) {
+	if ( !R_GLES3_WindowHasStencil() ) {
+		return true;
+	}
 	gles3MsaaMode_t mode;
 	if ( R_GLES3_FrameSamples( mode ) > 0 || tr.takingScreenshot || RB_GLES3_PostNeedsFrameTarget()
 			|| R_SoftParticlesEnabled() || R_HeatHazeDepthRejectCaptures() ) {
@@ -1349,7 +1382,7 @@ second view of the world with effects, the CRT, a screenshot), and the frame end
 ====================
 */
 bool RB_GLES3_FrameCanMoveToWindow( void ) {
-	if ( !r_gles3LateWindow.GetBool() || !r_gles3WindowFrames.GetBool() || backEnd.renderTexture != NULL || gles3NumCaptures > 0
+	if ( !r_gles3LateWindow.GetBool() || !r_gles3WindowFrames.GetBool() || !R_GLES3_WindowHasStencil() || backEnd.renderTexture != NULL || gles3NumCaptures > 0
 			|| ( gles3SceneActive && ( gles3SceneSMAA || gles3SceneTemporal ) ) || tr.takingScreenshot || ( !gles3Frame.active && !gles3SceneActive ) || RB_TileOffsetX() != 0 || RB_TileOffsetY() != 0
 			|| ( r_crt.GetBool() && r_crtAmount.GetFloat() > 0.001f && !r_skipPostProcess.GetBool() ) ) {
 		return false;
@@ -1509,7 +1542,7 @@ path is deliberately left alone: its colour is already a resolved texture and th
 ====================
 */
 bool RB_GLES3_FrameCanResolveToWindowFetch( void ) {
-	return gles3Frame.active && backEnd.renderTexture == NULL && !gles3SceneActive && gles3NumCaptures == 0
+	return gles3Frame.active && backEnd.renderTexture == NULL && !gles3SceneActive && gles3NumCaptures == 0 && R_GLES3_WindowHasStencil()
 		&& gles3Frame.mode == GLES3_MSAA_RENDERBUFFERS && gles3Frame.samples > 1
 		&& R_GLES3_FramebufferFetchMode() != 0;
 }
