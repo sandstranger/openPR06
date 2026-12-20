@@ -2,9 +2,8 @@
  * The engine's side of the com.mobilerpgpack.phone launcher (OPR06_APP_LAUNCHER, src/sys/android/android_main.cpp):
  *
  *   OPR06_Android_PrepareStart    before common->Init: the paths the launcher gave (opr06_launcher.cpp) as the
- *                                 Android host reads them -- the native library directory, the save root and the
- *                                 cache root (fs_cachepath: the app's cache) in its environment variables, the PREY
- *                                 folder as the working directory (fs_basepath)
+ *                                 Android host reads them -- the native library directory and the save root in its
+ *                                 environment variables, the PREY folder as the working directory (fs_basepath)
  *   OPR06_Android_EngineStarted   after common->Init (the configs are read): the keys of the launcher's on-screen
  *                                 buttons, bound once (PreyControlsLayout.kt)
  *   OPR06_Android_EngineFrame     after every frame: what the launcher asks (needToShowScreenControls & co.)
@@ -34,21 +33,13 @@ void OPR06_Android_PrepareStart(void) {
 		setenv(OPENQ4_ANDROID_SAVE_ROOT_ENV, userFolder.c_str(), 1);
 	}
 
-	// fs_cachepath (Sys_DefaultCachePath): the generated/ tree -- the ASTC .bimage files and the rest the engine can
-	// make again -- in the app's cache. Without it fs_cachepath fell back to fs_savepath, the user folder.
-	const std::string cacheFolder = OPR06_Android_CacheFolderPath();
-	if (!cacheFolder.empty()) {
-		mkdir(cacheFolder.c_str(), 0777);
-		setenv("OPENPR06_ANDROID_CACHE_ROOT", cacheFolder.c_str(), 1);
-	}
-
 	const std::string gameData = OPR06_Android_GameDataPath();
 	if (!gameData.empty() && chdir(gameData.c_str()) != 0) {
 		__android_log_print(ANDROID_LOG_ERROR, OPR06_LOG_TAG, "can't enter the PREY folder %s: %s", gameData.c_str(),
 			strerror(errno));
 	}
-	__android_log_print(ANDROID_LOG_INFO, OPR06_LOG_TAG, "PREY folder %s, user folder %s, cache %s, native libraries %s",
-		gameData.c_str(), userFolder.c_str(), cacheFolder.c_str(), nativeLibs.c_str());
+	__android_log_print(ANDROID_LOG_INFO, OPR06_LOG_TAG, "PREY folder %s, user folder %s, native libraries %s",
+		gameData.c_str(), userFolder.c_str(), nativeLibs.c_str());
 }
 
 /*

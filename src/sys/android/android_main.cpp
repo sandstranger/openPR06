@@ -352,6 +352,17 @@ const char *Sys_DefaultCachePath( void ) {
 		}
 		return cachepath.c_str();
 	}
+#if defined( OPR06_APP_LAUNCHER )
+	// the app's cache (context.cacheDir, through SDL): fs_cachepath, the generated/ tree -- the ASTC .bimage files and
+	// the rest the engine can make again. Without a root fs_cachepath fell back to fs_savepath, the user folder.
+	const char *appCache = SDL_GetAndroidCachePath();
+	if ( appCache != NULL && appCache[0] == '/' ) {
+		cachepath = appCache;
+		cachepath += "/openpr06_cache";
+		mkdir( cachepath.c_str(), 0777 );
+		return cachepath.c_str();
+	}
+#endif
 	cachepath.Clear();
 	return cachepath.c_str();
 }
