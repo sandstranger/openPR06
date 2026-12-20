@@ -1970,6 +1970,17 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 	// upload any image loads that have completed
 	//globalImages->CompleteBackgroundImageLoads();
 
+	// the frame's image regions (UploadImageRegion with the render thread's context) before any of its passes: in place,
+	// one between two draws sampling the image would end the render pass they draw in
+	for ( const emptyCommand_t *upload = cmds; upload != NULL; upload = (const emptyCommand_t *)upload->next ) {
+		if ( upload->commandId == RC_UPLOAD_IMAGE_REGION ) {
+			const uploadImageRegionCommand_t *region = (const uploadImageRegionCommand_t *)upload;
+			if ( region->image != NULL ) {
+				region->image->SubImageUpload( 0, region->x, region->y, 0, region->width, region->height, region->data );
+			}
+		}
+	}
+
 	for ( ; cmds ; cmds = (const emptyCommand_t *)cmds->next ) {
 #if defined( OPR06_GLES3 )
 		// the tile renderer's capture targets begin and end between commands (GLES3/gles3_Targets.cpp)
@@ -1977,7 +1988,7 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 		RB_GLES3_BeforeBackEndCommand( cmds );
 #endif
 		if ( pendingSharedSubview != NULL
-				&& cmds->commandId != RC_COPY_RENDER ) {
+				&& cmds->commandId != RC_COPY_RENDER && cmds->commandId != RC_UPLOAD_IMAGE_REGION ) {
 			if ( pendingSharedSubview->backendOutcome[
 					CLASSIC_SUBVIEW_DOMAIN_BACKEND_GL]
 					== CLASSIC_SUBVIEW_DOMAIN_BACKEND_UNRECORDED ) {
@@ -1990,6 +2001,7 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 		}
 		switch ( cmds->commandId ) {
 		case RC_NOP:
+		case RC_UPLOAD_IMAGE_REGION:	// (made above, before the frame's passes)
 			break;
 		case RC_DRAW_VIEW: {
 			const viewDef_t *drawView = ((const drawSurfsCommand_t *)cmds)->viewDef;

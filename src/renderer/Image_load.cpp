@@ -770,16 +770,26 @@ callers keep their own copy of the texels to widen a rectangle to the blocks it
 touches.
 ========================
 */
+int R_AstcRectangleBytes( int width, int height ) {
+	return static_cast<int>( astctex::LevelSize( width, height, astctex::Footprint{ 4, 4 } ) );
+}
+
+bool R_EncodeAstcRectangle( int width, int height, const byte *rgba, int rowPitch, byte *blocks ) {
+	if ( rgba == NULL || blocks == NULL || width <= 0 || height <= 0 || ( ( width | height ) & 3 ) != 0 ) {
+		return false;
+	}
+	const size_t pitch = static_cast<size_t>( rowPitch != 0 ? rowPitch : width ) * 4;
+	return astctex::Encode( rgba, width, height, pitch, astctex::Order::RGBA, astctex::Footprint{ 4, 4 }, astctex::Content::Color,
+		astctex::IsOpaque( rgba, width, height, pitch ), blocks );
+}
+
 bool R_UploadAstcRectangle( idImage *image, int x, int y, int width, int height, const byte *rgba, int rowPitch ) {
 	if ( image == NULL || rgba == NULL || image->GetOpts().format != FMT_ASTC_4x4 || width <= 0 || height <= 0 ||
 			( ( x | y | width | height ) & 3 ) != 0 ) {
 		return false;
 	}
-	const size_t pitch = static_cast<size_t>( rowPitch != 0 ? rowPitch : width ) * 4;
-	const astctex::Footprint footprint{ 4, 4 };
-	std::vector<byte> blocks( astctex::LevelSize( width, height, footprint ) );
-	if ( !astctex::Encode( rgba, width, height, pitch, astctex::Order::RGBA, footprint, astctex::Content::Color,
-			astctex::IsOpaque( rgba, width, height, pitch ), blocks.data() ) ) {
+	std::vector<byte> blocks( static_cast<size_t>( R_AstcRectangleBytes( width, height ) ) );
+	if ( !R_EncodeAstcRectangle( width, height, rgba, rowPitch, blocks.data() ) ) {
 		return false;
 	}
 	image->SubImageUpload( 0, x, y, 0, width, height, blocks.data() );

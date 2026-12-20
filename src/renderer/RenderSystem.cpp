@@ -2803,8 +2803,27 @@ bool idRenderSystemLocal::UploadImage( const char *imageName, const byte *data, 
 idRenderSystemLocal::UploadImageRegion
 ===============
 */
+// RC_UPLOAD_IMAGE_REGION: bytes of the region's data after the command in the frame's memory, run by the render thread
+static uploadImageRegionCommand_t *R_QueueImageRegion( idImage *image, int x, int y, int width, int height, int bytes ) {
+	uploadImageRegionCommand_t *cmd = (uploadImageRegionCommand_t *)R_GetCommandBuffer( sizeof( *cmd ) + bytes );
+	cmd->commandId = RC_UPLOAD_IMAGE_REGION;
+	cmd->image = image;
+	cmd->x = x;
+	cmd->y = y;
+	cmd->width = width;
+	cmd->height = height;
+	cmd->data = reinterpret_cast<const byte *>( cmd + 1 );
+	return cmd;
+}
+
 bool idRenderSystemLocal::UploadImageRegion( const char *imageName, const byte *data, int x, int y, int width, int height, int rowPitch ) {
-	R_RenderThread_Sync( "image" );
+	// the GL render thread has the context: the region goes with the frame's commands (RC_UPLOAD_IMAGE_REGION). Here the
+	// main thread waited for the frame in flight and took the context back for it, a glyph of the retained interface's
+	// atlas or of a font at a time.
+	const bool queued = frameData != NULL && R_RendererUpload_DeferringGL();
+	if ( !queued ) {
+		R_RenderThread_Sync( "image" );
+	}
 	idImage *image = globalImages->GetImage( imageName );
 	if ( image == NULL || data == NULL || !image->IsLoaded() ) {
 		return false;
@@ -2820,6 +2839,17 @@ bool idRenderSystemLocal::UploadImageRegion( const char *imageName, const byte *
 				rowPitch < 0 || ( rowPitch != 0 && rowPitch < width ) ) {
 			return false;
 		}
+		if ( queued ) {
+			if ( ( ( x | y | width | height ) & 3 ) != 0 ) {
+				return false;
+			}
+			uploadImageRegionCommand_t *cmd = R_QueueImageRegion( image, x, y, width, height, R_AstcRectangleBytes( width, height ) );
+			if ( !R_EncodeAstcRectangle( width, height, data, rowPitch, const_cast<byte *>( cmd->data ) ) ) {
+				cmd->image = NULL;	// (a command that uploads nothing)
+				return false;
+			}
+			return true;
+		}
 		return R_UploadAstcRectangle( image, x, y, width, height, data, rowPitch );
 	}
 #endif
@@ -2830,6 +2860,15 @@ bool idRenderSystemLocal::UploadImageRegion( const char *imageName, const byte *
 	if ( x < 0 || y < 0 || width <= 0 || height <= 0 || width > opts.width - x || height > opts.height - y ||
 			rowPitch < 0 || ( rowPitch != 0 && rowPitch < width ) ) {
 		return false;
+	}
+	if ( queued ) {
+		uploadImageRegionCommand_t *cmd = R_QueueImageRegion( image, x, y, width, height, width * height * 4 );
+		byte *packed = const_cast<byte *>( cmd->data );
+		const int pitch = rowPitch != 0 ? rowPitch : width;
+		for ( int row = 0; row < height; row++ ) {
+			memcpy( packed + row * width * 4, data + row * pitch * 4, width * 4 );
+		}
+		return true;
 	}
 	// A rectangle of a wider image is packed first: its rows are small, and no
 	// backend then depends on a row pitch (OpenGL ES 2 has no unpack row length).

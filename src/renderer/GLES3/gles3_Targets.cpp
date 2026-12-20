@@ -1273,6 +1273,7 @@ static bool R_GLES3_SurfaceDepthReadAhead( const emptyCommand_t *cmd, bool intoR
 			case RC_SET_POSTPROCESS_SOURCE_COLOR_SPACE:
 			case RC_SET_POSTPROCESS_SMAA_QUALITY:
 			case RC_DRAW_SPECIAL_EFFECTS:
+			case RC_UPLOAD_IMAGE_REGION:
 				break;
 			default:
 				return true;	// resolves, VR targets, the temporal presentation: kept
@@ -1506,6 +1507,7 @@ bool RB_GLES3_FrameCanMoveToWindow( void ) {
 			case RC_SET_POSTPROCESS_SOURCE_SIZE:
 			case RC_SET_POSTPROCESS_SOURCE_COLOR_SPACE:
 			case RC_SET_POSTPROCESS_SMAA_QUALITY:
+			case RC_UPLOAD_IMAGE_REGION:
 				break;
 			default:
 				return false;

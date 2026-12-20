@@ -632,7 +632,8 @@ typedef enum {
 	RC_SWAP_BUFFERS,	// can't just assume swap at end of list because
 						// of forced list submission before syncs
 	RC_VR_TARGET,		// openQ4: switch the frame's default target (VR eye / virtual screen)
-	RC_PRESENT_SCALED_SCENE	// openQ4: r_resolutionScaleMode upscale of the game's below-native scene
+	RC_PRESENT_SCALED_SCENE,	// openQ4: r_resolutionScaleMode upscale of the game's below-native scene
+	RC_UPLOAD_IMAGE_REGION	// a region of a runtime image uploaded by the render thread, in the commands' order
 } renderCommand_t;
 
 typedef struct {
@@ -675,6 +676,16 @@ typedef struct {
 	// left is not finished again and nothing is cleared
 	bool	revisit;
 } vrTargetCommand_t;
+
+// idRenderSystemLocal::UploadImageRegion while the GL render thread has the context (the retained interface's atlas, a
+// font's glyphs): the main thread took the context back for the upload and waited for the frame in flight before it; the
+// region goes with the frame's commands instead, the pixels (or ASTC blocks) after the command in the frame's memory
+typedef struct {
+	renderCommand_t		commandId, *next;
+	idImage	*image;
+	int		x, y, width, height;
+	const byte	*data;
+} uploadImageRegionCommand_t;
 
 typedef struct {
 	renderCommand_t		commandId, *next;

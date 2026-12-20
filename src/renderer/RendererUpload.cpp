@@ -390,9 +390,12 @@ void idBufferAllocator::ExecuteDeferred( void ) {
 		R_GLStateCache_InvalidateBufferBinding( GL_ARRAY_BUFFER, "renderer upload deferred static buffers" );
 		R_GLStateCache_InvalidateBufferBinding( GL_ELEMENT_ARRAY_BUFFER, "renderer upload deferred static buffers" );
 	}
-	if ( deferred && reserve < 128 ) {
-		unsigned int names[256];
-		const int count = static_cast<int>( 256 - reserve );
+	// names only (no storage: free). The front end of one frame took more than 256 when it met new surfaces (a new area,
+	// shadow maps turned on: the casters' caches) and made the rest with GL on the main thread, the context taken back
+	// from the render thread for each (glRenderThreadCalls)
+	if ( deferred && reserve < 1024 ) {
+		static unsigned int names[2048];
+		const int count = static_cast<int>( 2048 - reserve );
 		glGenBuffersARB( count, names );
 		std::lock_guard<std::mutex> lock( deferredMutex );
 		for ( int i = 0; i < count; ++i ) {
@@ -1893,6 +1896,10 @@ int R_RendererUpload_FrameBufferIndex( void ) {
 
 bool R_RendererUpload_AllocStaticBuffer( void *data, int bytes, bool indexBuffer, bool streamDraw, unsigned int &vbo ) {
 	return rg_uploadManager.AllocStaticBuffer( data, bytes, indexBuffer, streamDraw, vbo );
+}
+
+bool R_RendererUpload_DeferringGL( void ) {
+	return rg_uploadManager.DeferringGL();
 }
 
 void R_RendererUpload_FreeStaticBuffer( unsigned int &vbo, int bytes, bool indexBuffer ) {

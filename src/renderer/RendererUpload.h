@@ -65,6 +65,8 @@ typedef struct rendererUploadAllocation_s {
 
 class idBufferAllocator {
 public:
+	// another thread has the context: the front end's GL waits for it (no context taken back)
+	bool	DeferringGL( void ) const { return DeferNow(); }
 	idBufferAllocator();
 	void Init( int bytes, bool persistent );
 	void Shutdown( void );
@@ -175,6 +177,7 @@ public:
 	const rendererUploadStats_t &Stats( void ) const;
 	bool DynamicFrameBridgeAvailable( void ) const;
 	bool StaticBufferAllocatorAvailable( void ) const;
+	bool DeferringGL( void ) const { return allocator.DeferringGL(); }
 	int FrameCapacity( void ) const;
 	bool QueryStorage( rendererUploadStorage_t &output ) const;
 	// the producer's slot when staged or persistent, else -1
@@ -291,6 +294,8 @@ bool R_RendererUpload_ReserveFrameTemp( int bytes, int alignment, rendererUpload
 int R_RendererUpload_StagedFrameBuffer( void );
 int R_RendererUpload_FrameBufferIndex( void );
 bool R_RendererUpload_AllocStaticBuffer( void *data, int bytes, bool indexBuffer, bool streamDraw, unsigned int &vbo );
+// the render thread has the context: GL work of the front end goes with the frame's commands (no context taken back)
+bool R_RendererUpload_DeferringGL( void );
 void R_RendererUpload_FreeStaticBuffer( unsigned int &vbo, int bytes, bool indexBuffer );
 void R_RendererUpload_RecordLegacyUpload( int bytes );
 void R_RendererUpload_RecordLegacyStall( void );

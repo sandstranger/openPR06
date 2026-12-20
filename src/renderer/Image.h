@@ -149,6 +149,9 @@ textureFormat_t R_RuntimeAtlasFormat();
 // packed) into an ASTC 4x4 image at x, y. All four must be multiples of 4 (whole
 // blocks): false, with nothing uploaded, otherwise.
 bool R_UploadAstcRectangle( idImage *image, int x, int y, int width, int height, const byte *rgba, int rowPitch );
+// the ASTC 4x4 blocks of an RGBA rectangle of whole blocks (the size R_AstcRectangleBytes says): the upload made later
+int R_AstcRectangleBytes( int width, int height );
+bool R_EncodeAstcRectangle( int width, int height, const byte *rgba, int rowPitch, byte *blocks );
 #endif
 
 // Number of whole mip levels between the source size and the policy result, for

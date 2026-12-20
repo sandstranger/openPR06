@@ -884,7 +884,7 @@ void RB_GLES3_PrepareViewGroup( const emptyCommand_t *cmd ) {
 			rootCmd = reinterpret_cast<const emptyCommand_t *>( rootCmd->next ), scanned++ ) {
 		const renderCommand_t id = rootCmd->commandId;
 		if ( id == RC_NOP || id == RC_SET_POSTPROCESS_SOURCE_SIZE || id == RC_SET_POSTPROCESS_SOURCE_COLOR_SPACE
-				|| id == RC_SET_POSTPROCESS_SMAA_QUALITY || id == RC_DRAW_SPECIAL_EFFECTS ) {
+				|| id == RC_SET_POSTPROCESS_SMAA_QUALITY || id == RC_DRAW_SPECIAL_EFFECTS || id == RC_UPLOAD_IMAGE_REGION ) {
 			continue;
 		}
 		if ( id != RC_DRAW_VIEW ) {
