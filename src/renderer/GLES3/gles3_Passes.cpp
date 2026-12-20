@@ -1952,13 +1952,16 @@ int RB_GLES3_DrawShaderPasses( drawSurf_t **drawSurfs, int numDrawSurfs, gles3Su
 			needsDepth = needsDepth || RB_GLES3_MaterialUsesImage( material, globalImages->currentDepthImage );
 		}
 		if ( backEnd.viewDef->viewEntitys != NULL ) {
-			// (the scene's last effect may have drawn it: gles3_Post.cpp)
+			// (the scene's last effect may have drawn it: gles3_Post.cpp) the view's last captures: the frame may go on in
+			// the window after them (RB_GLES3_FrameRestartToWindow)
+			RB_GLES3_FrameFinalCaptures( true );
 			if ( needsRender && !RB_GLES3_TakeCurrentRenderDrawn() ) {
 				RB_GLES3_CaptureCurrentRender();
 			}
 			if ( needsDepth ) {
 				RB_GLES3_CaptureCurrentDepth();
 			}
+			RB_GLES3_FrameFinalCaptures( false );
 		}
 		backEnd.currentRenderCopied = true;
 	}

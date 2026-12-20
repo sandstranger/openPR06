@@ -962,6 +962,7 @@ struct gles3PostOutput_t {
 	bool	depthFree;		// nothing after the chain reads the surface's depth or stencil (RB_GLES3_DiscardFrameDepth)
 	GLuint	sceneColor;
 	GLuint	replaced;		// the colour the surface had, for the pool after the draw
+	GLuint	replacedDepth;	// and its depth, where the surface went on in a fresh one (RB_GLES3_FrameFreshColorDepth)
 };
 static gles3PostOutput_t	gles3PostOutput;
 
@@ -982,6 +983,8 @@ static void RB_GLES3_PostBeginOutput( const viewDef_t *view, int viewWidth, int 
 	}
 	if ( output.toWindow ) {
 		RB_GLES3_MoveFrameToWindow( output.depthRead );
+	} else if ( output.whole && !output.depthFree && RB_GLES3_FrameFreshColorDepth( output.replaced, output.replacedDepth ) ) {
+		// the depth that what follows tests drawn into a fresh one, not loaded (the chain read the old textures)
 	} else if ( output.whole && !RB_GLES3_FrameFreshColor( output.replaced, scene.texture == output.sceneColor ) ) {
 		// no second colour texture: the copy
 		if ( scene.texture == output.sceneColor ) {
@@ -2234,6 +2237,7 @@ static void RB_GLES3_PostEndChain( void ) {
 	GL_Cull( CT_FRONT_SIDED );
 	RB_GLES3_PostReleaseTargets();
 	R_GLES3_ReleaseTarget( gles3PostOutput.replaced, false );
+	R_GLES3_ReleaseTarget( gles3PostOutput.replacedDepth, false );
 	memset( &gles3PostOutput, 0, sizeof( gles3PostOutput ) );
 	RB_GLES3_PostReadDepthFrom( 0 );
 	RB_GLES3_InvalidateGeometryState();

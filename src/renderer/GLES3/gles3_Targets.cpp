@@ -409,13 +409,29 @@ static void R_GLES3_SwapSurfaces( void ) {
 }
 static GLuint				gles3CopyFbo = 0;			// the captures' destination
 
+static idCVar r_gles3FrameRestart( "r_gles3FrameRestart", "1", CVAR_RENDERER | CVAR_BOOL,
+	"a view's _currentRender / _currentDepth capture ends the frame's pass and goes on in fresh targets started from the "
+	"old ones by one draw (nothing loaded, no copy); 0 the copy out of the frame and its pass resumed" );
+
 // RB_GLES3_FrameRestart: the colour and depth textures of the pass a capture ended, which _currentRender and
 // _currentDepth read until the frame ends or the next restart; the images they stand for
 static GLuint				gles3RestartColor = 0;
 static GLuint				gles3RestartDepth = 0;
 static const idImage *		gles3RestartRenderImage = NULL;
 static const idImage *		gles3RestartDepthImage = NULL;
-static bool					gles3RestartUnused = false;		// nothing drawn since the restart: a capture now takes it as is
+// nothing drawn since the restart: a capture now takes it as is. Every draw clears it (RB_GLES3_CountDraw): it had been
+// cleared only by a draw that found a clear waiting, and a later capture of the view (the soft particles after the fog,
+// the post process stages) read the textures of an earlier one, without what was drawn between
+bool						gles3RestartUnused = false;
+// the restart's textures are the pool's (fresh targets took their place) and go back to it; not so when the frame went
+// on in the window (RB_GLES3_FrameRestartToWindow: they are the frame target's own)
+static bool					gles3RestartOwned = true;
+// _currentRender / _currentDepth read the restart's textures in place; not so for a view in a corner of the frame, whose
+// region was copied into them (RB_GLES3_FrameRestartCopyingView)
+static bool					gles3RestartAliased = false;
+// the captures of a view's post process stages, its last (RB_GLES3_FrameFinalCaptures): only they move the frame into the
+// window, a capture before them (the soft particles' depth) would leave a later one nothing but a copy out of the window
+static bool					gles3FinalCaptures = false;
 // the view's stencil is read on (the cel outline shells test the silhouettes the material passes wrote): no restart, which
 // clears it (RB_GLES3_FrameStencilKept)
 static bool					gles3StencilKept = false;
@@ -1370,6 +1386,18 @@ static bool R_GLES3_WindowHasStencil( void ) {
 	return gles3WindowStencilBits > 0;
 }
 
+// a 3D view whose post process stages read _currentRender (glass, the heat haze): with the frame target its capture ends
+// the frame's pass and the frame goes on in the window or in fresh targets (RB_GLES3_FrameRestartForCapture); in the
+// window the copy out of it broke the window's pass
+static bool R_GLES3_ViewCapturesRender( const viewDef_t *view ) {
+	if ( !r_gles3FrameRestart.GetBool() || view == NULL || view->viewEntitys == NULL || view->numDrawSurfs <= 0
+			|| view->drawSurfs == NULL || r_skipPostProcess.GetBool() ) {
+		return false;
+	}
+	const drawSurf_t *last = view->drawSurfs[view->numDrawSurfs - 1];
+	return last != NULL && last->material != NULL && last->material->GetSort() >= SS_POST_PROCESS;
+}
+
 static bool RB_GLES3_FrameTargetNeeded( const emptyCommand_t *cmds ) {
 	if ( !R_GLES3_WindowHasStencil() ) {
 		return true;
@@ -1392,7 +1420,7 @@ static bool RB_GLES3_FrameTargetNeeded( const emptyCommand_t *cmds ) {
 		}
 		if ( cmd->commandId == RC_DRAW_VIEW ) {
 			const viewDef_t *view = reinterpret_cast<const drawSurfsCommand_t *>( cmd )->viewDef;
-			if ( view != NULL && ( view->sceneResolutionScaled || RB_GLES3_PostViewNeedsFrameTarget( view ) ) ) {
+			if ( view != NULL && ( view->sceneResolutionScaled || RB_GLES3_PostViewNeedsFrameTarget( view ) || R_GLES3_ViewCapturesRender( view ) ) ) {
 				return true;
 			}
 		}
@@ -2422,16 +2450,17 @@ textures of the first going back to the pool. Needs the frame's depth in a textu
 view over all of the frame; else the copy as before. r_gles3FrameRestart 0: the copies.
 ====================
 */
-static idCVar r_gles3FrameRestart( "r_gles3FrameRestart", "1", CVAR_RENDERER | CVAR_BOOL,
-	"a view's _currentRender / _currentDepth capture ends the frame's pass and goes on in fresh targets started from the "
-	"old ones by one draw (nothing loaded, no copy); 0 the copy out of the frame and its pass resumed" );
 
 static void RB_GLES3_ReleaseRestart( void ) {
-	R_GLES3_ReleaseTarget( gles3RestartColor, false );
-	R_GLES3_ReleaseTarget( gles3RestartDepth, false );
+	if ( gles3RestartOwned ) {
+		R_GLES3_ReleaseTarget( gles3RestartColor, false );
+		R_GLES3_ReleaseTarget( gles3RestartDepth, false );
+	}
 	gles3RestartColor = gles3RestartDepth = 0;
 	gles3RestartRenderImage = gles3RestartDepthImage = NULL;
 	gles3RestartUnused = false;
+	gles3RestartOwned = true;
+	gles3RestartAliased = false;
 }
 
 void RB_GLES3_FrameStencilKept( bool kept ) {
@@ -2453,13 +2482,20 @@ GLuint RB_GLES3_ImageAlias( const idImage *image ) {
 
 // colorSource 0: the old pass' colour starts the new pass and stays for _currentRender; else that texture (the chain's
 // _currentRender, not the pool's) starts it, the old colour going back to the pool
-static bool RB_GLES3_FrameRestart( GLuint colorSource ) {
+// the frame's pass can end and go on in fresh targets started by a draw (RB_GLES3_FrameRestart, RB_GLES3_FrameFreshColorDepth);
+// a view short of the frame (r_screenFraction's corner) where 'cover' is false (the draw covers the whole frame anyway)
+static bool R_GLES3_FrameRestartable( bool cover = true ) {
 	const viewDef_t *view = backEnd.viewDef;
 	// (not over a backdrop the interface reads in place: its texture would go back to the pool at the next restart)
-	if ( !r_gles3FrameRestart.GetBool() || !gles3Frame.active || !gles3Frame.depthIsTexture || gles3FrameSingle
-			|| gles3StencilKept || gles3BackdropImage != NULL || gles3Frame.colorTexture == 0 || gles3Frame.depthStencil == 0 || gles3Frame.mode == GLES3_MSAA_RENDERBUFFERS
-			|| gles3NumCaptures > 0 || backEnd.renderTexture != NULL || gles3Frame.generation != tr.glContextGeneration
-			|| view == NULL || !RB_GLES3_ViewCoversFrame( view ) || RB_TileOffsetX() != 0 || RB_TileOffsetY() != 0 ) {
+	return r_gles3FrameRestart.GetBool() && gles3Frame.active && gles3Frame.depthIsTexture && !gles3FrameSingle
+		&& !gles3StencilKept && gles3BackdropImage == NULL && gles3Frame.colorTexture != 0 && gles3Frame.depthStencil != 0
+		&& gles3Frame.mode != GLES3_MSAA_RENDERBUFFERS && gles3NumCaptures == 0 && backEnd.renderTexture == NULL
+		&& gles3Frame.generation == tr.glContextGeneration && view != NULL && ( !cover || RB_GLES3_ViewCoversFrame( view ) )
+		&& RB_TileOffsetX() == 0 && RB_TileOffsetY() == 0;
+}
+
+static bool RB_GLES3_FrameRestart( GLuint colorSource, bool cover = true ) {
+	if ( !R_GLES3_FrameRestartable( cover ) ) {
 		return false;
 	}
 	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_BLIT, GLES3_VAR_PROGRAM_D );
@@ -2534,10 +2570,223 @@ static bool RB_GLES3_FrameRestart( GLuint colorSource ) {
 	}
 	gles3RestartDepth = oldDepth;
 	gles3RestartUnused = true;
+	gles3RestartOwned = true;
+	gles3RestartAliased = true;
 	static bool logged = false;
 	if ( !logged ) {
 		logged = true;
 		common->Printf( "GLES3: a capture ends the frame's pass and the frame goes on in fresh targets (no copy, nothing loaded)\n" );
+	}
+	return true;
+}
+
+/*
+====================
+RB_GLES3_FrameRestartToWindow
+
+A frame that took its target for a view's capture of _currentRender alone (RB_GLES3_FrameTargetNeeded; without one it
+drew into the window and copied out of it, the window's pass loaded again after the copy): at the capture its pass ends,
+the window takes over as for the last effect of a view (RB_GLES3_MoveFrameToWindow, no present of the frame target) and
+begins - cleared - with one draw of the frame's colour and depth. _currentRender and _currentDepth read the frame
+target's textures, which stay its own. Not with samples (the window has none: the restart in fresh targets keeps them).
+====================
+*/
+void RB_GLES3_FrameFinalCaptures( bool final ) {
+	gles3FinalCaptures = final;
+}
+
+static bool RB_GLES3_FrameRestartToWindow( void ) {
+	if ( !gles3FinalCaptures || !R_GLES3_FrameRestartable() || gles3SceneActive || gles3Frame.samples > 1 || !RB_GLES3_FrameCanMoveToWindow()
+			|| gles3Frame.width != glConfig.vidWidth || gles3Frame.height != glConfig.vidHeight ) {
+		return false;
+	}
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_BLIT, GLES3_VAR_PROGRAM_D );
+	if ( program == NULL ) {
+		return false;
+	}
+	RB_GLES3_ClearPendingSurface();
+	RB_GLES3_ReleaseRestart();
+	// the frame's pass ends: its colour and depth stored (read by the draw below and the captures), its stencil not
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
+	static const GLenum stencil[1] = { GL_STENCIL_ATTACHMENT };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, stencil );
+	const GLuint frameColor = gles3Frame.colorTexture;
+	const GLuint frameDepth = gles3Frame.depthStencil;
+	// the window is the frame from here on (RB_GLES3_MoveFrameToWindow's), cleared where its pass starts
+	gles3Frame.active = false;
+	gles3Frame.clearPending = false;
+	gles3BackdropImage = NULL;
+	R_GLES3_NotePendingClear();
+	R_SetDefaultFramebufferStandIn( 0 );
+	idRenderTexture::BindNull();
+	RB_GLES3_InvalidateGeometryState();
+	gles3WindowFrame = true;
+	gles3WindowOpaque = false;
+	gles3WindowClearColor[0] = gles3WindowClearColor[1] = gles3WindowClearColor[2] = 0.0f;
+	gles3WindowClearColor[3] = 1.0f;
+	gles3WindowClearPending = true;
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, 0 );
+	RB_GLES3_ClearPendingSurface();
+	glDisable( GL_SCISSOR_TEST );
+	glViewport( 0, 0, glConfig.vidWidth, glConfig.vidHeight );
+	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+	GL_Cull( CT_TWO_SIDED );
+	glDisable( GL_STENCIL_TEST );
+	GL_SelectTexture( 1 );
+	R_BindTextureForDirectAccess( GL_TEXTURE_2D, frameDepth );
+	GL_SelectTexture( 0 );
+	R_BindTextureForDirectAccess( GL_TEXTURE_2D, frameColor );
+	R_GLES3_UseProgram( program );
+	RB_GLES3_DrawFullscreenTriangle();
+	GL_SelectTexture( 1 );
+	R_BindTextureForDirectAccess( GL_TEXTURE_2D, 0 );
+	GL_SelectTexture( 0 );
+	R_BindTextureForDirectAccess( GL_TEXTURE_2D, 0 );
+	glEnable( GL_STENCIL_TEST );
+	glEnable( GL_SCISSOR_TEST );
+	GL_Cull( CT_FRONT_SIDED );
+	backEnd.glState.forceGlState = true;
+	RB_GLES3_RebindDrawTarget();
+	gles3RestartColor = frameColor;
+	gles3RestartDepth = frameDepth;
+	gles3RestartUnused = true;
+	gles3RestartOwned = false;
+	gles3RestartAliased = true;
+	static bool logged = false;
+	if ( !logged ) {
+		logged = true;
+		common->Printf( "GLES3: a capture moves the frame into the window, which starts from its colour and depth (nothing loaded, no present)\n" );
+	}
+	return true;
+}
+
+/*
+====================
+RB_GLES3_FrameRestartCopyingView
+
+A capture in a view short of the frame (r_screenFraction draws the scene in a corner of it): _currentRender and
+_currentDepth hold the view's region alone, as the programs' screen coordinates take them (RB_GLES3_SetScreenEnvironment)
+and as their edges clamp. The pass ends, the region of what it stored is copied into them (no framebuffer of the frame
+is drawn: nothing loaded), and the frame goes on in fresh targets started from the old ones (RB_GLES3_FrameRestart).
+====================
+*/
+static bool RB_GLES3_FrameRestartCopyingView( idImage *render, idImage *depth ) {
+	const viewDef_t *view = backEnd.viewDef;
+	if ( view == NULL || !R_GLES3_FrameRestartable( false ) ) {
+		return false;
+	}
+	const int x = view->viewport.x1;
+	const int y = view->viewport.y1;
+	const int width = view->viewport.x2 - view->viewport.x1 + 1;
+	const int height = view->viewport.y2 - view->viewport.y1 + 1;
+	if ( x < 0 || y < 0 || width <= 0 || height <= 0 || x + width > gles3Frame.width || y + height > gles3Frame.height
+			|| R_GLES3_Program( GLES3_PROG_BLIT, GLES3_VAR_PROGRAM_D ) == NULL ) {
+		return false;
+	}
+	RB_GLES3_ClearPendingSurface();
+	// the pass ends: its stencil goes, its colour and depth are stored for the copies and the restart's draw
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
+	static const GLenum stencil[1] = { GL_STENCIL_ATTACHMENT };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, stencil );
+	if ( !RB_GLES3_CopyFrameToImage( render, x, y, width, height, 0 ) ) {
+		return false;
+	}
+	( void )RB_GLES3_CopyFrameDepthToImage( depth, x, y, width, height );
+	if ( !RB_GLES3_FrameRestart( 0, false ) ) {
+		RB_GLES3_RebindDrawTarget();
+		return false;	// (the copies stand: the pass resumes over them, as with a copy)
+	}
+	// the restart's draw set the whole frame's viewport: the view's corner again for what it draws next
+	glViewport( x, y, width, height );
+	glScissor( x, y, width, height );
+	gles3RestartAliased = false;
+	backEnd.currentDepthCopied = true;
+	return true;
+}
+
+/*
+====================
+RB_GLES3_FrameFreshColorDepth
+
+The post chain's last effect writes every pixel of the surface's colour, and what follows it tests the depth (the world's
+cel outline, the post process stages, the glow): RB_GLES3_FrameFreshColor gave the surface a fresh colour and kept its
+depth, which the pass then loaded back into the tiles. Here the depth is fresh too: the pass begins with one draw that
+writes the old depth into it (the colour masked: the effect writes it), its stencil cleared (nothing after the chain
+tests it). 'replaced' and 'replacedDepth' hold the old textures (the chain reads them, the colour and the depth in place)
+for the pool after the effect's draw. False: RB_GLES3_FrameFreshColor's way.
+====================
+*/
+bool RB_GLES3_FrameFreshColorDepth( GLuint &replaced, GLuint &replacedDepth ) {
+	replaced = replacedDepth = 0;
+	if ( !R_GLES3_FrameRestartable() ) {
+		return false;
+	}
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_BLIT, GLES3_VAR_PROGRAM_D );
+	if ( program == NULL ) {
+		return false;
+	}
+	RB_GLES3_ClearPendingSurface();
+	const gles3TargetDesc_t colorDesc = { false, gles3Frame.width, gles3Frame.height, gles3Frame.colorFormat, 0, false, true };
+	const gles3TargetDesc_t depthDesc = { false, gles3Frame.width, gles3Frame.height, GL_DEPTH24_STENCIL8, 0, false, false };
+	const GLuint freshColor = R_GLES3_AcquireTarget( colorDesc, gles3SceneActive ? "scene colour" : "frame colour" );
+	const GLuint freshDepth = freshColor != 0
+		? R_GLES3_AcquireTarget( depthDesc, gles3SceneActive ? "scene depth stencil" : "frame depth stencil" ) : 0;
+	if ( freshDepth == 0 ) {
+		R_GLES3_ReleaseTarget( freshColor, false );
+		return false;
+	}
+	// the pass ends: its colour (the chain's input) and depth stay stored, its stencil goes
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
+	static const GLenum stencil[1] = { GL_STENCIL_ATTACHMENT };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, stencil );
+	const GLuint oldColor = gles3Frame.colorTexture;
+	const GLuint oldDepth = gles3Frame.depthStencil;
+	gles3Frame.colorTexture = freshColor;
+	gles3Frame.depthStencil = freshDepth;
+	if ( !R_GLES3_AttachFrame() ) {
+		gles3Frame.colorTexture = oldColor;
+		gles3Frame.depthStencil = oldDepth;
+		( void )R_GLES3_AttachFrame();
+		R_GLES3_ReleaseTarget( freshColor, false );
+		R_GLES3_ReleaseTarget( freshDepth, false );
+		RB_GLES3_RebindDrawTarget();
+		return false;
+	}
+	// nothing loaded: the old depth drawn in, texel for texel (the colour masked, written by the effect next)
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
+	static const GLenum all[3] = { GL_COLOR_ATTACHMENT0, GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 3, all );
+	glDisable( GL_SCISSOR_TEST );
+	glViewport( 0, 0, gles3Frame.width, gles3Frame.height );
+	glStencilMask( 0xff );
+	glClearStencil( R_GLES3_StencilClearValue() );
+	glClear( GL_STENCIL_BUFFER_BIT );
+	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO | GLS_COLORMASK | GLS_ALPHAMASK );
+	GL_Cull( CT_TWO_SIDED );
+	glDisable( GL_STENCIL_TEST );
+	GL_SelectTexture( 1 );
+	R_BindTextureForDirectAccess( GL_TEXTURE_2D, oldDepth );
+	GL_SelectTexture( 0 );
+	R_BindTextureForDirectAccess( GL_TEXTURE_2D, oldColor );
+	R_GLES3_UseProgram( program );
+	RB_GLES3_DrawFullscreenTriangle();
+	GL_SelectTexture( 1 );
+	R_BindTextureForDirectAccess( GL_TEXTURE_2D, 0 );
+	GL_SelectTexture( 0 );
+	R_BindTextureForDirectAccess( GL_TEXTURE_2D, 0 );
+	glEnable( GL_STENCIL_TEST );
+	glEnable( GL_SCISSOR_TEST );
+	GL_Cull( CT_FRONT_SIDED );
+	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+	RB_GLES3_InvalidateGeometryState();
+	backEnd.glState.forceGlState = true;
+	RB_GLES3_RebindDrawTarget();
+	replaced = oldColor;
+	replacedDepth = oldDepth;
+	static bool logged = false;
+	if ( !logged ) {
+		logged = true;
+		common->Printf( "GLES3: the post chain's last effect goes on in a fresh colour and depth (the depth drawn in, nothing loaded)\n" );
 	}
 	return true;
 }
@@ -2564,8 +2813,11 @@ bool RB_GLES3_FrameRestartForCapture( void ) {
 		if ( gles3Frame.colorFormat != GL_RGBA8 ) {
 			return false;	// (the copy converts an HDR frame into the RGBA8 image)
 		}
-		const int width = gles3Frame.width;
-		const int height = gles3Frame.height;
+		// the images of the copy: of the frame's size where the restart's textures stand for them, of the view's where its
+		// region is copied into them (a view in a corner of the frame)
+		const bool cover = RB_GLES3_ViewCoversFrame( backEnd.viewDef );
+		const int width = cover ? gles3Frame.width : backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1;
+		const int height = cover ? gles3Frame.height : backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
 		const idImageOpts &opts = render->GetOpts();
 		if ( !render->IsLoaded() || opts.format != FMT_RGBA8 || opts.numLevels != 1 || opts.width != width || opts.height != height ) {
 			render->RespecifyColorCopyTarget( width, height );
@@ -2573,12 +2825,17 @@ bool RB_GLES3_FrameRestartForCapture( void ) {
 				return false;
 			}
 		}
-		if ( !R_GLES3_EnsureDepthImage( depth, width, height ) || !RB_GLES3_FrameRestart( 0 ) ) {
+		if ( !R_GLES3_EnsureDepthImage( depth, width, height ) ) {
+			return false;
+		}
+		if ( cover ? !RB_GLES3_FrameRestartToWindow() && !RB_GLES3_FrameRestart( 0 ) : !RB_GLES3_FrameRestartCopyingView( render, depth ) ) {
 			return false;
 		}
 	}
-	gles3RestartRenderImage = render;
-	gles3RestartDepthImage = depth;
+	if ( gles3RestartAliased ) {
+		gles3RestartRenderImage = render;
+		gles3RestartDepthImage = depth;
+	}
 	return true;
 }
 

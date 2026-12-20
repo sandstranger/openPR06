@@ -555,9 +555,11 @@ ID_INLINE int	RB_GLES3_DrawCategory( int category ) {
 // framebuffer is it
 extern GLuint	gles3PendingClearFbo;
 extern bool		gles3WindowClearPending;	// a frame drawn straight into the window: its clear waits too
+extern bool		gles3RestartUnused;			// a capture's restart that nothing drew after yet (RB_GLES3_FrameRestart)
 void			RB_GLES3_ClearPendingForDraw( void );
 // before every draw (gles3_Geometry.cpp)
 ID_INLINE void	RB_GLES3_CountDraw( int numIndexes ) {
+	gles3RestartUnused = false;
 	if ( gles3PendingClearFbo != 0 || gles3WindowClearPending ) {
 		RB_GLES3_ClearPendingForDraw();
 	}
@@ -741,6 +743,10 @@ bool			RB_GLES3_CopyFrameDepthToImage( idImage *image, int x, int y, int width, 
 bool			RB_GLES3_FrameRestartForCapture( void );
 // the view's surface goes on from that texture (the post chain's _currentRender) and its stored depth: nothing loaded
 bool			RB_GLES3_FrameRestartFrom( GLuint texture );
+// a fresh colour and depth of the surface for the post chain's last effect, the old depth drawn in: nothing loaded
+bool			RB_GLES3_FrameFreshColorDepth( GLuint &replaced, GLuint &replacedDepth );
+// around the captures of a view's post process stages (its last): they may move the frame into the window
+void			RB_GLES3_FrameFinalCaptures( bool final );
 // between the material passes and the cel outline shells the stencil they wrote is read on: no restart there
 void			RB_GLES3_FrameStencilKept( bool kept );
 // the texture that stands for an image this frame (the restart's _currentRender / _currentDepth), else 0

@@ -144,11 +144,21 @@ Every step above is written; none was run on a device before it was committed (t
   `r_gles3FrameRestart`): the frame's pass ends there and goes on in fresh targets that one draw starts from the old
   colour and depth (the frame's depth is a texture: one sample, or EXT_multisampled_render_to_texture2's samples on the
   tile), the captures reading the old textures in place (`RB_GLES3_ImageAlias` in `idImage::Bind`): nothing loaded,
-  no copy; the post chain's `_currentRender` restarts the surface the same way (`RB_GLES3_FrameRestartFrom`). Still
-  breaking a pass: a capture before the cel outline shells (their stencil), a frame whose depth stays a renderbuffer
-  (no EXT_multisampled_render_to_texture2, the renderbuffer MSAA path), r_screenFraction's copy inside a view, a
-  render map captured inside a portal's view (its group then runs view by view), and retained menu layers redrawn
-  between the menu's draws. `r_gles3PassTrace N` lists a frame's passes and breaks.
+  no copy; the post chain's `_currentRender` restarts the surface the same way (`RB_GLES3_FrameRestartFrom`). A frame
+  that would draw straight into the window takes the frame target for a view whose post process stages capture
+  (`R_GLES3_ViewCapturesRender`): at the view's last captures it moves into the window, which starts from the frame's
+  colour and depth in one draw (`RB_GLES3_FrameRestartToWindow`, no present; with samples the fresh targets); the copy
+  out of the window had broken the window's pass. A view in a corner of the frame (r_screenFraction) copies its region
+  of what the ended pass stored into `_currentRender` / `_currentDepth` before the restart (`RB_GLES3_FrameRestartCopyingView`).
+  The post chain's last effect over a fresh colour, with depth tests after it (the world's cel outline, the post process
+  stages), takes a fresh depth too, the old one drawn in (`RB_GLES3_FrameFreshColorDepth`): it had been loaded. Checked
+  on the GLES 3.2 stand (2026-12-20, d3d12, tile tracer): 19 effect modes x shadow maps / stencil x 6 maps, no pass
+  loads anything; frames with `r_gles3FrameRestart` 0 and 1 in one run byte-identical (the window an FBO). Every draw
+  clears `gles3RestartUnused` (`RB_GLES3_CountDraw`): before, a later capture of a view reused an earlier one's
+  textures (the soft particles after the fog read a stale depth). Still breaking a pass: a capture before the cel outline shells (their stencil), a frame whose depth
+  stays a renderbuffer (no EXT_multisampled_render_to_texture2: the renderbuffer MSAA path, the stand's d3d12, not a
+  phone), a render map captured inside a portal's view (its group then runs view by view), and retained menu layers
+  redrawn between the menu's draws. `r_gles3PassTrace N` lists a frame's passes and breaks.
 - The view (`gles3_Backend.cpp`, `gles3_Passes.cpp`): the classic order of `RB_STD_DrawView`; the depth pre-pass;
   per light the stencil volumes (retail) or the shadow maps; the material stages (every texgen, texture matrices,
   vertex colour, alpha test, cube maps, decal colours, reflections as environment.vfp / bumpyEnvironment.vfp); fog
