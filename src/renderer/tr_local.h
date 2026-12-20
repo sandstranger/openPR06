@@ -686,6 +686,10 @@ typedef struct {
 	int		x, y, width, height;
 	const byte	*data;
 } uploadImageRegionCommand_t;
+// the region queued for the GL render thread when it has the context (RenderSystem.cpp); false: the caller uploads it
+bool R_QueueImageRegionUpload( idImage *image, int x, int y, int width, int height, const byte *rgba, int rowPitch, bool &ok );
+// the render textures retired without the context, deleted by the thread that has it before a frame's commands
+void R_DeleteRetiredRenderTextures( void );
 
 typedef struct {
 	renderCommand_t		commandId, *next;

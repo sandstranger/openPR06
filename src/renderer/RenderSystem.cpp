@@ -29,6 +29,7 @@ If you have questions concerning this license or the applicable additional terms
 
 
 #include "tr_local.h"
+#include <mutex>
 #include "GLDebugScope.h"
 #include "Model_local.h"
 #include "ModernGLExecutor.h"
@@ -2077,8 +2078,36 @@ void idRenderSystemLocal::CompleteBackEndFrame( void ) {
 idRenderSystemLocal::ProcessPendingRenderTextureDeletes
 ===============
 */
+// The render textures the GL render thread deletes before its next frame's commands: the main thread completes the frames
+// (R_RenderThread_Sync) without the context, and their framebuffers' deletion here took it back
+static std::mutex retiredRenderTexturesMutex;
+static idList<idRenderTexture *> retiredRenderTextures;
+
+void R_DeleteRetiredRenderTextures( void ) {
+	idList<idRenderTexture *> retired;
+	{
+		std::lock_guard<std::mutex> lock( retiredRenderTexturesMutex );
+		if ( retiredRenderTextures.Num() <= 0 ) {
+			return;
+		}
+		retired = retiredRenderTextures;
+		retiredRenderTextures.Clear();
+	}
+	for ( int i = 0; i < retired.Num(); i++ ) {
+		delete retired[i];
+	}
+}
+
 void idRenderSystemLocal::ProcessPendingRenderTextureDeletes( void ) {
 	if ( pendingRenderTextureDeletes.Num() <= 0 ) {
+		return;
+	}
+	if ( R_RendererUpload_DeferringGL() ) {
+		// (no frame of the render thread draws them: DestroyRenderTexture waited for the frame in flight, took them off
+		// the backend and the frame being built; the frames after them never name them)
+		std::lock_guard<std::mutex> lock( retiredRenderTexturesMutex );
+		retiredRenderTextures.Append( pendingRenderTextureDeletes );
+		pendingRenderTextureDeletes.Clear();
 		return;
 	}
 
@@ -2816,12 +2845,58 @@ static uploadImageRegionCommand_t *R_QueueImageRegion( idImage *image, int x, in
 	return cmd;
 }
 
+/*
+================
+R_QueueImageRegionUpload
+
+RGBA texels for a region of a single level 2D image of RGBA8 (or ASTC 4x4, in whole blocks, encoded here), made by the GL
+render thread at the start of the frame being built (RC_UPLOAD_IMAGE_REGION) when that thread has the context: the main
+thread neither waits for the frame in flight nor takes the context back, a glyph of the retained interface's atlas or of a
+font page at a time. False: not the render thread's (no frame, the context here, another format), the caller uploads it
+itself; true: queued, 'ok' false for a region that could not be (outside the image, a rectangle the encoder refused).
+================
+*/
+bool R_QueueImageRegionUpload( idImage *image, int x, int y, int width, int height, const byte *rgba, int rowPitch, bool &ok ) {
+	ok = false;
+	if ( frameData == NULL || !R_RendererUpload_DeferringGL() || image == NULL || !image->IsLoaded() ) {
+		return false;
+	}
+	const idImageOpts &opts = image->GetOpts();
+	bool astc = false;
+#if defined( OPR06_ANDROID_RENDERER )
+	astc = opts.format == FMT_ASTC_4x4;
+#endif
+	if ( opts.textureType != TT_2D || opts.numLevels != 1 || ( opts.format != FMT_RGBA8 && !astc ) ) {
+		return false;
+	}
+	if ( rgba == NULL || x < 0 || y < 0 || width <= 0 || height <= 0 || width > opts.width - x || height > opts.height - y
+			|| rowPitch < 0 || ( rowPitch != 0 && rowPitch < width ) || ( astc && ( ( x | y | width | height ) & 3 ) != 0 ) ) {
+		return true;
+	}
+#if defined( OPR06_ANDROID_RENDERER )
+	if ( astc ) {
+		uploadImageRegionCommand_t *cmd = R_QueueImageRegion( image, x, y, width, height, R_AstcRectangleBytes( width, height ) );
+		ok = R_EncodeAstcRectangle( width, height, rgba, rowPitch, const_cast<byte *>( cmd->data ) );
+		if ( !ok ) {
+			cmd->image = NULL;	// (a command that uploads nothing)
+		}
+		return true;
+	}
+#endif
+	uploadImageRegionCommand_t *cmd = R_QueueImageRegion( image, x, y, width, height, width * height * 4 );
+	byte *packed = const_cast<byte *>( cmd->data );
+	const int pitch = rowPitch != 0 ? rowPitch : width;
+	for ( int row = 0; row < height; row++ ) {
+		memcpy( packed + row * width * 4, rgba + row * pitch * 4, width * 4 );
+	}
+	ok = true;
+	return true;
+}
+
 bool idRenderSystemLocal::UploadImageRegion( const char *imageName, const byte *data, int x, int y, int width, int height, int rowPitch ) {
-	// the GL render thread has the context: the region goes with the frame's commands (RC_UPLOAD_IMAGE_REGION). Here the
-	// main thread waited for the frame in flight and took the context back for it, a glyph of the retained interface's
-	// atlas or of a font at a time.
-	const bool queued = frameData != NULL && R_RendererUpload_DeferringGL();
-	if ( !queued ) {
+	// with the GL render thread's context the region goes with the frame's commands (R_QueueImageRegionUpload)
+	const bool deferring = frameData != NULL && R_RendererUpload_DeferringGL();
+	if ( !deferring ) {
 		R_RenderThread_Sync( "image" );
 	}
 	idImage *image = globalImages->GetImage( imageName );
@@ -2833,43 +2908,31 @@ bool idRenderSystemLocal::UploadImageRegion( const char *imageName, const byte *
 	// shaped (UploadScratch's lookup image). Any other image is uploaded whole.
 	const idImageOpts &opts = image->GetOpts();
 #if defined( OPR06_ANDROID_RENDERER )
-	if ( opts.textureType == TT_2D && opts.format == FMT_ASTC_4x4 && opts.numLevels == 1 && image->IsScratchImage() ) {
-		// an atlas made as RuntimeAtlasFormat asked: whole 4x4 blocks inside it, or the caller uploads it whole
-		if ( x < 0 || y < 0 || width <= 0 || height <= 0 || width > opts.width - x || height > opts.height - y ||
-				rowPitch < 0 || ( rowPitch != 0 && rowPitch < width ) ) {
-			return false;
-		}
-		if ( queued ) {
-			if ( ( ( x | y | width | height ) & 3 ) != 0 ) {
-				return false;
-			}
-			uploadImageRegionCommand_t *cmd = R_QueueImageRegion( image, x, y, width, height, R_AstcRectangleBytes( width, height ) );
-			if ( !R_EncodeAstcRectangle( width, height, data, rowPitch, const_cast<byte *>( cmd->data ) ) ) {
-				cmd->image = NULL;	// (a command that uploads nothing)
-				return false;
-			}
-			return true;
-		}
-		return R_UploadAstcRectangle( image, x, y, width, height, data, rowPitch );
-	}
+	// an atlas made as RuntimeAtlasFormat asked: whole 4x4 blocks inside it, or the caller uploads it whole
+	const bool astc = opts.textureType == TT_2D && opts.format == FMT_ASTC_4x4 && opts.numLevels == 1 && image->IsScratchImage();
+#else
+	const bool astc = false;
 #endif
-	if ( opts.textureType != TT_2D || opts.format != FMT_RGBA8 || opts.numLevels != 1 ||
-			( !image->IsScratchImage() && image->GetUsage() != TD_LOOKUP_TABLE_RGBA ) ) {
+	if ( !astc && ( opts.textureType != TT_2D || opts.format != FMT_RGBA8 || opts.numLevels != 1 ||
+			( !image->IsScratchImage() && image->GetUsage() != TD_LOOKUP_TABLE_RGBA ) ) ) {
 		return false;
 	}
 	if ( x < 0 || y < 0 || width <= 0 || height <= 0 || width > opts.width - x || height > opts.height - y ||
 			rowPitch < 0 || ( rowPitch != 0 && rowPitch < width ) ) {
 		return false;
 	}
-	if ( queued ) {
-		uploadImageRegionCommand_t *cmd = R_QueueImageRegion( image, x, y, width, height, width * height * 4 );
-		byte *packed = const_cast<byte *>( cmd->data );
-		const int pitch = rowPitch != 0 ? rowPitch : width;
-		for ( int row = 0; row < height; row++ ) {
-			memcpy( packed + row * width * 4, data + row * pitch * 4, width * 4 );
-		}
-		return true;
+	bool ok;
+	if ( R_QueueImageRegionUpload( image, x, y, width, height, data, rowPitch, ok ) ) {
+		return ok;
 	}
+	if ( deferring ) {
+		R_RenderThread_Sync( "image" );
+	}
+#if defined( OPR06_ANDROID_RENDERER )
+	if ( astc ) {
+		return R_UploadAstcRectangle( image, x, y, width, height, data, rowPitch );
+	}
+#endif
 	// A rectangle of a wider image is packed first: its rows are small, and no
 	// backend then depends on a row pitch (OpenGL ES 2 has no unpack row length).
 	if ( rowPitch != 0 && rowPitch != width ) {

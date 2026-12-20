@@ -458,7 +458,9 @@ whole 4x4 blocks, so x, y, width and height must be multiples of four there;
 the caller widens its rectangle to them from a coverage copy of its own.
 ================
 */
-static void R_TTFUploadGlyphTexels( idImage *image, int x, int y, int width, int height, const byte *coverage, int coverageStride ) {
+// queue: a glyph while the game runs, made by the GL render thread when it has the context (R_QueueImageRegionUpload)
+static void R_TTFUploadGlyphTexels( idImage *image, int x, int y, int width, int height, const byte *coverage, int coverageStride,
+		bool queue = false ) {
 	std::vector<byte> rgba( static_cast<size_t>( width ) * height * 4 );
 	for ( int row = 0; row < height; row++ ) {
 		for ( int column = 0; column < width; column++ ) {
@@ -466,6 +468,10 @@ static void R_TTFUploadGlyphTexels( idImage *image, int x, int y, int width, int
 			texel[0] = texel[1] = texel[2] = 255;
 			texel[3] = coverage[ static_cast<size_t>( row ) * coverageStride + column ];
 		}
+	}
+	bool ok;
+	if ( queue && R_QueueImageRegionUpload( image, x, y, width, height, rgba.data(), 0, ok ) ) {
+		return;
 	}
 #if defined( OPR06_ANDROID_RENDERER )
 	if ( image->GetOpts().format == FMT_ASTC_4x4 ) {
@@ -1820,10 +1826,12 @@ public:
 					kept[static_cast<size_t>(y+row)*dimension+x+column] = rgba[(static_cast<size_t>(row)*width+column)*4+3];
 			const int x0 = x & ~3, y0 = y & ~3;
 			const int x1 = std::min((x+width+3) & ~3,dimension), y1 = std::min((y+height+3) & ~3,dimension);
-			R_TTFUploadGlyphTexels(images[page],x0,y0,x1-x0,y1-y0,&kept[static_cast<size_t>(y0)*dimension+x0],dimension);
+			R_TTFUploadGlyphTexels(images[page],x0,y0,x1-x0,y1-y0,&kept[static_cast<size_t>(y0)*dimension+x0],dimension,true);
 			return true;
 		}
 #endif
+		bool ok;
+		if (R_QueueImageRegionUpload(images[page],x,y,width,height,rgba,0,ok)) return ok;
 		images[page]->SubImageUpload(0,x,y,0,width,height,rgba);
 		return true;
 	}

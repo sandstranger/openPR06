@@ -1970,12 +1970,14 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 	// upload any image loads that have completed
 	//globalImages->CompleteBackgroundImageLoads();
 
+	R_DeleteRetiredRenderTextures();
+
 	// the frame's image regions (UploadImageRegion with the render thread's context) before any of its passes: in place,
 	// one between two draws sampling the image would end the render pass they draw in
 	for ( const emptyCommand_t *upload = cmds; upload != NULL; upload = (const emptyCommand_t *)upload->next ) {
 		if ( upload->commandId == RC_UPLOAD_IMAGE_REGION ) {
 			const uploadImageRegionCommand_t *region = (const uploadImageRegionCommand_t *)upload;
-			if ( region->image != NULL ) {
+			if ( region->image != NULL && region->image->IsLoaded() ) {	// (not purged since)
 				region->image->SubImageUpload( 0, region->x, region->y, 0, region->width, region->height, region->data );
 			}
 		}
