@@ -2379,6 +2379,18 @@ bool RB_GLES3_CopyFrameDepthToImage( idImage *image, int x, int y, int width, in
 	if ( !R_GLES3_EnsureDepthImage( image, width, height ) ) {
 		return false;
 	}
+	if ( gles3Frame.depthIsTexture && gles3Frame.depthStencil != 0 && gles3Frame.mode != GLES3_MSAA_RENDERBUFFERS
+			&& glCopyImageSubData != NULL && x >= 0 && y >= 0 && x + width <= gles3Frame.width && y + height <= gles3Frame.height ) {
+		// the frame's depth texture holds what its pass stored (one sample: the samples on the tile resolved into it as
+		// they were written): a copy, no render pass. The two half blits below were two render passes of the image's
+		// framebuffer under ANGLE, the second loading the depth the first had written (ANGLE's counters: 2 depth loads a
+		// frame, 4 with temporal AA)
+		glCopyImageSubData( gles3Frame.depthStencil, GL_TEXTURE_2D, 0, x, y, 0, image->GetDeviceHandle(), GL_TEXTURE_2D, 0, 0, 0, 0,
+			width, height, 1 );
+		RB_GLES3_RebindDrawTarget();
+		backEnd.c_copyDepthBuffer++;
+		return true;
+	}
 	const GLuint copyFbo = R_GLES3_CopyFramebuffer();
 	glDisable( GL_SCISSOR_TEST );
 	// out of the multisampled frame a blit is the resolve: the same rectangle on both sides
