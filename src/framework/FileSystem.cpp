@@ -10478,7 +10478,8 @@ void idFileSystemLocal::FindMapScreenshot( const char *path, char *buf, int len 
 FS_ExtractAddonFile
 
 A file an addon pak (one not mounted until its map is played) holds, copied to
-extractedPath under fs_savepath so a menu or loading screen can show it before
+extractedPath under fs_cachepath (made again from the pak whenever it is gone: the
+app's cache on Android) so a menu or loading screen can show it before
 the pak mounts, as retail does with an addon map's levelshot. An earlier copy is
 kept when it has the same size and was written since the addon.
 ===============
@@ -10503,7 +10504,7 @@ bool FS_ExtractAddonFile( const char *relativePath, const char *extractedPath ) 
 	char *data = new char[ length ];
 	const int read = file->Read( data, length );
 	fileSystemLocal.CloseFile( file );
-	const bool written = read == length && fileSystemLocal.WriteFile( extractedPath, data, length ) == length;
+	const bool written = read == length && fileSystemLocal.WriteFile( extractedPath, data, length, "fs_cachepath" ) == length;
 	delete[] data;
 	return written;
 }
