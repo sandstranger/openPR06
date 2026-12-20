@@ -140,9 +140,15 @@ Every step above is written; none was run on a device before it was committed (t
   (`RB_GLES3_DiscardViewDepth`); the scene target's composite over the whole frame starts the frame's pass with a
   clear. Rebuilt shadow cache blocks are drawn into a scratch as small as they are and copied into the cache
   (`glCopyImageSubData`), never loading or storing the whole cache; each cinematic's frames go into textures of its
-  own, two per cinematic. Still breaking a pass by design: `_currentRender` / `_currentDepth` captures and
-  r_screenFraction's copy inside a view (the effect reads what the view drew), a render map captured inside a
-  portal's view (its group then runs view by view), and retained menu layers redrawn between the menu's draws.
+  own, two per cinematic. `_currentRender` / `_currentDepth` captures (2026-12-20, `RB_GLES3_FrameRestart`,
+  `r_gles3FrameRestart`): the frame's pass ends there and goes on in fresh targets that one draw starts from the old
+  colour and depth (the frame's depth is a texture: one sample, or EXT_multisampled_render_to_texture2's samples on the
+  tile), the captures reading the old textures in place (`RB_GLES3_ImageAlias` in `idImage::Bind`): nothing loaded,
+  no copy; the post chain's `_currentRender` restarts the surface the same way (`RB_GLES3_FrameRestartFrom`). Still
+  breaking a pass: a capture before the cel outline shells (their stencil), a frame whose depth stays a renderbuffer
+  (no EXT_multisampled_render_to_texture2, the renderbuffer MSAA path), r_screenFraction's copy inside a view, a
+  render map captured inside a portal's view (its group then runs view by view), and retained menu layers redrawn
+  between the menu's draws. `r_gles3PassTrace N` lists a frame's passes and breaks.
 - The view (`gles3_Backend.cpp`, `gles3_Passes.cpp`): the classic order of `RB_STD_DrawView`; the depth pre-pass;
   per light the stencil volumes (retail) or the shadow maps; the material stages (every texgen, texture matrices,
   vertex colour, alpha test, cube maps, decal colours, reflections as environment.vfp / bumpyEnvironment.vfp); fog

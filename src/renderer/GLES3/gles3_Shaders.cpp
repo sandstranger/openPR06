@@ -1003,10 +1003,17 @@ uniform vec4 rp_user0;				// x: a level of it, texel for texel (gles3_LightImage
 #if defined( PROGRAM_C )
 uniform highp vec4 rp_user0;		// the region of the texture that is read, half a texel inside its edges (r_screenFraction)
 #endif
+#if defined( PROGRAM_D )
+uniform highp sampler2D u_tex1;		// the depth of the pass that ended (RB_GLES3_FrameRestart)
+#endif
 in vec2 v_texCoord;
 layout(location = 0) out mediump vec4 fragColor;
 void main() {
-#if defined( PROGRAM_A )
+#if defined( PROGRAM_D )
+	// a frame's pass that goes on in fresh targets: the old pass' colour and depth, texel for texel
+	fragColor = texelFetch( u_tex0, ivec2( gl_FragCoord.xy ), 0 );
+	gl_FragDepth = texelFetch( u_tex1, ivec2( gl_FragCoord.xy ), 0 ).r;
+#elif defined( PROGRAM_A )
 	fragColor = texture( u_tex0, v_texCoord ) * rp_color;
 #elif defined( PROGRAM_B )
 	fragColor = texelFetch( u_tex0, ivec2( gl_FragCoord.xy ), int( rp_user0.x ) );

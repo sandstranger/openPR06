@@ -1034,12 +1034,17 @@ static void RB_GLES3_DrawView( void ) {
 		processed++;
 	}
 	const bool ordered2DView = backEnd.viewDef->viewEntitys == NULL;
+	// a capture before the cel outline shells copies (the restart would clear the silhouettes' stencil they test)
+	RB_GLES3_FrameStencilKept( true );
 	if ( processed > 0 ) {
 		RB_GLES3_DrawShaderPasses( drawSurfs, processed, ordered2DView ? RB_GLES3_DrawSurfIsOrdered2D : RB_GLES3_DrawSurfIsPreFog );
 	}
 	// the player visibility effects and the cel outline shells over every lighting contribution, before the fog
 	if ( !ordered2DView ) {
 		RB_GLES3_DrawShellEffects( drawSurfs, processed );
+	}
+	RB_GLES3_FrameStencilKept( false );
+	if ( !ordered2DView ) {
 		// the volumetric lighting over the opaque scene, before the fog and the translucent surfaces
 		RB_GLES3_VolumetricComposite();
 	}

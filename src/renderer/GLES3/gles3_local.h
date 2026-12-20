@@ -736,6 +736,15 @@ void			RB_GLES3_PrepareViewGroup( const emptyCommand_t *cmd );
 // reads of the frame
 bool			RB_GLES3_CopyFrameToImage( idImage *image, int x, int y, int width, int height, int cubeFace );
 bool			RB_GLES3_CopyFrameDepthToImage( idImage *image, int x, int y, int width, int height );
+// _currentRender / _currentDepth as the frame's pass stored them at this point, its pass going on in fresh targets
+// (no copy, nothing loaded); false: copy them
+bool			RB_GLES3_FrameRestartForCapture( void );
+// the view's surface goes on from that texture (the post chain's _currentRender) and its stored depth: nothing loaded
+bool			RB_GLES3_FrameRestartFrom( GLuint texture );
+// between the material passes and the cel outline shells the stencil they wrote is read on: no restart there
+void			RB_GLES3_FrameStencilKept( bool kept );
+// the texture that stands for an image this frame (the restart's _currentRender / _currentDepth), else 0
+GLuint			RB_GLES3_ImageAlias( const idImage *image );
 void			RB_GLES3_FrameSamplesEndAtCapture( void );
 bool			RB_GLES3_SceneDepthCopied( void );	// the scene's end copied its depth out before discarding its samples
 void			RB_GLES3_CopyRender( const copyRenderCommand_t *cmd );

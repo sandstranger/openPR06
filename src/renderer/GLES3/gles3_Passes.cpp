@@ -264,8 +264,14 @@ static bool RB_GLES3_ImageIsCube( const idImage *image ) {
 	return image != NULL && image->GetOpts().textureType == TT_CUBIC;
 }
 
-// the view's region of the frame into _currentRender / _currentDepth (gles3_Targets.cpp)
+// the view's region of the frame into _currentRender / _currentDepth (gles3_Targets.cpp). Where the frame can, its pass
+// ends here and goes on in fresh targets, the captures reading what it stored: no copy, nothing loaded
+// (RB_GLES3_FrameRestartForCapture); else the copy, the pass resumed after it
 void RB_GLES3_CaptureCurrentRender( void ) {
+	if ( RB_GLES3_FrameRestartForCapture() ) {
+		backEnd.currentRenderCopied = true;
+		return;
+	}
 	const int width = backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1;
 	const int height = backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
 	RB_GLES3_CopyFrameToImage( globalImages->currentRenderImage, RB_TileOffsetX() + backEnd.viewDef->viewport.x1,
@@ -275,6 +281,10 @@ void RB_GLES3_CaptureCurrentRender( void ) {
 }
 
 void RB_GLES3_CaptureCurrentDepth( void ) {
+	if ( RB_GLES3_FrameRestartForCapture() ) {
+		backEnd.currentDepthCopied = true;
+		return;
+	}
 	const int width = backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1;
 	const int height = backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
 	backEnd.currentDepthCopied = RB_GLES3_CopyFrameDepthToImage( globalImages->currentDepthImage,

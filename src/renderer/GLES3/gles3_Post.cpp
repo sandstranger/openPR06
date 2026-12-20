@@ -2201,10 +2201,17 @@ bool RB_GLES3_TakeCurrentRenderDrawn( void ) {
 static void RB_GLES3_PostEndChain( void ) {
 	GL_SelectTexture( 0 );
 	gles3CurrentRenderDrawn = false;
+	bool restarted = false;
 	if ( gles3PostOutput.currentRenderDrawn ) {
-		// the surface from it: the pass its stages are drawn in begins with this draw, its colour is not loaded
-		gles3Program_t *program = R_GLES3_Program( GLES3_PROG_BLIT, 0 );
 		RB_GLES3_EndCurrentRenderTarget();
+		// the surface restarts from it and from its stored depth: nothing of it is loaded (gles3_Targets.cpp)
+		restarted = RB_GLES3_FrameRestartFrom( globalImages->currentRenderImage->GetDeviceHandle() );
+		gles3CurrentRenderDrawn = restarted;
+	}
+	if ( gles3PostOutput.currentRenderDrawn && !restarted ) {
+		// the surface from it: the pass its stages are drawn in begins with this draw, its colour is not loaded (its
+		// depth is: the frame keeps its depth in a renderbuffer)
+		gles3Program_t *program = R_GLES3_Program( GLES3_PROG_BLIT, 0 );
 		GLuint none = 0;
 		( void )RB_GLES3_FrameFreshColor( none, false );
 		const viewDef_t *view = backEnd.viewDef;

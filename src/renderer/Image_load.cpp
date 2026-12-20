@@ -42,6 +42,10 @@ If you have questions concerning this license or the applicable additional terms
 #endif
 
 #include <chrono>
+#if defined( OPR06_GLES3 )
+// gles3_Targets.cpp: the texture that stands for an image this frame (RB_GLES3_FrameRestart's captures), else 0
+GLuint RB_GLES3_ImageAlias( const idImage *image );
+#endif
 struct preyRetailImageAlias_t {
 	const char *missingName;
 	const char *replacementName;
@@ -2299,9 +2303,16 @@ void idImage::Bind() {
 
 	// bind the texture
 	if (opts.textureType == TT_2D) {
-		if (tmu->current2DMap != texnum) {
-			if ( R_BindTextureToUnit( texUnit, GL_TEXTURE_2D, texnum ) ) {
-				tmu->current2DMap = texnum;
+		GLuint bound = texnum;
+#if defined( OPR06_GLES3 )
+		// _currentRender / _currentDepth read where the frame's pass stored them (RB_GLES3_FrameRestart): no copy
+		if ( const GLuint alias = RB_GLES3_ImageAlias( this ) ) {
+			bound = alias;
+		}
+#endif
+		if (tmu->current2DMap != bound) {
+			if ( R_BindTextureToUnit( texUnit, GL_TEXTURE_2D, bound ) ) {
+				tmu->current2DMap = bound;
 			}
 		}
 	}
@@ -2381,7 +2392,13 @@ void idImage::BindUntracked( int texUnit ) {
 	}
 	// As Bind: 2D, cube, volume and array images are bound.
 	if ( opts.textureType == TT_2D ) {
-		R_BindUntrackedTextureUnit( texUnit, GL_TEXTURE_2D, texnum );
+		GLuint bound = texnum;
+#if defined( OPR06_GLES3 )
+		if ( const GLuint alias = RB_GLES3_ImageAlias( this ) ) {
+			bound = alias;
+		}
+#endif
+		R_BindUntrackedTextureUnit( texUnit, GL_TEXTURE_2D, bound );
 	} else if ( opts.textureType == TT_CUBIC ) {
 		R_BindUntrackedTextureUnit( texUnit, GL_TEXTURE_CUBE_MAP_EXT, texnum );
 	} else if ( opts.textureType == TT_3D ) {

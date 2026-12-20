@@ -353,6 +353,8 @@ struct gles3FrameTarget_t {
 	GLuint			colorRenderbuffer;		// GLES3_MSAA_RENDERBUFFERS
 	GLuint			depthStencil;
 	bool			depthTexture;			// depthStencil is a texture: an effect reads it (RB_GLES3_FrameDepthTexture)
+	bool			depthIsTexture;			// depthStencil is a texture (one sample, or EXT_multisampled_render_to_texture2's
+											// samples on the tile): what a pass stores of it can be read (RB_GLES3_FrameRestart)
 	GLuint			fbo;
 	GLuint			readFbo;				// colorTexture single-sampled: where the frame is read
 	bool			active;					// the frame draws into fbo
@@ -406,6 +408,19 @@ static void R_GLES3_SwapSurfaces( void ) {
 	R_GLES3_NotePendingClear();
 }
 static GLuint				gles3CopyFbo = 0;			// the captures' destination
+
+// RB_GLES3_FrameRestart: the colour and depth textures of the pass a capture ended, which _currentRender and
+// _currentDepth read until the frame ends or the next restart; the images they stand for
+static GLuint				gles3RestartColor = 0;
+static GLuint				gles3RestartDepth = 0;
+static const idImage *		gles3RestartRenderImage = NULL;
+static const idImage *		gles3RestartDepthImage = NULL;
+static bool					gles3RestartUnused = false;		// nothing drawn since the restart: a capture now takes it as is
+// the view's stencil is read on (the cel outline shells test the silhouettes the material passes wrote): no restart, which
+// clears it (RB_GLES3_FrameStencilKept)
+static bool					gles3StencilKept = false;
+// the driver refused a depth texture with the samples on the tile: a renderbuffer, the copies at captures
+static bool					gles3DepthTextureRefused = false;
 static int					gles3CopyFboGeneration = -1;
 
 static void R_GLES3_FrameForgetNames( void ) {
@@ -413,6 +428,7 @@ static void R_GLES3_FrameForgetNames( void ) {
 	gles3Frame.colorRenderbuffer = 0;
 	gles3Frame.depthStencil = 0;
 	gles3Frame.depthTexture = false;
+	gles3Frame.depthIsTexture = false;
 	gles3Frame.fbo = 0;
 	gles3Frame.readFbo = 0;
 	gles3Frame.width = gles3Frame.height = gles3Frame.samples = 0;
@@ -422,6 +438,10 @@ static void R_GLES3_FrameForgetNames( void ) {
 	gles3Frame.clearPending = false;
 	gles3Frame.generation = tr.glContextGeneration;
 	R_GLES3_NotePendingClear();
+	// (a lost context took the restart's textures with it)
+	gles3RestartColor = gles3RestartDepth = 0;
+	gles3RestartRenderImage = gles3RestartDepthImage = NULL;
+	gles3RestartUnused = false;
 }
 
 // the retained interface's capture of the window while nothing was copied (RB_GLES3_TakeBackdrop): the image it was made
@@ -433,9 +453,10 @@ static void R_GLES3_FrameReleaseAttachments( void ) {
 	gles3BackdropImage = NULL;
 	R_GLES3_ReleaseTarget( gles3Frame.colorTexture, false );
 	R_GLES3_ReleaseTarget( gles3Frame.colorRenderbuffer, true );
-	R_GLES3_ReleaseTarget( gles3Frame.depthStencil, !gles3Frame.depthTexture );
+	R_GLES3_ReleaseTarget( gles3Frame.depthStencil, !gles3Frame.depthIsTexture );
 	gles3Frame.colorTexture = gles3Frame.colorRenderbuffer = gles3Frame.depthStencil = 0;
 	gles3Frame.depthTexture = false;
+	gles3Frame.depthIsTexture = false;
 }
 
 /*
@@ -579,6 +600,19 @@ static int R_GLES3_FrameSamples( gles3MsaaMode_t &mode ) {
 	return samples;
 }
 
+// the frame's depth stencil on the bound framebuffer, as it is stored
+static void R_GLES3_AttachFrameDepth( void ) {
+	if ( !gles3Frame.depthIsTexture ) {
+		glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, gles3Frame.depthStencil );
+	} else if ( gles3Frame.mode == GLES3_MSAA_ON_TILE && gles3Frame.samples > 1 ) {
+		// EXT_multisampled_render_to_texture2: the samples on the tile, the texture holds what the pass stores
+		glFramebufferTexture2DMultisampleEXT( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, gles3Frame.depthStencil,
+			0, gles3Frame.samples );
+	} else {
+		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, gles3Frame.depthStencil, 0 );
+	}
+}
+
 static bool R_GLES3_AttachFrame( void ) {
 	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
 	switch ( gles3Frame.mode ) {
@@ -593,11 +627,7 @@ static bool R_GLES3_AttachFrame( void ) {
 			glFramebufferTexture2D( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gles3Frame.colorTexture, 0 );
 			break;
 	}
-	if ( gles3Frame.depthTexture ) {
-		glFramebufferTexture2D( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, gles3Frame.depthStencil, 0 );
-	} else {
-		glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, gles3Frame.depthStencil );
-	}
+	R_GLES3_AttachFrameDepth();
 	const GLenum status = glCheckFramebufferStatus( GL_FRAMEBUFFER );
 	if ( status != GL_FRAMEBUFFER_COMPLETE ) {
 		common->Warning( "GLES3: the %dx%d frame target with %d samples is incomplete (0x%04x)", gles3Frame.width,
@@ -699,16 +729,22 @@ static bool R_GLES3_EnsureFrameTarget( int width, int height, bool scene, bool h
 	GLenum colorFormat = GL_RGBA8;
 	// the depth in a texture while an effect reads it (no copy of it then): of one sample, as it is stored
 	const bool depthTexture = samples == 0 && gles3FrameDepthRead;
+	// the depth in a texture wherever the driver takes one, so a capture can end the pass and read what it stored
+	// (RB_GLES3_FrameRestart): of one sample, or with the samples on the tile (EXT_multisampled_render_to_texture2)
+	auto depthIsTextureFor = [depthTexture]( int samples, gles3MsaaMode_t mode ) -> bool {
+		return depthTexture || ( !gles3DepthTextureRefused && ( samples == 0 || ( mode == GLES3_MSAA_ON_TILE
+			&& GLAD_GL_EXT_multisampled_render_to_texture2 && glFramebufferTexture2DMultisampleEXT != NULL ) ) );
+	};
 	if ( gles3Frame.fbo != 0 && gles3Frame.width == width && gles3Frame.height == height
 			&& gles3Frame.samples == samples && gles3Frame.mode == mode && gles3Frame.colorFormat == colorFormat
-			&& gles3Frame.depthTexture == depthTexture ) {
+			&& gles3Frame.depthTexture == depthTexture && gles3Frame.depthIsTexture == depthIsTextureFor( samples, mode ) ) {
 		return true;
 	}
 	if ( gles3Frame.fbo == 0 ) {
 		glGenFramebuffers( 1, &gles3Frame.fbo );
 		glGenFramebuffers( 1, &gles3Frame.readFbo );
 	}
-	for ( int attempt = 0; attempt < 3; attempt++ ) {
+	for ( int attempt = 0; attempt < 4; attempt++ ) {
 		R_GLES3_FrameReleaseAttachments();
 		gles3Frame.width = width;
 		gles3Frame.height = height;
@@ -716,8 +752,11 @@ static bool R_GLES3_EnsureFrameTarget( int width, int height, bool scene, bool h
 		gles3Frame.mode = mode;
 		gles3Frame.colorFormat = colorFormat;
 		gles3TargetDesc_t color = { false, width, height, colorFormat, 0, false, true };
-		gles3TargetDesc_t depth = { !depthTexture, width, height, GL_DEPTH24_STENCIL8, samples, mode == GLES3_MSAA_ON_TILE, false };
+		const bool depthIsTexture = depthIsTextureFor( samples, mode );
+		gles3TargetDesc_t depth = { !depthIsTexture, width, height, GL_DEPTH24_STENCIL8, depthIsTexture ? 0 : samples,
+			!depthIsTexture && mode == GLES3_MSAA_ON_TILE, false };
 		gles3Frame.depthTexture = depthTexture;
+		gles3Frame.depthIsTexture = depthIsTexture;
 		gles3Frame.colorTexture = R_GLES3_AcquireTarget( color, scene ? "scene colour" : "frame colour" );
 		gles3Frame.depthStencil = R_GLES3_AcquireTarget( depth, scene ? "scene depth stencil" : "frame depth stencil" );
 		if ( mode == GLES3_MSAA_RENDERBUFFERS ) {
@@ -735,6 +774,12 @@ static bool R_GLES3_EnsureFrameTarget( int width, int height, bool scene, bool h
 				R_PublishMainSceneSamples( samples );
 			}
 			return true;
+		}
+		if ( depthIsTexture && !depthTexture && samples > 0 ) {
+			// the samples' depth in a texture refused: a renderbuffer from now on, the captures copy
+			common->Warning( "GLES3: the driver refused a depth texture with %d samples on the tile: captures copy the frame", samples );
+			gles3DepthTextureRefused = true;
+			continue;
 		}
 		if ( colorFormat != GL_RGBA8 ) {
 			// the float colour refused: the scene in RGBA8 from now on, its samples kept
@@ -811,6 +856,7 @@ static int R_GLES3_StencilClearValue( void ) {
 static GLuint RB_GLES3_FrameReadFramebuffer( int x, int y, int width, int height );
 static void RB_GLES3_DiscardFrameSamples( bool depthStencil );
 static void RB_GLES3_RestoreFrameSamples( void );
+static void RB_GLES3_ReleaseRestart( void );
 
 static GLuint R_GLES3_BoundDrawFramebuffer( void ) {
 	GLuint drawFbo = 0;
@@ -928,6 +974,7 @@ void RB_GLES3_ClearPendingForPass( void ) {
 
 // a draw (RB_GLES3_CountDraw): the same, its state kept
 void RB_GLES3_ClearPendingForDraw( void ) {
+	gles3RestartUnused = false;
 	if ( gles3PendingClearFbo != 0 && R_GLES3_BoundDrawFramebuffer() == gles3PendingClearFbo
 			&& gles3Frame.clearPending && gles3Frame.fbo != 0 ) {
 		gles3Frame.clearPending = false;
@@ -1059,6 +1106,7 @@ static bool RB_GLES3_PushCapture( const viewDef_t *root, const emptyCommand_t *e
 	gles3Frame.colorFormat = GL_RGBA8;
 	gles3Frame.colorTexture = gles3Frame.colorRenderbuffer = gles3Frame.depthStencil = 0;
 	gles3Frame.depthTexture = false;		// (the surface under it may keep its depth in one)
+	gles3Frame.depthIsTexture = false;		// its depth a renderbuffer of the surface's samples (released as one)
 	const gles3TargetDesc_t color = { false, width, height, GL_RGBA8, 0, false, true };
 	const gles3TargetDesc_t depth = { true, width, height, GL_DEPTH24_STENCIL8, under.samples, under.mode == GLES3_MSAA_ON_TILE, false };
 	gles3Frame.colorTexture = R_GLES3_AcquireTarget( color, "capture colour" );
@@ -1690,6 +1738,9 @@ bool RB_GLES3_BeginFrame( GLenum drawBuffer, const emptyCommand_t *frameCommands
 	RB_GLES3_PopAllCaptures();
 	// the samples the last frame gave up at its capture (RB_GLES3_FrameSamplesEndAtCapture)
 	RB_GLES3_RestoreFrameSamples();
+	// the textures a restart of the last frame's pass left to its captures
+	RB_GLES3_ReleaseRestart();
+	gles3StencilKept = false;
 	R_GLES3_TargetPoolBeginFrame();
 	R_GLES3_AgeSceneTarget();
 	// the targets held across frames go back to the pool once their passes stop running
@@ -2265,11 +2316,8 @@ a depth blit wants), sampled nearest: the heat haze's scene depth and the
 front end's depth captures.
 ====================
 */
-bool RB_GLES3_CopyFrameDepthToImage( idImage *image, int x, int y, int width, int height ) {
-	if ( image == NULL || width <= 0 || height <= 0 || !gles3Frame.active || backEnd.renderTexture != NULL ) {
-		return false;
-	}
-	RB_GLES3_ClearPendingSurface();
+// a 2D image of DEPTH24_STENCIL8 of that size, sampled nearest (_currentDepth): made once, kept
+static bool R_GLES3_EnsureDepthImage( idImage *image, int width, int height ) {
 	const idImageOpts &current = image->GetOpts();
 	if ( !image->IsLoaded() || current.textureType != TT_2D || current.format != FMT_DEPTH_STENCIL
 			|| current.numLevels != 1 || current.width != width || current.height != height ) {
@@ -2284,6 +2332,17 @@ bool RB_GLES3_CopyFrameDepthToImage( idImage *image, int x, int y, int width, in
 		if ( !image->IsLoaded() || image->GetOpts().format != FMT_DEPTH_STENCIL || image->GetOpts().width != width ) {
 			return false;
 		}
+	}
+	return true;
+}
+
+bool RB_GLES3_CopyFrameDepthToImage( idImage *image, int x, int y, int width, int height ) {
+	if ( image == NULL || width <= 0 || height <= 0 || !gles3Frame.active || backEnd.renderTexture != NULL ) {
+		return false;
+	}
+	RB_GLES3_ClearPendingSurface();
+	if ( !R_GLES3_EnsureDepthImage( image, width, height ) ) {
+		return false;
 	}
 	const GLuint copyFbo = R_GLES3_CopyFramebuffer();
 	glDisable( GL_SCISSOR_TEST );
@@ -2346,6 +2405,205 @@ static bool		gles3FrameSingle = false;		// the frame's samples given up for the 
 static GLuint	gles3FrameSingleDepth = 0;		// the single sampled depth stencil renderbuffer the frame draws into then
 static int		gles3FrameSingleSamples = 0;	// the frame's samples before
 
+/*
+====================
+RB_GLES3_FrameRestart / RB_GLES3_ImageAlias
+
+A view that reads what it drew (_currentRender, _currentDepth: the glass, the heat haze, its depth reject, the soft
+particles) copied it out of the frame, which ended the frame's pass, and went on in that pass resumed: the frame's colour
+and depth loaded back into the tiles (with MSAA into every sample) - a break of the frame's pass, with ANGLE too.
+
+Here the frame's pass ends there for good: its colour and depth textures leave the frame as the pass stored them, and
+_currentRender and _currentDepth read them (no copy: idImage::Bind takes RB_GLES3_ImageAlias); fresh ones of the pool
+take their place, and the pass that follows begins with one draw writing the old colour and depth into them, its
+stencil cleared (the lights that test it are drawn). Nothing of the frame is loaded; one copy of the frame less than
+before. A second capture at the same point (nothing drawn since) takes the same; a later one restarts again, the
+textures of the first going back to the pool. Needs the frame's depth in a texture (gles3Frame.depthIsTexture) and the
+view over all of the frame; else the copy as before. r_gles3FrameRestart 0: the copies.
+====================
+*/
+static idCVar r_gles3FrameRestart( "r_gles3FrameRestart", "1", CVAR_RENDERER | CVAR_BOOL,
+	"a view's _currentRender / _currentDepth capture ends the frame's pass and goes on in fresh targets started from the "
+	"old ones by one draw (nothing loaded, no copy); 0 the copy out of the frame and its pass resumed" );
+
+static void RB_GLES3_ReleaseRestart( void ) {
+	R_GLES3_ReleaseTarget( gles3RestartColor, false );
+	R_GLES3_ReleaseTarget( gles3RestartDepth, false );
+	gles3RestartColor = gles3RestartDepth = 0;
+	gles3RestartRenderImage = gles3RestartDepthImage = NULL;
+	gles3RestartUnused = false;
+}
+
+void RB_GLES3_FrameStencilKept( bool kept ) {
+	gles3StencilKept = kept;
+}
+
+GLuint RB_GLES3_ImageAlias( const idImage *image ) {
+	if ( image == NULL ) {
+		return 0;
+	}
+	if ( image == gles3RestartRenderImage ) {
+		return gles3RestartColor;
+	}
+	if ( image == gles3RestartDepthImage ) {
+		return gles3RestartDepth;
+	}
+	return 0;
+}
+
+// colorSource 0: the old pass' colour starts the new pass and stays for _currentRender; else that texture (the chain's
+// _currentRender, not the pool's) starts it, the old colour going back to the pool
+static bool RB_GLES3_FrameRestart( GLuint colorSource ) {
+	const viewDef_t *view = backEnd.viewDef;
+	// (not over a backdrop the interface reads in place: its texture would go back to the pool at the next restart)
+	if ( !r_gles3FrameRestart.GetBool() || !gles3Frame.active || !gles3Frame.depthIsTexture || gles3FrameSingle
+			|| gles3StencilKept || gles3BackdropImage != NULL || gles3Frame.colorTexture == 0 || gles3Frame.depthStencil == 0 || gles3Frame.mode == GLES3_MSAA_RENDERBUFFERS
+			|| gles3NumCaptures > 0 || backEnd.renderTexture != NULL || gles3Frame.generation != tr.glContextGeneration
+			|| view == NULL || !RB_GLES3_ViewCoversFrame( view ) || RB_TileOffsetX() != 0 || RB_TileOffsetY() != 0 ) {
+		return false;
+	}
+	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_BLIT, GLES3_VAR_PROGRAM_D );
+	if ( program == NULL ) {
+		return false;
+	}
+	// a pending clear lands in the pass that ends here (a capture before anything was drawn)
+	RB_GLES3_ClearPendingSurface();
+	// the textures of a restart earlier in this frame are read no more: the captures move to this one's
+	RB_GLES3_ReleaseRestart();
+	const gles3TargetDesc_t colorDesc = { false, gles3Frame.width, gles3Frame.height, gles3Frame.colorFormat, 0, false, true };
+	const gles3TargetDesc_t depthDesc = { false, gles3Frame.width, gles3Frame.height, GL_DEPTH24_STENCIL8, 0, false, false };
+	const GLuint freshColor = R_GLES3_AcquireTarget( colorDesc, gles3SceneActive ? "scene colour" : "frame colour" );
+	const GLuint freshDepth = freshColor != 0
+		? R_GLES3_AcquireTarget( depthDesc, gles3SceneActive ? "scene depth stencil" : "frame depth stencil" ) : 0;
+	if ( freshDepth == 0 ) {
+		R_GLES3_ReleaseTarget( freshColor, false );
+		return false;
+	}
+	// the pass ends: its colour and depth stay stored (read below and by the captures), its stencil goes
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
+	static const GLenum stencil[1] = { GL_STENCIL_ATTACHMENT };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 1, stencil );
+	const GLuint oldColor = gles3Frame.colorTexture;
+	const GLuint oldDepth = gles3Frame.depthStencil;
+	gles3Frame.colorTexture = freshColor;
+	gles3Frame.depthStencil = freshDepth;
+	if ( !R_GLES3_AttachFrame() ) {
+		gles3Frame.colorTexture = oldColor;
+		gles3Frame.depthStencil = oldDepth;
+		( void )R_GLES3_AttachFrame();
+		R_GLES3_ReleaseTarget( freshColor, false );
+		R_GLES3_ReleaseTarget( freshDepth, false );
+		RB_GLES3_RebindDrawTarget();
+		return false;
+	}
+	// the new pass loads nothing: one draw writes the old colour and depth, texel for texel (all the samples alike)
+	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
+	static const GLenum all[3] = { GL_COLOR_ATTACHMENT0, GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT };
+	glInvalidateFramebuffer( GL_FRAMEBUFFER, 3, all );
+	glDisable( GL_SCISSOR_TEST );
+	glViewport( 0, 0, gles3Frame.width, gles3Frame.height );
+	glStencilMask( 0xff );
+	glClearStencil( R_GLES3_StencilClearValue() );
+	glClear( GL_STENCIL_BUFFER_BIT );
+	GL_State( GLS_DEPTHFUNC_ALWAYS | GLS_SRCBLEND_ONE | GLS_DSTBLEND_ZERO );
+	GL_Cull( CT_TWO_SIDED );
+	glDisable( GL_STENCIL_TEST );
+	GL_SelectTexture( 1 );
+	R_BindTextureForDirectAccess( GL_TEXTURE_2D, oldDepth );
+	GL_SelectTexture( 0 );
+	R_BindTextureForDirectAccess( GL_TEXTURE_2D, colorSource != 0 ? colorSource : oldColor );
+	R_GLES3_UseProgram( program );
+	RB_GLES3_DrawFullscreenTriangle();
+	GL_SelectTexture( 1 );
+	R_BindTextureForDirectAccess( GL_TEXTURE_2D, 0 );
+	GL_SelectTexture( 0 );
+	R_BindTextureForDirectAccess( GL_TEXTURE_2D, 0 );
+	glEnable( GL_STENCIL_TEST );
+	glEnable( GL_SCISSOR_TEST );
+	GL_Cull( CT_FRONT_SIDED );
+	RB_GLES3_InvalidateGeometryState();
+	backEnd.glState.forceGlState = true;
+	RB_GLES3_RebindDrawTarget();
+	if ( colorSource != 0 ) {
+		// what the frame held before the chain is read no more; _currentRender is its own image's texture (the pool
+		// does not know it: releasing it there is no-op)
+		R_GLES3_ReleaseTarget( oldColor, false );
+		gles3RestartColor = colorSource;
+	} else {
+		gles3RestartColor = oldColor;
+	}
+	gles3RestartDepth = oldDepth;
+	gles3RestartUnused = true;
+	static bool logged = false;
+	if ( !logged ) {
+		logged = true;
+		common->Printf( "GLES3: a capture ends the frame's pass and the frame goes on in fresh targets (no copy, nothing loaded)\n" );
+	}
+	return true;
+}
+
+/*
+====================
+RB_GLES3_FrameRestartForCapture
+
+_currentRender and _currentDepth of the view, as the frame's pass stored them at this point (RB_GLES3_FrameRestart);
+the images of the copy are made (once, of the view's size and format) so what their size and format tell the programs
+holds, but nothing is copied into them. False: the caller copies.
+====================
+*/
+bool RB_GLES3_FrameRestartForCapture( void ) {
+	if ( !gles3Frame.active || backEnd.viewDef == NULL ) {
+		return false;
+	}
+	idImage *render = globalImages->currentRenderImage;
+	idImage *depth = globalImages->currentDepthImage;
+	if ( render == NULL || depth == NULL ) {
+		return false;
+	}
+	if ( !gles3RestartUnused || gles3RestartColor == 0 ) {
+		if ( gles3Frame.colorFormat != GL_RGBA8 ) {
+			return false;	// (the copy converts an HDR frame into the RGBA8 image)
+		}
+		const int width = gles3Frame.width;
+		const int height = gles3Frame.height;
+		const idImageOpts &opts = render->GetOpts();
+		if ( !render->IsLoaded() || opts.format != FMT_RGBA8 || opts.numLevels != 1 || opts.width != width || opts.height != height ) {
+			render->RespecifyColorCopyTarget( width, height );
+			if ( !render->IsLoaded() || render->GetOpts().width != width || render->GetOpts().height != height ) {
+				return false;
+			}
+		}
+		if ( !R_GLES3_EnsureDepthImage( depth, width, height ) || !RB_GLES3_FrameRestart( 0 ) ) {
+			return false;
+		}
+	}
+	gles3RestartRenderImage = render;
+	gles3RestartDepthImage = depth;
+	return true;
+}
+
+/*
+====================
+RB_GLES3_FrameRestartFrom
+
+RB_GLES3_PostEndChain: the chain's last effect drew _currentRender (texture), the view goes on over it with its post
+process stages. That surface started from it with a fresh colour but its depth loaded back in; here it restarts like a
+capture (RB_GLES3_FrameRestart), its colour from that texture, its depth from what the pass stored. False: the caller's
+fresh colour and the depth loaded.
+====================
+*/
+bool RB_GLES3_FrameRestartFrom( GLuint texture ) {
+	idImage *depth = globalImages->currentDepthImage;
+	if ( texture == 0 || depth == NULL || !gles3Frame.active || !R_GLES3_EnsureDepthImage( depth, gles3Frame.width, gles3Frame.height )
+			|| !RB_GLES3_FrameRestart( texture ) ) {
+		return false;
+	}
+	// _currentRender reads its own image's texture, _currentDepth what the pass stored
+	gles3RestartRenderImage = NULL;
+	gles3RestartDepthImage = depth;
+	return true;
+}
+
 void RB_GLES3_FrameSamplesEndAtCapture( void ) {
 	const viewDef_t *view = backEnd.viewDef;
 	if ( gles3FrameSingle || !r_gles3SamplesToCapture.GetBool() || !gles3Frame.active || gles3Frame.mode != GLES3_MSAA_ON_TILE
@@ -2405,7 +2663,7 @@ static void RB_GLES3_RestoreFrameSamples( void ) {
 		R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
 		glFramebufferTexture2DMultisampleEXT( GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gles3Frame.colorTexture,
 			0, gles3Frame.samples );
-		glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, gles3Frame.depthStencil );
+		R_GLES3_AttachFrameDepth();
 		R_GLES3_ReleaseTarget( gles3FrameSingleDepth, true );
 	}
 	gles3FrameSingleDepth = 0;
@@ -2723,6 +2981,8 @@ bool RB_GLES3_PresentFrame( void ) {
 	glEnable( GL_SCISSOR_TEST );
 	GL_Cull( CT_FRONT_SIDED );
 	backEnd.glState.forceGlState = true;
+	// the frame is done: what its captures read goes back to the pool
+	RB_GLES3_ReleaseRestart();
 	return true;
 }
 
