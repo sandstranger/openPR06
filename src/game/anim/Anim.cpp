@@ -403,7 +403,7 @@ public:
 			++openFiles;
 			pendingBytes += size;
 		}
-		idFile *stagedCache = fileSystem->OpenFileWrite( stagedPath, "fs_savepath" );
+		idFile *stagedCache = fileSystem->OpenFileWrite( stagedPath, "fs_cachepath" );
 		std::lock_guard<std::mutex> lock( mutex );
 		if ( stagedCache == NULL ) {
 			--openFiles;
@@ -433,8 +433,8 @@ public:
 		for ( written_t &entry : batch ) {
 			const idStr &stagedPath = entry.stagedPath;
 			const idStr &cachePath = entry.cachePath;
-			if ( !entry.valid || !fileSystem->PromoteFile( stagedPath, cachePath, "fs_savepath" ) ) {
-				fileSystem->RemoveFileChecked( stagedPath, "fs_savepath" );
+			if ( !entry.valid || !fileSystem->PromoteFile( stagedPath, cachePath, "fs_cachepath" ) ) {
+				fileSystem->RemoveFileChecked( stagedPath, "fs_cachepath" );
 			}
 		}
 	}
@@ -655,7 +655,7 @@ size_t idMD5Anim::Allocated( void ) const {
 ====================
 idMD5Anim::LoadGeneratedAnim
 
-Reads generated/animations/<source>.banim from fs_savepath only. The record
+Reads generated/animations/<source>.banim from fs_cachepath only. The record
 is CRC-checked whole before a field of it is parsed, and every count, float
 and joint reference is validated into private lists; the animation is
 published only once the whole record is valid. A stale cache (the source
@@ -678,7 +678,7 @@ bool idMD5Anim::LoadGeneratedAnim( const char *filename ) {
 
 	// The cache is private derived data: never resolve it through the search
 	// paths, where a pak or another game directory could supply one.
-	idStr cacheOSPath = fileSystem->RelativePathToOSPath( cachePath, "fs_savepath" );
+	idStr cacheOSPath = fileSystem->RelativePathToOSPath( cachePath, "fs_cachepath" );
 	idFile *diskCache = fileSystem->OpenExplicitFileRead( cacheOSPath );
 	if ( diskCache == NULL ) {
 		return false;
@@ -721,7 +721,7 @@ bool idMD5Anim::LoadGeneratedAnim( const char *filename ) {
 		if ( cache != NULL ) {
 			fileSystem->CloseFile( cache );
 		}
-		fileSystem->RemoveFileChecked( cachePath, "fs_savepath" );
+		fileSystem->RemoveFileChecked( cachePath, "fs_cachepath" );
 		return false;
 	}
 
@@ -874,7 +874,7 @@ bool idMD5Anim::LoadGeneratedAnim( const char *filename ) {
 	fileSystem->CloseFile( cache );
 
 	if ( !valid ) {
-		fileSystem->RemoveFileChecked( cachePath, "fs_savepath" );
+		fileSystem->RemoveFileChecked( cachePath, "fs_cachepath" );
 		return false;
 	}
 

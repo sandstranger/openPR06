@@ -550,7 +550,7 @@ bool ReadWholeFile( idFileSystem *fileSystem, const char *qpath,
 	if ( fileSystem == nullptr || qpath == nullptr ) {
 		return false;
 	}
-	idStr osPath = fileSystem->RelativePathToOSPath( qpath, "fs_savepath" );
+	idStr osPath = fileSystem->RelativePathToOSPath( qpath, "fs_cachepath" );
 	idFile *file = fileSystem->OpenExplicitFileRead( osPath.c_str() );
 	if ( file == nullptr ) {
 		return false;
@@ -591,7 +591,7 @@ bool WriteAtomic( idFileSystem *fileSystem, const std::string &finalPath,
 	std::ostringstream stage;
 	stage << finalPath << '.' << serial << ".tmp";
 	const std::string stagedPath = stage.str();
-	idFile *file = fileSystem->OpenFileWrite( stagedPath.c_str(), "fs_savepath" );
+	idFile *file = fileSystem->OpenFileWrite( stagedPath.c_str(), "fs_cachepath" );
 	if ( file == nullptr ) {
 		return false;
 	}
@@ -599,8 +599,8 @@ bool WriteAtomic( idFileSystem *fileSystem, const std::string &finalPath,
 	const bool complete = file->Write( bytes.data(), requested ) == requested;
 	const bool synced = complete && ( !com_levelLoadCacheSync.GetBool() || file->Sync() );
 	fileSystem->CloseFile( file );
-	if ( !synced || !fileSystem->PromoteFile( stagedPath.c_str(), finalPath.c_str(), "fs_savepath" ) ) {
-		fileSystem->RemoveFileChecked( stagedPath.c_str(), "fs_savepath" );
+	if ( !synced || !fileSystem->PromoteFile( stagedPath.c_str(), finalPath.c_str(), "fs_cachepath" ) ) {
+		fileSystem->RemoveFileChecked( stagedPath.c_str(), "fs_cachepath" );
 		return false;
 	}
 	return true;
@@ -966,8 +966,8 @@ struct idLevelLoadCacheManager::Impl {
 			std::ostringstream staged;
 			staged << finalRelative << '.' << stagedFileSerial.fetch_add( 1, std::memory_order_relaxed ) << ".tmp";
 			GeneratedCacheWriter::Job job;
-			job.finalOSPath = fileSystem->RelativePathToOSPath( finalRelative.c_str(), "fs_savepath" );
-			job.stagedOSPath = fileSystem->RelativePathToOSPath( staged.str().c_str(), "fs_savepath" );
+			job.finalOSPath = fileSystem->RelativePathToOSPath( finalRelative.c_str(), "fs_cachepath" );
+			job.stagedOSPath = fileSystem->RelativePathToOSPath( staged.str().c_str(), "fs_cachepath" );
 			job.sync = com_levelLoadCacheSync.GetBool();
 			job.isManifest = true;
 			job.manifest = std::move( snapshot );
@@ -1068,7 +1068,7 @@ void idLevelLoadCacheManager::Begin( const char *mapKey, const char *gameMode,
 			const idLevelLoadCache::Result decoded = idLevelLoadCache::DecodeManifestForKey(
 				encoded, impl->expectation, replay );
 			if ( !decoded ) {
-				impl->fileSystem->RemoveFileChecked( manifestPath.c_str(), "fs_savepath" );
+				impl->fileSystem->RemoveFileChecked( manifestPath.c_str(), "fs_cachepath" );
 				impl->manifestRemoved = true;
 				if ( com_levelLoadCacheReport.GetBool() ) {
 					common->Printf( "Level-load manifest ignored and removed (%s at %u): %s\n",
@@ -1145,7 +1145,7 @@ void idLevelLoadCacheManager::Begin( const char *mapKey, const char *gameMode,
 				}
 			}
 		} else if ( invalidManifestFile ) {
-			impl->fileSystem->RemoveFileChecked( manifestPath.c_str(), "fs_savepath" );
+			impl->fileSystem->RemoveFileChecked( manifestPath.c_str(), "fs_cachepath" );
 			impl->manifestRemoved = true;
 		}
 	}
@@ -1427,7 +1427,7 @@ idFile *idLevelLoadCacheManager::OpenGeneratedCacheRead(
 			MAX_GENERATED_FILE_BYTES, &invalidCacheFile ) ) {
 		impl->generatedMisses.fetch_add( 1, std::memory_order_relaxed );
 		if ( invalidCacheFile ) {
-			impl->fileSystem->RemoveFileChecked( cachePath.c_str(), "fs_savepath" );
+			impl->fileSystem->RemoveFileChecked( cachePath.c_str(), "fs_cachepath" );
 			impl->generatedCorruptions.fetch_add( 1, std::memory_order_relaxed );
 		}
 		return nullptr;
@@ -1443,7 +1443,7 @@ idFile *idLevelLoadCacheManager::OpenGeneratedCacheRead(
 		result.diagnostic = "runtime does not support this generated-cache codec";
 	}
 	if ( !result || envelope.payload.size() > static_cast<std::size_t>( std::numeric_limits<int>::max() ) ) {
-		impl->fileSystem->RemoveFileChecked( cachePath.c_str(), "fs_savepath" );
+		impl->fileSystem->RemoveFileChecked( cachePath.c_str(), "fs_cachepath" );
 		impl->generatedMisses.fetch_add( 1, std::memory_order_relaxed );
 		impl->generatedCorruptions.fetch_add( 1, std::memory_order_relaxed );
 		if ( com_levelLoadCacheReport.GetBool() ) {
@@ -1503,8 +1503,8 @@ bool idLevelLoadCacheManager::WriteGeneratedCache( const generatedCacheKind_t ki
 		std::ostringstream staged;
 		staged << finalRelative << '.' << stagedFileSerial.fetch_add( 1, std::memory_order_relaxed ) << ".tmp";
 		GeneratedCacheWriter::Job job;
-		job.finalOSPath = impl->fileSystem->RelativePathToOSPath( finalRelative.c_str(), "fs_savepath" );
-		job.stagedOSPath = impl->fileSystem->RelativePathToOSPath( staged.str().c_str(), "fs_savepath" );
+		job.finalOSPath = impl->fileSystem->RelativePathToOSPath( finalRelative.c_str(), "fs_cachepath" );
+		job.stagedOSPath = impl->fileSystem->RelativePathToOSPath( staged.str().c_str(), "fs_cachepath" );
 		job.sync = com_levelLoadCacheSync.GetBool();
 		job.envelope = std::move( envelope );
 		impl->fileSystem->CreateOSPath( job.finalOSPath.c_str() );
@@ -1555,7 +1555,7 @@ void idLevelLoadCacheManager::DiscardGeneratedCache( const generatedCacheKind_t 
 		kind, normalized, parserVersion, settingsKey, contentKey, source );
 	impl->fileSystem->CloseFile( source );
 	const std::string cachePath = CachePath( expected );
-	impl->fileSystem->RemoveFileChecked( cachePath.c_str(), "fs_savepath" );
+	impl->fileSystem->RemoveFileChecked( cachePath.c_str(), "fs_cachepath" );
 	impl->generatedCorruptions.fetch_add( 1, std::memory_order_relaxed );
 	if ( com_levelLoadCacheReport.GetBool() ) {
 		common->Printf( "Generated cache owner payload rejected and removed for %s\n",

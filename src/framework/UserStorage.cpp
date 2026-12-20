@@ -288,8 +288,9 @@ std::filesystem::path UserStorage_OSPathToPath( const char *osPath ) {
 }
 
 // The generated/ trees under fs_cachepath and under fs_savepath: 0.15.0 wrote
-// the image, shader and sound caches to the save folder, and the level-load,
-// animation and Vulkan pipeline caches still write there. Every file in them
+// the image, shader and sound caches to the save folder, the level-load and
+// animation caches did until they moved to fs_cachepath, the Vulkan pipeline
+// cache still writes there. Every file in them
 // is regenerable. When both roots are the same folder it is listed once.
 void UserStorage_CollectCacheGeneratedDirs( idStrList &outDirs ) {
 	outDirs.Clear();
