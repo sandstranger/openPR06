@@ -1558,6 +1558,14 @@ path is deliberately left alone: its colour is already a resolved texture and th
 ====================
 */
 bool RB_GLES3_FrameCanResolveToWindowFetch( void ) {
+#if defined( OPR06_ANDROID_RENDERER )
+	// Not under ANGLE: it pre-rotates the window of a landscape game on a phone, and its glBlitFramebuffer() becomes
+	// a resolve attachment of the open pass only into an unrotated target (FramebufferVk::blit) - into the window
+	// every sample is stored and resolved by a pass of its own. The frame target's resolve stays in the pass.
+	if ( angle_enabled() ) {
+		return false;
+	}
+#endif
 	return gles3Frame.active && backEnd.renderTexture == NULL && !gles3SceneActive && gles3NumCaptures == 0 && R_GLES3_WindowHasStencil()
 		&& gles3Frame.mode == GLES3_MSAA_RENDERBUFFERS && gles3Frame.samples > 1
 		&& R_GLES3_FramebufferFetchMode() != 0;

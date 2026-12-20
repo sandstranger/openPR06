@@ -148,8 +148,8 @@ def check_upload_shutdown_admission() -> None:
 def check_gles3_upload_policy() -> None:
     upload = read(RENDERER / "RendererUpload.cpp")
     quirks = read(RENDERER / "RendererCaps.cpp")
-    require(quirks, "RENDERER_DRIVER_QUIRK_DISABLE_PERSISTENT_UPLOADS",
-            "ANGLE keeps its driver-specific opt-out for persistent mapped buffers")
+    if '"ANGLE",' in quirks:
+        raise AssertionError("ANGLE takes the persistent mapped stream like every GLES driver")
 
     init = function_body(upload, "void idUploadManager::Init(")
     require(init, "!driverQuirkPersistentDisabled;",
@@ -276,20 +276,6 @@ def check_multiple_backend_batches_share_frame_fence() -> None:
     require(fence, "glFinish();",
             "fence creation failure drains all same-frame backend batches before publishing completion")
 
-
-
-def check_persistent_save_preview_readback() -> None:
-    capture = read(RENDERER / "SavePreviewCapture.cpp")
-    direct = function_body(capture, "static bool RB_QueueSavePreviewReadCpu(")
-    require(direct, "glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, 0 )",
-            "direct save readback never maps a second PBO alongside persistent buffers")
-    require(direct, "glReadPixels( 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, readback )",
-            "save preview pixels are read directly to CPU memory")
-    require(direct, "SAVE_PREVIEW_MAPPED", "the game sees only a completed CPU readback")
-    queue = function_body(capture, "static void RB_QueueSavePreviewRead(")
-    require(queue, "R_RendererUpload_Stats().persistentMapped",
-            "the direct readback is limited to the persistent-mapped path")
-    require(queue, "RB_QueueSavePreviewReadCpu(", "persistent saves avoid the PBO map path")
 
 
 def check_world() -> None:
@@ -470,7 +456,6 @@ def main() -> int:
     check_upload_frame_isolation()
     check_multiple_backend_batches_share_frame_fence()
     check_gpu_skinning_persistent_queue()
-    check_persistent_save_preview_readback()
     check_world()
     check_vulkan()
     check_console()

@@ -480,21 +480,6 @@ def test_jpeg_screenshot_format_contract() -> None:
     require(capture_fn, "R_WriteJPG( fileName, outputData, capturedWidth, capturedHeight, 4, SAVE_PREVIEW_JPG_QUALITY, true )", "save preview JPEG writer")
 
 
-def test_persistent_save_preview_avoids_pbo_mapping() -> None:
-    capture = read("src/renderer/SavePreviewCapture.cpp")
-    require(capture, "static bool RB_QueueSavePreviewReadCpu(",
-            "persistent GLES save previews have a client-memory readback")
-    direct = function_body(capture, "static bool RB_QueueSavePreviewReadCpu(")
-    require(direct, "glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, 0 )",
-            "CPU readback has no pixel-pack buffer bound")
-    require(direct, "glReadPixels( 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, readback )",
-            "CPU readback receives the saved frame")
-    queue = function_body(capture, "static void RB_QueueSavePreviewRead(")
-    require(queue, "R_RendererUpload_Stats().persistentMapped",
-            "only persistent mapping takes the direct readback path")
-    require(queue, "RB_QueueSavePreviewReadCpu(", "persistent save preview avoids mapping a PBO")
-
-
 def main() -> None:
     test_screenshot_reads_the_unpresented_back_buffer()
     test_capture_defers_only_the_window_present()
@@ -505,7 +490,6 @@ def main() -> None:
     test_capture_center_crops_and_resamples_safely()
     test_cube_face_captures_span_the_virtual_screen()
     test_jpeg_screenshot_format_contract()
-    test_persistent_save_preview_avoids_pbo_mapping()
     print("renderer_screenshot_readback: ok")
 
 

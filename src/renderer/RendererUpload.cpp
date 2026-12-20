@@ -28,8 +28,9 @@ static const int RENDERER_UPLOAD_GLES3_FRAME_BUFFERS = 4;
 static const int RENDERER_UPLOAD_MIN_MEGS = 1;
 static const int RENDERER_UPLOAD_MAX_MEGS = 128;
 static const uint64_t RENDERER_UPLOAD_INVALID_FRAME = ~static_cast<uint64_t>( 0 );
-// Mirror Doom 3's frame-fence policy: wait one frame interval, then allow a
-// longer 50 ms emergency wait; failed waits discard the sync like Doom 3.
+// A slot's fence is waited one frame interval, then in 50 ms steps until the GPU is done with the slot: its
+// storage is rewritten right after. (Doom 3 BFG gave up after the 50 ms and overwrote vertex and index data the GPU
+// could still be reading; a3dbecc0a copied that, before it a glFinish drained everything.)
 static const GLuint64 RENDERER_UPLOAD_FENCE_WAIT_NS = 16666666ull;
 static const GLuint64 RENDERER_UPLOAD_FENCE_EMERGENCY_WAIT_NS = 50000000ull;
 
@@ -603,13 +604,21 @@ void idUploadManager::Init( const renderBackendCaps_t &caps ) {
 
 	const bool driverQuirkPersistentDisabled =
 		( RendererDriverQuirks_LastReport().flags & RENDERER_DRIVER_QUIRK_DISABLE_PERSISTENT_UPLOADS ) != 0;
+#if defined( OPR06_GLES3 )
+	// GLES: the frame stream is persistent mapped whenever the driver has it (EXT_buffer_storage), ANGLE included,
+	// whatever r_rendererUploadPersistent and the driver rules say, and always with explicit flushes
+	// (GL_MAP_FLUSH_EXPLICIT_BIT, glFlushMappedBufferRange of the written range), never coherent memory
+	const bool persistentUploadsRequested = glConfig.renderFeatures.persistentMappedUploads;
+	const int coherentChoice = 0;
+#else
 	const bool persistentUploadsRequested =
 		glConfig.renderFeatures.persistentMappedUploads &&
 		r_rendererUploadPersistent.GetBool() &&
 		!driverQuirkPersistentDisabled;
+	const int coherentChoice = idMath::ClampInt( -1, 1, r_rendererUploadPersistentCoherent.GetInteger() );
+#endif
 	const bool lowOverheadPersistentDefault = persistentUploadsRequested;
 	const bool syncAvailable = caps.hasSync && glFenceSync != NULL && glClientWaitSync != NULL && glDeleteSync != NULL;
-	const int coherentChoice = idMath::ClampInt( -1, 1, r_rendererUploadPersistentCoherent.GetInteger() );
 	persistentCoherent = coherentChoice < 0
 		? R_RendererUpload_DefaultCoherentMapping()
 		: coherentChoice != 0;
@@ -1333,25 +1342,27 @@ bool idUploadManager::RetireFrameFence( int slot, uint64_t fenceFrame, uint64_t 
 
 	// Match Doom 3's two-stage per-fence wait. A timed-out or failed wait drops
 	// that sync object rather than introducing a global completion barrier.
+	// One frame interval, then 50 ms steps until the fence signals: the slot is rewritten right after, and a GPU
+	// still reading it would draw another frame's vertices and indices (garbage indices can fault a native driver).
+	// Only GL_WAIT_FAILED (an invalid sync, a lost context) ends the wait without it.
 	const auto waitFence = [&]( GLsync fence ) -> bool {
 		stats.frameFenceWaits++;
 		GLenum status = glClientWaitSync( fence, 0, RENDERER_UPLOAD_FENCE_WAIT_NS );
 		if ( status == GL_TIMEOUT_EXPIRED ) {
 			stats.frameFenceTimeouts++;
-			common->Warning( "Renderer upload manager: GPU frame fence timeout; waiting longer" );
-			stats.frameFenceWaits++;
-			status = glClientWaitSync( fence, 0, RENDERER_UPLOAD_FENCE_EMERGENCY_WAIT_NS );
+			stats.frameStalls++;
+			R_RendererMetrics_AddBufferStall();
+			common->Warning( "Renderer upload manager: GPU frame fence timeout; waiting until the GPU is done with the slot" );
+			do {
+				stats.frameFenceWaits++;
+				status = glClientWaitSync( fence, 0, RENDERER_UPLOAD_FENCE_EMERGENCY_WAIT_NS );
+			} while ( status == GL_TIMEOUT_EXPIRED );
 		}
 		if ( R_RendererUpload_FenceSignaled( status ) ) {
 			return true;
 		}
-		if ( status == GL_TIMEOUT_EXPIRED ) {
-			stats.frameFenceTimeouts++;
-		}
 		stats.frameFenceWaitFailures++;
-		stats.frameStalls++;
-		R_RendererMetrics_AddBufferStall();
-		common->Warning( "Renderer upload manager: GPU frame fence wait failed or timed out after the extended wait" );
+		common->Warning( "Renderer upload manager: GPU frame fence wait failed (0x%x)", status );
 		return false;
 	};
 
@@ -1368,8 +1379,9 @@ bool idUploadManager::RetireFrameFence( int slot, uint64_t fenceFrame, uint64_t 
 
 	if ( !receiptMatches ) {
 		// RC_NOP, r_skipBackEnd, or a failed glFenceSync can leave no trustworthy
-		// receipt. Insert a fence now, after all earlier commands in this context,
-		// so recovery remains local to this slot and never drains the whole queue.
+		// receipt. Insert a fence now, after all earlier commands in this context:
+		// waiting on it waits for everything queued so far (a drain, like glFinish),
+		// the only safe answer without the slot's own fence.
 		stats.frameFenceFallbacks++;
 		common->Warning( "Renderer upload manager: missing or invalid frame fence receipt; inserting an ordered recovery fence" );
 		GLsync recoveryFence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );

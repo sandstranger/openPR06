@@ -2,19 +2,18 @@
 #include "SavePreviewCapture.h"
 
 #include <atomic>
-#include <cstdlib>
-#include "RendererUpload.h"
 
 #ifndef OPENQ4_RENDERER_VK_MODULE
 /*
 ====================
 Save preview
 
-A checkpoint's thumbnail: ordinarily the presented frame is read into a pixel
-pack buffer at the swap and mapped three swaps later. With GLES persistent
-uploads active, the preview is read directly to CPU memory instead: some mobile
-drivers are fragile when a PBO is mapped while the upload ring has persistent
-mappings. The direct readback may stall that one save, never normal gameplay.
+A checkpoint's thumbnail: the presented frame read into a pixel pack buffer at
+the swap, the buffer mapped at the swap three frames later, unmapped and
+deleted at the swap after the game let it go. Every GL call is the backend's
+own, at the swap (RB_QueueSavePreview), on whatever thread draws: no fence, no
+poll of the GPU, and the game's thread (Poll, Release) makes no GL call, so the
+context never moves to it and the render thread is never waited for.
 
 Three frames: the swap chain holds no more than that in flight, the read is
 done long before; were it not, the map waits for it there, once.
@@ -39,7 +38,6 @@ static std::atomic<int> savePreviewState( SAVE_PREVIEW_IDLE );
 // the backend's alone, but for the bytes and their size, published by the store of SAVE_PREVIEW_MAPPED
 static GLuint savePreviewBuffer = 0;
 static bool savePreviewBufferMapped = false;
-static byte *savePreviewCpuPixels = NULL;
 static const byte *savePreviewMapped = NULL;
 static int savePreviewWidth = 0;
 static int savePreviewHeight = 0;
@@ -68,8 +66,6 @@ static void RB_DeleteSavePreviewBuffer() {
 	}
 	savePreviewBuffer = 0;
 	savePreviewBufferMapped = false;
-	std::free( savePreviewCpuPixels );
-	savePreviewCpuPixels = NULL;
 	savePreviewMapped = NULL;
 	savePreviewContextGeneration = -1;
 }
@@ -113,66 +109,6 @@ static void RB_ServiceSavePreview() {
 	}
 }
 
-#if defined( OPENQ4_RENDERER_GLES_MODULE )
-/*
-====================
-RB_QueueSavePreviewReadCpu
-
-The persistent upload ring keeps several GL buffers mapped for the lifetime of
-the renderer. Some mobile GLES drivers regress when the save-preview PBO is
-mapped for reading alongside those persistent mappings. A save is infrequent,
-so read this one image directly to client memory instead: glReadPixels performs
-the necessary wait only for the save, and never opens a second buffer mapping.
-*/
-static bool RB_QueueSavePreviewReadCpu( GLuint framebuffer, int width, int height, int64 pixels ) {
-	const size_t bytes = static_cast<size_t>( pixels ) * 4u;
-	byte *readback = static_cast<byte *>( std::malloc( bytes ) );
-	if ( readback == NULL ) {
-		return false;
-	}
-	std::memset( readback, 0, bytes );
-
-	GLint oldBuffer = 0, oldReadBuffer = 0, oldReadFramebuffer = 0;
-	static const int NUM_PACK = 4;
-	const GLenum packNames[NUM_PACK] = { GL_PACK_ALIGNMENT, GL_PACK_ROW_LENGTH, GL_PACK_SKIP_PIXELS, GL_PACK_SKIP_ROWS };
-	GLint oldPack[NUM_PACK];
-	for ( int i = 0; i < NUM_PACK; ++i ) glGetIntegerv( packNames[i], &oldPack[i] );
-	glGetIntegerv( GL_PIXEL_PACK_BUFFER_BINDING, &oldBuffer );
-	if ( glBindFramebuffer != NULL ) {
-		glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &oldReadFramebuffer );
-	}
-
-	// A non-null pointer is a client pointer only with no pixel-pack buffer bound.
-	glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, 0 );
-	for ( int i = 0; i < NUM_PACK; ++i ) glPixelStorei( packNames[i], i == 0 ? 1 : 0 );
-	const bool target = framebuffer != 0;
-	if ( glBindFramebuffer != NULL ) {
-		glBindFramebuffer( GL_READ_FRAMEBUFFER, framebuffer );
-	}
-	glGetIntegerv( GL_READ_BUFFER, &oldReadBuffer );
-	glReadBuffer( target ? GL_COLOR_ATTACHMENT0 : GL_BACK );
-	glReadPixels( 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, readback );
-	glReadBuffer( oldReadBuffer );
-	if ( glBindFramebuffer != NULL ) {
-		glBindFramebuffer( GL_READ_FRAMEBUFFER, static_cast<GLuint>( oldReadFramebuffer ) );
-	}
-	for ( int i = 0; i < NUM_PACK; ++i ) glPixelStorei( packNames[i], oldPack[i] );
-	glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, static_cast<GLuint>( oldBuffer ) );
-
-	savePreviewCpuPixels = readback;
-	savePreviewMapped = readback;
-	savePreviewBufferMapped = false;
-	savePreviewContextGeneration = tr.glContextGeneration;
-	int requested = SAVE_PREVIEW_REQUESTED;
-	if ( !savePreviewState.compare_exchange_strong( requested, SAVE_PREVIEW_MAPPED,
-			std::memory_order_acq_rel ) ) {
-		RB_DeleteSavePreviewBuffer();
-		return false;
-	}
-	return true;
-}
-#endif
-
 // Queues the read of a requested preview: the window's back buffer as it is
 // bound for the swap (framebuffer 0 here), or a VR eye target's colour.
 static void RB_QueueSavePreviewRead( GLuint framebuffer, int width, int height ) {
@@ -183,19 +119,6 @@ static void RB_QueueSavePreviewRead( GLuint framebuffer, int width, int height )
 	if ( width > 0 && height > 0 && pixels <= 33554432 ) {
 		savePreviewWidth = width;
 		savePreviewHeight = height;
-#if defined( OPENQ4_RENDERER_GLES_MODULE )
-		if ( R_RendererUpload_Stats().persistentMapped ) {
-			// A checkpoint is the only time this synchronous readback is needed.
-			// Avoid mapping a PBO while the upload ring has persistent mappings.
-			if ( RB_QueueSavePreviewReadCpu( framebuffer, width, height, pixels ) ) {
-				return;
-			}
-			int requested = SAVE_PREVIEW_REQUESTED;
-			savePreviewState.compare_exchange_strong( requested, SAVE_PREVIEW_FAILED,
-					std::memory_order_acq_rel );
-			return;
-		}
-#endif
 		GLint oldBuffer = 0, oldReadBuffer = 0, oldReadFramebuffer = 0;
 #if defined( OPENQ4_RENDERER_GLES_MODULE )
 		static const int NUM_PACK = 4;
