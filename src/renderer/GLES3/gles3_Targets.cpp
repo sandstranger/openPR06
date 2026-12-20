@@ -107,7 +107,8 @@ static int				gles3PoolDeleted = 0;
 
 static bool R_GLES3_SameDesc( const gles3TargetDesc_t &a, const gles3TargetDesc_t &b ) {
 	return a.renderbuffer == b.renderbuffer && a.width == b.width && a.height == b.height
-		&& a.internalFormat == b.internalFormat && a.samples == b.samples && a.msrtt == b.msrtt && a.linear == b.linear;
+		&& a.internalFormat == b.internalFormat && a.samples == b.samples && a.msrtt == b.msrtt && a.linear == b.linear
+		&& a.tileSamples == b.tileSamples;
 }
 
 static int R_GLES3_FormatBytes( GLenum internalFormat ) {
@@ -369,6 +370,7 @@ static gles3FrameTarget_t	gles3Frame;
 // gles3Frame.fbo while its clear waits, else 0: what a draw checks (RB_GLES3_ClearPendingForDraw)
 GLuint						gles3PendingClearFbo = 0;
 
+static int R_GLES3_FrameTileSamples( void );
 static void R_GLES3_NotePendingClear( void ) {
 	gles3PendingClearFbo = gles3Frame.clearPending ? gles3Frame.fbo : 0;
 }
@@ -767,10 +769,11 @@ static bool R_GLES3_EnsureFrameTarget( int width, int height, bool scene, bool h
 		gles3Frame.samples = samples;
 		gles3Frame.mode = mode;
 		gles3Frame.colorFormat = colorFormat;
-		gles3TargetDesc_t color = { false, width, height, colorFormat, 0, false, true };
+		const int tileSamples = mode == GLES3_MSAA_ON_TILE ? samples : 0;
+		gles3TargetDesc_t color = { false, width, height, colorFormat, 0, false, true, tileSamples };
 		const bool depthIsTexture = depthIsTextureFor( samples, mode );
 		gles3TargetDesc_t depth = { !depthIsTexture, width, height, GL_DEPTH24_STENCIL8, depthIsTexture ? 0 : samples,
-			!depthIsTexture && mode == GLES3_MSAA_ON_TILE, false };
+			!depthIsTexture && mode == GLES3_MSAA_ON_TILE, false, depthIsTexture ? tileSamples : 0 };
 		gles3Frame.depthTexture = depthTexture;
 		gles3Frame.depthIsTexture = depthIsTexture;
 		gles3Frame.colorTexture = R_GLES3_AcquireTarget( color, scene ? "scene colour" : "frame colour" );
@@ -1123,7 +1126,8 @@ static bool RB_GLES3_PushCapture( const viewDef_t *root, const emptyCommand_t *e
 	gles3Frame.colorTexture = gles3Frame.colorRenderbuffer = gles3Frame.depthStencil = 0;
 	gles3Frame.depthTexture = false;		// (the surface under it may keep its depth in one)
 	gles3Frame.depthIsTexture = false;		// its depth a renderbuffer of the surface's samples (released as one)
-	const gles3TargetDesc_t color = { false, width, height, GL_RGBA8, 0, false, true };
+	const gles3TargetDesc_t color = { false, width, height, GL_RGBA8, 0, false, true,
+		under.mode == GLES3_MSAA_ON_TILE ? under.samples : 0 };
 	const gles3TargetDesc_t depth = { true, width, height, GL_DEPTH24_STENCIL8, under.samples, under.mode == GLES3_MSAA_ON_TILE, false };
 	gles3Frame.colorTexture = R_GLES3_AcquireTarget( color, "capture colour" );
 	gles3Frame.depthStencil = R_GLES3_AcquireTarget( depth, "capture depth stencil" );
@@ -1701,7 +1705,8 @@ GLuint RB_GLES3_FrameDepthTexture( void ) {
 bool RB_GLES3_FrameFreshColor( GLuint &replaced, bool read ) {
 	replaced = 0;
 	if ( read && gles3Frame.mode != GLES3_MSAA_RENDERBUFFERS ) {
-		const gles3TargetDesc_t desc = { false, gles3Frame.width, gles3Frame.height, gles3Frame.colorFormat, 0, false, true };
+		const gles3TargetDesc_t desc = { false, gles3Frame.width, gles3Frame.height, gles3Frame.colorFormat, 0, false, true,
+			R_GLES3_FrameTileSamples() };
 		const GLuint fresh = R_GLES3_AcquireTarget( desc, gles3SceneActive ? "scene colour" : "frame colour" );
 		if ( fresh == 0 ) {
 			return false;
@@ -2432,6 +2437,14 @@ static bool RB_GLES3_MsaaResumeEmulated( void ) {
 static bool		gles3FrameSingle = false;		// the frame's samples given up for the rest of the frame
 static GLuint	gles3FrameSingleDepth = 0;		// the single sampled depth stencil renderbuffer the frame draws into then
 static int		gles3FrameSingleSamples = 0;	// the frame's samples before
+// the samples on the tile the frame's textures are drawn with (a texture given up to one sample for the rest of a frame
+// gets them back at the next: r_gles3SamplesToCapture): the pool's key for them (gles3TargetDesc_t::tileSamples)
+static int R_GLES3_FrameTileSamples( void ) {
+	if ( gles3Frame.mode != GLES3_MSAA_ON_TILE ) {
+		return 0;
+	}
+	return gles3FrameSingle ? gles3FrameSingleSamples : gles3Frame.samples;
+}
 
 /*
 ====================
@@ -2506,8 +2519,10 @@ static bool RB_GLES3_FrameRestart( GLuint colorSource, bool cover = true ) {
 	RB_GLES3_ClearPendingSurface();
 	// the textures of a restart earlier in this frame are read no more: the captures move to this one's
 	RB_GLES3_ReleaseRestart();
-	const gles3TargetDesc_t colorDesc = { false, gles3Frame.width, gles3Frame.height, gles3Frame.colorFormat, 0, false, true };
-	const gles3TargetDesc_t depthDesc = { false, gles3Frame.width, gles3Frame.height, GL_DEPTH24_STENCIL8, 0, false, false };
+	const gles3TargetDesc_t colorDesc = { false, gles3Frame.width, gles3Frame.height, gles3Frame.colorFormat, 0, false, true,
+		R_GLES3_FrameTileSamples() };
+	const gles3TargetDesc_t depthDesc = { false, gles3Frame.width, gles3Frame.height, GL_DEPTH24_STENCIL8, 0, false, false,
+		R_GLES3_FrameTileSamples() };
 	const GLuint freshColor = R_GLES3_AcquireTarget( colorDesc, gles3SceneActive ? "scene colour" : "frame colour" );
 	const GLuint freshDepth = freshColor != 0
 		? R_GLES3_AcquireTarget( depthDesc, gles3SceneActive ? "scene depth stencil" : "frame depth stencil" ) : 0;
@@ -2726,8 +2741,10 @@ bool RB_GLES3_FrameFreshColorDepth( GLuint &replaced, GLuint &replacedDepth ) {
 		return false;
 	}
 	RB_GLES3_ClearPendingSurface();
-	const gles3TargetDesc_t colorDesc = { false, gles3Frame.width, gles3Frame.height, gles3Frame.colorFormat, 0, false, true };
-	const gles3TargetDesc_t depthDesc = { false, gles3Frame.width, gles3Frame.height, GL_DEPTH24_STENCIL8, 0, false, false };
+	const gles3TargetDesc_t colorDesc = { false, gles3Frame.width, gles3Frame.height, gles3Frame.colorFormat, 0, false, true,
+		R_GLES3_FrameTileSamples() };
+	const gles3TargetDesc_t depthDesc = { false, gles3Frame.width, gles3Frame.height, GL_DEPTH24_STENCIL8, 0, false, false,
+		R_GLES3_FrameTileSamples() };
 	const GLuint freshColor = R_GLES3_AcquireTarget( colorDesc, gles3SceneActive ? "scene colour" : "frame colour" );
 	const GLuint freshDepth = freshColor != 0
 		? R_GLES3_AcquireTarget( depthDesc, gles3SceneActive ? "scene depth stencil" : "frame depth stencil" ) : 0;
@@ -2990,7 +3007,8 @@ GLuint RB_GLES3_BeginFrameOverwrite( bool readsBackdrop ) {
 	}
 	GLuint replaced = 0;
 	if ( readsBackdrop && gles3Frame.mode != GLES3_MSAA_RENDERBUFFERS ) {
-		const gles3TargetDesc_t desc = { false, gles3Frame.width, gles3Frame.height, gles3Frame.colorFormat, 0, false, true };
+		const gles3TargetDesc_t desc = { false, gles3Frame.width, gles3Frame.height, gles3Frame.colorFormat, 0, false, true,
+			R_GLES3_FrameTileSamples() };
 		const GLuint fresh = R_GLES3_AcquireTarget( desc, "frame colour" );
 		if ( fresh == 0 ) {
 			RB_GLES3_CopyBackdrop();

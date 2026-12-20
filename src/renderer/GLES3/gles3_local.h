@@ -696,6 +696,10 @@ struct gles3TargetDesc_t {
 	int		samples;			// renderbuffers: multisampled storage
 	bool	msrtt;				// renderbuffers: EXT_multisampled_render_to_texture's storage (samples on the tile)
 	bool	linear;				// textures: linear filtering (depth formats are always nearest)
+	int		tileSamples;		// textures: the samples on the tile they are drawn with (EXT_multisampled_render_to_texture),
+								// 0 none. Part of the pool's key: a texture drawn with 4 samples on the tile came back for
+								// 2 (r_multiSamples changed in the menu) and the vivo's Adreno 830 under ANGLE (the
+								// driver's VK_EXT_multisampled_render_to_single_sampled) drew the whole screen into garbage
 };
 // a texture or renderbuffer of the description, made on first use, held until released
 GLuint			R_GLES3_AcquireTarget( const gles3TargetDesc_t &desc, const char *owner );
