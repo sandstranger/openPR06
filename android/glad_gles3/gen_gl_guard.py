@@ -6,6 +6,12 @@ OPR06_GLGuard_Install() puts a wrapper in front of each loaded one that checks t
 has the GL context current (r_glRenderThread moves it between the main thread and the render
 thread) and otherwise calls OPR06_GLGuard_Foreign(name) first, which takes the context over.
 
+The render pass trace (r_gles3PassTrace, gles3_Backend.cpp): while OPR06_GLTrace_Enable(1) is on, every
+GL call that starts, ends or can end a tile pass (framebuffer binds, clears, invalidations, blits, copies,
+readbacks, texture and buffer writes, mipmaps, syncs, flushes, queries, compute, attachment changes) reports
+itself with two of its arguments (OPR06_GLTrace_Call), and the draws are counted (OPR06_GLTrace_Draw).
+Off, it costs a relaxed load a call.
+
 Run after regenerating glad.h:  python gen_gl_guard.py
 """
 import os
@@ -28,6 +34,76 @@ def param_names(params):
             sys.exit('cannot name parameter %r' % p)
         names.append(m.group(1))
     return names
+
+
+# the calls of a tile pass' life: name -> two C expressions of its arguments reported with it
+TRACE = {
+    'glBindFramebuffer': ('target', 'framebuffer'),
+    'glViewport': ('width', 'height'),
+    'glClear': ('mask', '0'),
+    'glClearBufferfv': ('buffer', 'drawbuffer'),
+    'glClearBufferiv': ('buffer', 'drawbuffer'),
+    'glClearBufferuiv': ('buffer', 'drawbuffer'),
+    'glClearBufferfi': ('buffer', 'drawbuffer'),
+    'glInvalidateFramebuffer': ('target', 'numAttachments > 0 ? attachments[0] : 0'),
+    'glInvalidateSubFramebuffer': ('target', 'numAttachments > 0 ? attachments[0] : 0'),
+    'glDiscardFramebufferEXT': ('target', 'numAttachments > 0 ? attachments[0] : 0'),
+    'glBlitFramebuffer': ('mask', 'dstX1 - dstX0'),
+    'glCopyTexSubImage2D': ('target', 'width'),
+    'glCopyTexImage2D': ('target', 'width'),
+    'glCopyTexSubImage3D': ('target', 'width'),
+    'glCopyImageSubData': ('srcName', 'dstName'),
+    'glCopyImageSubDataEXT': ('srcName', 'dstName'),
+    'glCopyImageSubDataOES': ('srcName', 'dstName'),
+    'glReadPixels': ('width', 'height'),
+    'glTexImage2D': ('target', 'width'),
+    'glTexSubImage2D': ('target', 'width'),
+    'glTexImage3D': ('target', 'width'),
+    'glTexSubImage3D': ('target', 'width'),
+    'glCompressedTexImage2D': ('target', 'width'),
+    'glCompressedTexSubImage2D': ('target', 'width'),
+    'glCompressedTexImage3D': ('target', 'width'),
+    'glCompressedTexSubImage3D': ('target', 'width'),
+    'glTexStorage2D': ('target', 'width'),
+    'glTexStorage3D': ('target', 'width'),
+    'glTexStorage2DMultisample': ('target', 'width'),
+    'glGenerateMipmap': ('target', '0'),
+    'glBufferData': ('target', 'size'),
+    'glBufferSubData': ('target', 'size'),
+    'glBufferStorageEXT': ('target', 'size'),
+    'glMapBufferRange': ('target', 'length'),
+    'glUnmapBuffer': ('target', '0'),
+    'glFlushMappedBufferRange': ('target', 'length'),
+    'glCopyBufferSubData': ('writeTarget', 'size'),
+    'glFenceSync': ('condition', '0'),
+    'glClientWaitSync': ('flags', '(long long)timeout'),
+    'glWaitSync': ('flags', '0'),
+    'glFlush': ('0', '0'),
+    'glFinish': ('0', '0'),
+    'glBeginQuery': ('target', 'id'),
+    'glEndQuery': ('target', '0'),
+    'glBeginQueryEXT': ('target', 'id'),
+    'glEndQueryEXT': ('target', '0'),
+    'glQueryCounterEXT': ('target', 'id'),
+    'glDispatchCompute': ('num_groups_x', 'num_groups_y'),
+    'glDispatchComputeIndirect': ('0', '0'),
+    'glMemoryBarrier': ('barriers', '0'),
+    'glFramebufferTexture2D': ('attachment', 'texture'),
+    'glFramebufferTextureLayer': ('attachment', 'texture'),
+    'glFramebufferRenderbuffer': ('attachment', 'renderbuffer'),
+    'glFramebufferTexture2DMultisampleEXT': ('attachment', 'texture'),
+    'glDrawBuffers': ('n', 'n > 0 ? bufs[0] : 0'),
+    'glReadBuffer': ('src', '0'),
+    'glBeginTransformFeedback': ('primitiveMode', '0'),
+    'glEndTransformFeedback': ('0', '0'),
+    'glFramebufferFetchBarrierEXT': ('0', '0'),
+    'glBlendBarrier': ('0', '0'),
+    'glBlendBarrierKHR': ('0', '0'),
+}
+
+
+def traced_draw(name):
+    return (name.startswith('glDraw') or name.startswith('glMultiDraw')) and not name.startswith('glDrawBuffers')
 
 
 def main():
@@ -62,6 +138,12 @@ def main():
     w('    }')
     w('}')
     w('')
+    w('/* r_gles3PassTrace: on while the renderer traces a frame\'s passes */')
+    w('static int opr06_traceOn;')
+    w('void OPR06_GLTrace_Enable(int on) { __atomic_store_n(&opr06_traceOn, on, __ATOMIC_RELEASE); }')
+    w('#define OPR06_TRACE(name, a, b) do { if (__atomic_load_n(&opr06_traceOn, __ATOMIC_RELAXED)) OPR06_GLTrace_Call(name, (long long)(a), (long long)(b)); } while (0)')
+    w('#define OPR06_TRACE_DRAW() do { if (__atomic_load_n(&opr06_traceOn, __ATOMIC_RELAXED)) OPR06_GLTrace_Draw(); } while (0)')
+    w('')
     w('static inline void opr06_guard(const char *name) {')
     w('    if (!__atomic_load_n(&opr06_guardOwnerSet, __ATOMIC_ACQUIRE) || !pthread_equal(pthread_self(), opr06_guardOwner)) {')
     w('        OPR06_GLGuard_Foreign(name);')
@@ -75,8 +157,13 @@ def main():
         args = ', '.join(param_names(params))
         call = 'opr06_real_%s(%s)' % (name, args)
         w('static %s opr06_real_%s;' % (pfn, name))
-        w('static %s APIENTRY opr06_guard_%s(%s) { opr06_guard("%s"); %s%s; }' % (
-            ret, name, params if params else 'void', name, '' if ret == 'void' else 'return ', call))
+        trace = ''
+        if name in TRACE:
+            trace = 'OPR06_TRACE("%s", %s, %s); ' % (name, TRACE[name][0], TRACE[name][1])
+        elif traced_draw(name):
+            trace = 'OPR06_TRACE_DRAW(); '
+        w('static %s APIENTRY opr06_guard_%s(%s) { opr06_guard("%s"); %s%s%s; }' % (
+            ret, name, params if params else 'void', name, trace, '' if ret == 'void' else 'return ', call))
     w('')
     w('int OPR06_GLGuard_Installed(void) {')
     w('    return glad_glGetError != NULL && glad_glGetError == opr06_guard_glGetError;')

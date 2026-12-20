@@ -27,6 +27,8 @@
 #pragma hdrstop
 
 #include <cstdint>
+#include <mutex>
+#include <vector>
 
 #include "gles3_local.h"
 #include "../ShadowMapArb2Parity.h"
@@ -36,6 +38,7 @@
 #include "../simplex.h"	// the debug text's line font
 
 #include "opr06_texture_cache.h"
+#include "opr06_gl_guard.h"
 
 /*
 ===============================================================================
@@ -257,8 +260,192 @@ gles3FrameStats_t gles3FrameStats = { GLES3_DRAW_POST };
 gles3FrameStats_t gles3LastFrameStats = { GLES3_DRAW_POST };
 static unsigned long long gles3FrameStatsStart = 0;	// microseconds: the frame's first view
 
+/*
+====================
+r_gles3PassTrace
+
+The GL calls of the next N frames' tile passes, as the GL guard reports them (opr06_gl_guard.c, gen_gl_guard.py:
+r_glRenderThread installs it): framebuffer binds, viewports, clears and invalidations, blits, copies, readbacks,
+texture and buffer writes, syncs, flushes, queries, compute, attachment changes, and the draws between them - printed
+at each frame's end with its breaks. A framebuffer drawn into after another one, or after a call that ends a pass on a
+tiler (a blit, a copy, a read, a mipmap, a sync, a flush, a query, compute, an attachment change; ANGLE also ends it
+for an upload into a resource the pass uses), without a clear or an invalidation of what it draws first, loads what
+it had and resumes its pass: a break. condump keeps it (the log drops lines on some phones).
+====================
+*/
+static idCVar r_gles3PassTrace( "r_gles3PassTrace", "0", CVAR_RENDERER | CVAR_INTEGER,
+	"the GL calls of the next N frames' render passes and their breaks, printed at each frame's end (needs "
+	"r_glRenderThread: the GL guard reports them); 0 off", 0, 100 );
+
+struct gles3TraceEvent_t {
+	const char	*name;		// the GL function, or "draws"
+	long long	a, b;		// two of its arguments (gen_gl_guard.py's TRACE), the count for draws
+};
+static std::mutex &gles3TraceMutex = *new std::mutex;	// the guard calls in from any thread with the context
+static std::vector<gles3TraceEvent_t> &gles3TraceEvents = *new std::vector<gles3TraceEvent_t>;
+static int gles3TracePendingDraws = 0;
+static int gles3TraceFramesLeft = 0;
+static int gles3TraceFrame = 0;
+
+extern "C" void OPR06_GLTrace_Call( const char *name, long long a, long long b ) {
+	std::lock_guard<std::mutex> lock( gles3TraceMutex );
+	if ( gles3TracePendingDraws > 0 ) {
+		gles3TraceEvents.push_back( { "draws", gles3TracePendingDraws, 0 } );
+		gles3TracePendingDraws = 0;
+	}
+	gles3TraceEvents.push_back( { name, a, b } );
+}
+
+extern "C" void OPR06_GLTrace_Draw( void ) {
+	std::lock_guard<std::mutex> lock( gles3TraceMutex );
+	gles3TracePendingDraws++;
+}
+
+// a call after which a tiler's pass cannot go on (ANGLE: FramebufferVk / ContextVk end it); the uploads only when the
+// pass reads what they write, which the trace cannot tell: marked apart
+static bool RB_GLES3_TraceEndsPass( const char *name ) {
+	static const char *const enders[] = { "glBlitFramebuffer", "glCopyTexSubImage2D", "glCopyTexImage2D",
+		"glCopyTexSubImage3D", "glCopyImageSubData", "glCopyImageSubDataEXT", "glCopyImageSubDataOES", "glReadPixels",
+		"glGenerateMipmap", "glFenceSync", "glClientWaitSync", "glWaitSync", "glFlush", "glFinish", "glBeginQuery",
+		"glEndQuery", "glBeginQueryEXT", "glEndQueryEXT", "glQueryCounterEXT", "glDispatchCompute",
+		"glDispatchComputeIndirect", "glMemoryBarrier", "glFramebufferTexture2D", "glFramebufferTextureLayer",
+		"glFramebufferRenderbuffer", "glFramebufferTexture2DMultisampleEXT", "glDrawBuffers",
+		"glBeginTransformFeedback", "glEndTransformFeedback", "glCopyBufferSubData" };
+	for ( const char *ender : enders ) {
+		if ( strcmp( name, ender ) == 0 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool RB_GLES3_TraceUpload( const char *name ) {
+	return idStr::Cmpn( name, "glTex", 5 ) == 0 || idStr::Cmpn( name, "glCompressedTex", 15 ) == 0 || strcmp( name, "glBufferData" ) == 0
+		|| strcmp( name, "glBufferSubData" ) == 0 || strcmp( name, "glMapBufferRange" ) == 0 || strcmp( name, "glUnmapBuffer" ) == 0;
+}
+
+static void RB_GLES3_PassTrace( void ) {
+	if ( gles3TraceFramesLeft > 0 ) {
+		std::vector<gles3TraceEvent_t> events;
+		{
+			std::lock_guard<std::mutex> lock( gles3TraceMutex );
+			if ( gles3TracePendingDraws > 0 ) {
+				gles3TraceEvents.push_back( { "draws", gles3TracePendingDraws, 0 } );
+				gles3TracePendingDraws = 0;
+			}
+			events.swap( gles3TraceEvents );
+		}
+		common->Printf( "---- GLES3 pass trace, frame %d: %d calls ----\n", gles3TraceFrame, ( int )events.size() );
+		// the walk: which framebuffer draws, whether its pass started from a clear or an invalidation, what ended it
+		long long drawFbo = -1;
+		struct fboState_t { long long fbo; int width, height, passes, resumed, startsLoaded; };
+		std::vector<fboState_t> fbos;
+		auto fboState = [&fbos]( long long fbo ) -> fboState_t & {
+			for ( fboState_t &f : fbos ) {
+				if ( f.fbo == fbo ) {
+					return f;
+				}
+			}
+			fbos.push_back( { fbo, 0, 0, 0, 0, 0 } );
+			return fbos.back();
+		};
+		bool passOpen = false;			// draws since the pass started, nothing ended it
+		bool passEnded = false;			// this framebuffer had draws, then something ended its pass
+		int fresh = 0;					// the clear / invalidation bits since the framebuffer was bound or its pass ended
+		const char *endedBy = "";
+		int breaks = 0;
+		for ( const gles3TraceEvent_t &e : events ) {
+			const bool draws = strcmp( e.name, "draws" ) == 0;
+			if ( strcmp( e.name, "glBindFramebuffer" ) == 0 && ( e.a == GL_FRAMEBUFFER || e.a == GL_DRAW_FRAMEBUFFER ) ) {
+				if ( e.b != drawFbo ) {
+					// a framebuffer drawn into earlier this frame resumes its pass unless cleared or invalidated first
+					drawFbo = e.b;
+					passOpen = false;
+					passEnded = fboState( drawFbo ).passes > 0;
+					endedBy = "another framebuffer's pass";
+					fresh = 0;
+				}
+				common->Printf( "  fb %lld: bind\n", drawFbo );
+				continue;
+			}
+			if ( strcmp( e.name, "glViewport" ) == 0 ) {
+				fboState_t &f = fboState( drawFbo );
+				f.width = ( int )e.a;
+				f.height = ( int )e.b;
+				continue;	// (not printed: one a draw group)
+			}
+			if ( strcmp( e.name, "glClear" ) == 0 ) {
+				fresh |= ( int )e.a;
+			} else if ( idStr::Cmpn( e.name, "glClearBuffer", 13 ) == 0 ) {
+				fresh |= e.a == GL_COLOR ? GL_COLOR_BUFFER_BIT : e.a == GL_DEPTH ? GL_DEPTH_BUFFER_BIT
+					: e.a == GL_STENCIL ? GL_STENCIL_BUFFER_BIT : GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
+			} else if ( strcmp( e.name, "glInvalidateFramebuffer" ) == 0 || strcmp( e.name, "glDiscardFramebufferEXT" ) == 0 ) {
+				// at a pass' end it drops what the pass leaves; before its first draw the pass loads nothing
+				if ( !passOpen ) {
+					fresh |= GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
+				}
+			}
+			if ( draws ) {
+				fboState_t &f = fboState( drawFbo );
+				if ( !passOpen ) {
+					f.passes++;
+					const bool loads = ( fresh & GL_COLOR_BUFFER_BIT ) == 0 || ( fresh & GL_DEPTH_BUFFER_BIT ) == 0;
+					if ( loads && passEnded ) {
+						f.resumed++;
+						breaks++;
+						common->Printf( "  fb %lld (%dx%d): BREAK - resumes its pass after %s, %s loaded\n", drawFbo,
+							f.width, f.height, endedBy, ( fresh & GL_COLOR_BUFFER_BIT ) == 0 ? "colour" : "depth" );
+					} else if ( loads ) {
+						f.startsLoaded++;
+					}
+					passOpen = true;
+				}
+				common->Printf( "  fb %lld: %lld draws\n", drawFbo, e.a );
+				continue;
+			}
+			const bool ender = RB_GLES3_TraceEndsPass( e.name );
+			const bool upload = RB_GLES3_TraceUpload( e.name );
+			common->Printf( "  fb %lld: %s 0x%llx %lld%s\n", drawFbo, e.name, e.a, e.b,
+				ender && passOpen ? "   <- ends the pass" : upload && passOpen ? "   <- inside the pass (ANGLE ends it if the pass reads it)" : "" );
+			if ( ender && passOpen ) {
+				passOpen = false;
+				passEnded = true;
+				endedBy = e.name;
+				fresh = 0;
+			}
+		}
+		for ( const fboState_t &f : fbos ) {
+			if ( f.passes > 0 ) {
+				common->Printf( "  summary fb %lld (%dx%d): %d passes, %d resumed (breaks), %d starting with a load\n", f.fbo,
+					f.width, f.height, f.passes, f.resumed, f.startsLoaded );
+			}
+		}
+		common->Printf( "---- frame %d: %d breaks ----\n", gles3TraceFrame, breaks );
+		gles3TraceFrame++;
+		if ( --gles3TraceFramesLeft == 0 ) {
+			OPR06_GLTrace_Enable( 0 );
+		}
+		return;
+	}
+	if ( r_gles3PassTrace.GetInteger() > 0 ) {
+		// from the next frame on (this one is half over)
+		gles3TraceFramesLeft = r_gles3PassTrace.GetInteger();
+		r_gles3PassTrace.SetInteger( 0 );
+		{
+			std::lock_guard<std::mutex> lock( gles3TraceMutex );
+			gles3TraceEvents.clear();
+			gles3TracePendingDraws = 0;
+		}
+		gles3TraceEvents.reserve( 4096 );
+		OPR06_GLTrace_Enable( 1 );
+		common->Printf( "GLES3 pass trace: the next %d frames%s\n", gles3TraceFramesLeft,
+			OPR06_GLGuard_Installed() ? "" : " - but the GL guard is not installed (r_glRenderThread 0): nothing will be seen" );
+	}
+}
+
 void RB_GLES3_EndFrameStats( void ) {
 	RB_GLES3_AngleCounters();
+	RB_GLES3_PassTrace();
 	if ( r_gles3ShowStats.GetBool() ) {
 		const gles3FrameStats_t &s = gles3FrameStats;
 		const glStateCacheStats_t &cache = R_GLStateCache().Stats();

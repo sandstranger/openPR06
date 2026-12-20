@@ -22,6 +22,10 @@ int OPR06_GLGuard_Installed(void);
 void OPR06_GLGuard_SetOwner(int callerOwns);
 /* gl_RenderThread.cpp: a GL call on a thread without the context, name = the GL function */
 void OPR06_GLGuard_Foreign(const char *name);
+/* r_gles3PassTrace (gles3_Backend.cpp): the guard reports the calls of a tile pass' life while on */
+void OPR06_GLTrace_Enable(int on);
+void OPR06_GLTrace_Call(const char *name, long long a, long long b);
+void OPR06_GLTrace_Draw(void);
 
 #ifdef __cplusplus
 }

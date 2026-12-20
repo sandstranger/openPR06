@@ -16,6 +16,12 @@ void OPR06_GLGuard_SetOwner(int callerOwns) {
     }
 }
 
+/* r_gles3PassTrace: on while the renderer traces a frame's passes */
+static int opr06_traceOn;
+void OPR06_GLTrace_Enable(int on) { __atomic_store_n(&opr06_traceOn, on, __ATOMIC_RELEASE); }
+#define OPR06_TRACE(name, a, b) do { if (__atomic_load_n(&opr06_traceOn, __ATOMIC_RELAXED)) OPR06_GLTrace_Call(name, (long long)(a), (long long)(b)); } while (0)
+#define OPR06_TRACE_DRAW() do { if (__atomic_load_n(&opr06_traceOn, __ATOMIC_RELAXED)) OPR06_GLTrace_Draw(); } while (0)
+
 static inline void opr06_guard(const char *name) {
     if (!__atomic_load_n(&opr06_guardOwnerSet, __ATOMIC_ACQUIRE) || !pthread_equal(pthread_self(), opr06_guardOwner)) {
         OPR06_GLGuard_Foreign(name);
@@ -31,7 +37,7 @@ static void APIENTRY opr06_guard_glBindAttribLocation(GLuint program, GLuint ind
 static PFNGLBINDBUFFERPROC opr06_real_glBindBuffer;
 static void APIENTRY opr06_guard_glBindBuffer(GLenum target, GLuint buffer) { opr06_guard("glBindBuffer"); opr06_real_glBindBuffer(target, buffer); }
 static PFNGLBINDFRAMEBUFFERPROC opr06_real_glBindFramebuffer;
-static void APIENTRY opr06_guard_glBindFramebuffer(GLenum target, GLuint framebuffer) { opr06_guard("glBindFramebuffer"); opr06_real_glBindFramebuffer(target, framebuffer); }
+static void APIENTRY opr06_guard_glBindFramebuffer(GLenum target, GLuint framebuffer) { opr06_guard("glBindFramebuffer"); OPR06_TRACE("glBindFramebuffer", target, framebuffer); opr06_real_glBindFramebuffer(target, framebuffer); }
 static PFNGLBINDRENDERBUFFERPROC opr06_real_glBindRenderbuffer;
 static void APIENTRY opr06_guard_glBindRenderbuffer(GLenum target, GLuint renderbuffer) { opr06_guard("glBindRenderbuffer"); opr06_real_glBindRenderbuffer(target, renderbuffer); }
 static PFNGLBINDTEXTUREPROC opr06_real_glBindTexture;
@@ -47,13 +53,13 @@ static void APIENTRY opr06_guard_glBlendFunc(GLenum sfactor, GLenum dfactor) { o
 static PFNGLBLENDFUNCSEPARATEPROC opr06_real_glBlendFuncSeparate;
 static void APIENTRY opr06_guard_glBlendFuncSeparate(GLenum sfactorRGB, GLenum dfactorRGB, GLenum sfactorAlpha, GLenum dfactorAlpha) { opr06_guard("glBlendFuncSeparate"); opr06_real_glBlendFuncSeparate(sfactorRGB, dfactorRGB, sfactorAlpha, dfactorAlpha); }
 static PFNGLBUFFERDATAPROC opr06_real_glBufferData;
-static void APIENTRY opr06_guard_glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage) { opr06_guard("glBufferData"); opr06_real_glBufferData(target, size, data, usage); }
+static void APIENTRY opr06_guard_glBufferData(GLenum target, GLsizeiptr size, const void *data, GLenum usage) { opr06_guard("glBufferData"); OPR06_TRACE("glBufferData", target, size); opr06_real_glBufferData(target, size, data, usage); }
 static PFNGLBUFFERSUBDATAPROC opr06_real_glBufferSubData;
-static void APIENTRY opr06_guard_glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data) { opr06_guard("glBufferSubData"); opr06_real_glBufferSubData(target, offset, size, data); }
+static void APIENTRY opr06_guard_glBufferSubData(GLenum target, GLintptr offset, GLsizeiptr size, const void *data) { opr06_guard("glBufferSubData"); OPR06_TRACE("glBufferSubData", target, size); opr06_real_glBufferSubData(target, offset, size, data); }
 static PFNGLCHECKFRAMEBUFFERSTATUSPROC opr06_real_glCheckFramebufferStatus;
 static GLenum APIENTRY opr06_guard_glCheckFramebufferStatus(GLenum target) { opr06_guard("glCheckFramebufferStatus"); return opr06_real_glCheckFramebufferStatus(target); }
 static PFNGLCLEARPROC opr06_real_glClear;
-static void APIENTRY opr06_guard_glClear(GLbitfield mask) { opr06_guard("glClear"); opr06_real_glClear(mask); }
+static void APIENTRY opr06_guard_glClear(GLbitfield mask) { opr06_guard("glClear"); OPR06_TRACE("glClear", mask, 0); opr06_real_glClear(mask); }
 static PFNGLCLEARCOLORPROC opr06_real_glClearColor;
 static void APIENTRY opr06_guard_glClearColor(GLfloat red, GLfloat green, GLfloat blue, GLfloat alpha) { opr06_guard("glClearColor"); opr06_real_glClearColor(red, green, blue, alpha); }
 static PFNGLCLEARDEPTHFPROC opr06_real_glClearDepthf;
@@ -65,13 +71,13 @@ static void APIENTRY opr06_guard_glColorMask(GLboolean red, GLboolean green, GLb
 static PFNGLCOMPILESHADERPROC opr06_real_glCompileShader;
 static void APIENTRY opr06_guard_glCompileShader(GLuint shader) { opr06_guard("glCompileShader"); opr06_real_glCompileShader(shader); }
 static PFNGLCOMPRESSEDTEXIMAGE2DPROC opr06_real_glCompressedTexImage2D;
-static void APIENTRY opr06_guard_glCompressedTexImage2D(GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLint border, GLsizei imageSize, const void *data) { opr06_guard("glCompressedTexImage2D"); opr06_real_glCompressedTexImage2D(target, level, internalformat, width, height, border, imageSize, data); }
+static void APIENTRY opr06_guard_glCompressedTexImage2D(GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLint border, GLsizei imageSize, const void *data) { opr06_guard("glCompressedTexImage2D"); OPR06_TRACE("glCompressedTexImage2D", target, width); opr06_real_glCompressedTexImage2D(target, level, internalformat, width, height, border, imageSize, data); }
 static PFNGLCOMPRESSEDTEXSUBIMAGE2DPROC opr06_real_glCompressedTexSubImage2D;
-static void APIENTRY opr06_guard_glCompressedTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLsizei imageSize, const void *data) { opr06_guard("glCompressedTexSubImage2D"); opr06_real_glCompressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format, imageSize, data); }
+static void APIENTRY opr06_guard_glCompressedTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLsizei imageSize, const void *data) { opr06_guard("glCompressedTexSubImage2D"); OPR06_TRACE("glCompressedTexSubImage2D", target, width); opr06_real_glCompressedTexSubImage2D(target, level, xoffset, yoffset, width, height, format, imageSize, data); }
 static PFNGLCOPYTEXIMAGE2DPROC opr06_real_glCopyTexImage2D;
-static void APIENTRY opr06_guard_glCopyTexImage2D(GLenum target, GLint level, GLenum internalformat, GLint x, GLint y, GLsizei width, GLsizei height, GLint border) { opr06_guard("glCopyTexImage2D"); opr06_real_glCopyTexImage2D(target, level, internalformat, x, y, width, height, border); }
+static void APIENTRY opr06_guard_glCopyTexImage2D(GLenum target, GLint level, GLenum internalformat, GLint x, GLint y, GLsizei width, GLsizei height, GLint border) { opr06_guard("glCopyTexImage2D"); OPR06_TRACE("glCopyTexImage2D", target, width); opr06_real_glCopyTexImage2D(target, level, internalformat, x, y, width, height, border); }
 static PFNGLCOPYTEXSUBIMAGE2DPROC opr06_real_glCopyTexSubImage2D;
-static void APIENTRY opr06_guard_glCopyTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint x, GLint y, GLsizei width, GLsizei height) { opr06_guard("glCopyTexSubImage2D"); opr06_real_glCopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height); }
+static void APIENTRY opr06_guard_glCopyTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint x, GLint y, GLsizei width, GLsizei height) { opr06_guard("glCopyTexSubImage2D"); OPR06_TRACE("glCopyTexSubImage2D", target, width); opr06_real_glCopyTexSubImage2D(target, level, xoffset, yoffset, x, y, width, height); }
 static PFNGLCREATEPROGRAMPROC opr06_real_glCreateProgram;
 static GLuint APIENTRY opr06_guard_glCreateProgram(void) { opr06_guard("glCreateProgram"); return opr06_real_glCreateProgram(); }
 static PFNGLCREATESHADERPROC opr06_real_glCreateShader;
@@ -103,27 +109,27 @@ static void APIENTRY opr06_guard_glDisable(GLenum cap) { opr06_guard("glDisable"
 static PFNGLDISABLEVERTEXATTRIBARRAYPROC opr06_real_glDisableVertexAttribArray;
 static void APIENTRY opr06_guard_glDisableVertexAttribArray(GLuint index) { opr06_guard("glDisableVertexAttribArray"); opr06_real_glDisableVertexAttribArray(index); }
 static PFNGLDRAWARRAYSPROC opr06_real_glDrawArrays;
-static void APIENTRY opr06_guard_glDrawArrays(GLenum mode, GLint first, GLsizei count) { opr06_guard("glDrawArrays"); opr06_real_glDrawArrays(mode, first, count); }
+static void APIENTRY opr06_guard_glDrawArrays(GLenum mode, GLint first, GLsizei count) { opr06_guard("glDrawArrays"); OPR06_TRACE_DRAW(); opr06_real_glDrawArrays(mode, first, count); }
 static PFNGLDRAWELEMENTSPROC opr06_real_glDrawElements;
-static void APIENTRY opr06_guard_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) { opr06_guard("glDrawElements"); opr06_real_glDrawElements(mode, count, type, indices); }
+static void APIENTRY opr06_guard_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices) { opr06_guard("glDrawElements"); OPR06_TRACE_DRAW(); opr06_real_glDrawElements(mode, count, type, indices); }
 static PFNGLENABLEPROC opr06_real_glEnable;
 static void APIENTRY opr06_guard_glEnable(GLenum cap) { opr06_guard("glEnable"); opr06_real_glEnable(cap); }
 static PFNGLENABLEVERTEXATTRIBARRAYPROC opr06_real_glEnableVertexAttribArray;
 static void APIENTRY opr06_guard_glEnableVertexAttribArray(GLuint index) { opr06_guard("glEnableVertexAttribArray"); opr06_real_glEnableVertexAttribArray(index); }
 static PFNGLFINISHPROC opr06_real_glFinish;
-static void APIENTRY opr06_guard_glFinish(void) { opr06_guard("glFinish"); opr06_real_glFinish(); }
+static void APIENTRY opr06_guard_glFinish(void) { opr06_guard("glFinish"); OPR06_TRACE("glFinish", 0, 0); opr06_real_glFinish(); }
 static PFNGLFLUSHPROC opr06_real_glFlush;
-static void APIENTRY opr06_guard_glFlush(void) { opr06_guard("glFlush"); opr06_real_glFlush(); }
+static void APIENTRY opr06_guard_glFlush(void) { opr06_guard("glFlush"); OPR06_TRACE("glFlush", 0, 0); opr06_real_glFlush(); }
 static PFNGLFRAMEBUFFERRENDERBUFFERPROC opr06_real_glFramebufferRenderbuffer;
-static void APIENTRY opr06_guard_glFramebufferRenderbuffer(GLenum target, GLenum attachment, GLenum renderbuffertarget, GLuint renderbuffer) { opr06_guard("glFramebufferRenderbuffer"); opr06_real_glFramebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer); }
+static void APIENTRY opr06_guard_glFramebufferRenderbuffer(GLenum target, GLenum attachment, GLenum renderbuffertarget, GLuint renderbuffer) { opr06_guard("glFramebufferRenderbuffer"); OPR06_TRACE("glFramebufferRenderbuffer", attachment, renderbuffer); opr06_real_glFramebufferRenderbuffer(target, attachment, renderbuffertarget, renderbuffer); }
 static PFNGLFRAMEBUFFERTEXTURE2DPROC opr06_real_glFramebufferTexture2D;
-static void APIENTRY opr06_guard_glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level) { opr06_guard("glFramebufferTexture2D"); opr06_real_glFramebufferTexture2D(target, attachment, textarget, texture, level); }
+static void APIENTRY opr06_guard_glFramebufferTexture2D(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level) { opr06_guard("glFramebufferTexture2D"); OPR06_TRACE("glFramebufferTexture2D", attachment, texture); opr06_real_glFramebufferTexture2D(target, attachment, textarget, texture, level); }
 static PFNGLFRONTFACEPROC opr06_real_glFrontFace;
 static void APIENTRY opr06_guard_glFrontFace(GLenum mode) { opr06_guard("glFrontFace"); opr06_real_glFrontFace(mode); }
 static PFNGLGENBUFFERSPROC opr06_real_glGenBuffers;
 static void APIENTRY opr06_guard_glGenBuffers(GLsizei n, GLuint *buffers) { opr06_guard("glGenBuffers"); opr06_real_glGenBuffers(n, buffers); }
 static PFNGLGENERATEMIPMAPPROC opr06_real_glGenerateMipmap;
-static void APIENTRY opr06_guard_glGenerateMipmap(GLenum target) { opr06_guard("glGenerateMipmap"); opr06_real_glGenerateMipmap(target); }
+static void APIENTRY opr06_guard_glGenerateMipmap(GLenum target) { opr06_guard("glGenerateMipmap"); OPR06_TRACE("glGenerateMipmap", target, 0); opr06_real_glGenerateMipmap(target); }
 static PFNGLGENFRAMEBUFFERSPROC opr06_real_glGenFramebuffers;
 static void APIENTRY opr06_guard_glGenFramebuffers(GLsizei n, GLuint *framebuffers) { opr06_guard("glGenFramebuffers"); opr06_real_glGenFramebuffers(n, framebuffers); }
 static PFNGLGENRENDERBUFFERSPROC opr06_real_glGenRenderbuffers;
@@ -207,7 +213,7 @@ static void APIENTRY opr06_guard_glPixelStorei(GLenum pname, GLint param) { opr0
 static PFNGLPOLYGONOFFSETPROC opr06_real_glPolygonOffset;
 static void APIENTRY opr06_guard_glPolygonOffset(GLfloat factor, GLfloat units) { opr06_guard("glPolygonOffset"); opr06_real_glPolygonOffset(factor, units); }
 static PFNGLREADPIXELSPROC opr06_real_glReadPixels;
-static void APIENTRY opr06_guard_glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels) { opr06_guard("glReadPixels"); opr06_real_glReadPixels(x, y, width, height, format, type, pixels); }
+static void APIENTRY opr06_guard_glReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum format, GLenum type, void *pixels) { opr06_guard("glReadPixels"); OPR06_TRACE("glReadPixels", width, height); opr06_real_glReadPixels(x, y, width, height, format, type, pixels); }
 static PFNGLRELEASESHADERCOMPILERPROC opr06_real_glReleaseShaderCompiler;
 static void APIENTRY opr06_guard_glReleaseShaderCompiler(void) { opr06_guard("glReleaseShaderCompiler"); opr06_real_glReleaseShaderCompiler(); }
 static PFNGLRENDERBUFFERSTORAGEPROC opr06_real_glRenderbufferStorage;
@@ -233,7 +239,7 @@ static void APIENTRY opr06_guard_glStencilOp(GLenum fail, GLenum zfail, GLenum z
 static PFNGLSTENCILOPSEPARATEPROC opr06_real_glStencilOpSeparate;
 static void APIENTRY opr06_guard_glStencilOpSeparate(GLenum face, GLenum sfail, GLenum dpfail, GLenum dppass) { opr06_guard("glStencilOpSeparate"); opr06_real_glStencilOpSeparate(face, sfail, dpfail, dppass); }
 static PFNGLTEXIMAGE2DPROC opr06_real_glTexImage2D;
-static void APIENTRY opr06_guard_glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void *pixels) { opr06_guard("glTexImage2D"); opr06_real_glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels); }
+static void APIENTRY opr06_guard_glTexImage2D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLint border, GLenum format, GLenum type, const void *pixels) { opr06_guard("glTexImage2D"); OPR06_TRACE("glTexImage2D", target, width); opr06_real_glTexImage2D(target, level, internalformat, width, height, border, format, type, pixels); }
 static PFNGLTEXPARAMETERFPROC opr06_real_glTexParameterf;
 static void APIENTRY opr06_guard_glTexParameterf(GLenum target, GLenum pname, GLfloat param) { opr06_guard("glTexParameterf"); opr06_real_glTexParameterf(target, pname, param); }
 static PFNGLTEXPARAMETERFVPROC opr06_real_glTexParameterfv;
@@ -243,7 +249,7 @@ static void APIENTRY opr06_guard_glTexParameteri(GLenum target, GLenum pname, GL
 static PFNGLTEXPARAMETERIVPROC opr06_real_glTexParameteriv;
 static void APIENTRY opr06_guard_glTexParameteriv(GLenum target, GLenum pname, const GLint *params) { opr06_guard("glTexParameteriv"); opr06_real_glTexParameteriv(target, pname, params); }
 static PFNGLTEXSUBIMAGE2DPROC opr06_real_glTexSubImage2D;
-static void APIENTRY opr06_guard_glTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLenum type, const void *pixels) { opr06_guard("glTexSubImage2D"); opr06_real_glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels); }
+static void APIENTRY opr06_guard_glTexSubImage2D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLsizei width, GLsizei height, GLenum format, GLenum type, const void *pixels) { opr06_guard("glTexSubImage2D"); OPR06_TRACE("glTexSubImage2D", target, width); opr06_real_glTexSubImage2D(target, level, xoffset, yoffset, width, height, format, type, pixels); }
 static PFNGLUNIFORM1FPROC opr06_real_glUniform1f;
 static void APIENTRY opr06_guard_glUniform1f(GLint location, GLfloat v0) { opr06_guard("glUniform1f"); opr06_real_glUniform1f(location, v0); }
 static PFNGLUNIFORM1FVPROC opr06_real_glUniform1fv;
@@ -305,21 +311,21 @@ static void APIENTRY opr06_guard_glVertexAttrib4fv(GLuint index, const GLfloat *
 static PFNGLVERTEXATTRIBPOINTERPROC opr06_real_glVertexAttribPointer;
 static void APIENTRY opr06_guard_glVertexAttribPointer(GLuint index, GLint size, GLenum type, GLboolean normalized, GLsizei stride, const void *pointer) { opr06_guard("glVertexAttribPointer"); opr06_real_glVertexAttribPointer(index, size, type, normalized, stride, pointer); }
 static PFNGLVIEWPORTPROC opr06_real_glViewport;
-static void APIENTRY opr06_guard_glViewport(GLint x, GLint y, GLsizei width, GLsizei height) { opr06_guard("glViewport"); opr06_real_glViewport(x, y, width, height); }
+static void APIENTRY opr06_guard_glViewport(GLint x, GLint y, GLsizei width, GLsizei height) { opr06_guard("glViewport"); OPR06_TRACE("glViewport", width, height); opr06_real_glViewport(x, y, width, height); }
 static PFNGLREADBUFFERPROC opr06_real_glReadBuffer;
-static void APIENTRY opr06_guard_glReadBuffer(GLenum src) { opr06_guard("glReadBuffer"); opr06_real_glReadBuffer(src); }
+static void APIENTRY opr06_guard_glReadBuffer(GLenum src) { opr06_guard("glReadBuffer"); OPR06_TRACE("glReadBuffer", src, 0); opr06_real_glReadBuffer(src); }
 static PFNGLDRAWRANGEELEMENTSPROC opr06_real_glDrawRangeElements;
-static void APIENTRY opr06_guard_glDrawRangeElements(GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, const void *indices) { opr06_guard("glDrawRangeElements"); opr06_real_glDrawRangeElements(mode, start, end, count, type, indices); }
+static void APIENTRY opr06_guard_glDrawRangeElements(GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, const void *indices) { opr06_guard("glDrawRangeElements"); OPR06_TRACE_DRAW(); opr06_real_glDrawRangeElements(mode, start, end, count, type, indices); }
 static PFNGLTEXIMAGE3DPROC opr06_real_glTexImage3D;
-static void APIENTRY opr06_guard_glTexImage3D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLsizei depth, GLint border, GLenum format, GLenum type, const void *pixels) { opr06_guard("glTexImage3D"); opr06_real_glTexImage3D(target, level, internalformat, width, height, depth, border, format, type, pixels); }
+static void APIENTRY opr06_guard_glTexImage3D(GLenum target, GLint level, GLint internalformat, GLsizei width, GLsizei height, GLsizei depth, GLint border, GLenum format, GLenum type, const void *pixels) { opr06_guard("glTexImage3D"); OPR06_TRACE("glTexImage3D", target, width); opr06_real_glTexImage3D(target, level, internalformat, width, height, depth, border, format, type, pixels); }
 static PFNGLTEXSUBIMAGE3DPROC opr06_real_glTexSubImage3D;
-static void APIENTRY opr06_guard_glTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type, const void *pixels) { opr06_guard("glTexSubImage3D"); opr06_real_glTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels); }
+static void APIENTRY opr06_guard_glTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLenum type, const void *pixels) { opr06_guard("glTexSubImage3D"); OPR06_TRACE("glTexSubImage3D", target, width); opr06_real_glTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, type, pixels); }
 static PFNGLCOPYTEXSUBIMAGE3DPROC opr06_real_glCopyTexSubImage3D;
-static void APIENTRY opr06_guard_glCopyTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLint x, GLint y, GLsizei width, GLsizei height) { opr06_guard("glCopyTexSubImage3D"); opr06_real_glCopyTexSubImage3D(target, level, xoffset, yoffset, zoffset, x, y, width, height); }
+static void APIENTRY opr06_guard_glCopyTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLint x, GLint y, GLsizei width, GLsizei height) { opr06_guard("glCopyTexSubImage3D"); OPR06_TRACE("glCopyTexSubImage3D", target, width); opr06_real_glCopyTexSubImage3D(target, level, xoffset, yoffset, zoffset, x, y, width, height); }
 static PFNGLCOMPRESSEDTEXIMAGE3DPROC opr06_real_glCompressedTexImage3D;
-static void APIENTRY opr06_guard_glCompressedTexImage3D(GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth, GLint border, GLsizei imageSize, const void *data) { opr06_guard("glCompressedTexImage3D"); opr06_real_glCompressedTexImage3D(target, level, internalformat, width, height, depth, border, imageSize, data); }
+static void APIENTRY opr06_guard_glCompressedTexImage3D(GLenum target, GLint level, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth, GLint border, GLsizei imageSize, const void *data) { opr06_guard("glCompressedTexImage3D"); OPR06_TRACE("glCompressedTexImage3D", target, width); opr06_real_glCompressedTexImage3D(target, level, internalformat, width, height, depth, border, imageSize, data); }
 static PFNGLCOMPRESSEDTEXSUBIMAGE3DPROC opr06_real_glCompressedTexSubImage3D;
-static void APIENTRY opr06_guard_glCompressedTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLsizei imageSize, const void *data) { opr06_guard("glCompressedTexSubImage3D"); opr06_real_glCompressedTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, imageSize, data); }
+static void APIENTRY opr06_guard_glCompressedTexSubImage3D(GLenum target, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLenum format, GLsizei imageSize, const void *data) { opr06_guard("glCompressedTexSubImage3D"); OPR06_TRACE("glCompressedTexSubImage3D", target, width); opr06_real_glCompressedTexSubImage3D(target, level, xoffset, yoffset, zoffset, width, height, depth, format, imageSize, data); }
 static PFNGLGENQUERIESPROC opr06_real_glGenQueries;
 static void APIENTRY opr06_guard_glGenQueries(GLsizei n, GLuint *ids) { opr06_guard("glGenQueries"); opr06_real_glGenQueries(n, ids); }
 static PFNGLDELETEQUERIESPROC opr06_real_glDeleteQueries;
@@ -327,19 +333,19 @@ static void APIENTRY opr06_guard_glDeleteQueries(GLsizei n, const GLuint *ids) {
 static PFNGLISQUERYPROC opr06_real_glIsQuery;
 static GLboolean APIENTRY opr06_guard_glIsQuery(GLuint id) { opr06_guard("glIsQuery"); return opr06_real_glIsQuery(id); }
 static PFNGLBEGINQUERYPROC opr06_real_glBeginQuery;
-static void APIENTRY opr06_guard_glBeginQuery(GLenum target, GLuint id) { opr06_guard("glBeginQuery"); opr06_real_glBeginQuery(target, id); }
+static void APIENTRY opr06_guard_glBeginQuery(GLenum target, GLuint id) { opr06_guard("glBeginQuery"); OPR06_TRACE("glBeginQuery", target, id); opr06_real_glBeginQuery(target, id); }
 static PFNGLENDQUERYPROC opr06_real_glEndQuery;
-static void APIENTRY opr06_guard_glEndQuery(GLenum target) { opr06_guard("glEndQuery"); opr06_real_glEndQuery(target); }
+static void APIENTRY opr06_guard_glEndQuery(GLenum target) { opr06_guard("glEndQuery"); OPR06_TRACE("glEndQuery", target, 0); opr06_real_glEndQuery(target); }
 static PFNGLGETQUERYIVPROC opr06_real_glGetQueryiv;
 static void APIENTRY opr06_guard_glGetQueryiv(GLenum target, GLenum pname, GLint *params) { opr06_guard("glGetQueryiv"); opr06_real_glGetQueryiv(target, pname, params); }
 static PFNGLGETQUERYOBJECTUIVPROC opr06_real_glGetQueryObjectuiv;
 static void APIENTRY opr06_guard_glGetQueryObjectuiv(GLuint id, GLenum pname, GLuint *params) { opr06_guard("glGetQueryObjectuiv"); opr06_real_glGetQueryObjectuiv(id, pname, params); }
 static PFNGLUNMAPBUFFERPROC opr06_real_glUnmapBuffer;
-static GLboolean APIENTRY opr06_guard_glUnmapBuffer(GLenum target) { opr06_guard("glUnmapBuffer"); return opr06_real_glUnmapBuffer(target); }
+static GLboolean APIENTRY opr06_guard_glUnmapBuffer(GLenum target) { opr06_guard("glUnmapBuffer"); OPR06_TRACE("glUnmapBuffer", target, 0); return opr06_real_glUnmapBuffer(target); }
 static PFNGLGETBUFFERPOINTERVPROC opr06_real_glGetBufferPointerv;
 static void APIENTRY opr06_guard_glGetBufferPointerv(GLenum target, GLenum pname, void **params) { opr06_guard("glGetBufferPointerv"); opr06_real_glGetBufferPointerv(target, pname, params); }
 static PFNGLDRAWBUFFERSPROC opr06_real_glDrawBuffers;
-static void APIENTRY opr06_guard_glDrawBuffers(GLsizei n, const GLenum *bufs) { opr06_guard("glDrawBuffers"); opr06_real_glDrawBuffers(n, bufs); }
+static void APIENTRY opr06_guard_glDrawBuffers(GLsizei n, const GLenum *bufs) { opr06_guard("glDrawBuffers"); OPR06_TRACE("glDrawBuffers", n, n > 0 ? bufs[0] : 0); opr06_real_glDrawBuffers(n, bufs); }
 static PFNGLUNIFORMMATRIX2X3FVPROC opr06_real_glUniformMatrix2x3fv;
 static void APIENTRY opr06_guard_glUniformMatrix2x3fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { opr06_guard("glUniformMatrix2x3fv"); opr06_real_glUniformMatrix2x3fv(location, count, transpose, value); }
 static PFNGLUNIFORMMATRIX3X2FVPROC opr06_real_glUniformMatrix3x2fv;
@@ -353,15 +359,15 @@ static void APIENTRY opr06_guard_glUniformMatrix3x4fv(GLint location, GLsizei co
 static PFNGLUNIFORMMATRIX4X3FVPROC opr06_real_glUniformMatrix4x3fv;
 static void APIENTRY opr06_guard_glUniformMatrix4x3fv(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { opr06_guard("glUniformMatrix4x3fv"); opr06_real_glUniformMatrix4x3fv(location, count, transpose, value); }
 static PFNGLBLITFRAMEBUFFERPROC opr06_real_glBlitFramebuffer;
-static void APIENTRY opr06_guard_glBlitFramebuffer(GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1, GLint dstX0, GLint dstY0, GLint dstX1, GLint dstY1, GLbitfield mask, GLenum filter) { opr06_guard("glBlitFramebuffer"); opr06_real_glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter); }
+static void APIENTRY opr06_guard_glBlitFramebuffer(GLint srcX0, GLint srcY0, GLint srcX1, GLint srcY1, GLint dstX0, GLint dstY0, GLint dstX1, GLint dstY1, GLbitfield mask, GLenum filter) { opr06_guard("glBlitFramebuffer"); OPR06_TRACE("glBlitFramebuffer", mask, dstX1 - dstX0); opr06_real_glBlitFramebuffer(srcX0, srcY0, srcX1, srcY1, dstX0, dstY0, dstX1, dstY1, mask, filter); }
 static PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC opr06_real_glRenderbufferStorageMultisample;
 static void APIENTRY opr06_guard_glRenderbufferStorageMultisample(GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height) { opr06_guard("glRenderbufferStorageMultisample"); opr06_real_glRenderbufferStorageMultisample(target, samples, internalformat, width, height); }
 static PFNGLFRAMEBUFFERTEXTURELAYERPROC opr06_real_glFramebufferTextureLayer;
-static void APIENTRY opr06_guard_glFramebufferTextureLayer(GLenum target, GLenum attachment, GLuint texture, GLint level, GLint layer) { opr06_guard("glFramebufferTextureLayer"); opr06_real_glFramebufferTextureLayer(target, attachment, texture, level, layer); }
+static void APIENTRY opr06_guard_glFramebufferTextureLayer(GLenum target, GLenum attachment, GLuint texture, GLint level, GLint layer) { opr06_guard("glFramebufferTextureLayer"); OPR06_TRACE("glFramebufferTextureLayer", attachment, texture); opr06_real_glFramebufferTextureLayer(target, attachment, texture, level, layer); }
 static PFNGLMAPBUFFERRANGEPROC opr06_real_glMapBufferRange;
-static void * APIENTRY opr06_guard_glMapBufferRange(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access) { opr06_guard("glMapBufferRange"); return opr06_real_glMapBufferRange(target, offset, length, access); }
+static void * APIENTRY opr06_guard_glMapBufferRange(GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access) { opr06_guard("glMapBufferRange"); OPR06_TRACE("glMapBufferRange", target, length); return opr06_real_glMapBufferRange(target, offset, length, access); }
 static PFNGLFLUSHMAPPEDBUFFERRANGEPROC opr06_real_glFlushMappedBufferRange;
-static void APIENTRY opr06_guard_glFlushMappedBufferRange(GLenum target, GLintptr offset, GLsizeiptr length) { opr06_guard("glFlushMappedBufferRange"); opr06_real_glFlushMappedBufferRange(target, offset, length); }
+static void APIENTRY opr06_guard_glFlushMappedBufferRange(GLenum target, GLintptr offset, GLsizeiptr length) { opr06_guard("glFlushMappedBufferRange"); OPR06_TRACE("glFlushMappedBufferRange", target, length); opr06_real_glFlushMappedBufferRange(target, offset, length); }
 static PFNGLBINDVERTEXARRAYPROC opr06_real_glBindVertexArray;
 static void APIENTRY opr06_guard_glBindVertexArray(GLuint array) { opr06_guard("glBindVertexArray"); opr06_real_glBindVertexArray(array); }
 static PFNGLDELETEVERTEXARRAYSPROC opr06_real_glDeleteVertexArrays;
@@ -373,9 +379,9 @@ static GLboolean APIENTRY opr06_guard_glIsVertexArray(GLuint array) { opr06_guar
 static PFNGLGETINTEGERI_VPROC opr06_real_glGetIntegeri_v;
 static void APIENTRY opr06_guard_glGetIntegeri_v(GLenum target, GLuint index, GLint *data) { opr06_guard("glGetIntegeri_v"); opr06_real_glGetIntegeri_v(target, index, data); }
 static PFNGLBEGINTRANSFORMFEEDBACKPROC opr06_real_glBeginTransformFeedback;
-static void APIENTRY opr06_guard_glBeginTransformFeedback(GLenum primitiveMode) { opr06_guard("glBeginTransformFeedback"); opr06_real_glBeginTransformFeedback(primitiveMode); }
+static void APIENTRY opr06_guard_glBeginTransformFeedback(GLenum primitiveMode) { opr06_guard("glBeginTransformFeedback"); OPR06_TRACE("glBeginTransformFeedback", primitiveMode, 0); opr06_real_glBeginTransformFeedback(primitiveMode); }
 static PFNGLENDTRANSFORMFEEDBACKPROC opr06_real_glEndTransformFeedback;
-static void APIENTRY opr06_guard_glEndTransformFeedback(void) { opr06_guard("glEndTransformFeedback"); opr06_real_glEndTransformFeedback(); }
+static void APIENTRY opr06_guard_glEndTransformFeedback(void) { opr06_guard("glEndTransformFeedback"); OPR06_TRACE("glEndTransformFeedback", 0, 0); opr06_real_glEndTransformFeedback(); }
 static PFNGLBINDBUFFERRANGEPROC opr06_real_glBindBufferRange;
 static void APIENTRY opr06_guard_glBindBufferRange(GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size) { opr06_guard("glBindBufferRange"); opr06_real_glBindBufferRange(target, index, buffer, offset, size); }
 static PFNGLBINDBUFFERBASEPROC opr06_real_glBindBufferBase;
@@ -419,17 +425,17 @@ static void APIENTRY opr06_guard_glUniform3uiv(GLint location, GLsizei count, co
 static PFNGLUNIFORM4UIVPROC opr06_real_glUniform4uiv;
 static void APIENTRY opr06_guard_glUniform4uiv(GLint location, GLsizei count, const GLuint *value) { opr06_guard("glUniform4uiv"); opr06_real_glUniform4uiv(location, count, value); }
 static PFNGLCLEARBUFFERIVPROC opr06_real_glClearBufferiv;
-static void APIENTRY opr06_guard_glClearBufferiv(GLenum buffer, GLint drawbuffer, const GLint *value) { opr06_guard("glClearBufferiv"); opr06_real_glClearBufferiv(buffer, drawbuffer, value); }
+static void APIENTRY opr06_guard_glClearBufferiv(GLenum buffer, GLint drawbuffer, const GLint *value) { opr06_guard("glClearBufferiv"); OPR06_TRACE("glClearBufferiv", buffer, drawbuffer); opr06_real_glClearBufferiv(buffer, drawbuffer, value); }
 static PFNGLCLEARBUFFERUIVPROC opr06_real_glClearBufferuiv;
-static void APIENTRY opr06_guard_glClearBufferuiv(GLenum buffer, GLint drawbuffer, const GLuint *value) { opr06_guard("glClearBufferuiv"); opr06_real_glClearBufferuiv(buffer, drawbuffer, value); }
+static void APIENTRY opr06_guard_glClearBufferuiv(GLenum buffer, GLint drawbuffer, const GLuint *value) { opr06_guard("glClearBufferuiv"); OPR06_TRACE("glClearBufferuiv", buffer, drawbuffer); opr06_real_glClearBufferuiv(buffer, drawbuffer, value); }
 static PFNGLCLEARBUFFERFVPROC opr06_real_glClearBufferfv;
-static void APIENTRY opr06_guard_glClearBufferfv(GLenum buffer, GLint drawbuffer, const GLfloat *value) { opr06_guard("glClearBufferfv"); opr06_real_glClearBufferfv(buffer, drawbuffer, value); }
+static void APIENTRY opr06_guard_glClearBufferfv(GLenum buffer, GLint drawbuffer, const GLfloat *value) { opr06_guard("glClearBufferfv"); OPR06_TRACE("glClearBufferfv", buffer, drawbuffer); opr06_real_glClearBufferfv(buffer, drawbuffer, value); }
 static PFNGLCLEARBUFFERFIPROC opr06_real_glClearBufferfi;
-static void APIENTRY opr06_guard_glClearBufferfi(GLenum buffer, GLint drawbuffer, GLfloat depth, GLint stencil) { opr06_guard("glClearBufferfi"); opr06_real_glClearBufferfi(buffer, drawbuffer, depth, stencil); }
+static void APIENTRY opr06_guard_glClearBufferfi(GLenum buffer, GLint drawbuffer, GLfloat depth, GLint stencil) { opr06_guard("glClearBufferfi"); OPR06_TRACE("glClearBufferfi", buffer, drawbuffer); opr06_real_glClearBufferfi(buffer, drawbuffer, depth, stencil); }
 static PFNGLGETSTRINGIPROC opr06_real_glGetStringi;
 static const GLubyte * APIENTRY opr06_guard_glGetStringi(GLenum name, GLuint index) { opr06_guard("glGetStringi"); return opr06_real_glGetStringi(name, index); }
 static PFNGLCOPYBUFFERSUBDATAPROC opr06_real_glCopyBufferSubData;
-static void APIENTRY opr06_guard_glCopyBufferSubData(GLenum readTarget, GLenum writeTarget, GLintptr readOffset, GLintptr writeOffset, GLsizeiptr size) { opr06_guard("glCopyBufferSubData"); opr06_real_glCopyBufferSubData(readTarget, writeTarget, readOffset, writeOffset, size); }
+static void APIENTRY opr06_guard_glCopyBufferSubData(GLenum readTarget, GLenum writeTarget, GLintptr readOffset, GLintptr writeOffset, GLsizeiptr size) { opr06_guard("glCopyBufferSubData"); OPR06_TRACE("glCopyBufferSubData", writeTarget, size); opr06_real_glCopyBufferSubData(readTarget, writeTarget, readOffset, writeOffset, size); }
 static PFNGLGETUNIFORMINDICESPROC opr06_real_glGetUniformIndices;
 static void APIENTRY opr06_guard_glGetUniformIndices(GLuint program, GLsizei uniformCount, const GLchar *const*uniformNames, GLuint *uniformIndices) { opr06_guard("glGetUniformIndices"); opr06_real_glGetUniformIndices(program, uniformCount, uniformNames, uniformIndices); }
 static PFNGLGETACTIVEUNIFORMSIVPROC opr06_real_glGetActiveUniformsiv;
@@ -443,19 +449,19 @@ static void APIENTRY opr06_guard_glGetActiveUniformBlockName(GLuint program, GLu
 static PFNGLUNIFORMBLOCKBINDINGPROC opr06_real_glUniformBlockBinding;
 static void APIENTRY opr06_guard_glUniformBlockBinding(GLuint program, GLuint uniformBlockIndex, GLuint uniformBlockBinding) { opr06_guard("glUniformBlockBinding"); opr06_real_glUniformBlockBinding(program, uniformBlockIndex, uniformBlockBinding); }
 static PFNGLDRAWARRAYSINSTANCEDPROC opr06_real_glDrawArraysInstanced;
-static void APIENTRY opr06_guard_glDrawArraysInstanced(GLenum mode, GLint first, GLsizei count, GLsizei instancecount) { opr06_guard("glDrawArraysInstanced"); opr06_real_glDrawArraysInstanced(mode, first, count, instancecount); }
+static void APIENTRY opr06_guard_glDrawArraysInstanced(GLenum mode, GLint first, GLsizei count, GLsizei instancecount) { opr06_guard("glDrawArraysInstanced"); OPR06_TRACE_DRAW(); opr06_real_glDrawArraysInstanced(mode, first, count, instancecount); }
 static PFNGLDRAWELEMENTSINSTANCEDPROC opr06_real_glDrawElementsInstanced;
-static void APIENTRY opr06_guard_glDrawElementsInstanced(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount) { opr06_guard("glDrawElementsInstanced"); opr06_real_glDrawElementsInstanced(mode, count, type, indices, instancecount); }
+static void APIENTRY opr06_guard_glDrawElementsInstanced(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount) { opr06_guard("glDrawElementsInstanced"); OPR06_TRACE_DRAW(); opr06_real_glDrawElementsInstanced(mode, count, type, indices, instancecount); }
 static PFNGLFENCESYNCPROC opr06_real_glFenceSync;
-static GLsync APIENTRY opr06_guard_glFenceSync(GLenum condition, GLbitfield flags) { opr06_guard("glFenceSync"); return opr06_real_glFenceSync(condition, flags); }
+static GLsync APIENTRY opr06_guard_glFenceSync(GLenum condition, GLbitfield flags) { opr06_guard("glFenceSync"); OPR06_TRACE("glFenceSync", condition, 0); return opr06_real_glFenceSync(condition, flags); }
 static PFNGLISSYNCPROC opr06_real_glIsSync;
 static GLboolean APIENTRY opr06_guard_glIsSync(GLsync sync) { opr06_guard("glIsSync"); return opr06_real_glIsSync(sync); }
 static PFNGLDELETESYNCPROC opr06_real_glDeleteSync;
 static void APIENTRY opr06_guard_glDeleteSync(GLsync sync) { opr06_guard("glDeleteSync"); opr06_real_glDeleteSync(sync); }
 static PFNGLCLIENTWAITSYNCPROC opr06_real_glClientWaitSync;
-static GLenum APIENTRY opr06_guard_glClientWaitSync(GLsync sync, GLbitfield flags, GLuint64 timeout) { opr06_guard("glClientWaitSync"); return opr06_real_glClientWaitSync(sync, flags, timeout); }
+static GLenum APIENTRY opr06_guard_glClientWaitSync(GLsync sync, GLbitfield flags, GLuint64 timeout) { opr06_guard("glClientWaitSync"); OPR06_TRACE("glClientWaitSync", flags, (long long)timeout); return opr06_real_glClientWaitSync(sync, flags, timeout); }
 static PFNGLWAITSYNCPROC opr06_real_glWaitSync;
-static void APIENTRY opr06_guard_glWaitSync(GLsync sync, GLbitfield flags, GLuint64 timeout) { opr06_guard("glWaitSync"); opr06_real_glWaitSync(sync, flags, timeout); }
+static void APIENTRY opr06_guard_glWaitSync(GLsync sync, GLbitfield flags, GLuint64 timeout) { opr06_guard("glWaitSync"); OPR06_TRACE("glWaitSync", flags, 0); opr06_real_glWaitSync(sync, flags, timeout); }
 static PFNGLGETINTEGER64VPROC opr06_real_glGetInteger64v;
 static void APIENTRY opr06_guard_glGetInteger64v(GLenum pname, GLint64 *data) { opr06_guard("glGetInteger64v"); opr06_real_glGetInteger64v(pname, data); }
 static PFNGLGETSYNCIVPROC opr06_real_glGetSynciv;
@@ -505,23 +511,23 @@ static void APIENTRY opr06_guard_glProgramBinary(GLuint program, GLenum binaryFo
 static PFNGLPROGRAMPARAMETERIPROC opr06_real_glProgramParameteri;
 static void APIENTRY opr06_guard_glProgramParameteri(GLuint program, GLenum pname, GLint value) { opr06_guard("glProgramParameteri"); opr06_real_glProgramParameteri(program, pname, value); }
 static PFNGLINVALIDATEFRAMEBUFFERPROC opr06_real_glInvalidateFramebuffer;
-static void APIENTRY opr06_guard_glInvalidateFramebuffer(GLenum target, GLsizei numAttachments, const GLenum *attachments) { opr06_guard("glInvalidateFramebuffer"); opr06_real_glInvalidateFramebuffer(target, numAttachments, attachments); }
+static void APIENTRY opr06_guard_glInvalidateFramebuffer(GLenum target, GLsizei numAttachments, const GLenum *attachments) { opr06_guard("glInvalidateFramebuffer"); OPR06_TRACE("glInvalidateFramebuffer", target, numAttachments > 0 ? attachments[0] : 0); opr06_real_glInvalidateFramebuffer(target, numAttachments, attachments); }
 static PFNGLINVALIDATESUBFRAMEBUFFERPROC opr06_real_glInvalidateSubFramebuffer;
-static void APIENTRY opr06_guard_glInvalidateSubFramebuffer(GLenum target, GLsizei numAttachments, const GLenum *attachments, GLint x, GLint y, GLsizei width, GLsizei height) { opr06_guard("glInvalidateSubFramebuffer"); opr06_real_glInvalidateSubFramebuffer(target, numAttachments, attachments, x, y, width, height); }
+static void APIENTRY opr06_guard_glInvalidateSubFramebuffer(GLenum target, GLsizei numAttachments, const GLenum *attachments, GLint x, GLint y, GLsizei width, GLsizei height) { opr06_guard("glInvalidateSubFramebuffer"); OPR06_TRACE("glInvalidateSubFramebuffer", target, numAttachments > 0 ? attachments[0] : 0); opr06_real_glInvalidateSubFramebuffer(target, numAttachments, attachments, x, y, width, height); }
 static PFNGLTEXSTORAGE2DPROC opr06_real_glTexStorage2D;
-static void APIENTRY opr06_guard_glTexStorage2D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height) { opr06_guard("glTexStorage2D"); opr06_real_glTexStorage2D(target, levels, internalformat, width, height); }
+static void APIENTRY opr06_guard_glTexStorage2D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height) { opr06_guard("glTexStorage2D"); OPR06_TRACE("glTexStorage2D", target, width); opr06_real_glTexStorage2D(target, levels, internalformat, width, height); }
 static PFNGLTEXSTORAGE3DPROC opr06_real_glTexStorage3D;
-static void APIENTRY opr06_guard_glTexStorage3D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth) { opr06_guard("glTexStorage3D"); opr06_real_glTexStorage3D(target, levels, internalformat, width, height, depth); }
+static void APIENTRY opr06_guard_glTexStorage3D(GLenum target, GLsizei levels, GLenum internalformat, GLsizei width, GLsizei height, GLsizei depth) { opr06_guard("glTexStorage3D"); OPR06_TRACE("glTexStorage3D", target, width); opr06_real_glTexStorage3D(target, levels, internalformat, width, height, depth); }
 static PFNGLGETINTERNALFORMATIVPROC opr06_real_glGetInternalformativ;
 static void APIENTRY opr06_guard_glGetInternalformativ(GLenum target, GLenum internalformat, GLenum pname, GLsizei count, GLint *params) { opr06_guard("glGetInternalformativ"); opr06_real_glGetInternalformativ(target, internalformat, pname, count, params); }
 static PFNGLDISPATCHCOMPUTEPROC opr06_real_glDispatchCompute;
-static void APIENTRY opr06_guard_glDispatchCompute(GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z) { opr06_guard("glDispatchCompute"); opr06_real_glDispatchCompute(num_groups_x, num_groups_y, num_groups_z); }
+static void APIENTRY opr06_guard_glDispatchCompute(GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z) { opr06_guard("glDispatchCompute"); OPR06_TRACE("glDispatchCompute", num_groups_x, num_groups_y); opr06_real_glDispatchCompute(num_groups_x, num_groups_y, num_groups_z); }
 static PFNGLDISPATCHCOMPUTEINDIRECTPROC opr06_real_glDispatchComputeIndirect;
-static void APIENTRY opr06_guard_glDispatchComputeIndirect(GLintptr indirect) { opr06_guard("glDispatchComputeIndirect"); opr06_real_glDispatchComputeIndirect(indirect); }
+static void APIENTRY opr06_guard_glDispatchComputeIndirect(GLintptr indirect) { opr06_guard("glDispatchComputeIndirect"); OPR06_TRACE("glDispatchComputeIndirect", 0, 0); opr06_real_glDispatchComputeIndirect(indirect); }
 static PFNGLDRAWARRAYSINDIRECTPROC opr06_real_glDrawArraysIndirect;
-static void APIENTRY opr06_guard_glDrawArraysIndirect(GLenum mode, const void *indirect) { opr06_guard("glDrawArraysIndirect"); opr06_real_glDrawArraysIndirect(mode, indirect); }
+static void APIENTRY opr06_guard_glDrawArraysIndirect(GLenum mode, const void *indirect) { opr06_guard("glDrawArraysIndirect"); OPR06_TRACE_DRAW(); opr06_real_glDrawArraysIndirect(mode, indirect); }
 static PFNGLDRAWELEMENTSINDIRECTPROC opr06_real_glDrawElementsIndirect;
-static void APIENTRY opr06_guard_glDrawElementsIndirect(GLenum mode, GLenum type, const void *indirect) { opr06_guard("glDrawElementsIndirect"); opr06_real_glDrawElementsIndirect(mode, type, indirect); }
+static void APIENTRY opr06_guard_glDrawElementsIndirect(GLenum mode, GLenum type, const void *indirect) { opr06_guard("glDrawElementsIndirect"); OPR06_TRACE_DRAW(); opr06_real_glDrawElementsIndirect(mode, type, indirect); }
 static PFNGLFRAMEBUFFERPARAMETERIPROC opr06_real_glFramebufferParameteri;
 static void APIENTRY opr06_guard_glFramebufferParameteri(GLenum target, GLenum pname, GLint param) { opr06_guard("glFramebufferParameteri"); opr06_real_glFramebufferParameteri(target, pname, param); }
 static PFNGLGETFRAMEBUFFERPARAMETERIVPROC opr06_real_glGetFramebufferParameteriv;
@@ -627,11 +633,11 @@ static void APIENTRY opr06_guard_glBindImageTexture(GLuint unit, GLuint texture,
 static PFNGLGETBOOLEANI_VPROC opr06_real_glGetBooleani_v;
 static void APIENTRY opr06_guard_glGetBooleani_v(GLenum target, GLuint index, GLboolean *data) { opr06_guard("glGetBooleani_v"); opr06_real_glGetBooleani_v(target, index, data); }
 static PFNGLMEMORYBARRIERPROC opr06_real_glMemoryBarrier;
-static void APIENTRY opr06_guard_glMemoryBarrier(GLbitfield barriers) { opr06_guard("glMemoryBarrier"); opr06_real_glMemoryBarrier(barriers); }
+static void APIENTRY opr06_guard_glMemoryBarrier(GLbitfield barriers) { opr06_guard("glMemoryBarrier"); OPR06_TRACE("glMemoryBarrier", barriers, 0); opr06_real_glMemoryBarrier(barriers); }
 static PFNGLMEMORYBARRIERBYREGIONPROC opr06_real_glMemoryBarrierByRegion;
 static void APIENTRY opr06_guard_glMemoryBarrierByRegion(GLbitfield barriers) { opr06_guard("glMemoryBarrierByRegion"); opr06_real_glMemoryBarrierByRegion(barriers); }
 static PFNGLTEXSTORAGE2DMULTISAMPLEPROC opr06_real_glTexStorage2DMultisample;
-static void APIENTRY opr06_guard_glTexStorage2DMultisample(GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height, GLboolean fixedsamplelocations) { opr06_guard("glTexStorage2DMultisample"); opr06_real_glTexStorage2DMultisample(target, samples, internalformat, width, height, fixedsamplelocations); }
+static void APIENTRY opr06_guard_glTexStorage2DMultisample(GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height, GLboolean fixedsamplelocations) { opr06_guard("glTexStorage2DMultisample"); OPR06_TRACE("glTexStorage2DMultisample", target, width); opr06_real_glTexStorage2DMultisample(target, samples, internalformat, width, height, fixedsamplelocations); }
 static PFNGLGETMULTISAMPLEFVPROC opr06_real_glGetMultisamplefv;
 static void APIENTRY opr06_guard_glGetMultisamplefv(GLenum pname, GLuint index, GLfloat *val) { opr06_guard("glGetMultisamplefv"); opr06_real_glGetMultisamplefv(pname, index, val); }
 static PFNGLSAMPLEMASKIPROC opr06_real_glSampleMaski;
@@ -651,9 +657,9 @@ static void APIENTRY opr06_guard_glVertexAttribBinding(GLuint attribindex, GLuin
 static PFNGLVERTEXBINDINGDIVISORPROC opr06_real_glVertexBindingDivisor;
 static void APIENTRY opr06_guard_glVertexBindingDivisor(GLuint bindingindex, GLuint divisor) { opr06_guard("glVertexBindingDivisor"); opr06_real_glVertexBindingDivisor(bindingindex, divisor); }
 static PFNGLBLENDBARRIERPROC opr06_real_glBlendBarrier;
-static void APIENTRY opr06_guard_glBlendBarrier(void) { opr06_guard("glBlendBarrier"); opr06_real_glBlendBarrier(); }
+static void APIENTRY opr06_guard_glBlendBarrier(void) { opr06_guard("glBlendBarrier"); OPR06_TRACE("glBlendBarrier", 0, 0); opr06_real_glBlendBarrier(); }
 static PFNGLCOPYIMAGESUBDATAPROC opr06_real_glCopyImageSubData;
-static void APIENTRY opr06_guard_glCopyImageSubData(GLuint srcName, GLenum srcTarget, GLint srcLevel, GLint srcX, GLint srcY, GLint srcZ, GLuint dstName, GLenum dstTarget, GLint dstLevel, GLint dstX, GLint dstY, GLint dstZ, GLsizei srcWidth, GLsizei srcHeight, GLsizei srcDepth) { opr06_guard("glCopyImageSubData"); opr06_real_glCopyImageSubData(srcName, srcTarget, srcLevel, srcX, srcY, srcZ, dstName, dstTarget, dstLevel, dstX, dstY, dstZ, srcWidth, srcHeight, srcDepth); }
+static void APIENTRY opr06_guard_glCopyImageSubData(GLuint srcName, GLenum srcTarget, GLint srcLevel, GLint srcX, GLint srcY, GLint srcZ, GLuint dstName, GLenum dstTarget, GLint dstLevel, GLint dstX, GLint dstY, GLint dstZ, GLsizei srcWidth, GLsizei srcHeight, GLsizei srcDepth) { opr06_guard("glCopyImageSubData"); OPR06_TRACE("glCopyImageSubData", srcName, dstName); opr06_real_glCopyImageSubData(srcName, srcTarget, srcLevel, srcX, srcY, srcZ, dstName, dstTarget, dstLevel, dstX, dstY, dstZ, srcWidth, srcHeight, srcDepth); }
 static PFNGLDEBUGMESSAGECONTROLPROC opr06_real_glDebugMessageControl;
 static void APIENTRY opr06_guard_glDebugMessageControl(GLenum source, GLenum type, GLenum severity, GLsizei count, const GLuint *ids, GLboolean enabled) { opr06_guard("glDebugMessageControl"); opr06_real_glDebugMessageControl(source, type, severity, count, ids, enabled); }
 static PFNGLDEBUGMESSAGEINSERTPROC opr06_real_glDebugMessageInsert;
@@ -693,11 +699,11 @@ static void APIENTRY opr06_guard_glColorMaski(GLuint index, GLboolean r, GLboole
 static PFNGLISENABLEDIPROC opr06_real_glIsEnabledi;
 static GLboolean APIENTRY opr06_guard_glIsEnabledi(GLenum target, GLuint index) { opr06_guard("glIsEnabledi"); return opr06_real_glIsEnabledi(target, index); }
 static PFNGLDRAWELEMENTSBASEVERTEXPROC opr06_real_glDrawElementsBaseVertex;
-static void APIENTRY opr06_guard_glDrawElementsBaseVertex(GLenum mode, GLsizei count, GLenum type, const void *indices, GLint basevertex) { opr06_guard("glDrawElementsBaseVertex"); opr06_real_glDrawElementsBaseVertex(mode, count, type, indices, basevertex); }
+static void APIENTRY opr06_guard_glDrawElementsBaseVertex(GLenum mode, GLsizei count, GLenum type, const void *indices, GLint basevertex) { opr06_guard("glDrawElementsBaseVertex"); OPR06_TRACE_DRAW(); opr06_real_glDrawElementsBaseVertex(mode, count, type, indices, basevertex); }
 static PFNGLDRAWRANGEELEMENTSBASEVERTEXPROC opr06_real_glDrawRangeElementsBaseVertex;
-static void APIENTRY opr06_guard_glDrawRangeElementsBaseVertex(GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, const void *indices, GLint basevertex) { opr06_guard("glDrawRangeElementsBaseVertex"); opr06_real_glDrawRangeElementsBaseVertex(mode, start, end, count, type, indices, basevertex); }
+static void APIENTRY opr06_guard_glDrawRangeElementsBaseVertex(GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, const void *indices, GLint basevertex) { opr06_guard("glDrawRangeElementsBaseVertex"); OPR06_TRACE_DRAW(); opr06_real_glDrawRangeElementsBaseVertex(mode, start, end, count, type, indices, basevertex); }
 static PFNGLDRAWELEMENTSINSTANCEDBASEVERTEXPROC opr06_real_glDrawElementsInstancedBaseVertex;
-static void APIENTRY opr06_guard_glDrawElementsInstancedBaseVertex(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount, GLint basevertex) { opr06_guard("glDrawElementsInstancedBaseVertex"); opr06_real_glDrawElementsInstancedBaseVertex(mode, count, type, indices, instancecount, basevertex); }
+static void APIENTRY opr06_guard_glDrawElementsInstancedBaseVertex(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount, GLint basevertex) { opr06_guard("glDrawElementsInstancedBaseVertex"); OPR06_TRACE_DRAW(); opr06_real_glDrawElementsInstancedBaseVertex(mode, count, type, indices, instancecount, basevertex); }
 static PFNGLFRAMEBUFFERTEXTUREPROC opr06_real_glFramebufferTexture;
 static void APIENTRY opr06_guard_glFramebufferTexture(GLenum target, GLenum attachment, GLuint texture, GLint level) { opr06_guard("glFramebufferTexture"); opr06_real_glFramebufferTexture(target, attachment, texture, level); }
 static PFNGLPRIMITIVEBOUNDINGBOXPROC opr06_real_glPrimitiveBoundingBox;
@@ -769,9 +775,9 @@ static void APIENTRY opr06_guard_glBlitFramebufferANGLE(GLint srcX0, GLint srcY0
 static PFNGLRENDERBUFFERSTORAGEMULTISAMPLEANGLEPROC opr06_real_glRenderbufferStorageMultisampleANGLE;
 static void APIENTRY opr06_guard_glRenderbufferStorageMultisampleANGLE(GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height) { opr06_guard("glRenderbufferStorageMultisampleANGLE"); opr06_real_glRenderbufferStorageMultisampleANGLE(target, samples, internalformat, width, height); }
 static PFNGLDRAWARRAYSINSTANCEDANGLEPROC opr06_real_glDrawArraysInstancedANGLE;
-static void APIENTRY opr06_guard_glDrawArraysInstancedANGLE(GLenum mode, GLint first, GLsizei count, GLsizei primcount) { opr06_guard("glDrawArraysInstancedANGLE"); opr06_real_glDrawArraysInstancedANGLE(mode, first, count, primcount); }
+static void APIENTRY opr06_guard_glDrawArraysInstancedANGLE(GLenum mode, GLint first, GLsizei count, GLsizei primcount) { opr06_guard("glDrawArraysInstancedANGLE"); OPR06_TRACE_DRAW(); opr06_real_glDrawArraysInstancedANGLE(mode, first, count, primcount); }
 static PFNGLDRAWELEMENTSINSTANCEDANGLEPROC opr06_real_glDrawElementsInstancedANGLE;
-static void APIENTRY opr06_guard_glDrawElementsInstancedANGLE(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei primcount) { opr06_guard("glDrawElementsInstancedANGLE"); opr06_real_glDrawElementsInstancedANGLE(mode, count, type, indices, primcount); }
+static void APIENTRY opr06_guard_glDrawElementsInstancedANGLE(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei primcount) { opr06_guard("glDrawElementsInstancedANGLE"); OPR06_TRACE_DRAW(); opr06_real_glDrawElementsInstancedANGLE(mode, count, type, indices, primcount); }
 static PFNGLVERTEXATTRIBDIVISORANGLEPROC opr06_real_glVertexAttribDivisorANGLE;
 static void APIENTRY opr06_guard_glVertexAttribDivisorANGLE(GLuint index, GLuint divisor) { opr06_guard("glVertexAttribDivisorANGLE"); opr06_real_glVertexAttribDivisorANGLE(index, divisor); }
 static PFNGLGETTRANSLATEDSHADERSOURCEANGLEPROC opr06_real_glGetTranslatedShaderSourceANGLE;
@@ -803,11 +809,11 @@ static void APIENTRY opr06_guard_glEGLImageTargetTexStorageEXT(GLenum target, GL
 static PFNGLEGLIMAGETARGETTEXTURESTORAGEEXTPROC opr06_real_glEGLImageTargetTextureStorageEXT;
 static void APIENTRY opr06_guard_glEGLImageTargetTextureStorageEXT(GLuint texture, GLeglImageOES image, const GLint* attrib_list) { opr06_guard("glEGLImageTargetTextureStorageEXT"); opr06_real_glEGLImageTargetTextureStorageEXT(texture, image, attrib_list); }
 static PFNGLDRAWARRAYSINSTANCEDBASEINSTANCEEXTPROC opr06_real_glDrawArraysInstancedBaseInstanceEXT;
-static void APIENTRY opr06_guard_glDrawArraysInstancedBaseInstanceEXT(GLenum mode, GLint first, GLsizei count, GLsizei instancecount, GLuint baseinstance) { opr06_guard("glDrawArraysInstancedBaseInstanceEXT"); opr06_real_glDrawArraysInstancedBaseInstanceEXT(mode, first, count, instancecount, baseinstance); }
+static void APIENTRY opr06_guard_glDrawArraysInstancedBaseInstanceEXT(GLenum mode, GLint first, GLsizei count, GLsizei instancecount, GLuint baseinstance) { opr06_guard("glDrawArraysInstancedBaseInstanceEXT"); OPR06_TRACE_DRAW(); opr06_real_glDrawArraysInstancedBaseInstanceEXT(mode, first, count, instancecount, baseinstance); }
 static PFNGLDRAWELEMENTSINSTANCEDBASEINSTANCEEXTPROC opr06_real_glDrawElementsInstancedBaseInstanceEXT;
-static void APIENTRY opr06_guard_glDrawElementsInstancedBaseInstanceEXT(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount, GLuint baseinstance) { opr06_guard("glDrawElementsInstancedBaseInstanceEXT"); opr06_real_glDrawElementsInstancedBaseInstanceEXT(mode, count, type, indices, instancecount, baseinstance); }
+static void APIENTRY opr06_guard_glDrawElementsInstancedBaseInstanceEXT(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount, GLuint baseinstance) { opr06_guard("glDrawElementsInstancedBaseInstanceEXT"); OPR06_TRACE_DRAW(); opr06_real_glDrawElementsInstancedBaseInstanceEXT(mode, count, type, indices, instancecount, baseinstance); }
 static PFNGLDRAWELEMENTSINSTANCEDBASEVERTEXBASEINSTANCEEXTPROC opr06_real_glDrawElementsInstancedBaseVertexBaseInstanceEXT;
-static void APIENTRY opr06_guard_glDrawElementsInstancedBaseVertexBaseInstanceEXT(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount, GLint basevertex, GLuint baseinstance) { opr06_guard("glDrawElementsInstancedBaseVertexBaseInstanceEXT"); opr06_real_glDrawElementsInstancedBaseVertexBaseInstanceEXT(mode, count, type, indices, instancecount, basevertex, baseinstance); }
+static void APIENTRY opr06_guard_glDrawElementsInstancedBaseVertexBaseInstanceEXT(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount, GLint basevertex, GLuint baseinstance) { opr06_guard("glDrawElementsInstancedBaseVertexBaseInstanceEXT"); OPR06_TRACE_DRAW(); opr06_real_glDrawElementsInstancedBaseVertexBaseInstanceEXT(mode, count, type, indices, instancecount, basevertex, baseinstance); }
 static PFNGLBINDFRAGDATALOCATIONINDEXEDEXTPROC opr06_real_glBindFragDataLocationIndexedEXT;
 static void APIENTRY opr06_guard_glBindFragDataLocationIndexedEXT(GLuint program, GLuint colorNumber, GLuint index, const GLchar *name) { opr06_guard("glBindFragDataLocationIndexedEXT"); opr06_real_glBindFragDataLocationIndexedEXT(program, colorNumber, index, name); }
 static PFNGLBINDFRAGDATALOCATIONEXTPROC opr06_real_glBindFragDataLocationEXT;
@@ -819,7 +825,7 @@ static GLint APIENTRY opr06_guard_glGetFragDataIndexEXT(GLuint program, const GL
 static PFNGLBLENDEQUATIONEXTPROC opr06_real_glBlendEquationEXT;
 static void APIENTRY opr06_guard_glBlendEquationEXT(GLenum mode) { opr06_guard("glBlendEquationEXT"); opr06_real_glBlendEquationEXT(mode); }
 static PFNGLBUFFERSTORAGEEXTPROC opr06_real_glBufferStorageEXT;
-static void APIENTRY opr06_guard_glBufferStorageEXT(GLenum target, GLsizeiptr size, const void *data, GLbitfield flags) { opr06_guard("glBufferStorageEXT"); opr06_real_glBufferStorageEXT(target, size, data, flags); }
+static void APIENTRY opr06_guard_glBufferStorageEXT(GLenum target, GLsizeiptr size, const void *data, GLbitfield flags) { opr06_guard("glBufferStorageEXT"); OPR06_TRACE("glBufferStorageEXT", target, size); opr06_real_glBufferStorageEXT(target, size, data, flags); }
 static PFNGLCLEARTEXIMAGEEXTPROC opr06_real_glClearTexImageEXT;
 static void APIENTRY opr06_guard_glClearTexImageEXT(GLuint texture, GLint level, GLenum format, GLenum type, const void *data) { opr06_guard("glClearTexImageEXT"); opr06_real_glClearTexImageEXT(texture, level, format, type, data); }
 static PFNGLCLEARTEXSUBIMAGEEXTPROC opr06_real_glClearTexSubImageEXT;
@@ -827,7 +833,7 @@ static void APIENTRY opr06_guard_glClearTexSubImageEXT(GLuint texture, GLint lev
 static PFNGLCLIPCONTROLEXTPROC opr06_real_glClipControlEXT;
 static void APIENTRY opr06_guard_glClipControlEXT(GLenum origin, GLenum depth) { opr06_guard("glClipControlEXT"); opr06_real_glClipControlEXT(origin, depth); }
 static PFNGLCOPYIMAGESUBDATAEXTPROC opr06_real_glCopyImageSubDataEXT;
-static void APIENTRY opr06_guard_glCopyImageSubDataEXT(GLuint srcName, GLenum srcTarget, GLint srcLevel, GLint srcX, GLint srcY, GLint srcZ, GLuint dstName, GLenum dstTarget, GLint dstLevel, GLint dstX, GLint dstY, GLint dstZ, GLsizei srcWidth, GLsizei srcHeight, GLsizei srcDepth) { opr06_guard("glCopyImageSubDataEXT"); opr06_real_glCopyImageSubDataEXT(srcName, srcTarget, srcLevel, srcX, srcY, srcZ, dstName, dstTarget, dstLevel, dstX, dstY, dstZ, srcWidth, srcHeight, srcDepth); }
+static void APIENTRY opr06_guard_glCopyImageSubDataEXT(GLuint srcName, GLenum srcTarget, GLint srcLevel, GLint srcX, GLint srcY, GLint srcZ, GLuint dstName, GLenum dstTarget, GLint dstLevel, GLint dstX, GLint dstY, GLint dstZ, GLsizei srcWidth, GLsizei srcHeight, GLsizei srcDepth) { opr06_guard("glCopyImageSubDataEXT"); OPR06_TRACE("glCopyImageSubDataEXT", srcName, dstName); opr06_real_glCopyImageSubDataEXT(srcName, srcTarget, srcLevel, srcX, srcY, srcZ, dstName, dstTarget, dstLevel, dstX, dstY, dstZ, srcWidth, srcHeight, srcDepth); }
 static PFNGLLABELOBJECTEXTPROC opr06_real_glLabelObjectEXT;
 static void APIENTRY opr06_guard_glLabelObjectEXT(GLenum type, GLuint object, GLsizei length, const GLchar *label) { opr06_guard("glLabelObjectEXT"); opr06_real_glLabelObjectEXT(type, object, length, label); }
 static PFNGLGETOBJECTLABELEXTPROC opr06_real_glGetObjectLabelEXT;
@@ -839,7 +845,7 @@ static void APIENTRY opr06_guard_glPushGroupMarkerEXT(GLsizei length, const GLch
 static PFNGLPOPGROUPMARKEREXTPROC opr06_real_glPopGroupMarkerEXT;
 static void APIENTRY opr06_guard_glPopGroupMarkerEXT(void) { opr06_guard("glPopGroupMarkerEXT"); opr06_real_glPopGroupMarkerEXT(); }
 static PFNGLDISCARDFRAMEBUFFEREXTPROC opr06_real_glDiscardFramebufferEXT;
-static void APIENTRY opr06_guard_glDiscardFramebufferEXT(GLenum target, GLsizei numAttachments, const GLenum *attachments) { opr06_guard("glDiscardFramebufferEXT"); opr06_real_glDiscardFramebufferEXT(target, numAttachments, attachments); }
+static void APIENTRY opr06_guard_glDiscardFramebufferEXT(GLenum target, GLsizei numAttachments, const GLenum *attachments) { opr06_guard("glDiscardFramebufferEXT"); OPR06_TRACE("glDiscardFramebufferEXT", target, numAttachments > 0 ? attachments[0] : 0); opr06_real_glDiscardFramebufferEXT(target, numAttachments, attachments); }
 static PFNGLGENQUERIESEXTPROC opr06_real_glGenQueriesEXT;
 static void APIENTRY opr06_guard_glGenQueriesEXT(GLsizei n, GLuint *ids) { opr06_guard("glGenQueriesEXT"); opr06_real_glGenQueriesEXT(n, ids); }
 static PFNGLDELETEQUERIESEXTPROC opr06_real_glDeleteQueriesEXT;
@@ -847,11 +853,11 @@ static void APIENTRY opr06_guard_glDeleteQueriesEXT(GLsizei n, const GLuint *ids
 static PFNGLISQUERYEXTPROC opr06_real_glIsQueryEXT;
 static GLboolean APIENTRY opr06_guard_glIsQueryEXT(GLuint id) { opr06_guard("glIsQueryEXT"); return opr06_real_glIsQueryEXT(id); }
 static PFNGLBEGINQUERYEXTPROC opr06_real_glBeginQueryEXT;
-static void APIENTRY opr06_guard_glBeginQueryEXT(GLenum target, GLuint id) { opr06_guard("glBeginQueryEXT"); opr06_real_glBeginQueryEXT(target, id); }
+static void APIENTRY opr06_guard_glBeginQueryEXT(GLenum target, GLuint id) { opr06_guard("glBeginQueryEXT"); OPR06_TRACE("glBeginQueryEXT", target, id); opr06_real_glBeginQueryEXT(target, id); }
 static PFNGLENDQUERYEXTPROC opr06_real_glEndQueryEXT;
-static void APIENTRY opr06_guard_glEndQueryEXT(GLenum target) { opr06_guard("glEndQueryEXT"); opr06_real_glEndQueryEXT(target); }
+static void APIENTRY opr06_guard_glEndQueryEXT(GLenum target) { opr06_guard("glEndQueryEXT"); OPR06_TRACE("glEndQueryEXT", target, 0); opr06_real_glEndQueryEXT(target); }
 static PFNGLQUERYCOUNTEREXTPROC opr06_real_glQueryCounterEXT;
-static void APIENTRY opr06_guard_glQueryCounterEXT(GLuint id, GLenum target) { opr06_guard("glQueryCounterEXT"); opr06_real_glQueryCounterEXT(id, target); }
+static void APIENTRY opr06_guard_glQueryCounterEXT(GLuint id, GLenum target) { opr06_guard("glQueryCounterEXT"); OPR06_TRACE("glQueryCounterEXT", target, id); opr06_real_glQueryCounterEXT(id, target); }
 static PFNGLGETQUERYIVEXTPROC opr06_real_glGetQueryivEXT;
 static void APIENTRY opr06_guard_glGetQueryivEXT(GLenum target, GLenum pname, GLint *params) { opr06_guard("glGetQueryivEXT"); opr06_real_glGetQueryivEXT(target, pname, params); }
 static PFNGLGETQUERYOBJECTIVEXTPROC opr06_real_glGetQueryObjectivEXT;
@@ -883,21 +889,21 @@ static void APIENTRY opr06_guard_glColorMaskiEXT(GLuint index, GLboolean r, GLbo
 static PFNGLISENABLEDIEXTPROC opr06_real_glIsEnablediEXT;
 static GLboolean APIENTRY opr06_guard_glIsEnablediEXT(GLenum target, GLuint index) { opr06_guard("glIsEnablediEXT"); return opr06_real_glIsEnablediEXT(target, index); }
 static PFNGLDRAWELEMENTSBASEVERTEXEXTPROC opr06_real_glDrawElementsBaseVertexEXT;
-static void APIENTRY opr06_guard_glDrawElementsBaseVertexEXT(GLenum mode, GLsizei count, GLenum type, const void *indices, GLint basevertex) { opr06_guard("glDrawElementsBaseVertexEXT"); opr06_real_glDrawElementsBaseVertexEXT(mode, count, type, indices, basevertex); }
+static void APIENTRY opr06_guard_glDrawElementsBaseVertexEXT(GLenum mode, GLsizei count, GLenum type, const void *indices, GLint basevertex) { opr06_guard("glDrawElementsBaseVertexEXT"); OPR06_TRACE_DRAW(); opr06_real_glDrawElementsBaseVertexEXT(mode, count, type, indices, basevertex); }
 static PFNGLDRAWRANGEELEMENTSBASEVERTEXEXTPROC opr06_real_glDrawRangeElementsBaseVertexEXT;
-static void APIENTRY opr06_guard_glDrawRangeElementsBaseVertexEXT(GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, const void *indices, GLint basevertex) { opr06_guard("glDrawRangeElementsBaseVertexEXT"); opr06_real_glDrawRangeElementsBaseVertexEXT(mode, start, end, count, type, indices, basevertex); }
+static void APIENTRY opr06_guard_glDrawRangeElementsBaseVertexEXT(GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, const void *indices, GLint basevertex) { opr06_guard("glDrawRangeElementsBaseVertexEXT"); OPR06_TRACE_DRAW(); opr06_real_glDrawRangeElementsBaseVertexEXT(mode, start, end, count, type, indices, basevertex); }
 static PFNGLDRAWELEMENTSINSTANCEDBASEVERTEXEXTPROC opr06_real_glDrawElementsInstancedBaseVertexEXT;
-static void APIENTRY opr06_guard_glDrawElementsInstancedBaseVertexEXT(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount, GLint basevertex) { opr06_guard("glDrawElementsInstancedBaseVertexEXT"); opr06_real_glDrawElementsInstancedBaseVertexEXT(mode, count, type, indices, instancecount, basevertex); }
+static void APIENTRY opr06_guard_glDrawElementsInstancedBaseVertexEXT(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount, GLint basevertex) { opr06_guard("glDrawElementsInstancedBaseVertexEXT"); OPR06_TRACE_DRAW(); opr06_real_glDrawElementsInstancedBaseVertexEXT(mode, count, type, indices, instancecount, basevertex); }
 static PFNGLMULTIDRAWELEMENTSBASEVERTEXEXTPROC opr06_real_glMultiDrawElementsBaseVertexEXT;
-static void APIENTRY opr06_guard_glMultiDrawElementsBaseVertexEXT(GLenum mode, const GLsizei *count, GLenum type, const void *const*indices, GLsizei drawcount, const GLint *basevertex) { opr06_guard("glMultiDrawElementsBaseVertexEXT"); opr06_real_glMultiDrawElementsBaseVertexEXT(mode, count, type, indices, drawcount, basevertex); }
+static void APIENTRY opr06_guard_glMultiDrawElementsBaseVertexEXT(GLenum mode, const GLsizei *count, GLenum type, const void *const*indices, GLsizei drawcount, const GLint *basevertex) { opr06_guard("glMultiDrawElementsBaseVertexEXT"); OPR06_TRACE_DRAW(); opr06_real_glMultiDrawElementsBaseVertexEXT(mode, count, type, indices, drawcount, basevertex); }
 static PFNGLDRAWARRAYSINSTANCEDEXTPROC opr06_real_glDrawArraysInstancedEXT;
-static void APIENTRY opr06_guard_glDrawArraysInstancedEXT(GLenum mode, GLint start, GLsizei count, GLsizei primcount) { opr06_guard("glDrawArraysInstancedEXT"); opr06_real_glDrawArraysInstancedEXT(mode, start, count, primcount); }
+static void APIENTRY opr06_guard_glDrawArraysInstancedEXT(GLenum mode, GLint start, GLsizei count, GLsizei primcount) { opr06_guard("glDrawArraysInstancedEXT"); OPR06_TRACE_DRAW(); opr06_real_glDrawArraysInstancedEXT(mode, start, count, primcount); }
 static PFNGLDRAWELEMENTSINSTANCEDEXTPROC opr06_real_glDrawElementsInstancedEXT;
-static void APIENTRY opr06_guard_glDrawElementsInstancedEXT(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei primcount) { opr06_guard("glDrawElementsInstancedEXT"); opr06_real_glDrawElementsInstancedEXT(mode, count, type, indices, primcount); }
+static void APIENTRY opr06_guard_glDrawElementsInstancedEXT(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei primcount) { opr06_guard("glDrawElementsInstancedEXT"); OPR06_TRACE_DRAW(); opr06_real_glDrawElementsInstancedEXT(mode, count, type, indices, primcount); }
 static PFNGLDRAWTRANSFORMFEEDBACKEXTPROC opr06_real_glDrawTransformFeedbackEXT;
-static void APIENTRY opr06_guard_glDrawTransformFeedbackEXT(GLenum mode, GLuint id) { opr06_guard("glDrawTransformFeedbackEXT"); opr06_real_glDrawTransformFeedbackEXT(mode, id); }
+static void APIENTRY opr06_guard_glDrawTransformFeedbackEXT(GLenum mode, GLuint id) { opr06_guard("glDrawTransformFeedbackEXT"); OPR06_TRACE_DRAW(); opr06_real_glDrawTransformFeedbackEXT(mode, id); }
 static PFNGLDRAWTRANSFORMFEEDBACKINSTANCEDEXTPROC opr06_real_glDrawTransformFeedbackInstancedEXT;
-static void APIENTRY opr06_guard_glDrawTransformFeedbackInstancedEXT(GLenum mode, GLuint id, GLsizei instancecount) { opr06_guard("glDrawTransformFeedbackInstancedEXT"); opr06_real_glDrawTransformFeedbackInstancedEXT(mode, id, instancecount); }
+static void APIENTRY opr06_guard_glDrawTransformFeedbackInstancedEXT(GLenum mode, GLuint id, GLsizei instancecount) { opr06_guard("glDrawTransformFeedbackInstancedEXT"); OPR06_TRACE_DRAW(); opr06_real_glDrawTransformFeedbackInstancedEXT(mode, id, instancecount); }
 static PFNGLBUFFERSTORAGEEXTERNALEXTPROC opr06_real_glBufferStorageExternalEXT;
 static void APIENTRY opr06_guard_glBufferStorageExternalEXT(GLenum target, GLintptr offset, GLsizeiptr size, GLeglClientBufferEXT clientBuffer, GLbitfield flags) { opr06_guard("glBufferStorageExternalEXT"); opr06_real_glBufferStorageExternalEXT(target, offset, size, clientBuffer, flags); }
 static PFNGLNAMEDBUFFERSTORAGEEXTERNALEXTPROC opr06_real_glNamedBufferStorageExternalEXT;
@@ -967,25 +973,25 @@ static void APIENTRY opr06_guard_glImportMemoryWin32HandleEXT(GLuint memory, GLu
 static PFNGLIMPORTMEMORYWIN32NAMEEXTPROC opr06_real_glImportMemoryWin32NameEXT;
 static void APIENTRY opr06_guard_glImportMemoryWin32NameEXT(GLuint memory, GLuint64 size, GLenum handleType, const void *name) { opr06_guard("glImportMemoryWin32NameEXT"); opr06_real_glImportMemoryWin32NameEXT(memory, size, handleType, name); }
 static PFNGLDRAWMESHTASKSEXTPROC opr06_real_glDrawMeshTasksEXT;
-static void APIENTRY opr06_guard_glDrawMeshTasksEXT(GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z) { opr06_guard("glDrawMeshTasksEXT"); opr06_real_glDrawMeshTasksEXT(num_groups_x, num_groups_y, num_groups_z); }
+static void APIENTRY opr06_guard_glDrawMeshTasksEXT(GLuint num_groups_x, GLuint num_groups_y, GLuint num_groups_z) { opr06_guard("glDrawMeshTasksEXT"); OPR06_TRACE_DRAW(); opr06_real_glDrawMeshTasksEXT(num_groups_x, num_groups_y, num_groups_z); }
 static PFNGLDRAWMESHTASKSINDIRECTEXTPROC opr06_real_glDrawMeshTasksIndirectEXT;
-static void APIENTRY opr06_guard_glDrawMeshTasksIndirectEXT(GLintptr indirect) { opr06_guard("glDrawMeshTasksIndirectEXT"); opr06_real_glDrawMeshTasksIndirectEXT(indirect); }
+static void APIENTRY opr06_guard_glDrawMeshTasksIndirectEXT(GLintptr indirect) { opr06_guard("glDrawMeshTasksIndirectEXT"); OPR06_TRACE_DRAW(); opr06_real_glDrawMeshTasksIndirectEXT(indirect); }
 static PFNGLMULTIDRAWMESHTASKSINDIRECTEXTPROC opr06_real_glMultiDrawMeshTasksIndirectEXT;
-static void APIENTRY opr06_guard_glMultiDrawMeshTasksIndirectEXT(GLintptr indirect, GLsizei drawcount, GLsizei stride) { opr06_guard("glMultiDrawMeshTasksIndirectEXT"); opr06_real_glMultiDrawMeshTasksIndirectEXT(indirect, drawcount, stride); }
+static void APIENTRY opr06_guard_glMultiDrawMeshTasksIndirectEXT(GLintptr indirect, GLsizei drawcount, GLsizei stride) { opr06_guard("glMultiDrawMeshTasksIndirectEXT"); OPR06_TRACE_DRAW(); opr06_real_glMultiDrawMeshTasksIndirectEXT(indirect, drawcount, stride); }
 static PFNGLMULTIDRAWMESHTASKSINDIRECTCOUNTEXTPROC opr06_real_glMultiDrawMeshTasksIndirectCountEXT;
-static void APIENTRY opr06_guard_glMultiDrawMeshTasksIndirectCountEXT(GLintptr indirect, GLintptr drawcount, GLsizei maxdrawcount, GLsizei stride) { opr06_guard("glMultiDrawMeshTasksIndirectCountEXT"); opr06_real_glMultiDrawMeshTasksIndirectCountEXT(indirect, drawcount, maxdrawcount, stride); }
+static void APIENTRY opr06_guard_glMultiDrawMeshTasksIndirectCountEXT(GLintptr indirect, GLintptr drawcount, GLsizei maxdrawcount, GLsizei stride) { opr06_guard("glMultiDrawMeshTasksIndirectCountEXT"); OPR06_TRACE_DRAW(); opr06_real_glMultiDrawMeshTasksIndirectCountEXT(indirect, drawcount, maxdrawcount, stride); }
 static PFNGLMULTIDRAWARRAYSEXTPROC opr06_real_glMultiDrawArraysEXT;
-static void APIENTRY opr06_guard_glMultiDrawArraysEXT(GLenum mode, const GLint *first, const GLsizei *count, GLsizei primcount) { opr06_guard("glMultiDrawArraysEXT"); opr06_real_glMultiDrawArraysEXT(mode, first, count, primcount); }
+static void APIENTRY opr06_guard_glMultiDrawArraysEXT(GLenum mode, const GLint *first, const GLsizei *count, GLsizei primcount) { opr06_guard("glMultiDrawArraysEXT"); OPR06_TRACE_DRAW(); opr06_real_glMultiDrawArraysEXT(mode, first, count, primcount); }
 static PFNGLMULTIDRAWELEMENTSEXTPROC opr06_real_glMultiDrawElementsEXT;
-static void APIENTRY opr06_guard_glMultiDrawElementsEXT(GLenum mode, const GLsizei *count, GLenum type, const void *const*indices, GLsizei primcount) { opr06_guard("glMultiDrawElementsEXT"); opr06_real_glMultiDrawElementsEXT(mode, count, type, indices, primcount); }
+static void APIENTRY opr06_guard_glMultiDrawElementsEXT(GLenum mode, const GLsizei *count, GLenum type, const void *const*indices, GLsizei primcount) { opr06_guard("glMultiDrawElementsEXT"); OPR06_TRACE_DRAW(); opr06_real_glMultiDrawElementsEXT(mode, count, type, indices, primcount); }
 static PFNGLMULTIDRAWARRAYSINDIRECTEXTPROC opr06_real_glMultiDrawArraysIndirectEXT;
-static void APIENTRY opr06_guard_glMultiDrawArraysIndirectEXT(GLenum mode, const void *indirect, GLsizei drawcount, GLsizei stride) { opr06_guard("glMultiDrawArraysIndirectEXT"); opr06_real_glMultiDrawArraysIndirectEXT(mode, indirect, drawcount, stride); }
+static void APIENTRY opr06_guard_glMultiDrawArraysIndirectEXT(GLenum mode, const void *indirect, GLsizei drawcount, GLsizei stride) { opr06_guard("glMultiDrawArraysIndirectEXT"); OPR06_TRACE_DRAW(); opr06_real_glMultiDrawArraysIndirectEXT(mode, indirect, drawcount, stride); }
 static PFNGLMULTIDRAWELEMENTSINDIRECTEXTPROC opr06_real_glMultiDrawElementsIndirectEXT;
-static void APIENTRY opr06_guard_glMultiDrawElementsIndirectEXT(GLenum mode, GLenum type, const void *indirect, GLsizei drawcount, GLsizei stride) { opr06_guard("glMultiDrawElementsIndirectEXT"); opr06_real_glMultiDrawElementsIndirectEXT(mode, type, indirect, drawcount, stride); }
+static void APIENTRY opr06_guard_glMultiDrawElementsIndirectEXT(GLenum mode, GLenum type, const void *indirect, GLsizei drawcount, GLsizei stride) { opr06_guard("glMultiDrawElementsIndirectEXT"); OPR06_TRACE_DRAW(); opr06_real_glMultiDrawElementsIndirectEXT(mode, type, indirect, drawcount, stride); }
 static PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC opr06_real_glRenderbufferStorageMultisampleEXT;
 static void APIENTRY opr06_guard_glRenderbufferStorageMultisampleEXT(GLenum target, GLsizei samples, GLenum internalformat, GLsizei width, GLsizei height) { opr06_guard("glRenderbufferStorageMultisampleEXT"); opr06_real_glRenderbufferStorageMultisampleEXT(target, samples, internalformat, width, height); }
 static PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC opr06_real_glFramebufferTexture2DMultisampleEXT;
-static void APIENTRY opr06_guard_glFramebufferTexture2DMultisampleEXT(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level, GLsizei samples) { opr06_guard("glFramebufferTexture2DMultisampleEXT"); opr06_real_glFramebufferTexture2DMultisampleEXT(target, attachment, textarget, texture, level, samples); }
+static void APIENTRY opr06_guard_glFramebufferTexture2DMultisampleEXT(GLenum target, GLenum attachment, GLenum textarget, GLuint texture, GLint level, GLsizei samples) { opr06_guard("glFramebufferTexture2DMultisampleEXT"); OPR06_TRACE("glFramebufferTexture2DMultisampleEXT", attachment, texture); opr06_real_glFramebufferTexture2DMultisampleEXT(target, attachment, textarget, texture, level, samples); }
 static PFNGLREADBUFFERINDEXEDEXTPROC opr06_real_glReadBufferIndexedEXT;
 static void APIENTRY opr06_guard_glReadBufferIndexedEXT(GLenum src, GLint index) { opr06_guard("glReadBufferIndexedEXT"); opr06_real_glReadBufferIndexedEXT(src, index); }
 static PFNGLDRAWBUFFERSINDEXEDEXTPROC opr06_real_glDrawBuffersIndexedEXT;
@@ -1121,7 +1127,7 @@ static void APIENTRY opr06_guard_glProgramUniformMatrix3x4fvEXT(GLuint program, 
 static PFNGLPROGRAMUNIFORMMATRIX4X3FVEXTPROC opr06_real_glProgramUniformMatrix4x3fvEXT;
 static void APIENTRY opr06_guard_glProgramUniformMatrix4x3fvEXT(GLuint program, GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { opr06_guard("glProgramUniformMatrix4x3fvEXT"); opr06_real_glProgramUniformMatrix4x3fvEXT(program, location, count, transpose, value); }
 static PFNGLFRAMEBUFFERFETCHBARRIEREXTPROC opr06_real_glFramebufferFetchBarrierEXT;
-static void APIENTRY opr06_guard_glFramebufferFetchBarrierEXT(void) { opr06_guard("glFramebufferFetchBarrierEXT"); opr06_real_glFramebufferFetchBarrierEXT(); }
+static void APIENTRY opr06_guard_glFramebufferFetchBarrierEXT(void) { opr06_guard("glFramebufferFetchBarrierEXT"); OPR06_TRACE("glFramebufferFetchBarrierEXT", 0, 0); opr06_real_glFramebufferFetchBarrierEXT(); }
 static PFNGLFRAMEBUFFERPIXELLOCALSTORAGESIZEEXTPROC opr06_real_glFramebufferPixelLocalStorageSizeEXT;
 static void APIENTRY opr06_guard_glFramebufferPixelLocalStorageSizeEXT(GLuint target, GLsizei size) { opr06_guard("glFramebufferPixelLocalStorageSizeEXT"); opr06_real_glFramebufferPixelLocalStorageSizeEXT(target, size); }
 static PFNGLGETFRAMEBUFFERPIXELLOCALSTORAGESIZEEXTPROC opr06_real_glGetFramebufferPixelLocalStorageSizeEXT;
@@ -1219,7 +1225,7 @@ static void APIENTRY opr06_guard_glGetPerfQueryIdByNameINTEL(GLchar *queryName, 
 static PFNGLGETPERFQUERYINFOINTELPROC opr06_real_glGetPerfQueryInfoINTEL;
 static void APIENTRY opr06_guard_glGetPerfQueryInfoINTEL(GLuint queryId, GLuint queryNameLength, GLchar *queryName, GLuint *dataSize, GLuint *noCounters, GLuint *noInstances, GLuint *capsMask) { opr06_guard("glGetPerfQueryInfoINTEL"); opr06_real_glGetPerfQueryInfoINTEL(queryId, queryNameLength, queryName, dataSize, noCounters, noInstances, capsMask); }
 static PFNGLBLENDBARRIERKHRPROC opr06_real_glBlendBarrierKHR;
-static void APIENTRY opr06_guard_glBlendBarrierKHR(void) { opr06_guard("glBlendBarrierKHR"); opr06_real_glBlendBarrierKHR(); }
+static void APIENTRY opr06_guard_glBlendBarrierKHR(void) { opr06_guard("glBlendBarrierKHR"); OPR06_TRACE("glBlendBarrierKHR", 0, 0); opr06_real_glBlendBarrierKHR(); }
 static PFNGLDEBUGMESSAGECONTROLKHRPROC opr06_real_glDebugMessageControlKHR;
 static void APIENTRY opr06_guard_glDebugMessageControlKHR(GLenum source, GLenum type, GLenum severity, GLsizei count, const GLuint *ids, GLboolean enabled) { opr06_guard("glDebugMessageControlKHR"); opr06_real_glDebugMessageControlKHR(source, type, severity, count, ids, enabled); }
 static PFNGLDEBUGMESSAGEINSERTKHRPROC opr06_real_glDebugMessageInsertKHR;
@@ -1307,11 +1313,11 @@ static void APIENTRY opr06_guard_glCoverageOperationNV(GLenum operation) { opr06
 static PFNGLDRAWBUFFERSNVPROC opr06_real_glDrawBuffersNV;
 static void APIENTRY opr06_guard_glDrawBuffersNV(GLsizei n, const GLenum *bufs) { opr06_guard("glDrawBuffersNV"); opr06_real_glDrawBuffersNV(n, bufs); }
 static PFNGLDRAWARRAYSINSTANCEDNVPROC opr06_real_glDrawArraysInstancedNV;
-static void APIENTRY opr06_guard_glDrawArraysInstancedNV(GLenum mode, GLint first, GLsizei count, GLsizei primcount) { opr06_guard("glDrawArraysInstancedNV"); opr06_real_glDrawArraysInstancedNV(mode, first, count, primcount); }
+static void APIENTRY opr06_guard_glDrawArraysInstancedNV(GLenum mode, GLint first, GLsizei count, GLsizei primcount) { opr06_guard("glDrawArraysInstancedNV"); OPR06_TRACE_DRAW(); opr06_real_glDrawArraysInstancedNV(mode, first, count, primcount); }
 static PFNGLDRAWELEMENTSINSTANCEDNVPROC opr06_real_glDrawElementsInstancedNV;
-static void APIENTRY opr06_guard_glDrawElementsInstancedNV(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei primcount) { opr06_guard("glDrawElementsInstancedNV"); opr06_real_glDrawElementsInstancedNV(mode, count, type, indices, primcount); }
+static void APIENTRY opr06_guard_glDrawElementsInstancedNV(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei primcount) { opr06_guard("glDrawElementsInstancedNV"); OPR06_TRACE_DRAW(); opr06_real_glDrawElementsInstancedNV(mode, count, type, indices, primcount); }
 static PFNGLDRAWVKIMAGENVPROC opr06_real_glDrawVkImageNV;
-static void APIENTRY opr06_guard_glDrawVkImageNV(GLuint64 vkImage, GLuint sampler, GLfloat x0, GLfloat y0, GLfloat x1, GLfloat y1, GLfloat z, GLfloat s0, GLfloat t0, GLfloat s1, GLfloat t1) { opr06_guard("glDrawVkImageNV"); opr06_real_glDrawVkImageNV(vkImage, sampler, x0, y0, x1, y1, z, s0, t0, s1, t1); }
+static void APIENTRY opr06_guard_glDrawVkImageNV(GLuint64 vkImage, GLuint sampler, GLfloat x0, GLfloat y0, GLfloat x1, GLfloat y1, GLfloat z, GLfloat s0, GLfloat t0, GLfloat s1, GLfloat t1) { opr06_guard("glDrawVkImageNV"); OPR06_TRACE_DRAW(); opr06_real_glDrawVkImageNV(vkImage, sampler, x0, y0, x1, y1, z, s0, t0, s1, t1); }
 static PFNGLGETVKPROCADDRNVPROC opr06_real_glGetVkProcAddrNV;
 static GLVULKANPROCNV APIENTRY opr06_guard_glGetVkProcAddrNV(const GLchar *name) { opr06_guard("glGetVkProcAddrNV"); return opr06_real_glGetVkProcAddrNV(name); }
 static PFNGLWAITVKSEMAPHORENVPROC opr06_real_glWaitVkSemaphoreNV;
@@ -1437,13 +1443,13 @@ static void APIENTRY opr06_guard_glNamedBufferPageCommitmentMemNV(GLuint buffer,
 static PFNGLTEXTUREPAGECOMMITMENTMEMNVPROC opr06_real_glTexturePageCommitmentMemNV;
 static void APIENTRY opr06_guard_glTexturePageCommitmentMemNV(GLuint texture, GLint layer, GLint level, GLint xoffset, GLint yoffset, GLint zoffset, GLsizei width, GLsizei height, GLsizei depth, GLuint memory, GLuint64 offset, GLboolean commit) { opr06_guard("glTexturePageCommitmentMemNV"); opr06_real_glTexturePageCommitmentMemNV(texture, layer, level, xoffset, yoffset, zoffset, width, height, depth, memory, offset, commit); }
 static PFNGLDRAWMESHTASKSNVPROC opr06_real_glDrawMeshTasksNV;
-static void APIENTRY opr06_guard_glDrawMeshTasksNV(GLuint first, GLuint count) { opr06_guard("glDrawMeshTasksNV"); opr06_real_glDrawMeshTasksNV(first, count); }
+static void APIENTRY opr06_guard_glDrawMeshTasksNV(GLuint first, GLuint count) { opr06_guard("glDrawMeshTasksNV"); OPR06_TRACE_DRAW(); opr06_real_glDrawMeshTasksNV(first, count); }
 static PFNGLDRAWMESHTASKSINDIRECTNVPROC opr06_real_glDrawMeshTasksIndirectNV;
-static void APIENTRY opr06_guard_glDrawMeshTasksIndirectNV(GLintptr indirect) { opr06_guard("glDrawMeshTasksIndirectNV"); opr06_real_glDrawMeshTasksIndirectNV(indirect); }
+static void APIENTRY opr06_guard_glDrawMeshTasksIndirectNV(GLintptr indirect) { opr06_guard("glDrawMeshTasksIndirectNV"); OPR06_TRACE_DRAW(); opr06_real_glDrawMeshTasksIndirectNV(indirect); }
 static PFNGLMULTIDRAWMESHTASKSINDIRECTNVPROC opr06_real_glMultiDrawMeshTasksIndirectNV;
-static void APIENTRY opr06_guard_glMultiDrawMeshTasksIndirectNV(GLintptr indirect, GLsizei drawcount, GLsizei stride) { opr06_guard("glMultiDrawMeshTasksIndirectNV"); opr06_real_glMultiDrawMeshTasksIndirectNV(indirect, drawcount, stride); }
+static void APIENTRY opr06_guard_glMultiDrawMeshTasksIndirectNV(GLintptr indirect, GLsizei drawcount, GLsizei stride) { opr06_guard("glMultiDrawMeshTasksIndirectNV"); OPR06_TRACE_DRAW(); opr06_real_glMultiDrawMeshTasksIndirectNV(indirect, drawcount, stride); }
 static PFNGLMULTIDRAWMESHTASKSINDIRECTCOUNTNVPROC opr06_real_glMultiDrawMeshTasksIndirectCountNV;
-static void APIENTRY opr06_guard_glMultiDrawMeshTasksIndirectCountNV(GLintptr indirect, GLintptr drawcount, GLsizei maxdrawcount, GLsizei stride) { opr06_guard("glMultiDrawMeshTasksIndirectCountNV"); opr06_real_glMultiDrawMeshTasksIndirectCountNV(indirect, drawcount, maxdrawcount, stride); }
+static void APIENTRY opr06_guard_glMultiDrawMeshTasksIndirectCountNV(GLintptr indirect, GLintptr drawcount, GLsizei maxdrawcount, GLsizei stride) { opr06_guard("glMultiDrawMeshTasksIndirectCountNV"); OPR06_TRACE_DRAW(); opr06_real_glMultiDrawMeshTasksIndirectCountNV(indirect, drawcount, maxdrawcount, stride); }
 static PFNGLUNIFORMMATRIX2X3FVNVPROC opr06_real_glUniformMatrix2x3fvNV;
 static void APIENTRY opr06_guard_glUniformMatrix2x3fvNV(GLint location, GLsizei count, GLboolean transpose, const GLfloat *value) { opr06_guard("glUniformMatrix2x3fvNV"); opr06_real_glUniformMatrix2x3fvNV(location, count, transpose, value); }
 static PFNGLUNIFORMMATRIX3X2FVNVPROC opr06_real_glUniformMatrix3x2fvNV;
@@ -1689,7 +1695,7 @@ static void APIENTRY opr06_guard_glEGLImageTargetTexture2DOES(GLenum target, GLe
 static PFNGLEGLIMAGETARGETRENDERBUFFERSTORAGEOESPROC opr06_real_glEGLImageTargetRenderbufferStorageOES;
 static void APIENTRY opr06_guard_glEGLImageTargetRenderbufferStorageOES(GLenum target, GLeglImageOES image) { opr06_guard("glEGLImageTargetRenderbufferStorageOES"); opr06_real_glEGLImageTargetRenderbufferStorageOES(target, image); }
 static PFNGLCOPYIMAGESUBDATAOESPROC opr06_real_glCopyImageSubDataOES;
-static void APIENTRY opr06_guard_glCopyImageSubDataOES(GLuint srcName, GLenum srcTarget, GLint srcLevel, GLint srcX, GLint srcY, GLint srcZ, GLuint dstName, GLenum dstTarget, GLint dstLevel, GLint dstX, GLint dstY, GLint dstZ, GLsizei srcWidth, GLsizei srcHeight, GLsizei srcDepth) { opr06_guard("glCopyImageSubDataOES"); opr06_real_glCopyImageSubDataOES(srcName, srcTarget, srcLevel, srcX, srcY, srcZ, dstName, dstTarget, dstLevel, dstX, dstY, dstZ, srcWidth, srcHeight, srcDepth); }
+static void APIENTRY opr06_guard_glCopyImageSubDataOES(GLuint srcName, GLenum srcTarget, GLint srcLevel, GLint srcX, GLint srcY, GLint srcZ, GLuint dstName, GLenum dstTarget, GLint dstLevel, GLint dstX, GLint dstY, GLint dstZ, GLsizei srcWidth, GLsizei srcHeight, GLsizei srcDepth) { opr06_guard("glCopyImageSubDataOES"); OPR06_TRACE("glCopyImageSubDataOES", srcName, dstName); opr06_real_glCopyImageSubDataOES(srcName, srcTarget, srcLevel, srcX, srcY, srcZ, dstName, dstTarget, dstLevel, dstX, dstY, dstZ, srcWidth, srcHeight, srcDepth); }
 static PFNGLENABLEIOESPROC opr06_real_glEnableiOES;
 static void APIENTRY opr06_guard_glEnableiOES(GLenum target, GLuint index) { opr06_guard("glEnableiOES"); opr06_real_glEnableiOES(target, index); }
 static PFNGLDISABLEIOESPROC opr06_real_glDisableiOES;
@@ -1707,11 +1713,11 @@ static void APIENTRY opr06_guard_glColorMaskiOES(GLuint index, GLboolean r, GLbo
 static PFNGLISENABLEDIOESPROC opr06_real_glIsEnablediOES;
 static GLboolean APIENTRY opr06_guard_glIsEnablediOES(GLenum target, GLuint index) { opr06_guard("glIsEnablediOES"); return opr06_real_glIsEnablediOES(target, index); }
 static PFNGLDRAWELEMENTSBASEVERTEXOESPROC opr06_real_glDrawElementsBaseVertexOES;
-static void APIENTRY opr06_guard_glDrawElementsBaseVertexOES(GLenum mode, GLsizei count, GLenum type, const void *indices, GLint basevertex) { opr06_guard("glDrawElementsBaseVertexOES"); opr06_real_glDrawElementsBaseVertexOES(mode, count, type, indices, basevertex); }
+static void APIENTRY opr06_guard_glDrawElementsBaseVertexOES(GLenum mode, GLsizei count, GLenum type, const void *indices, GLint basevertex) { opr06_guard("glDrawElementsBaseVertexOES"); OPR06_TRACE_DRAW(); opr06_real_glDrawElementsBaseVertexOES(mode, count, type, indices, basevertex); }
 static PFNGLDRAWRANGEELEMENTSBASEVERTEXOESPROC opr06_real_glDrawRangeElementsBaseVertexOES;
-static void APIENTRY opr06_guard_glDrawRangeElementsBaseVertexOES(GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, const void *indices, GLint basevertex) { opr06_guard("glDrawRangeElementsBaseVertexOES"); opr06_real_glDrawRangeElementsBaseVertexOES(mode, start, end, count, type, indices, basevertex); }
+static void APIENTRY opr06_guard_glDrawRangeElementsBaseVertexOES(GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, const void *indices, GLint basevertex) { opr06_guard("glDrawRangeElementsBaseVertexOES"); OPR06_TRACE_DRAW(); opr06_real_glDrawRangeElementsBaseVertexOES(mode, start, end, count, type, indices, basevertex); }
 static PFNGLDRAWELEMENTSINSTANCEDBASEVERTEXOESPROC opr06_real_glDrawElementsInstancedBaseVertexOES;
-static void APIENTRY opr06_guard_glDrawElementsInstancedBaseVertexOES(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount, GLint basevertex) { opr06_guard("glDrawElementsInstancedBaseVertexOES"); opr06_real_glDrawElementsInstancedBaseVertexOES(mode, count, type, indices, instancecount, basevertex); }
+static void APIENTRY opr06_guard_glDrawElementsInstancedBaseVertexOES(GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instancecount, GLint basevertex) { opr06_guard("glDrawElementsInstancedBaseVertexOES"); OPR06_TRACE_DRAW(); opr06_real_glDrawElementsInstancedBaseVertexOES(mode, count, type, indices, instancecount, basevertex); }
 static PFNGLFRAMEBUFFERTEXTUREOESPROC opr06_real_glFramebufferTextureOES;
 static void APIENTRY opr06_guard_glFramebufferTextureOES(GLenum target, GLenum attachment, GLuint texture, GLint level) { opr06_guard("glFramebufferTextureOES"); opr06_real_glFramebufferTextureOES(target, attachment, texture, level); }
 static PFNGLGETPROGRAMBINARYOESPROC opr06_real_glGetProgramBinaryOES;
