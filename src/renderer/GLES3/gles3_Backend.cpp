@@ -150,10 +150,12 @@ static void RB_GLES3_PerfCountersSetup( void ) {
 			glGetPerfMonitorCountersAMD( groups[g], &numCounters, &maxActive, numCounters, counters.Ptr() );
 		}
 		for ( int c = 0; c < counters.Num(); c++ ) {
+			// (the name ends at its terminator: ANGLE gives a length one short, GetPerfMonitorString's characters
+			// written less one, and cut there "renderPasses" never matched the five counters ANGLE resets a frame)
 			char name[128] = {};
 			GLsizei length = 0;
 			glGetPerfMonitorCounterStringAMD( groups[g], counters[c], sizeof( name ) - 1, &length, name );
-			name[ Min( Max( static_cast<int>( length ), 0 ), static_cast<int>( sizeof( name ) ) - 1 ) ] = '\0';
+			name[ sizeof( name ) - 1 ] = '\0';
 			gles3PerfCounter_t &counter = gles3PerfCounters.Alloc();
 			counter.group = groups[g];
 			counter.counter = counters[c];
@@ -218,10 +220,15 @@ static bool RB_GLES3_ReadPerfCounters( void ) {
 	return true;
 }
 
+static int gles3TraceFramesLeft = 0;	// r_gles3PassTrace's frames to go (it reads the counters too)
+
 static void RB_GLES3_AngleCounters( void ) {
 	const int every = r_gles3AngleCounters.GetInteger();
 	if ( every <= 0 ) {
 		gles3PerfFrames = 0;
+		if ( gles3TraceFramesLeft > 0 ) {
+			return;		// (the trace's monitor)
+		}
 		if ( gles3PerfActive && gles3PerfGeneration == tr.glContextGeneration && glEndPerfMonitorAMD != NULL ) {
 			glEndPerfMonitorAMD( gles3PerfMonitor );
 		}
@@ -270,7 +277,11 @@ texture and buffer writes, syncs, flushes, queries, compute, attachment changes,
 at each frame's end with its breaks. A framebuffer drawn into after another one, or after a call that ends a pass on a
 tiler (a blit, a copy, a read, a mipmap, a sync, a flush, a query, compute, an attachment change; ANGLE also ends it
 for an upload into a resource the pass uses), without a clear or an invalidation of what it draws first, loads what
-it had and resumes its pass: a break. condump keeps it (the log drops lines on some phones).
+it had and resumes its pass: a break (what it has to load GL tells at its first draw: a depth target alone loads no
+colour). Under ANGLE its counters are read before every call and draw (GL_AMD_performance_monitor): "ANGLE:" lines
+say where it began a render pass and where it ended one that loaded an attachment - the passes ANGLE ends itself (an
+upload into what the pass reads, a depth feedback loop), which the GL calls do not show. condump keeps it (the log
+drops lines on some phones).
 ====================
 */
 static idCVar r_gles3PassTrace( "r_gles3PassTrace", "0", CVAR_RENDERER | CVAR_INTEGER,
@@ -284,13 +295,119 @@ struct gles3TraceEvent_t {
 static std::mutex &gles3TraceMutex = *new std::mutex;	// the guard calls in from any thread with the context
 static std::vector<gles3TraceEvent_t> &gles3TraceEvents = *new std::vector<gles3TraceEvent_t>;
 static int gles3TracePendingDraws = 0;
-static int gles3TraceFramesLeft = 0;
+static int gles3TracePendingAttachments = 0;	// the draws' framebuffer's attachments (RB_GLES3_TraceAttachments)
 static int gles3TraceFrame = 0;
+
+// ANGLE's counters read before every traced call and draw: where ANGLE began its render passes and ended those that loaded
+// an attachment, which its GL calls alone do not tell (ANGLE ends a pass for an upload into what the pass reads, a
+// depth feedback loop...). ANGLE counts a render pass where it begins it, the load operations where it ends it.
+enum { GLES3_TRACE_ANGLE_PASSES, GLES3_TRACE_ANGLE_COLOR_LOADS, GLES3_TRACE_ANGLE_DEPTH_LOADS, GLES3_TRACE_ANGLE_STENCIL_LOADS,
+	GLES3_TRACE_ANGLE_COUNTERS };
+static const char *const gles3TraceAngleNames[GLES3_TRACE_ANGLE_COUNTERS] = { "renderPasses", "colorLoadOpLoads",
+	"depthLoadOpLoads", "stencilLoadOpLoads" };
+static bool gles3TraceAngle = false;
+static bool gles3TraceAngleHave = false;
+static int gles3TraceAngleIndex[GLES3_TRACE_ANGLE_COUNTERS];	// into gles3PerfCounters
+static uint64_t gles3TraceAngleLast[GLES3_TRACE_ANGLE_COUNTERS];
+static std::vector<GLuint> &gles3TraceAngleData = *new std::vector<GLuint>;
+
+static bool RB_GLES3_TraceAngleSetup( void ) {
+	if ( gles3PerfGeneration != tr.glContextGeneration ) {
+		RB_GLES3_PerfCountersSetup();
+	}
+	if ( gles3PerfUnavailable || !gles3PerfActive ) {
+		return false;
+	}
+	for ( int i = 0; i < GLES3_TRACE_ANGLE_COUNTERS; i++ ) {
+		gles3TraceAngleIndex[i] = -1;
+		for ( int c = 0; c < gles3PerfCounters.Num(); c++ ) {
+			if ( gles3PerfCounters[c].name == gles3TraceAngleNames[i] ) {
+				gles3TraceAngleIndex[i] = c;
+			}
+		}
+		if ( gles3TraceAngleIndex[i] < 0 ) {
+			common->Printf( "GLES3 pass trace: ANGLE has no counter %s\n", gles3TraceAngleNames[i] );
+			return false;
+		}
+	}
+	GLint size = 0;
+	glGetPerfMonitorCounterDataAMD( gles3PerfMonitor, GL_PERFMON_RESULT_SIZE_AMD, sizeof( size ), reinterpret_cast<GLuint *>( &size ), NULL );
+	if ( size <= 0 ) {
+		return false;
+	}
+	gles3TraceAngleData.assign( ( size + 3 ) / 4, 0 );
+	gles3TraceAngleHave = false;
+	return true;
+}
+
+static bool RB_GLES3_TraceReadAngle( uint64_t values[GLES3_TRACE_ANGLE_COUNTERS] ) {
+	GLint written = 0;
+	glGetPerfMonitorCounterDataAMD( gles3PerfMonitor, GL_PERFMON_RESULT_AMD, ( GLsizei )( gles3TraceAngleData.size() * 4 ),
+		gles3TraceAngleData.data(), &written );
+	int found = 0;
+	const int words = Min( static_cast<int>( written / 4 ), static_cast<int>( gles3TraceAngleData.size() ) );
+	for ( int w = 0; w + 4 <= words; w += 4 ) {
+		for ( int i = 0; i < GLES3_TRACE_ANGLE_COUNTERS; i++ ) {
+			const gles3PerfCounter_t &counter = gles3PerfCounters[ gles3TraceAngleIndex[i] ];
+			if ( counter.group == gles3TraceAngleData[w] && counter.counter == gles3TraceAngleData[w + 1] ) {
+				memcpy( &values[i], &gles3TraceAngleData[w + 2], sizeof( values[i] ) );
+				found++;
+			}
+		}
+	}
+	return found == GLES3_TRACE_ANGLE_COUNTERS;
+}
+
+// (gles3TraceMutex held) what ANGLE did since the last reading, as an event before the next call's
+static void RB_GLES3_TraceAngleLocked( void ) {
+	uint64_t now[GLES3_TRACE_ANGLE_COUNTERS];
+	if ( !gles3TraceAngle || !RB_GLES3_TraceReadAngle( now ) ) {
+		return;
+	}
+	long long delta[GLES3_TRACE_ANGLE_COUNTERS];
+	bool changed = false;
+	for ( int i = 0; i < GLES3_TRACE_ANGLE_COUNTERS; i++ ) {
+		// (the render passes go back to 0 at the present: ContextVk::resetPerFramePerfCounters)
+		delta[i] = !gles3TraceAngleHave ? 0 : now[i] >= gles3TraceAngleLast[i] ? ( long long )( now[i] - gles3TraceAngleLast[i] )
+			: ( long long )now[i];
+		changed |= delta[i] != 0;
+		gles3TraceAngleLast[i] = now[i];
+	}
+	gles3TraceAngleHave = true;
+	if ( changed ) {
+		if ( gles3TracePendingDraws > 0 ) {
+			gles3TraceEvents.push_back( { "draws", gles3TracePendingDraws, gles3TracePendingAttachments } );
+			gles3TracePendingDraws = 0;
+		}
+		gles3TraceEvents.push_back( { "ANGLE", delta[GLES3_TRACE_ANGLE_PASSES], ( delta[GLES3_TRACE_ANGLE_COLOR_LOADS] & 0xffff )
+			| ( delta[GLES3_TRACE_ANGLE_DEPTH_LOADS] & 0xffff ) << 16 | ( delta[GLES3_TRACE_ANGLE_STENCIL_LOADS] & 0xffff ) << 32 } );
+	}
+}
+
+// the attachments of the framebuffer the draws go to, asked of GL at a group's first draw: a depth target alone loads
+// no colour (the SSAO's depth pass), a colour one no depth
+enum { GLES3_TRACE_HAS_COLOR = 1, GLES3_TRACE_HAS_DEPTH = 2, GLES3_TRACE_HAS_STENCIL = 4, GLES3_TRACE_ATTACHMENTS_KNOWN = 0x10 };
+static int RB_GLES3_TraceAttachments( void ) {
+	GLint fbo = 0;
+	glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &fbo );
+	const GLenum attachments[3] = { fbo == 0 ? ( GLenum )GL_BACK : ( GLenum )GL_COLOR_ATTACHMENT0,
+		fbo == 0 ? ( GLenum )GL_DEPTH : ( GLenum )GL_DEPTH_ATTACHMENT, fbo == 0 ? ( GLenum )GL_STENCIL : ( GLenum )GL_STENCIL_ATTACHMENT };
+	int bits = GLES3_TRACE_ATTACHMENTS_KNOWN;
+	for ( int i = 0; i < 3; i++ ) {
+		GLint type = GL_NONE;
+		glGetFramebufferAttachmentParameteriv( GL_DRAW_FRAMEBUFFER, attachments[i], GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE, &type );
+		if ( type != GL_NONE ) {
+			bits |= 1 << i;
+		}
+	}
+	return bits;
+}
 
 extern "C" void OPR06_GLTrace_Call( const char *name, long long a, long long b ) {
 	std::lock_guard<std::mutex> lock( gles3TraceMutex );
+	RB_GLES3_TraceAngleLocked();
 	if ( gles3TracePendingDraws > 0 ) {
-		gles3TraceEvents.push_back( { "draws", gles3TracePendingDraws, 0 } );
+		gles3TraceEvents.push_back( { "draws", gles3TracePendingDraws, gles3TracePendingAttachments } );
 		gles3TracePendingDraws = 0;
 	}
 	gles3TraceEvents.push_back( { name, a, b } );
@@ -298,6 +415,10 @@ extern "C" void OPR06_GLTrace_Call( const char *name, long long a, long long b )
 
 extern "C" void OPR06_GLTrace_Draw( void ) {
 	std::lock_guard<std::mutex> lock( gles3TraceMutex );
+	RB_GLES3_TraceAngleLocked();
+	if ( gles3TracePendingDraws == 0 ) {
+		gles3TracePendingAttachments = RB_GLES3_TraceAttachments();
+	}
 	gles3TracePendingDraws++;
 }
 
@@ -329,8 +450,9 @@ static void RB_GLES3_PassTrace( void ) {
 		std::vector<gles3TraceEvent_t> events;
 		{
 			std::lock_guard<std::mutex> lock( gles3TraceMutex );
+			RB_GLES3_TraceAngleLocked();
 			if ( gles3TracePendingDraws > 0 ) {
-				gles3TraceEvents.push_back( { "draws", gles3TracePendingDraws, 0 } );
+				gles3TraceEvents.push_back( { "draws", gles3TracePendingDraws, gles3TracePendingAttachments } );
 				gles3TracePendingDraws = 0;
 			}
 			events.swap( gles3TraceEvents );
@@ -354,7 +476,23 @@ static void RB_GLES3_PassTrace( void ) {
 		int fresh = 0;					// the clear / invalidation bits since the framebuffer was bound or its pass ended
 		const char *endedBy = "";
 		int breaks = 0;
+		int tracePasses = 0;
+		long long anglePasses = 0, angleColorLoads = 0, angleDepthLoads = 0, angleStencilLoads = 0;
 		for ( const gles3TraceEvent_t &e : events ) {
+			if ( strcmp( e.name, "ANGLE" ) == 0 ) {
+				// what ANGLE did in the calls since the last line: a render pass begun, passes ended that loaded
+				const long long colour = e.b & 0xffff, depth = ( e.b >> 16 ) & 0xffff, stencil = ( e.b >> 32 ) & 0xffff;
+				anglePasses += e.a;
+				angleColorLoads += colour;
+				angleDepthLoads += depth;
+				angleStencilLoads += stencil;
+				common->Printf( "  fb %lld:     ANGLE:%s%s%s%s\n", drawFbo,
+					e.a > 0 ? va( " %lld render pass%s begun", e.a, e.a > 1 ? "es" : "" ) : "",
+					colour > 0 ? va( " / a pass that loaded colour ended (%lld)", colour ) : "",
+					depth > 0 ? va( " / a pass that loaded depth ended (%lld)", depth ) : "",
+					stencil > 0 ? va( " / a pass that loaded stencil ended (%lld)", stencil ) : "" );
+				continue;
+			}
 			const bool draws = strcmp( e.name, "draws" ) == 0;
 			if ( strcmp( e.name, "glBindFramebuffer" ) == 0 && ( e.a == GL_FRAMEBUFFER || e.a == GL_DRAW_FRAMEBUFFER ) ) {
 				if ( e.b != drawFbo ) {
@@ -389,12 +527,17 @@ static void RB_GLES3_PassTrace( void ) {
 				fboState_t &f = fboState( drawFbo );
 				if ( !passOpen ) {
 					f.passes++;
-					const bool loads = ( fresh & GL_COLOR_BUFFER_BIT ) == 0 || ( fresh & GL_DEPTH_BUFFER_BIT ) == 0;
+					tracePasses++;
+					// (the attachments GL gave at the first draw: what the framebuffer has is what it can load)
+					const bool known = ( e.b & GLES3_TRACE_ATTACHMENTS_KNOWN ) != 0;
+					const bool colourLoads = ( fresh & GL_COLOR_BUFFER_BIT ) == 0 && ( !known || ( e.b & GLES3_TRACE_HAS_COLOR ) != 0 );
+					const bool depthLoads = ( fresh & GL_DEPTH_BUFFER_BIT ) == 0 && ( !known || ( e.b & GLES3_TRACE_HAS_DEPTH ) != 0 );
+					const bool loads = colourLoads || depthLoads;
 					if ( loads && passEnded ) {
 						f.resumed++;
 						breaks++;
 						common->Printf( "  fb %lld (%dx%d): BREAK - resumes its pass after %s, %s loaded\n", drawFbo,
-							f.width, f.height, endedBy, ( fresh & GL_COLOR_BUFFER_BIT ) == 0 ? "colour" : "depth" );
+							f.width, f.height, endedBy, colourLoads ? "colour" : "depth" );
 					} else if ( loads ) {
 						f.startsLoaded++;
 					}
@@ -420,10 +563,16 @@ static void RB_GLES3_PassTrace( void ) {
 					f.width, f.height, f.passes, f.resumed, f.startsLoaded );
 			}
 		}
-		common->Printf( "---- frame %d: %d breaks ----\n", gles3TraceFrame, breaks );
+		common->Printf( "---- frame %d: %d breaks; %d passes traced", gles3TraceFrame, breaks, tracePasses );
+		if ( gles3TraceAngle ) {
+			common->Printf( ", ANGLE began %lld (loads: %lld colour, %lld depth, %lld stencil)", anglePasses, angleColorLoads,
+				angleDepthLoads, angleStencilLoads );
+		}
+		common->Printf( " ----\n" );
 		gles3TraceFrame++;
 		if ( --gles3TraceFramesLeft == 0 ) {
 			OPR06_GLTrace_Enable( 0 );
+			gles3TraceAngle = false;
 		}
 		return;
 	}
@@ -437,8 +586,10 @@ static void RB_GLES3_PassTrace( void ) {
 			gles3TracePendingDraws = 0;
 		}
 		gles3TraceEvents.reserve( 4096 );
+		gles3TraceAngle = RB_GLES3_TraceAngleSetup();
 		OPR06_GLTrace_Enable( 1 );
-		common->Printf( "GLES3 pass trace: the next %d frames%s\n", gles3TraceFramesLeft,
+		common->Printf( "GLES3 pass trace: the next %d frames%s%s\n", gles3TraceFramesLeft,
+			gles3TraceAngle ? ", ANGLE's counters read before every call" : "",
 			OPR06_GLGuard_Installed() ? "" : " - but the GL guard is not installed (r_glRenderThread 0): nothing will be seen" );
 	}
 }
