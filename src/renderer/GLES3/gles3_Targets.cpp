@@ -469,6 +469,12 @@ R_GLES3_FramebufferFetchMode
 
 EXT_shader_framebuffer_fetch (1) or its non-coherent form (2, a glFramebufferFetchBarrierEXT before a read of what
 the pass drew), 0 without either or with r_gles3FramebufferFetch 0. Asked once a context.
+
+0 too under ANGLE where its first framebuffer fetch draw switches every render pass after it, for good, to its fetch
+mode (permanentlySwitchToFramebufferFetchMode: render pass objects on a tile based GPU, angle_framebuffer_fetch_permanent).
+On the vivo's Adreno 830 (driver 512.800) one tone mapping frame with the fetch left MSAA 2x at 45 fps instead of 62
+until vid_restart, whatever the settings after it: the same render passes, loads and stores (ANGLE's counters), each
+pass dearer. The copies the fetch saves cost far less there (tone mapping + MSAA 2x without it: 62 fps).
 ====================
 */
 static int	gles3FetchGeneration = -1;
@@ -479,7 +485,14 @@ int R_GLES3_FramebufferFetchMode( void ) {
 		gles3FetchGeneration = tr.glContextGeneration;
 		gles3FetchMode = R_GLES3_ContextListsExtension( "GL_EXT_shader_framebuffer_fetch" ) ? 1
 			: R_GLES3_ContextListsExtension( "GL_EXT_shader_framebuffer_fetch_non_coherent" ) && glFramebufferFetchBarrierEXT != NULL ? 2 : 0;
-		common->Printf( "GLES3: framebuffer fetch %s\n", gles3FetchMode == 1 ? "coherent" : gles3FetchMode == 2 ? "non-coherent" : "unavailable" );
+		const char *why = "";
+#if defined( OPR06_ANDROID_RENDERER )
+		if ( gles3FetchMode != 0 && angle_enabled() && angle_framebuffer_fetch_permanent() ) {
+			gles3FetchMode = 0;
+			why = " (ANGLE would switch every later render pass to its fetch mode for good)";
+		}
+#endif
+		common->Printf( "GLES3: framebuffer fetch %s%s\n", gles3FetchMode == 1 ? "coherent" : gles3FetchMode == 2 ? "non-coherent" : "unavailable", why );
 	}
 	return r_gles3FramebufferFetch.GetBool() ? gles3FetchMode : 0;
 }
