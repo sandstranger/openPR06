@@ -1325,6 +1325,261 @@ void RB_GLES3_BeforeRenderTexture( const emptyCommand_t *next ) {
 
 /*
 ====================
+RB_GLES3_PlanLayersAhead / RB_GLES3_NextBackEndCommand
+
+A retained interface layer (RC_SET_RENDERTEXTURE to a render texture of the game's, its clear and its 2D views: a group
+of the pause menu or the console drawn at a fraction of its opacity) drawn where it stands ended the frame's pass, and
+the frame's colour was loaded back for the composite after it: two a frame in the pause menu and under the console
+(the phone, ANGLE's counters: 2 colour loads, 5 render passes for 3). Its draws read nothing the frame drew, so the
+backend draws it ahead of the frame's first pass instead, right after the frame's RC_SET_BUFFER (whose clear waits for
+the frame's first draw: RB_GLES3_ClearPendingForPass / ForDraw clear only the bound surface), and binds the frame again
+after the layers: the frame stays one pass, the composite reads a finished layer.
+
+The same pixels, so only a layer that nothing before it touches: its target named by no command before it (no layer
+drawn into it, no 2D draw reading it), its commands 2D views, clears and no-ops, its views' materials reading no image
+a command before it wrote (a render texture's, a copy's, _currentRender, _currentDepth, the retained backdrop the soft
+focus reads) and no dynamic image, subview or post process. Planned again for every command list (a tiled screenshot
+runs one several times); r_gles3LayersAhead 0 draws them in place.
+====================
+*/
+static idCVar r_gles3LayersAhead( "r_gles3LayersAhead", "1", CVAR_RENDERER | CVAR_BOOL,
+	"draw the interface's layers (render textures drawn and composited by the retained menus) ahead of the frame's first "
+	"render pass when nothing before them in the frame touches them, so the frame's pass is not ended and loaded again "
+	"around each" );
+
+static const int GLES3_MAX_LAYERS_AHEAD = 16;
+struct gles3LayerAhead_t {
+	const emptyCommand_t	*first;		// its RC_SET_RENDERTEXTURE
+	const emptyCommand_t	*last;		// its last command
+	const emptyCommand_t	*end;		// the RC_SET_RENDERTEXTURE after it, where the commands go on
+};
+static gles3LayerAhead_t			gles3LayersAhead[GLES3_MAX_LAYERS_AHEAD];
+static int							gles3NumLayersAhead = 0;
+static const emptyCommand_t			*gles3LayersAnchor = NULL;	// the RC_SET_BUFFER they are drawn after
+static int							gles3LayerAheadIndex = -1;	// the layer being drawn ahead; -1 not yet, -2 done
+static setRenderTargetCommand_t		gles3LayersAheadRestore;	// the frame bound again after them
+
+static void R_GLES3_AddRenderTextureImages( idList<const idImage *> &images, const idRenderTexture *target ) {
+	for ( int i = 0; i < target->GetNumColorImages(); i++ ) {
+		images.AddUnique( target->GetColorImage( i ) );
+	}
+	if ( target->GetDepthImage() != NULL ) {
+		images.AddUnique( target->GetDepthImage() );
+	}
+}
+
+// the images a 2D view's surfaces read, added; false for one a layer drawn ahead cannot vouch for (a dynamic image, a
+// subview, a post process stage)
+static bool R_GLES3_ViewImages( const viewDef_t *view, idList<const idImage *> &images ) {
+	bool plain = true;
+	for ( int i = 0; i < view->numDrawSurfs; i++ ) {
+		const drawSurf_t *surf = view->drawSurfs[i];
+		const idMaterial *material = surf != NULL ? surf->material : NULL;
+		if ( material == NULL ) {
+			continue;
+		}
+		if ( material->GetSort() >= SS_POST_PROCESS || material->HasSubview() ) {
+			plain = false;
+		}
+		for ( int s = 0; s < material->GetNumStages(); s++ ) {
+			const shaderStage_t *stage = material->GetStage( s );
+			if ( stage->texture.dynamic != DI_STATIC ) {
+				plain = false;
+			}
+			if ( stage->texture.image != NULL ) {
+				images.AddUnique( stage->texture.image );
+			}
+			const newShaderStage_t *newStage = stage->newStage;
+			for ( int f = 0; newStage != NULL && f < newStage->numFragmentProgramImages; f++ ) {
+				if ( newStage->fragmentProgramImages[f] != NULL ) {
+					images.AddUnique( newStage->fragmentProgramImages[f] );
+				}
+			}
+		}
+	}
+	return plain;
+}
+
+static bool R_GLES3_AnyOf( const idList<const idImage *> &images, const idList<const idImage *> &among ) {
+	for ( int i = 0; i < images.Num(); i++ ) {
+		if ( among.FindIndex( images[i] ) >= 0 ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void RB_GLES3_PlanLayersAhead( const emptyCommand_t *cmds ) {
+	gles3NumLayersAhead = 0;
+	gles3LayersAnchor = NULL;
+	gles3LayerAheadIndex = -1;
+	if ( !r_gles3LayersAhead.GetBool() ) {
+		return;
+	}
+	// the frame's RC_SET_BUFFER, nothing drawn before it
+	const emptyCommand_t *anchor = cmds;
+	for ( ; anchor != NULL && anchor->commandId != RC_SET_BUFFER; anchor = R_GLES3_NextCommand( anchor ) ) {
+		if ( anchor->commandId != RC_NOP && anchor->commandId != RC_UPLOAD_IMAGE_REGION ) {
+			return;
+		}
+	}
+	if ( anchor == NULL ) {
+		return;
+	}
+	// (a frame without a layer, the game's: nothing more to look at)
+	bool layers = false;
+	for ( const emptyCommand_t *cmd = anchor; cmd != NULL && !layers; cmd = R_GLES3_NextCommand( cmd ) ) {
+		layers = cmd->commandId == RC_SET_RENDERTEXTURE && reinterpret_cast<const setRenderTargetCommand_t *>( cmd )->renderTexture != NULL;
+	}
+	if ( !layers ) {
+		return;
+	}
+	idList<const idImage *> written;	// what the commands so far write
+	idList<const idImage *> read;		// what their 2D views read
+	written.AddUnique( globalImages->currentRenderImage );
+	written.AddUnique( globalImages->currentDepthImage );
+	const idImage *backdrop = globalImages->GetImage( "_retainedBackdrop" );
+	if ( backdrop != NULL ) {
+		written.AddUnique( backdrop );
+	}
+	idList<const idImage *> images;
+	const emptyCommand_t *cmd = R_GLES3_NextCommand( anchor );
+	while ( cmd != NULL ) {
+		switch ( cmd->commandId ) {
+			case RC_SET_RENDERTEXTURE: {
+				const setRenderTargetCommand_t *set = reinterpret_cast<const setRenderTargetCommand_t *>( cmd );
+				const idRenderTexture *target = set->renderTexture;
+				bool ahead = target != NULL && set->feedbackRenderTexture == NULL && target->GetNumColorImages() > 0
+					&& gles3NumLayersAhead < GLES3_MAX_LAYERS_AHEAD;
+				idList<const idImage *> targetImages;
+				if ( target != NULL ) {
+					R_GLES3_AddRenderTextureImages( targetImages, target );
+					ahead = ahead && !R_GLES3_AnyOf( targetImages, written ) && !R_GLES3_AnyOf( targetImages, read );
+				}
+				// its commands, to the next RC_SET_RENDERTEXTURE
+				const emptyCommand_t *last = cmd;
+				const emptyCommand_t *end = NULL;
+				for ( const emptyCommand_t *inside = R_GLES3_NextCommand( cmd ); inside != NULL; inside = R_GLES3_NextCommand( inside ) ) {
+					if ( inside->commandId == RC_SET_RENDERTEXTURE ) {
+						end = inside;
+						break;
+					}
+					if ( inside->commandId == RC_DRAW_VIEW ) {
+						const viewDef_t *view = reinterpret_cast<const drawSurfsCommand_t *>( inside )->viewDef;
+						images.SetNum( 0 );
+						if ( view == NULL || view->viewEntitys != NULL || !R_GLES3_ViewImages( view, images ) ) {
+							ahead = false;		// a 3D view, or a 2D one that reads what can't be told
+						}
+						ahead = ahead && !R_GLES3_AnyOf( images, written );
+						for ( int i = 0; i < images.Num(); i++ ) {
+							read.AddUnique( images[i] );
+						}
+					} else if ( inside->commandId != RC_CLEAR_RENDERTARGET && inside->commandId != RC_NOP
+							&& inside->commandId != RC_UPLOAD_IMAGE_REGION ) {
+						ahead = false;
+						if ( inside->commandId == RC_SET_BUFFER || inside->commandId == RC_SWAP_BUFFERS || inside->commandId == RC_VR_TARGET
+								|| inside->commandId == RC_COPY_RENDER || inside->commandId == RC_RESOLVE_MSAA ) {
+							end = NULL;		// (what it writes is told below, at the walk's own pace)
+							break;
+						}
+					}
+					last = inside;
+				}
+				if ( ahead && end != NULL ) {
+					gles3LayersAhead[ gles3NumLayersAhead++ ] = { cmd, last, end };
+				}
+				for ( int i = 0; i < targetImages.Num(); i++ ) {
+					written.AddUnique( targetImages[i] );
+				}
+				if ( end == NULL ) {
+					// the list ends in it, or a command in it the walk must see: on from its first command
+					cmd = R_GLES3_NextCommand( cmd );
+				} else {
+					cmd = end;
+				}
+				continue;
+			}
+			case RC_DRAW_VIEW: {
+				const viewDef_t *view = reinterpret_cast<const drawSurfsCommand_t *>( cmd )->viewDef;
+				if ( view != NULL && view->viewEntitys == NULL ) {
+					( void )R_GLES3_ViewImages( view, read );
+				}
+				break;
+			}
+			case RC_COPY_RENDER:
+				written.AddUnique( reinterpret_cast<const copyRenderCommand_t *>( cmd )->image );
+				break;
+			case RC_RESOLVE_MSAA: {
+				const resolveRenderTargetCommand_t *resolve = reinterpret_cast<const resolveRenderTargetCommand_t *>( cmd );
+				if ( resolve->destRenderTexture != NULL ) {
+					R_GLES3_AddRenderTextureImages( written, resolve->destRenderTexture );
+				}
+				break;
+			}
+			case RC_NOP:
+			case RC_UPLOAD_IMAGE_REGION:
+			case RC_CLEAR_RENDERTARGET:
+			case RC_DRAW_SPECIAL_EFFECTS:
+			case RC_SET_POSTPROCESS_SOURCE_SIZE:
+			case RC_SET_POSTPROCESS_SOURCE_COLOR_SPACE:
+			case RC_SET_POSTPROCESS_SMAA_QUALITY:
+				break;
+			default:
+				cmd = NULL;		// the swap, another buffer, a VR target, the temporal presentation...: no layer after it
+				continue;
+		}
+		cmd = R_GLES3_NextCommand( cmd );
+	}
+	if ( gles3NumLayersAhead > 0 ) {
+		gles3LayersAnchor = anchor;
+		memset( &gles3LayersAheadRestore, 0, sizeof( gles3LayersAheadRestore ) );
+		gles3LayersAheadRestore.commandId = RC_SET_RENDERTEXTURE;
+	}
+}
+
+// the command the backend runs after cmd: the layers drawn ahead right after the frame's RC_SET_BUFFER, then the frame
+// bound again, then the list on without them
+const emptyCommand_t *RB_GLES3_NextBackEndCommand( const emptyCommand_t *cmd ) {
+	const emptyCommand_t *restore = reinterpret_cast<const emptyCommand_t *>( &gles3LayersAheadRestore );
+	if ( gles3NumLayersAhead > 0 ) {
+		if ( cmd == gles3LayersAnchor && gles3LayerAheadIndex == -1 ) {
+			gles3LayerAheadIndex = 0;
+			return gles3LayersAhead[0].first;
+		}
+		if ( cmd == restore ) {
+			gles3LayerAheadIndex = -2;
+			cmd = gles3LayersAnchor;
+		} else if ( gles3LayerAheadIndex >= 0 ) {
+			if ( cmd != gles3LayersAhead[ gles3LayerAheadIndex ].last ) {
+				return R_GLES3_NextCommand( cmd );
+			}
+			if ( ++gles3LayerAheadIndex < gles3NumLayersAhead ) {
+				return gles3LayersAhead[ gles3LayerAheadIndex ].first;
+			}
+			return restore;
+		}
+	}
+	const emptyCommand_t *next = R_GLES3_NextCommand( cmd );
+	for ( int i = 0; next != NULL && i < gles3NumLayersAhead; i++ ) {
+		if ( next != gles3LayersAhead[i].first ) {
+			continue;
+		}
+		// past a layer drawn ahead; a capture or a view group that ended at one of its commands ends here
+		extern void RB_GLES3_CommandSkipped( const emptyCommand_t *cmd );
+		for ( const emptyCommand_t *skipped = next; skipped != gles3LayersAhead[i].end; skipped = R_GLES3_NextCommand( skipped ) ) {
+			while ( gles3NumCaptures > 0 && gles3Captures[ gles3NumCaptures - 1 ].end == skipped ) {
+				RB_GLES3_PopCapture();
+			}
+			RB_GLES3_CommandSkipped( skipped );
+		}
+		next = gles3LayersAhead[i].end;
+		i = -1;		// (the next one may be a layer drawn ahead too)
+	}
+	return next;
+}
+
+/*
+====================
 RB_GLES3_BeginFrame
 
 RB_SetBuffer's: the frame target stands in for the window and starts cleared.

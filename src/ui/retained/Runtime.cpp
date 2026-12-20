@@ -1570,14 +1570,38 @@ private:
 		// Reuse the same dimensions first, then unused slots, then older-frame
 		// targets. Resizing a target already referenced by this submission frame
 		// would also resize the image seen by earlier deferred draw commands.
-		for (int pass = 0; pass < 3; ++pass) {
+		// openPR06: up to four targets of the viewport's size, one not drawn yet
+		// this frame first (then the old order). A tile renderer draws a layer
+		// whose target nothing else used this frame ahead of the frame's own pass
+		// (GLES3 RB_GLES3_PlanLayersAhead); a target drawn again for a second
+		// layer stays in place, and the frame's pass was stored and loaded back
+		// around it (the pause menu: two a frame).
+		int drawnThisFrame = 0;
+		for (std::uint32_t id = 1; id < pool->slots.size(); ++id) {
+			const auto& slot = pool->slots[id];
+			if (slot.width == viewportWidth && slot.height == viewportHeight && slot.frame == frame) ++drawnThisFrame;
+		}
+		enum Kind { SameSizeNotThisFrame, SameSize, Unused, OlderOtherSize };
+		static const Kind freshOrder[] = { SameSizeNotThisFrame, Unused, OlderOtherSize, SameSize };
+		static const Kind oldOrder[] = { SameSize, Unused, OlderOtherSize };
+		const bool fresh = drawnThisFrame < 4;
+		const Kind* order = fresh ? freshOrder : oldOrder;
+		const int passes = fresh ? 4 : 3;
+		for (int pass = 0; pass < passes; ++pass) {
 			for (std::uint32_t id = 1; id < pool->slots.size(); ++id) {
 				auto& slot = pool->slots[id];
 				if (slot.owner) continue;
 				const bool matches = slot.width == viewportWidth && slot.height == viewportHeight;
 				const bool unused = slot.width == 0;
-				if ((pass == 0 && !matches) || (pass == 1 && !unused) ||
-					(pass == 2 && (matches || unused || slot.frame == frame))) continue;
+				const bool thisFrame = slot.frame == frame;
+				bool take = false;
+				switch (order[pass]) {
+				case SameSizeNotThisFrame: take = matches && !thisFrame; break;
+				case SameSize: take = matches; break;
+				case Unused: take = unused; break;
+				case OlderOtherSize: take = !matches && !unused && !thisFrame; break;
+				}
+				if (!take) continue;
 				if (host.BeginLayer(id,viewportWidth,viewportHeight)) {
 					slot = {this,viewportWidth,viewportHeight,frame};
 					statistics.peakLayerTargets = std::max<std::uint64_t>(statistics.peakLayerTargets,

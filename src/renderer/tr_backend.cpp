@@ -1983,7 +1983,15 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 		}
 	}
 
+#if defined( OPR06_GLES3 )
+	// the interface's layers drawn ahead of the frame's first pass, the list on without them (GLES3/gles3_Targets.cpp)
+	extern void RB_GLES3_PlanLayersAhead( const emptyCommand_t *cmds );
+	extern const emptyCommand_t *RB_GLES3_NextBackEndCommand( const emptyCommand_t *cmd );
+	RB_GLES3_PlanLayersAhead( cmds );
+	for ( ; cmds ; cmds = RB_GLES3_NextBackEndCommand( cmds ) ) {
+#else
 	for ( ; cmds ; cmds = (const emptyCommand_t *)cmds->next ) {
+#endif
 #if defined( OPR06_GLES3 )
 		// the tile renderer's capture targets begin and end between commands (GLES3/gles3_Targets.cpp)
 		extern void RB_GLES3_BeforeBackEndCommand( const emptyCommand_t *cmd );

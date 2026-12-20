@@ -1006,6 +1006,14 @@ static void RB_GLES3_EndViewGroup( void ) {
 	gles3GroupEnd = NULL;
 }
 
+// a command the backend passes over (a layer drawn ahead of the frame: RB_GLES3_NextBackEndCommand): a group that ended at
+// it ends there, as RB_GLES3_PrepareViewGroup would have ended it
+void RB_GLES3_CommandSkipped( const emptyCommand_t *cmd ) {
+	if ( gles3GroupCount > 0 && cmd == gles3GroupEnd ) {
+		RB_GLES3_EndViewGroup();
+	}
+}
+
 // a view RB_DrawView draws (not skipped)
 static bool RB_GLES3_ViewDrawn( const viewDef_t *view ) {
 	return view != NULL && view->numDrawSurfs > 0 && !( r_skipRender.GetBool() && view->viewEntitys != NULL );
