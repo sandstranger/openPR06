@@ -3,7 +3,8 @@
  * PreyEngineInfo) and the settings it gives before SDL_main runs.
  *
  * Setters (called once, before the start): setPathToResources (the PREY folder, the one holding "base"),
- * setPathToUserFolder (saves, config, logs), setPathToNativeLibs (where the game and renderer modules are),
+ * setPathToUserFolder (saves, config, logs), setPathToCacheFolder (the app's cache: the engine's generated/ tree,
+ * ASTC textures and the rest it can make again), setPathToNativeLibs (where the game and renderer modules are),
  * setPathToSDLControllerDB, setUseGLES2_0State (gl4es for OpenGL ES 2.0, NG-GL4ES for 3.x), and
  * updateOnScreenControlsState.
  *
@@ -35,6 +36,7 @@ static std::atomic<int> g_reinitGameControllers{0};
 static std::mutex &g_settingsMutex = *new std::mutex;      // never destroyed: read by threads still running at exit
 static std::string &g_gameDataPath = *new std::string;
 static std::string &g_userFolderPath = *new std::string;
+static std::string &g_cacheFolderPath = *new std::string;
 static std::string &g_nativeLibsPath = *new std::string;
 static std::string &g_controllerDBPath = *new std::string;
 
@@ -55,6 +57,13 @@ OPR06_JNA void setPathToResources(const char *pathToGameData) {
 OPR06_JNA void setPathToUserFolder(const char *pathToUserFolder) {
     std::lock_guard<std::mutex> lock(g_settingsMutex);
     g_userFolderPath = pathToUserFolder != nullptr ? pathToUserFolder : "";
+}
+
+// a folder in the app's cache (context.cacheDir): fs_cachepath, the engine's generated/ tree (the ASTC .bimage files,
+// the verified packs) -- everything it can make again, which Android may clear
+OPR06_JNA void setPathToCacheFolder(const char *pathToCacheFolder) {
+    std::lock_guard<std::mutex> lock(g_settingsMutex);
+    g_cacheFolderPath = pathToCacheFolder != nullptr ? pathToCacheFolder : "";
 }
 
 OPR06_JNA void setPathToNativeLibs(const char *pathToNativeLibs) {
@@ -137,6 +146,7 @@ static std::string CopySetting(const std::string &value) {
 
 std::string OPR06_Android_GameDataPath(void) { return CopySetting(g_gameDataPath); }
 std::string OPR06_Android_UserFolderPath(void) { return CopySetting(g_userFolderPath); }
+std::string OPR06_Android_CacheFolderPath(void) { return CopySetting(g_cacheFolderPath); }
 std::string OPR06_Android_NativeLibsPath(void) { return CopySetting(g_nativeLibsPath); }
 std::string OPR06_Android_ControllerDBPath(void) { return CopySetting(g_controllerDBPath); }
 

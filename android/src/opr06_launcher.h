@@ -20,6 +20,7 @@ bool OPR06_Android_GamepadAllowed(SDL_JoystickID id);
 void OPR06_Android_RequestControllersReinit(void);
 std::string OPR06_Android_GameDataPath(void);
 std::string OPR06_Android_UserFolderPath(void);
+std::string OPR06_Android_CacheFolderPath(void);
 std::string OPR06_Android_NativeLibsPath(void);
 std::string OPR06_Android_ControllerDBPath(void);
 // the launcher's frame pacing target, frames a second (setTargetFPS)
