@@ -1353,6 +1353,8 @@ const void	RB_SwapBuffers( const void *data ) {
 		RB_TBDR_DiscardDepthStencil();
 #endif
 	    R_SwapBuffersWithInputTiming();
+		// the upload slots' fences made before it went to the GPU with it: waited for without a flush
+		R_RendererUpload_Presented();
 	}
 }
 

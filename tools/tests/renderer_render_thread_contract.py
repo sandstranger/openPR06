@@ -193,10 +193,16 @@ def check_gles3_upload_policy() -> None:
         raise AssertionError("persistent flush must not invalidate ARRAY_BUFFER binding caches")
 
     fence = function_body(upload, "bool idUploadManager::RetireFrameFence(")
-    require(fence, "frameFence.fence, 0, RENDERER_UPLOAD_FENCE_WAIT_NS",
-            "fence polling must not force GL_SYNC_FLUSH_COMMANDS_BIT on the tile renderer")
-    if "GL_SYNC_FLUSH_COMMANDS_BIT" in fence:
-        raise AssertionError("fence polling must not force a command flush")
+    # a frame's fence a swap has flushed is waited for without a flush (no command flush in a frame of the tile
+    # renderer); only one no swap followed yet (a capture's stream, the recovery fence) needs the flush to signal at all
+    require(fence, "const GLbitfield flags = flushed ? 0 : GL_SYNC_FLUSH_COMMANDS_BIT;",
+            "only fences no swap has flushed are waited for with GL_SYNC_FLUSH_COMMANDS_BIT")
+    require(fence, "waitFence( frameFence.fence, frameFence.flushed )",
+            "a frame fence's wait flushes only when no swap followed it")
+    require(fence, "waitFence( recoveryFence, false )",
+            "the recovery fence, made just now, is flushed by its wait")
+    presented = function_body(upload, "void idUploadManager::Presented(")
+    require(presented, "frameFences[i].flushed = true;", "the swap marks the fences before it flushed")
 
     flush_staged = function_body(upload, "void idUploadManager::FlushStagedFrame(")
     if "path == UPLOAD_PATH_PERSISTENT" in flush_staged or "frame.mapped +" in flush_staged:
