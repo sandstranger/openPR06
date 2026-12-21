@@ -631,12 +631,24 @@ R_CreateVertexProgramShadowCache
 
 This is constant for any number of lights, the vertex program
 takes care of projecting the verts to infinity.
+
+A young surface's (a pose of an animated model, R_DeformedSurfaceUsesFrameTemp) goes into frame-temp memory for the
+frame it is made in (tempShadowCacheFrame): a static block was a buffer made with glBufferData every tic and deleted
+the next. R_ExpireTempShadowCache drops it in the frames after.
 ==================
 */
+void R_ExpireTempShadowCache( srfTriangles_t *tri ) {
+	if ( tri != NULL && tri->tempShadowCacheFrame != 0 && tri->tempShadowCacheFrame != tr.frameCount ) {
+		tri->shadowCache = NULL;	// (the frame's upload stream held it: retired with that frame, never freed)
+		tri->tempShadowCacheFrame = 0;
+	}
+}
+
 void R_CreateVertexProgramShadowCache( srfTriangles_t *tri ) {
 	if ( tri == NULL || tri->numVerts <= 0 ) {
 		return;
 	}
+	tri->tempShadowCacheFrame = 0;
 
 	OPENQ4_ALLOC16_SCRATCH( shadowCache_t, temp, tri->numVerts * 2 );
 
@@ -672,6 +684,13 @@ void R_CreateVertexProgramShadowCache( srfTriangles_t *tri ) {
 
 #endif
 
+	if ( R_DeformedSurfaceUsesFrameTemp( tri ) ) {
+		tri->shadowCache = vertexCache.AllocFrameTemp( temp, tri->numVerts * 2 * sizeof( shadowCache_t ) );
+		if ( tri->shadowCache != NULL ) {
+			tri->tempShadowCacheFrame = tr.frameCount;
+		}
+		return;
+	}
 	vertexCache.Alloc( temp, tri->numVerts * 2 * sizeof( shadowCache_t ), &tri->shadowCache );
 }
 

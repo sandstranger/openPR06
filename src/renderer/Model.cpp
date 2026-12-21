@@ -1467,6 +1467,7 @@ namespace {
 		tri->ambientCache = NULL;
 		tri->lightingCache = NULL;
 		tri->shadowCache = NULL;
+		tri->tempShadowCacheFrame = 0;
 		outTri = tri;
 		return true;
 	}
@@ -4325,8 +4326,12 @@ void idRenderModelStatic::FreeVertexCache( void ) {
 			}
 			tri->ambientCache = NULL;
 		}
-		// static shadows may be present
-		if ( tri->shadowCache ) {
+		// static shadows may be present; a frame-temp one (R_CreateVertexProgramShadowCache) retires with its frame,
+		// even one the stream had no room for (a static block AllocFrameTemp already freed)
+		if ( tri->tempShadowCacheFrame != 0 ) {
+			tri->shadowCache = NULL;
+			tri->tempShadowCacheFrame = 0;
+		} else if ( tri->shadowCache ) {
 			if ( tri->shadowCache->tag != TAG_TEMP ) {
 				vertexCache.Free( tri->shadowCache );
 			}

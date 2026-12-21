@@ -503,6 +503,11 @@ static void R_GeoFreeVertexCaches( srfTriangles_t *tri ) {
 		R_GeoFreeTriSurfVertCache( tri->lightingCache );
 	}
 	R_GeoFreeTriSurfVertCache( tri->indexCache );
+	if ( tri->tempShadowCacheFrame != 0 ) {
+		// a frame-temp shadow cache (R_CreateVertexProgramShadowCache): its frame's stream retires it
+		tri->shadowCache = NULL;
+		tri->tempShadowCacheFrame = 0;
+	}
 	if ( tri->shadowCache && ( tri->shadowVertexes != NULL || tri->verts != NULL ) ) {
 		// if we don't have tri->shadowVertexes, these are a reference to a
 		// shadowCache on the original surface, which a vertex program

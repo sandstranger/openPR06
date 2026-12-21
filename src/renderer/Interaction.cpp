@@ -1561,8 +1561,10 @@ static bool R_EnsureInteractionShadowCache( surfaceInteraction_t *sint, const id
 
 	// Vertex-program turbo shadows borrow the ambient surface's paired
 	// front/back cache. Classic shadow volumes with explicit projected verts own
-	// a private cache instead.
+	// a private cache instead. A young surface's is frame-temp: made again in a
+	// later frame (R_CreateVertexProgramShadowCache).
 	if ( !shadowTris->shadowVertexes ) {
+		R_ExpireTempShadowCache( sint->ambientTris );
 		shadowTris->shadowCache = sint->ambientTris->shadowCache;
 	}
 

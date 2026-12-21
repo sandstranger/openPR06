@@ -199,6 +199,8 @@ typedef struct srfTriangles_s {
 	bool						tempAmbientCache;
 	int							tempAmbientCacheFrame;
 	int							deformedFrame;
+	int							tempShadowCacheFrame;	// the frame a frame-temp shadowCache was made in (a young surface's,
+														// R_CreateVertexProgramShadowCache), 0 for a static one or none
 	int							createdFrame;			// tr.frameCount of the view that made it, 0 outside a view (a load,
 														// dmap): a surface made in the last frames likely goes in a frame
 														// or two (R_SurfaceYoung)
