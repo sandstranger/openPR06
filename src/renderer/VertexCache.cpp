@@ -32,6 +32,136 @@ If you have questions concerning this license or the applicable additional terms
 #include "tr_local.h"
 #include "RendererUpload.h"
 
+#include <array>
+#include <map>
+#include <mutex>
+#if defined( __ANDROID__ )
+#include <dlfcn.h>
+#include <unwind.h>
+#endif
+
+/*
+==================
+r_vertexCacheStaticTrace
+
+Who makes the static vertex cache blocks over the next N frames: each is a buffer the render thread creates with
+glBufferData at a frame's start (RendererUpload's deferred static buffers) and deletes when the block is freed, so a
+block made every frame or every tic is a surface rebuilt that often with its buffer. The callers, three frames above
+idVertexCache::Alloc ("librenderer-gles_arm64.so+0x1a2b3c", symbolized offline against the unstripped module), with
+their count and bytes, are printed when the frames are over. Android only (the unwinder).
+==================
+*/
+static idCVar r_vertexCacheStaticTrace( "r_vertexCacheStaticTrace", "0", CVAR_RENDERER | CVAR_INTEGER,
+	"for the next N frames: the callers of static vertex cache allocations (buffers made with glBufferData every time), "
+	"their counts and bytes, printed then; 0 off", 0, 100000 );
+
+struct vertexCacheTraceSite_t {
+	int			count;
+	int64		bytes;
+	bool		indexBuffer;
+};
+typedef std::array<uintptr_t, 3> vertexCacheTraceKey_t;
+static std::mutex &vertexCacheTraceMutex = *new std::mutex;
+static std::map<vertexCacheTraceKey_t, vertexCacheTraceSite_t> &vertexCacheTraceSites = *new std::map<vertexCacheTraceKey_t, vertexCacheTraceSite_t>;
+static int vertexCacheTraceFramesLeft = 0;
+static int vertexCacheTraceFrames = 0;
+
+#if defined( __ANDROID__ )
+struct vertexCacheBacktrace_t {
+	uintptr_t	pcs[6];
+	int			count;
+};
+
+static _Unwind_Reason_Code R_VertexCacheTrace_UnwindFrame( struct _Unwind_Context *context, void *arg ) {
+	vertexCacheBacktrace_t *trace = static_cast<vertexCacheBacktrace_t *>( arg );
+	const uintptr_t pc = _Unwind_GetIP( context );
+	if ( pc != 0 ) {
+		trace->pcs[trace->count++] = pc;
+	}
+	return trace->count < 6 ? _URC_NO_REASON : _URC_END_OF_STACK;
+}
+
+static void R_VertexCacheTrace_FormatPc( uintptr_t pc, char *out, int size ) {
+	Dl_info info;
+	if ( pc != 0 && dladdr( reinterpret_cast<void *>( pc ), &info ) != 0 && info.dli_fname != NULL ) {
+		const char *name = strrchr( info.dli_fname, '/' );
+		idStr::snPrintf( out, size, "%s+0x%x", name != NULL ? name + 1 : info.dli_fname,
+			static_cast<unsigned int>( pc - reinterpret_cast<uintptr_t>( info.dli_fbase ) ) );
+	} else {
+		idStr::snPrintf( out, size, "0x%llx", static_cast<unsigned long long>( pc ) );
+	}
+}
+#endif
+
+// a static block just made: its callers counted
+static void R_VertexCacheTrace_Static( int size, bool indexBuffer ) {
+#if defined( __ANDROID__ )
+	vertexCacheBacktrace_t trace = {};
+	_Unwind_Backtrace( R_VertexCacheTrace_UnwindFrame, &trace );
+	// [0] this function, [1] idVertexCache::Alloc, [2..4] its callers
+	vertexCacheTraceKey_t key = { 0, 0, 0 };
+	for ( int i = 0; i < 3 && i + 2 < trace.count; i++ ) {
+		key[i] = trace.pcs[i + 2];
+	}
+	std::lock_guard<std::mutex> lock( vertexCacheTraceMutex );
+	vertexCacheTraceSite_t &site = vertexCacheTraceSites[key];
+	site.count++;
+	site.bytes += size;
+	site.indexBuffer = indexBuffer;
+#else
+	( void )size;
+	( void )indexBuffer;
+#endif
+}
+
+// once a frame (idVertexCache::EndFrame): the trace begun, counted down, printed
+static void R_VertexCacheTrace_EndFrame( void ) {
+	if ( vertexCacheTraceFramesLeft == 0 ) {
+		if ( r_vertexCacheStaticTrace.GetInteger() > 0 ) {
+			std::lock_guard<std::mutex> lock( vertexCacheTraceMutex );
+			vertexCacheTraceSites.clear();
+			vertexCacheTraceFramesLeft = r_vertexCacheStaticTrace.GetInteger();
+			vertexCacheTraceFrames = 0;
+			r_vertexCacheStaticTrace.SetInteger( 0 );
+			common->Printf( "vertex cache static trace: the next %d frames\n", vertexCacheTraceFramesLeft );
+		}
+		return;
+	}
+	vertexCacheTraceFrames++;
+	if ( --vertexCacheTraceFramesLeft > 0 ) {
+		return;
+	}
+	std::vector<std::pair<vertexCacheTraceKey_t, vertexCacheTraceSite_t>> sites;
+	{
+		std::lock_guard<std::mutex> lock( vertexCacheTraceMutex );
+		sites.assign( vertexCacheTraceSites.begin(), vertexCacheTraceSites.end() );
+		vertexCacheTraceSites.clear();
+	}
+	std::sort( sites.begin(), sites.end(), []( const auto &a, const auto &b ) { return a.second.count > b.second.count; } );
+	int total = 0;
+	int64 totalBytes = 0;
+	for ( const auto &site : sites ) {
+		total += site.second.count;
+		totalBytes += site.second.bytes;
+	}
+	common->Printf( "vertex cache static trace: %d blocks, %lld KB in %d frames (%.1f a frame), %d callers\n", total,
+		static_cast<long long>( totalBytes / 1024 ), vertexCacheTraceFrames, vertexCacheTraceFrames > 0 ? total / static_cast<float>( vertexCacheTraceFrames ) : 0.0f,
+		static_cast<int>( sites.size() ) );
+	for ( size_t i = 0; i < sites.size() && i < 24; i++ ) {
+		idStr line = va( "  %6d x %s %8lld KB from", sites[i].second.count, sites[i].second.indexBuffer ? "index " : "vertex",
+			static_cast<long long>( sites[i].second.bytes / 1024 ) );
+#if defined( __ANDROID__ )
+		for ( int k = 0; k < 3; k++ ) {
+			char pc[128];
+			R_VertexCacheTrace_FormatPc( sites[i].first[k], pc, sizeof( pc ) );
+			line += k == 0 ? " " : " <- ";
+			line += pc;
+		}
+#endif
+		common->Printf( "%s\n", line.c_str() );
+	}
+}
+
 
 // The legacy frame-temp arena. OpenGL streams temp allocations through the
 // renderer upload ring instead, so only Vulkan fills this: effects, decals,
@@ -532,6 +662,9 @@ void idVertexCache::Alloc( void *data, int size, vertCache_t **buffer, bool inde
 	block->frameUsed = currentFrame - NUM_VERTEX_FRAMES;
 
 	block->indexBuffer = indexBuffer;
+	if ( vertexCacheTraceFramesLeft > 0 ) {
+		R_VertexCacheTrace_Static( size, indexBuffer );
+	}
 
 	// copy the data (NULL reserves storage without an upload, e.g. compute-written GPU skinning outputs)
 	if ( !virtualMemory ) {
@@ -821,6 +954,7 @@ idVertexCache::EndFrame
 ===========
 */
 void idVertexCache::EndFrame() {
+	R_VertexCacheTrace_EndFrame();
 	// display debug information
 	if ( r_showVertexCache.GetBool() ) {
 		int	staticUseCount = 0;
