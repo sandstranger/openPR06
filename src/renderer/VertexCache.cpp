@@ -475,10 +475,21 @@ void idVertexCache::Init() {
 		// indexed draw fail with GL_INVALID_VALUE and render nothing --
 		// measured on game/mcc_1, all 375 forward+ draws submitted with ibo=0
 		// and the scene target read back as entirely zero.
+#if defined( OPR06_GLES3 )
+		// The tile renderer draws a surface whose index list has no buffer from a stream of its own (RB_GLES3_DrawIndexes
+		// and its instanced form map it in, unsynchronized): static geometry in index buffers, the rest streamed. All
+		// geometry in buffers (2) gave every surface rebuilt every tic one, made with glBufferData and deleted a tic later:
+		// the interactions of animated models and of moving entities, 20 a frame on the phone (r_vertexCacheStaticTrace).
+		if ( clientMemoryIllegal && r_useIndexBuffers.GetInteger() < 1 ) {
+			r_useIndexBuffers.SetInteger( 1 );
+			common->Printf( "forcing r_useIndexBuffers 1: static geometry in index buffers, the rest streamed by the GLES3 back end\n" );
+		}
+#else
 		if ( clientMemoryIllegal && r_useIndexBuffers.GetInteger() < 2 ) {
 			r_useIndexBuffers.SetInteger( 2 );
 			common->Printf( "forcing r_useIndexBuffers 2: this profile cannot draw from client index memory\n" );
 		}
+#endif
 	} else {
 		virtualMemory = true;
 		r_useIndexBuffers.SetBool( false );
