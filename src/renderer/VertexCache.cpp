@@ -93,8 +93,8 @@ static void R_VertexCacheTrace_FormatPc( uintptr_t pc, char *out, int size ) {
 }
 #endif
 
-// a static block just made: its callers counted
-static void R_VertexCacheTrace_Static( int size, bool indexBuffer ) {
+// a static block just made: its callers counted (not inlined: the frames skipped below are this and Alloc)
+static __attribute__(( noinline )) void R_VertexCacheTrace_Static( int size, bool indexBuffer ) {
 #if defined( __ANDROID__ )
 	vertexCacheBacktrace_t trace = {};
 	_Unwind_Backtrace( R_VertexCacheTrace_UnwindFrame, &trace );

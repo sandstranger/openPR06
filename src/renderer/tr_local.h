@@ -2396,6 +2396,8 @@ void R_InvalidateFramebufferCopyFBO( GLuint texnum );
 // regenerated dynamic-model tris re-upload every frame, which costs more
 // than the client-memory index draw it replaces and causes pacing spikes)
 bool R_StaticIndexCacheAllowed( const idRenderEntityLocal *def );
+bool R_StaticIndexCacheAllowed( const idRenderEntityLocal *def, const srfTriangles_t *tri );
+bool R_SurfaceYoung( const srfTriangles_t *tri );
 
 // The static world of a prelit light as one shadow-map caster: the front caps
 // of its prelight volume (tr_light.cpp). NULL when the light has none to give.

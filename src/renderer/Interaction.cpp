@@ -583,7 +583,7 @@ static bool R_EnsureShadowMapCasterCaches( srfTriangles_t *casterTris, const idR
 		return false;
 	}
 
-	if ( !casterTris->indexCache && casterTris->numIndexes > 0 && R_StaticIndexCacheAllowed( entityDef ) ) {
+	if ( !casterTris->indexCache && casterTris->numIndexes > 0 && R_StaticIndexCacheAllowed( entityDef, casterTris ) ) {
 		vertexCache.Alloc(
 			casterTris->indexes,
 			casterTris->numIndexes * sizeof( casterTris->indexes[0] ),
@@ -1585,7 +1585,7 @@ static bool R_EnsureInteractionShadowCache( surfaceInteraction_t *sint, const id
 	// already rides on that; one cast from an entity's surface borrows the
 	// surface's block and needs a block for its list.
 	if ( !shadowTris->indexCache && shadowTris->numIndexes > 0 && shadowTris->indexes != NULL
-			&& ( R_StaticIndexCacheAllowed( entityDef )
+			&& ( R_StaticIndexCacheAllowed( entityDef, shadowTris )
 				|| ( !shadowTris->shadowVertexes && R_InteractionIndexBlockDue( sint ) ) ) ) {
 		vertexCache.Alloc(
 			shadowTris->indexes,
@@ -2818,7 +2818,7 @@ void idInteraction::AddActiveInteraction( void ) {
 									lightTris->indexCache = NULL;
 								}
 							} else if ( !lightTris->indexCache && lightTris->indexes != NULL && lightTris->numIndexes > 0
-									&& ( R_StaticIndexCacheAllowed( entityDef )
+									&& ( R_StaticIndexCacheAllowed( entityDef, lightTris )
 										// a light that reaches the whole surface draws the surface's
 										// own list, which rides on the surface's vertex block
 										|| ( lightTris->indexes != ambientTris->indexes && R_InteractionIndexBlockDue( sint ) ) ) ) {

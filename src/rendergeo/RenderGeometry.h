@@ -400,6 +400,9 @@ typedef struct renderGeoHooks_s {
 	// free immediately (dmap)
 	bool	( *retireArray )( int kind, void *array );
 
+	// the renderer's frame while it builds a view, 0 otherwise: a new surface's createdFrame; NULL means 0 (dmap)
+	int		( *createdFrame )( void );
+
 	// SG_DYNAMIC turbo-shadow path (renderer-only); returns true when the
 	// turbo path handled the surface (writing *out, possibly NULL on
 	// overflow) and false to fall through to static generation. NULL in

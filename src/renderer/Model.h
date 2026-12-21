@@ -199,6 +199,9 @@ typedef struct srfTriangles_s {
 	bool						tempAmbientCache;
 	int							tempAmbientCacheFrame;
 	int							deformedFrame;
+	int							createdFrame;			// tr.frameCount of the view that made it, 0 outside a view (a load,
+														// dmap): a surface made in the last frames likely goes in a frame
+														// or two (R_SurfaceYoung)
 #ifdef _DEBUG
 	char						description[64];
 #endif

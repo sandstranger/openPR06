@@ -198,16 +198,33 @@ static idCVar r_deformedFrameTempCache(
 	"stream freshly deformed MD5/overlay ambient vertex caches through frame-temp memory on their birth frame and promote to static only if reused across frames; 0 always allocates static vertex cache blocks, for comparison");
 /*
 ====================
+R_SurfaceYoung
+
+A surface made in the last few frames: a view's instantiation of a model, an interaction's light or shadow triangles,
+an entity rebuilt every tic. Most go within a frame or two (the game ticks at 60 Hz, the render at up to 120: a pose,
+an interaction of a moving entity lives two frames), so none of them is worth a static block: each was a buffer made
+with glBufferData at a frame's start and deleted a tic later (the phone, the Roadhouse washroom with its mirror:
+20 a frame, 300 KB, r_vertexCacheStaticTrace). One that outlives them gets its static blocks then.
+====================
+*/
+static const int R_YOUNG_SURFACE_FRAMES = 4;
+
+bool R_SurfaceYoung( const srfTriangles_t *tri ) {
+	return tri != NULL && tri->createdFrame > 0 && tr.frameCount - tri->createdFrame < R_YOUNG_SURFACE_FRAMES;
+}
+
+/*
+====================
 R_DeformedSurfaceUsesFrameTemp
 
-The vertexes of a surface posed this frame go into frame memory: the next pose
-replaces them. Only a pose that lives on gets a static block, next frame.
+The vertexes of a surface posed in the last few frames, or made in them (R_SurfaceYoung), go into frame memory, again
+each frame they are drawn in: the next pose replaces them. Only a pose that lives on gets a static block, once it has
+(a pose lived two frames at a 120 Hz render, and promoted on its second it made a buffer every tic).
 ====================
 */
 bool R_DeformedSurfaceUsesFrameTemp( const srfTriangles_t *tri ) {
 	return r_deformedFrameTempCache.GetBool()
-		&& tri->deformedFrame > 0
-		&& tri->deformedFrame == tr.frameCount
+		&& ( ( tri->deformedFrame > 0 && tr.frameCount - tri->deformedFrame < R_YOUNG_SURFACE_FRAMES ) || R_SurfaceYoung( tri ) )
 		&& ( !R_RenderThread_FrontEndMayOverlap() || R_FrameTempsSafeWhileOverlapped() )
 		&& !R_RenderThread_OnRenderThread();
 }
@@ -307,6 +324,14 @@ bool R_StaticIndexCacheAllowed( const idRenderEntityLocal *def ) {
 	const idRenderModel *model = ( def != NULL ) ? def->parms.hModel : NULL;
 	// a static model deformed per entity is copied every frame, as a dynamic one
 	return model == NULL || ( model->IsDynamicModel() == DM_STATIC && def->dynamicModel == NULL );
+}
+
+// the surface's own index list too: none while it is young (R_SurfaceYoung)
+bool R_StaticIndexCacheAllowed( const idRenderEntityLocal *def, const srfTriangles_t *tri ) {
+	if ( r_useIndexBuffers.GetInteger() < 2 && R_SurfaceYoung( tri ) ) {
+		return false;
+	}
+	return R_StaticIndexCacheAllowed( def );
 }
 
 /*
@@ -4108,7 +4133,7 @@ static void R_AddAmbientDrawsurfs( viewEntity_t *vEntity ) {
 					return;
 				}
 
-				if ( !tri->indexCache && tri->indexes != NULL && tri->numIndexes > 0 && R_StaticIndexCacheAllowed( def ) ) {
+				if ( !tri->indexCache && tri->indexes != NULL && tri->numIndexes > 0 && R_StaticIndexCacheAllowed( def, tri ) ) {
 					vertexCache.Alloc( tri->indexes, tri->numIndexes * sizeof( tri->indexes[0] ), &tri->indexCache, true );
 				}
 			}
@@ -5064,7 +5089,7 @@ static void R_AddThroughWorldOutlineEntity( idRenderEntityLocal *def ) {
 			if ( !R_CreateAmbientCache( tri, false ) ) {
 				return;
 			}
-			if ( tri->indexCache == NULL && tri->indexes != NULL && R_StaticIndexCacheAllowed( def ) ) {
+			if ( tri->indexCache == NULL && tri->indexes != NULL && R_StaticIndexCacheAllowed( def, tri ) ) {
 				vertexCache.Alloc( tri->indexes, tri->numIndexes * sizeof( tri->indexes[0] ), &tri->indexCache, true );
 			}
 		}

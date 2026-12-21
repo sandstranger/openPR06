@@ -583,6 +583,12 @@ static bool R_GeoTryTurboShadow( const idRenderEntityLocal *ent, const srfTriang
 	return true;
 }
 
+// a surface made while a view is built (an interaction's light or shadow triangles, a model the view instantiates) is
+// stamped with the frame; one made at a level's load is not, it lives on
+static int R_GeoCreatedFrame( void ) {
+	return tr.viewDef != NULL ? tr.frameCount : 0;
+}
+
 void R_InstallRenderGeoHooks( void ) {
 	renderGeoHooks_t geoHooks;
 
@@ -596,6 +602,7 @@ void R_InstallRenderGeoHooks( void ) {
 	geoHooks.deferFree = R_GeoDeferFree;
 	geoHooks.retireArray = R_GeoRetireArray;
 	geoHooks.tryTurboShadow = R_GeoTryTurboShadow;
+	geoHooks.createdFrame = R_GeoCreatedFrame;
 	// superOptimize/cleanupOptimizedShadowTris stay dmap-bound; SetHooks
 	// preserves them
 	RenderGeo_SetHooks( geoHooks );
