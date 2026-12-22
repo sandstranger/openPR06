@@ -182,6 +182,10 @@ static void R_CopyAndReverseTriangles( const srfTriangles_t *src, srfTriangles_t
 	tri->deformedSurface = false;
 	tri->tangentsCalculated = false;
 	tri->facePlanesCalculated = false;
+	// made again every instantiation as the other deforms (the front's pose): its vertexes go into frame memory, not a
+	// static block made with glBufferData and freed a frame later (R_DeformedSurfaceUsesFrameTemp; the phone, Roadhouse,
+	// the grandfather's two-sided liquid: 57 KB every frame, r_vertexCacheStaticTrace)
+	tri->deformedFrame = tr.frameCount;
 
 	memcpy( tri->verts, src->verts, src->numVerts * sizeof( tri->verts[0] ) );
 
