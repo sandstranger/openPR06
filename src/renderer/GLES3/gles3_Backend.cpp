@@ -794,6 +794,8 @@ void RB_GLES3_EndFrameStats( void ) {
 			s.lights, s.stencilLights, s.lightDepthBounds, s.lightInstanceLights, s.lightInstancePairs, s.lightInstanceDraws,
 			s.lightInstanceMasked, s.batchModelDraws, s.batchPairs, s.multiDrawCommands, s.mixedDraws, s.mixedCommands, s.mixedInstances,
 			s.poolCopies );
+		common->Printf( "  blended: %d surfaces (%d groupable), %d of them drawn in %d multi draws\n",
+			s.blendedSurfaces, s.blendedCandidates, s.blendedGrouped, s.blendedGroups );
 		common->Printf( "  shadow maps: %d lights, %d maps, %d caster draws (%d merged world, %d instanced, %d single), %d point "
 			"faces culled | cache: %d read directly, %d copied under dynamic casters, %d drawn again | not cached: %d no cache, "
 			"%d moving, %d parallel or cascaded, %d no static caster, %d no contents, %d cache full, %d shared\n",

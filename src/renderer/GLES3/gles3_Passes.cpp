@@ -860,6 +860,13 @@ static void RB_GLES3_BuildMixedGroups( const drawSurf_t *const *surfs, int count
 	if ( kind != GLES3_PASS_STAGES ) {
 		return;
 	}
+	const int groupsBefore = gles3NumPassGroups;
+	for ( int i = 0; i < count; i++ ) {
+		if ( ( skip == NULL || !skip[i] ) && surfs[i]->material != NULL && surfs[i]->material->Coverage() == MC_TRANSLUCENT ) {
+			gles3FrameStats.blendedSurfaces++;
+			gles3FrameStats.blendedCandidates += RB_GLES3_OrderedCandidate( surfs[i] ) ? 1 : 0;
+		}
+	}
 	// the blended surfaces of one state in a row: whatever draws between two of them ends the row (a group of the others
 	// draws where its first surface is, the others of it nowhere)
 	int groupsMet = 0;
@@ -897,6 +904,12 @@ static void RB_GLES3_BuildMixedGroups( const drawSurf_t *const *surfs, int count
 	}
 	for ( int g = 0; g < groups && groupsMet > 0; g++ ) {
 		gles3PassGroups[g].drawn = false;
+	}
+	for ( int g = groupsBefore; g < gles3NumPassGroups; g++ ) {
+		if ( gles3PassGroups[g].ordered ) {
+			gles3FrameStats.blendedGroups++;
+			gles3FrameStats.blendedGrouped += gles3PassGroups[g].count;
+		}
 	}
 }
 

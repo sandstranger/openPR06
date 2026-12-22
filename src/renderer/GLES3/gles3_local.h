@@ -520,6 +520,13 @@ struct gles3FrameStats_t {
 	int		mixedDraws;		// multi draws of different geometry (gles3_GeometryPool.cpp), their geometries and instances
 	int		mixedCommands;
 	int		mixedInstances;
+	// the blended surfaces of the 3D views' stage passes: drawn, groupable (one stage, gles3_Passes.cpp's
+	// RB_GLES3_OrderedCandidate), drawn in groups, the groups (surfaces of one material whose registers differ - an
+	// effect's start time, an entity's colour - do not group)
+	int		blendedSurfaces;
+	int		blendedCandidates;
+	int		blendedGrouped;
+	int		blendedGroups;
 	int		poolCopies;		// static blocks copied into the pool
 	int		shadowLights;
 	int		shadowMaps;
