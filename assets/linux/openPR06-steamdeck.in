@@ -8,4 +8,4 @@ if [ "${OPENPR06_FORCE_X11:-${OPENQ4_FORCE_X11:-0}}" = "1" ]; then
 fi
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-exec "$SCRIPT_DIR/@OPENPR06_CLIENT_BINARY@" +set com_platformProfile steamdeck +set r_fullscreen 0 "$@"
+exec "$SCRIPT_DIR/@OPENPR06_CLIENT_BINARY@" +set com_platformProfile steamdeck "$@"

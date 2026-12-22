@@ -23,336 +23,458 @@
 	}
 */
 
-// Misc multiplayer components
+// Misc multiplayer components — Prey organic curved steel-glass HUD family
+// (tools/ui/mp_hud_plates.py, docs/dev/prey-ui-visual-design.md 10.6 & 12.1).
 	windowDef MultiplayerElements {
 		rect		0, 0, 640, 480
 		noclip		1		// openPR06: lets the top-right groups below stand outside the 4:3 area under aspect expansion
 		visible		"gui::ismultiplayer"
 
-		windowDef VoteWin {
-			rect		0, 50, 320, 30
-			text		"gui::vote"
-			forecolor	1, 1, 1, 0.8
-			textscale	0.31
-			textalign	0
+		// Active vote notification: symmetric curved Prey button-arch banner
+		// anchored top-centre under the weapon switch band (58..100 u) so it
+		// never collides with top-left obituaries, chat, or the Escape menu.
+		windowDef VoteBanner {
+			rect			138, 58, 364, 42
+			screenaligny	top
+			noclip			1
+			background		"guis/assets/hud/mp/banner_vote"
+			matcolor		1, 1, 1, 1
+			visible			"gui::vote_active"
+
+			windowDef VoteWin {
+				rect		22, 3, 286, 17
+				text		"gui::vote"
+				forecolor	1, 1, 1, 0.96
+				textscale	0.26
+				textalign	0
+				textaligny	-1
+				shadow		1
+				nowrap		1
+				ellipsis	1
+			}
+
+			windowDef VoteTime {
+				rect		308, 3, 34, 17
+				text		"gui::vote_time_str"
+				forecolor	0.74, 0.85, 0.98, 0.95
+				textscale	0.25
+				textalign	2
+				textaligny	-1
+				shadow		1
+				nowrap		1
+			}
+
+			windowDef VoteYesFill {
+				rect		23, 22.2, 318 * "gui::vote_yes_frac", 2.6
+				backcolor	0.56, 0.74, 0.98, 0.94
+				visible		( "gui::vote_yes_frac" > 0 )
+			}
+
+			windowDef VoteHint {
+				rect		22, 26, 320, 14
+				text		"gui::vote_hint"
+				forecolor	0.75, 0.85, 0.97, 0.92
+				textscale	0.21
+				textalign	1
+				textaligny	-1
+				shadow		1
+				nowrap		1
+			}
 		}
 
 		windowDef TopFourArea {
 			rect		0, 0, 640, 480
 			noclip		1
 			visible		"gui::gameon"
-			
+
+			// Team DM curved Prey steel-glass standings card (2 team rows).
 			windowDef TopFourBG_team {
-				rect		505, 5, 146, 64
-				screenalignx	right		// openPR06: the top-right standings hug the screen's right edge under aspect expansion
-				screenaligny	top
-				visible		"gui::teamdm"
-				
-				windowDef TopFourDividerA_team {
-					rect		17, 16, 110, 31
-					backcolor	0, 0, 0, 0.5
-					bordercolor	0.4, 0.45, 0.55, 1
-					bordersize	1
-				}
-				windowDef TopFourDividerB_team {
-					rect		17, 31, 110, 16
-					bordercolor	0.4, 0.45, 0.55, 1
-					bordersize	1
-				}
-				windowDef TopFourDividerC_team {
-					rect		101, 16, 26, 31
-					bordercolor	0.4, 0.45, 0.55, 1
-					bordersize	1
-				}
-				windowDef TopFourName1_Red_team {
-					rect		18, 16, 83, 16
-					backcolor	0, 0, 0, 0
-					forecolor	0.8, 0.2, 0.2, 1
-					text		"gui::player1"
-					textscale	0.3
-					textaligny	-4
-					visible		("gui::player1_team" == 1)
-				}
-				windowDef TopFourName1_Blue_team {
-					rect		18, 16, 83, 16
-					backcolor	0, 0, 0, 0
-					forecolor	0.2, 0.2, 0.8, 1
-					text		"gui::player1"
-					textscale	0.3
-					textaligny	-4
-					visible		("gui::player1_team" != 1)
-				}
-				windowDef TopFourScore1_team {
-					rect		101, 16, 26, 16
-					backcolor	0, 0, 0, 0
-					forecolor	1, 1, 1, 1
-					text		"gui::player1_score"
-					textscale	0.3
-					textalign	1
-					textaligny	-4
-				}
-				windowDef TopFourName2_Red_team {
-					rect		18, 32, 83, 16
-					backcolor	0, 0, 0, 0
-					forecolor	0.8, 0.2, 0.2, 1
-					text		"gui::player2"
-					textscale	0.3
-					textaligny	-4
-					visible		("gui::player2_team" == 1)
-				}
-				windowDef TopFourName2_Blue_team {
-					rect		18, 32, 83, 16
-					backcolor	0, 0, 0, 0
-					forecolor	0.2, 0.2, 0.8, 1
-					text		"gui::player2"
-					textscale	0.3
-					textaligny	-4
-					visible		("gui::player2_team" != 1)
-				}
-				windowDef TopFourScore2_team {
-					rect		101, 32, 26, 16
-					backcolor	0, 0, 0, 0
-					forecolor	1, 1, 1, 1
-					text		"gui::player2_score"
-					textscale	0.3
-					textalign	1
-					textaligny	-4
-				}
-			}
-			
-			windowDef TopFourBG {
-				rect		505, 5, 146, 64
+				rect			480, 8, 152, 44
 				screenalignx	right
 				screenaligny	top
-				visible		("gui::teamdm" == 0)
-				
-				windowDef TopFourDividerD {
-					rect		17, 0, 110, 64
-					backcolor	0, 0, 0, 0.5
-					bordercolor	0.4, 0.45, 0.55, 1
-					bordersize	1
-				}
-				windowDef TopFourDividerA {
-					rect		17, 16, 110, 16
-					bordercolor	0.4, 0.45, 0.55, 1
-					bordersize	1
-				}
-				windowDef TopFourDividerB {
-					rect		17, 31, 110, 16
-					bordercolor	0.4, 0.45, 0.55, 1
-					bordersize	1
-				}
-				windowDef TopFourDividerC {
-					rect		101, 0, 26, 64
-					bordercolor	0.4, 0.45, 0.55, 1
-					bordersize	1
+				noclip			1
+				visible			"gui::teamdm"
+
+				windowDef TopFourCard_team {
+					rect		0, 0, 152, 44
+					background	"guis/assets/hud/mp/standings_tdm"
+					matcolor	1, 1, 1, 1
 				}
 
-				// openPR06: the player's own line, in the scoreboard's BarSelf tint. Past
-				// the top four the game puts the player on the last line (UpdateHud).
-				windowDef TopFourSelf {
-					rect		18, ( ( "gui::rank_self" - 1 ) * 16 ), 108, 16
-					backcolor	0.7, 0.8, 0.9, 0.2
+				windowDef TopFourSelf_team {
+					rect		8, 5.5 + ( ( "gui::rank_self" - 1 ) * 18 ), 136, 15
+					background	"guis/assets/hud/mp/standings_self"
+					matcolor	1, 1, 1, 1
 					visible		( "gui::rank_self" != 0 )
 				}
-				
-				windowDef TopFourIcon1 {
-					rect		0, 0, 16, 15
-					background	"gui::player1_portrait"
+
+				windowDef TopFourTeamPip1_Red {
+					rect		9, 6, 10, 14
+					background	"guis/assets/hud/mp/standings_team_accent"
+					matcolor	0.96, 0.26, 0.26, 1
+					visible		( "gui::player1_team" == 1 )
 				}
-				windowDef TopFourName1 {
-					rect		18, 0, 83, 16
-					backcolor	0, 0, 0, 0
-					forecolor	1, 1, 1, 1
+				windowDef TopFourTeamPip1_Blue {
+					rect		9, 6, 10, 14
+					background	"guis/assets/hud/mp/standings_team_accent"
+					matcolor	0.28, 0.62, 1, 1
+					visible		( "gui::player1_team" != 1 )
+				}
+				windowDef TopFourName1_Red_team {
+					rect		22, 4, 92, 18
+					forecolor	1, 0.34, 0.34, 1
 					text		"gui::player1"
-					textscale	0.3
-					textaligny	-4
+					textscale	0.27
+					textaligny	-1
+					shadow		1
+					nowrap		1
+					visible		( "gui::player1_team" == 1 )
 				}
-				windowDef TopFourScore1 {
-					rect		101, 0, 26, 16
-					backcolor	0, 0, 0, 0
-					forecolor	1, 1, 1, 1
+				windowDef TopFourName1_Blue_team {
+					rect		22, 4, 92, 18
+					forecolor	0.38, 0.70, 1, 1
+					text		"gui::player1"
+					textscale	0.27
+					textaligny	-1
+					shadow		1
+					nowrap		1
+					visible		( "gui::player1_team" != 1 )
+				}
+				windowDef TopFourScore1_team {
+					rect		117, 4, 27, 18
+					forecolor	0.95, 0.98, 1, 1
 					text		"gui::player1_score"
-					textscale	0.3
+					textscale	0.28
 					textalign	1
-					textaligny	-4
+					textaligny	-1
+					shadow		1
+					nowrap		1
 				}
-				windowDef TopFourIcon2 {
-					rect		0, 16, 16, 15
-					background	"gui::player2_portrait"
+
+				windowDef TopFourTeamPip2_Red {
+					rect		9, 24, 10, 14
+					background	"guis/assets/hud/mp/standings_team_accent"
+					matcolor	0.96, 0.26, 0.26, 1
+					visible		( "gui::player2_team" == 1 )
 				}
-				windowDef TopFourName2 {
-					rect		18, 16, 83, 16
-					backcolor	0, 0, 0, 0
-					forecolor	1, 1, 1, 1
+				windowDef TopFourTeamPip2_Blue {
+					rect		9, 24, 10, 14
+					background	"guis/assets/hud/mp/standings_team_accent"
+					matcolor	0.28, 0.62, 1, 1
+					visible		( "gui::player2_team" != 1 )
+				}
+				windowDef TopFourName2_Red_team {
+					rect		22, 22, 92, 18
+					forecolor	1, 0.34, 0.34, 1
 					text		"gui::player2"
-					textscale	0.3
-					textaligny	-4
+					textscale	0.27
+					textaligny	-1
+					shadow		1
+					nowrap		1
+					visible		( "gui::player2_team" == 1 )
 				}
-				windowDef TopFourScore2 {
-					rect		101, 16, 26, 16
-					backcolor	0, 0, 0, 0
-					forecolor	1, 1, 1, 1
+				windowDef TopFourName2_Blue_team {
+					rect		22, 22, 92, 18
+					forecolor	0.38, 0.70, 1, 1
+					text		"gui::player2"
+					textscale	0.27
+					textaligny	-1
+					shadow		1
+					nowrap		1
+					visible		( "gui::player2_team" != 1 )
+				}
+				windowDef TopFourScore2_team {
+					rect		117, 22, 27, 18
+					forecolor	0.95, 0.98, 1, 1
 					text		"gui::player2_score"
-					textscale	0.3
+					textscale	0.28
 					textalign	1
-					textaligny	-4
-				}
-				windowDef TopFourIcon3 {
-					rect		0, 32, 16, 15
-					background	"gui::player3_portrait"
-				}
-				windowDef TopFourName3 {
-					rect		18, 32, 83, 16
-					backcolor	0, 0, 0, 0
-					forecolor	1, 1, 1, 1
-					text		"gui::player3"
-					textscale	0.3
-					textaligny	-4
-				}
-				windowDef TopFourScore3 {
-					rect		101, 32, 26, 16
-					backcolor	0, 0, 0, 0
-					forecolor	1, 1, 1, 1
-					text		"gui::player3_score"
-					textscale	0.3
-					textalign	1
-					textaligny	-4
-				}
-				windowDef TopFourIcon4 {
-					rect		0, 48, 16, 15
-					background	"gui::player4_portrait"
-				}
-				windowDef TopFourName4 {
-					rect		18, 48, 83, 16
-					backcolor	0, 0, 0, 0
-					forecolor	1, 1, 1, 1
-					text		"gui::player4"
-					textscale	0.3
-					textaligny	-4
-				}
-				windowDef TopFourScore4 {
-					rect		101, 48, 26, 16
-					backcolor	0, 0, 0, 0
-					forecolor	1, 1, 1, 1
-					text		"gui::player4_score"
-					textscale	0.3
-					textalign	1
-					textaligny	-4
+					textaligny	-1
+					shadow		1
+					nowrap		1
 				}
 			}
 
-			// openPR06: Human Head's place counter ("12/24"), left out of the retail HUD,
-			// back for deathmatch, where a crowded server can leave the player far
-			// below the box. Widened to the left for two-digit places, and raised
-			// from 72 so the scoreboard's top edge (90) clears it.
-			windowDef SelfRank {
-				rect		490, 66, 60, 25
+			// Deathmatch curved Prey steel-glass standings card (1..4 active rows,
+			// portraits mounted inside the curved frame; zero hollow empty cells).
+			windowDef TopFourBG {
+				rect			480, 8, 152, 77
 				screenalignx	right
 				screenaligny	top
-				text		"gui::self_rankstring"
-				shadow		1
-				textscale	0.53
-				textalign	2
-				textaligny	-5
-				forecolor	0.7, 0.8, 0.9, 0.7
-				visible		( "gui::teamdm" == 0 )
-			}
+				noclip			1
+				visible			( ( "gui::teamdm" == 0 ) && ( "gui::topfour_count" > 0 ) )
 
-			windowDef FragStuff {
-				rect		0, 0, 640, 480
-				noclip		1
-				visible		("gui::fraglimit" && "gui::gameon")
-
-				windowDef FragIcon {
-					rect		565, 70, 28, 28
-					screenalignx	right
-					screenaligny	top
-					background	"guis/assets/hud/frag.tga"
+				windowDef TopFourCard1 {
+					rect		0, 0, 152, 26
+					background	"guis/assets/hud/mp/standings_dm_1"
+					matcolor	1, 1, 1, 1
+					visible		( "gui::topfour_count" == 1 )
+				}
+				windowDef TopFourCard2 {
+					rect		0, 0, 152, 43
+					background	"guis/assets/hud/mp/standings_dm_2"
+					matcolor	1, 1, 1, 1
+					visible		( "gui::topfour_count" == 2 )
+				}
+				windowDef TopFourCard3 {
+					rect		0, 0, 152, 60
+					background	"guis/assets/hud/mp/standings_dm_3"
+					matcolor	1, 1, 1, 1
+					visible		( "gui::topfour_count" == 3 )
+				}
+				windowDef TopFourCard4 {
+					rect		0, 0, 152, 77
+					background	"guis/assets/hud/mp/standings_dm_4"
+					matcolor	1, 1, 1, 1
+					visible		( "gui::topfour_count" >= 4 )
 				}
 
-				windowDef FragWin {
-					rect		560, 96, 35, 20
-					screenalignx	right
-					screenaligny	top
-					text		"gui::frags"
+				// Local player's curved Prey rollover highlight strip.
+				windowDef TopFourSelf {
+					rect		8, 5.5 + ( ( "gui::rank_self" - 1 ) * 17 ), 136, 15
+					background	"guis/assets/hud/mp/standings_self"
+					matcolor	1, 1, 1, 1
+					visible		( "gui::rank_self" != 0 )
+				}
+
+				windowDef TopFourIcon1 {
+					rect		10.5, 6.5, 13, 13
+					background	"gui::player1_portrait"
+					visible		( "gui::rank1" != 0 )
+				}
+				windowDef TopFourName1 {
+					rect		27, 4.5, 88, 17
+					forecolor	1, 1 - ( 0.2 * ( "gui::rank_self" == 1 ) ), 1 - ( 0.898 * ( "gui::rank_self" == 1 ) ), 1
+					text		"gui::player1"
+					textscale	0.25
+					textaligny	-1
 					shadow		1
-					forecolor	0.7, 0.8, 0.9, 0.7
-					visible		1
-					textscale	0.4
-					textaligny	-5
+					nowrap		1
+					ellipsis	1
+					visible		( "gui::rank1" != 0 )
+				}
+				windowDef TopFourScore1 {
+					rect		119, 4.5, 25, 17
+					forecolor	0.90, 0.95, 1, 1
+					text		"gui::player1_score"
+					textscale	0.26
 					textalign	1
-				}
-			}
-
-			windowDef TimerStuff {
-				rect		0, 0, 640, 480
-				noclip		1
-				visible		("gui::timelimit" && "gui::gameon")
-				
-				windowDef TimerIcon {
-					rect		608, 70, 26, 26
-					screenalignx	right
-					screenaligny	top
-					background	"guis/assets/hud/timer.tga"
-				}
-
-				windowDef TimerWin {
-					rect		594, 96, 40, 20
-					screenalignx	right
-					screenaligny	top
-					text		"gui::timer"
+					textaligny	-1
 					shadow		1
-					forecolor	0.7, 0.8, 0.9, 0.7
-					visible		1
-					textscale	0.4
-					textaligny	-5
-					textalign	2
+					nowrap		1
+					visible		( "gui::rank1" != 0 )
+				}
+
+				windowDef TopFourIcon2 {
+					rect		10.5, 23.5, 13, 13
+					background	"gui::player2_portrait"
+					visible		( "gui::rank2" != 0 )
+				}
+				windowDef TopFourName2 {
+					rect		27, 21.5, 88, 17
+					forecolor	1, 1 - ( 0.2 * ( "gui::rank_self" == 2 ) ), 1 - ( 0.898 * ( "gui::rank_self" == 2 ) ), 1
+					text		"gui::player2"
+					textscale	0.25
+					textaligny	-1
+					shadow		1
+					nowrap		1
+					ellipsis	1
+					visible		( "gui::rank2" != 0 )
+				}
+				windowDef TopFourScore2 {
+					rect		119, 21.5, 25, 17
+					forecolor	0.90, 0.95, 1, 1
+					text		"gui::player2_score"
+					textscale	0.26
+					textalign	1
+					textaligny	-1
+					shadow		1
+					nowrap		1
+					visible		( "gui::rank2" != 0 )
+				}
+
+				windowDef TopFourIcon3 {
+					rect		10.5, 40.5, 13, 13
+					background	"gui::player3_portrait"
+					visible		( "gui::rank3" != 0 )
+				}
+				windowDef TopFourName3 {
+					rect		27, 38.5, 88, 17
+					forecolor	1, 1 - ( 0.2 * ( "gui::rank_self" == 3 ) ), 1 - ( 0.898 * ( "gui::rank_self" == 3 ) ), 1
+					text		"gui::player3"
+					textscale	0.25
+					textaligny	-1
+					shadow		1
+					nowrap		1
+					ellipsis	1
+					visible		( "gui::rank3" != 0 )
+				}
+				windowDef TopFourScore3 {
+					rect		119, 38.5, 25, 17
+					forecolor	0.90, 0.95, 1, 1
+					text		"gui::player3_score"
+					textscale	0.26
+					textalign	1
+					textaligny	-1
+					shadow		1
+					nowrap		1
+					visible		( "gui::rank3" != 0 )
+				}
+
+				windowDef TopFourIcon4 {
+					rect		10.5, 57.5, 13, 13
+					background	"gui::player4_portrait"
+					visible		( "gui::rank4" != 0 )
+				}
+				windowDef TopFourName4 {
+					rect		27, 55.5, 88, 17
+					forecolor	1, 1 - ( 0.2 * ( "gui::rank_self" == 4 ) ), 1 - ( 0.898 * ( "gui::rank_self" == 4 ) ), 1
+					text		"gui::player4"
+					textscale	0.25
+					textaligny	-1
+					shadow		1
+					nowrap		1
+					ellipsis	1
+					visible		( "gui::rank4" != 0 )
+				}
+				windowDef TopFourScore4 {
+					rect		119, 55.5, 25, 17
+					forecolor	0.90, 0.95, 1, 1
+					text		"gui::player4_score"
+					textscale	0.26
+					textalign	1
+					textaligny	-1
+					shadow		1
+					nowrap		1
+					visible		( "gui::rank4" != 0 )
 				}
 			}
+
+			// Docked curved Prey inverted-arch meta pod sitting 3 u below the
+			// active standings card: SelfRank (DM), FragLimit, and TimeLimit.
+			windowDef TopFourMeta {
+				rect			480, ( "gui::teamdm" * 55 ) + ( ( "gui::teamdm" == 0 ) * ( 20 + ( "gui::topfour_count" * 17 ) ) ), 152, 22
+				screenalignx	right
+				screenaligny	top
+				noclip			1
+				background		"guis/assets/hud/mp/standings_meta"
+				matcolor		1, 1, 1, 1
+				visible			"gui::meta_visible"
+
+				windowDef SelfRank {
+					rect		8, 0, 38, 22
+					text		"gui::self_rankstring"
+					shadow		1
+					textscale	0.27
+					textalign	1
+					textaligny	1
+					forecolor	0.78, 0.87, 0.98, 0.95
+					visible		( "gui::teamdm" == 0 )
+				}
+
+				windowDef FragStuff {
+					rect		0, 0, 152, 22
+					noclip		1
+					visible		( "gui::fraglimit" && "gui::gameon" )
+
+					windowDef FragIcon {
+						rect		48 - ( "gui::teamdm" * 24 ), 4, 14, 14
+						background	"guis/assets/hud/frag.tga"
+					}
+
+					windowDef FragWin {
+						rect		64 - ( "gui::teamdm" * 24 ), 0, 28, 22
+						text		"gui::frags"
+						shadow		1
+						forecolor	0.86, 0.93, 1, 0.96
+						textscale	0.26
+						textaligny	1
+						textalign	0
+						nowrap		1
+					}
+				}
+
+				windowDef TimerStuff {
+					rect		0, 0, 152, 22
+					noclip		1
+					visible		( "gui::timelimit" && "gui::gameon" )
+
+					windowDef TimerIcon {
+						rect		94 - ( "gui::teamdm" * 14 ), 4, 14, 14
+						background	"guis/assets/hud/timer.tga"
+					}
+
+					windowDef TimerWin {
+						rect		110 - ( "gui::teamdm" * 14 ), 0, 35, 22
+						text		"gui::timer"
+						shadow		1
+						forecolor	0.86, 0.93, 1, 0.96
+						textscale	0.26
+						textaligny	1
+						textalign	0
+						nowrap		1
+					}
+				}
+			}
+		}
+
+		// Game state banner ("Warmup", "Match starts in 3"): dynamic-width
+		// 3-slice curved Prey button-arch plate anchored top-centre (14..40 u).
+		windowDef GameStateMeasure {
+			rect			0, 14, 640, 26
+			screenaligny	top
+			forecolor		0, 0, 0, 0
+			text			"gui::gamestatetext"
+			textscale		0.34
+			textalign		1
+			nowrap			1
+			visible			"gui::gamestate_active"
+		}
+
+		windowDef GameStateLead {
+			rect			304 - ( 48 + ( ( ( "GameStateMeasure::textwidth" * 0.5 ) + 8 ) - 48 ) * ( ( ( "GameStateMeasure::textwidth" * 0.5 ) + 8 ) > 48 ) ), 14, 16, 26
+			screenaligny	top
+			background		"guis/assets/hud/mp/banner_state_lead"
+			matcolor		1, 1, 1, 1
+			visible			( "gui::gamestate_active" && ( "GameStateMeasure::textwidth" > 0 ) )
+		}
+
+		windowDef GameStateMid {
+			rect			320 - ( 48 + ( ( ( "GameStateMeasure::textwidth" * 0.5 ) + 8 ) - 48 ) * ( ( ( "GameStateMeasure::textwidth" * 0.5 ) + 8 ) > 48 ) ), 14, ( 48 + ( ( ( "GameStateMeasure::textwidth" * 0.5 ) + 8 ) - 48 ) * ( ( ( "GameStateMeasure::textwidth" * 0.5 ) + 8 ) > 48 ) ) * 2, 26
+			screenaligny	top
+			background		"guis/assets/hud/mp/banner_state_mid"
+			matcolor		1, 1, 1, 1
+			visible			( "gui::gamestate_active" && ( "GameStateMeasure::textwidth" > 0 ) )
+		}
+
+		windowDef GameStateTrail {
+			rect			320 + ( 48 + ( ( ( "GameStateMeasure::textwidth" * 0.5 ) + 8 ) - 48 ) * ( ( ( "GameStateMeasure::textwidth" * 0.5 ) + 8 ) > 48 ) ), 14, 16, 26
+			screenaligny	top
+			background		"guis/assets/hud/mp/banner_state_lead"
+			matcolor		1, 1, 1, 1
+			matscalex		-1
+			visible			( "gui::gamestate_active" && ( "GameStateMeasure::textwidth" > 0 ) )
 		}
 
 		windowDef GameStateText {
-			rect		0, 23, 640, 480
-			forecolor	1, 1, 1, 1
-			text		"gui::gamestatetext"
-			textscale	0.40
-			textalign	1
-			textaligny	40
+			rect			0, 14, 640, 26
+			screenaligny	top
+			forecolor		0.94, 0.97, 1, 1
+			text			"gui::gamestatetext"
+			textscale		0.34
+			textalign		1
+			textaligny		0
+			shadow			1
+			nowrap			1
+			visible			"gui::gamestate_active"
 		}
-
-/*		windowDef WarmupParent {
-			rect		0, 0, 640, 480
-			visible		"gui::warmup"
-
-			windowDef PressReady {	// Press ready key when ready
-				text		"#str_20010"
-				rect		0, 440, 640, 25
-				shadow		1
-				textalign	1
-				forecolor	0.8, 0.1, 0.1, 1
-				textscale	0.4
-				visible		("gui::ready_self" == 0)
-			}
-		}
-*/
 
 		windowDef Lag {
-			rect		15, 15, 32, 32
-			matcolor	1, 1, 1, 1
-			background	"textures/gfx/plug"
-			visible		"gui::hudLag"
+			rect			15, 15, 32, 32
+			screenalignx	left
+			screenaligny	top
+			matcolor		1, 1, 1, 1
+			background		"textures/gfx/plug"
+			visible			"gui::hudLag"
 		}
-
-		//rww - TEMPORARY - print the health for testing the spirit pipe in mp stuff	
-/*		windowDef health {
-			rect		10, 400, 80, 80
-			text		"gui::player_health"
-			shadow		1
-			textalign	1
-			forecolor	1.0, 1.0, 1.0, 1.0
-			textscale	0.8
-			visible		("gui::player_maxhealth" > 100)
-		}
-*/
 	}

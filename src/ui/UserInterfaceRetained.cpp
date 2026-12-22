@@ -290,6 +290,10 @@ bool SessionMenuCommand(const std::string& command) {
         "createBack","createMap","createStart","createName","createMapCycle","createPassword","createRconPassword",
         "createMapsNewer","createMapsOlder","createBanList","createBanPick","createBanRemove","createMotd","createAdminPassword","createRefPassword",
         "createRevert","createResetDefaults",
+        "createMapSearch","createMapSearchClear",
+        "createCycleAdd","createCycleAddSelected","createCycleRemove","createCycleSelect",
+        "createCycleUp","createCycleDown","createCycleDuplicate","createCycleShuffle","createCycleClear",
+        "createCycleStepApply","createCycleSave","createCycleDelete",
         "joinBack","joinPick","joinServer","joinSpectate","joinNewer","joinOlder","joinRefresh","joinNewList","joinSourceInternet",
         "joinSourceLan","joinClearSort","joinSortFavorite","joinSortLocked","joinSortName","joinSortPing","joinSortPlayers",
         "joinSortGameType","joinSortMap","joinSortDedicated","joinSortRepeater","joinFavorite","joinModPrevious","joinModNext",
@@ -319,6 +323,9 @@ bool SessionMenuCommand(const std::string& command) {
         "mpPreyName","mpPreyModel","mpPreyMaster","joinApplyFilters",
         // openPR06: the in-game multiplayer card's stock commands.
         "mpPreySpectate","mpPreyReady","mpPreyTeam","mpPreyChat","mpPreyMap","mpPreyMapScan",
+        "mpPreyQueueSelected","mpPreyQueueClear","mpPreyVoteRandom",
+        // openPR06: end-of-match 3-arena pick overlay (guis/menu/mp_mappick.rui).
+        "mpPickArena0","mpPickArena1","mpPickArena2",
         // openPR06: the connecting screen's Cancel.
         "netAbort",
         "storageBrowseScreenshots","storageBrowseVideos","storageClearCache",
@@ -410,7 +417,7 @@ bool SessionMenuValueCommand(const std::string& command) {
 		"createBuying","createBots","createBotSkill","createAutoJoin","createOwnerAutoJoin","createShuffle","createOvertime","createMercy","createRoundLimit",
 		"createRuleset","createGrapple","createInstagib",
 		"createQuadHog","createVampiric","createFrenzy","createWeaponArena","createPowerups","createSelfDamage","createKnockback",
-		"createFallDamage","createWeaponRespawn","createPreset","createMapRotation","createMapQueue","createItemTimers",
+		"createFallDamage","createWeaponRespawn","createPreset","createMapRotation","createMapQueue","createMapUseBounds","createCyclePreset","createItemTimers",
 		"createTimeouts","createSpectatorLock","createInactivity","createMaxBrightskin","createForcedModels","weaponOrderEnable",
 		"createMatchType","createReadyShare","createCountdown","createRoundTime","createReviewTime","createMapPick","createAnnounce","createTimeoutLength","createTeamLock","createForfeit","createPauseDisconnect","createRejoin","createSpectatorChat","createCasterAccess","createHitFeedback","createAimAssist","createVotePercent","createVoteLimit","createSpectatorVote","createTickRate","createPerAddress","createIdentity","createRanking","createMatchLog","createHordeWaves","createHordeStartWave","createHordeDifficulty","createHordeLives","createHordeAwakening",
 		"audioVolume","audioMusic","audioDialogue","audioBackend","audioDevice","audioEax","audioSpeakers","audioHrtf","audioRetailUpsampling",
@@ -462,8 +469,8 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		// the multiplayer announcer and map ambience volumes
 		{"g_announcer",{0,0,1,true,{},{0,1}}},{"s_announcerVolume",{0,0,1}},{"s_mpAmbientVolume",{0,0,1}},
 		{"g_skipPlayerShadowsMP",{1}},{"g_skipItemShadowsMP",{1}},
-		// Join Game's list view: rows or tiles.
-		{"ui_browserView",{0,0,1,true,{},{0,1}}},
+		// Join Game's list view: 0 table rows, 1 compound arena banners, 2 tiled arena cards.
+		{"ui_browserView",{0,0,2,true,{},{0,1,2}}},
 		{"cl_player_outline_enemy",{2,0,0,false,levels}},{"cl_player_outline_team",{2,0,0,false,levels}},
 		{"cl_player_rimlight_enemy",{2,0,0,false,levels}},{"cl_player_rimlight_team",{2,0,0,false,levels}},
 		{"cl_player_brightskin_enemy",{2,0,0,false,levels}},{"cl_player_brightskin_team",{2,0,0,false,levels}},
@@ -589,12 +596,12 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		{"s_outputLimiter",{1}},{"s_muteUnfocused",{1}},
 		// Its MultiPrey page: Player Settings' data rate, Create Server's
 		// advanced rows that are not Create Server verbs, and Find Servers'
-		// filters (the players filter as the browser reads it: 1 hides full
-		// servers, 3 full and empty ones), Data Rate's stock three and openPR06's
+		// filters (the players filter as the browser reads it: bit 0 hides full
+		// servers, bit 1 hides empty ones, 3 hides both), Data Rate's stock three and openPR06's
 		// default, and Create Server's bot rows.
 		{"net_clientMaxRate",{0,0,0,true,{},{16000,24000,32000,128000}}},{"net_serverReloadEngine",{0,0,1,true,{},{0,1}}},
 		{"g_runMapCycle",{1}},{"gui_filter_gameType",{0,0,2,true,{},{0,1,2}}},{"gui_filter_password",{0,0,2,true,{},{0,1,2}}},
-		{"gui_filter_players",{0,0,3,true,{},{0,1,3}}},{"gui_filter_idle",{0,0,1,true,{},{0,1}}},
+		{"gui_filter_players",{0,0,3,true,{},{0,1,2,3}}},{"gui_filter_idle",{0,0,1,true,{},{0,1}}},
 		{"bot_skillVariance",{0,0,2,false,{},{0,1,2}}},{"bot_chat",{0,0,2,true,{},{0,1,2}}},{"bot_characters",{1}},
 		// GENERAL's VIDEO CAPTURE section (recordVideo, src/framework/VideoCapture.cpp).
 		{"com_videoFormat",{2,0,0,false,{"mp4","mkv","webm","mov","avi","gif"}}},{"com_videoQuality",{0,1,100,true}},

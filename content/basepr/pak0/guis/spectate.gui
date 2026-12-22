@@ -4,51 +4,217 @@ windowDef Desktop {
 	visible		1
 	nocursor	1
 	noevents	1
+	noclip		1
 
-	windowDef Spectate0 {
-		text		"gui::spectatetext0"
-		rect		100, 115, 530, 25
-		backcolor	0, 0, 0, 0
-		forecolor	1, 1, 1, 0.8
-		textscale	0.35
-		textalign	2
-		
-		onTime 0 {
-			transition "forecolor" "1 1 1 0.8" "1 1 1 0.2" "800" ;
+	// Spectating status pill tucked cleanly at top-right (right edge x = 632,
+	// y = 114 u) directly under the standings + meta cluster, using the same
+	// dynamic-width 3-slice curved Prey steel-glass plates (26 u single-line
+	// banner_state or 42 u two-line banner_tall).
+	windowDef SpectatePill {
+		rect			0, 0, 640, 480
+		noclip			1
+		visible			( "gui::spectate0_vis" || "gui::spectate1_vis" )
+
+		windowDef SpecMeasure0 {
+			rect			338, 114, 280, 26
+			screenalignx	right
+			screenaligny	top
+			forecolor		0, 0, 0, 0
+			text			"gui::spectatetext0"
+			textscale		0.28
+			textalign		2
+			nowrap			1
+			ellipsis		1
+			visible			"gui::spectate0_vis"
 		}
-		onTime 500 {
-			transition "forecolor" "1 1 1 0.2" "1 1 1 0.8" "100" ;
+
+		windowDef SpecMeasure1 {
+			rect			338, 136, 280, 18
+			screenalignx	right
+			screenaligny	top
+			forecolor		0, 0, 0, 0
+			text			"gui::spectatetext1"
+			textscale		0.25
+			textalign		2
+			nowrap			1
+			ellipsis		1
+			visible			"gui::spectate1_vis"
 		}
-		onTime 900 {
-			resetTime "0" ;
+
+		// Single-line pill ("Spectating" or "Following: <player>"): 26 u tall.
+		windowDef SpecSingleLead {
+			rect			600 - ( 60 + ( "SpecMeasure0::textwidth" - 60 ) * ( "SpecMeasure0::textwidth" > 60 ) ), 114, 16, 26
+			screenalignx	right
+			screenaligny	top
+			background		"guis/assets/hud/mp/banner_state_lead"
+			matcolor		1, 1, 1, 1
+			visible			( "gui::spectate0_vis" && ( "gui::spectate1_vis" == 0 ) && ( "SpecMeasure0::textwidth" > 0 ) )
+		}
+
+		windowDef SpecSingleMid {
+			rect			616 - ( 60 + ( "SpecMeasure0::textwidth" - 60 ) * ( "SpecMeasure0::textwidth" > 60 ) ), 114, ( 60 + ( "SpecMeasure0::textwidth" - 60 ) * ( "SpecMeasure0::textwidth" > 60 ) ), 26
+			screenalignx	right
+			screenaligny	top
+			background		"guis/assets/hud/mp/banner_state_mid"
+			matcolor		1, 1, 1, 1
+			visible			( "gui::spectate0_vis" && ( "gui::spectate1_vis" == 0 ) && ( "SpecMeasure0::textwidth" > 0 ) )
+		}
+
+		windowDef SpecSingleTrail {
+			rect			616, 114, 16, 26
+			screenalignx	right
+			screenaligny	top
+			background		"guis/assets/hud/mp/banner_state_lead"
+			matcolor		1, 1, 1, 1
+			matscalex		-1
+			visible			( "gui::spectate0_vis" && ( "gui::spectate1_vis" == 0 ) && ( "SpecMeasure0::textwidth" > 0 ) )
+		}
+
+		windowDef Spectate0 {
+			text			"gui::spectatetext0"
+			rect			600 - ( 60 + ( "SpecMeasure0::textwidth" - 60 ) * ( "SpecMeasure0::textwidth" > 60 ) ), 114, ( 60 + ( "SpecMeasure0::textwidth" - 60 ) * ( "SpecMeasure0::textwidth" > 60 ) ) + 32, 26
+			screenalignx	right
+			screenaligny	top
+			backcolor		0, 0, 0, 0
+			forecolor		0.94, 0.97, 1, 0.94
+			textscale		0.28
+			textalign		1
+			textaligny		2
+			nowrap			1
+			ellipsis		1
+			shadow			1
+			visible			( "gui::spectate0_vis" && ( "gui::spectate1_vis" == 0 ) && ( "SpecMeasure0::textwidth" > 0 ) )
+
+			onTime 0 {
+				transition "forecolor" "0.94 0.97 1 0.94" "0.94 0.97 1 0.56" "800" ;
+			}
+			onTime 800 {
+				transition "forecolor" "0.94 0.97 1 0.56" "0.94 0.97 1 0.94" "400" ;
+			}
+			onTime 1200 {
+				resetTime "0" ;
+			}
+		}
+
+		// Two-line pill ("Spectating - Waiting..." + "Following: <player>"): 42 u tall.
+		windowDef SpecDualLead {
+			rect			588 - ( 84 + ( ( ( "SpecMeasure0::textwidth" + ( "SpecMeasure1::textwidth" - "SpecMeasure0::textwidth" ) * ( "SpecMeasure1::textwidth" > "SpecMeasure0::textwidth" ) ) - 8 ) - 84 ) * ( ( ( "SpecMeasure0::textwidth" + ( "SpecMeasure1::textwidth" - "SpecMeasure0::textwidth" ) * ( "SpecMeasure1::textwidth" > "SpecMeasure0::textwidth" ) ) - 8 ) > 84 ) ), 114, 22, 42
+			screenalignx	right
+			screenaligny	top
+			background		"guis/assets/hud/mp/banner_tall_lead"
+			matcolor		1, 1, 1, 1
+			visible			( "gui::spectate0_vis" && "gui::spectate1_vis" && ( ( "SpecMeasure0::textwidth" > 0 ) || ( "SpecMeasure1::textwidth" > 0 ) ) )
+		}
+
+		windowDef SpecDualMid {
+			rect			610 - ( 84 + ( ( ( "SpecMeasure0::textwidth" + ( "SpecMeasure1::textwidth" - "SpecMeasure0::textwidth" ) * ( "SpecMeasure1::textwidth" > "SpecMeasure0::textwidth" ) ) - 8 ) - 84 ) * ( ( ( "SpecMeasure0::textwidth" + ( "SpecMeasure1::textwidth" - "SpecMeasure0::textwidth" ) * ( "SpecMeasure1::textwidth" > "SpecMeasure0::textwidth" ) ) - 8 ) > 84 ) ), 114, ( 84 + ( ( ( "SpecMeasure0::textwidth" + ( "SpecMeasure1::textwidth" - "SpecMeasure0::textwidth" ) * ( "SpecMeasure1::textwidth" > "SpecMeasure0::textwidth" ) ) - 8 ) - 84 ) * ( ( ( "SpecMeasure0::textwidth" + ( "SpecMeasure1::textwidth" - "SpecMeasure0::textwidth" ) * ( "SpecMeasure1::textwidth" > "SpecMeasure0::textwidth" ) ) - 8 ) > 84 ) ), 42
+			screenalignx	right
+			screenaligny	top
+			background		"guis/assets/hud/mp/banner_tall_mid"
+			matcolor		1, 1, 1, 1
+			visible			( "gui::spectate0_vis" && "gui::spectate1_vis" && ( ( "SpecMeasure0::textwidth" > 0 ) || ( "SpecMeasure1::textwidth" > 0 ) ) )
+		}
+
+		windowDef SpecDualTrail {
+			rect			610, 114, 22, 42
+			screenalignx	right
+			screenaligny	top
+			background		"guis/assets/hud/mp/banner_tall_lead"
+			matcolor		1, 1, 1, 1
+			matscalex		-1
+			visible			( "gui::spectate0_vis" && "gui::spectate1_vis" && ( ( "SpecMeasure0::textwidth" > 0 ) || ( "SpecMeasure1::textwidth" > 0 ) ) )
+		}
+
+		windowDef Spectate0Dual {
+			text			"gui::spectatetext0"
+			rect			334, 116.5, 280, 18
+			screenalignx	right
+			screenaligny	top
+			backcolor		0, 0, 0, 0
+			forecolor		0.94, 0.97, 1, 0.94
+			textscale		0.27
+			textalign		2
+			textaligny		0
+			nowrap			1
+			ellipsis		1
+			shadow			1
+			visible			( "gui::spectate0_vis" && "gui::spectate1_vis" )
+
+			onTime 0 {
+				transition "forecolor" "0.94 0.97 1 0.94" "0.94 0.97 1 0.56" "800" ;
+			}
+			onTime 800 {
+				transition "forecolor" "0.94 0.97 1 0.56" "0.94 0.97 1 0.94" "400" ;
+			}
+			onTime 1200 {
+				resetTime "0" ;
+			}
+		}
+
+		windowDef Spectate1 {
+			text			"gui::spectatetext1"
+			rect			334, 134.5, 280, 17
+			screenalignx	right
+			screenaligny	top
+			backcolor		0, 0, 0, 0
+			forecolor		0.76, 0.86, 0.98, 0.92
+			textscale		0.25
+			textalign		2
+			textaligny		0
+			nowrap			1
+			ellipsis		1
+			shadow			1
+			visible			( "gui::spectate0_vis" && "gui::spectate1_vis" )
 		}
 	}
 
-	windowDef Spectate1 {
-		text		"gui::spectatetext1"
-		rect		100, 120, 530, 25
-		backcolor	0, 0, 0, 0
-		forecolor	1, 1, 1, 0.8
-		textscale	0.35
-		textalign	2
-		
-		onTime 0 {
-			transition "forecolor" "1 1 1 0.8" "1 1 1 0.2" "800" ;
-		}
-		onTime 500 {
-			transition "forecolor" "1 1 1 0.2" "1 1 1 0.8" "100" ;
-		}
-		onTime 900 {
-			resetTime "0" ;
-		}
-	}
+	// Curved Prey active vote banner matching hud_mpmisc.guifragment.
+	windowDef VoteBanner {
+		rect			138, 58, 364, 42
+		screenaligny	top
+		noclip			1
+		background		"guis/assets/hud/mp/banner_vote"
+		matcolor		1, 1, 1, 1
+		visible			"gui::vote_active"
 
-	windowDef VoteWin {
-		rect		10, 235, 640, 30
-		text		"gui::vote"
-		forecolor	1, 1, 1, 0.8
-		textscale	0.33
-		shadow		1
-		textalign	0
+		windowDef VoteWin {
+			rect		22, 3, 286, 17
+			text		"gui::vote"
+			forecolor	1, 1, 1, 0.96
+			textscale	0.26
+			textalign	0
+			textaligny	-1
+			shadow		1
+			nowrap		1
+			ellipsis	1
+		}
+
+		windowDef VoteTime {
+			rect		308, 3, 34, 17
+			text		"gui::vote_time_str"
+			forecolor	0.74, 0.85, 0.98, 0.95
+			textscale	0.25
+			textalign	2
+			textaligny	-1
+			shadow		1
+			nowrap		1
+		}
+
+		windowDef VoteYesFill {
+			rect		23, 22.2, 318 * "gui::vote_yes_frac", 2.6
+			backcolor	0.56, 0.74, 0.98, 0.94
+			visible		( "gui::vote_yes_frac" > 0 )
+		}
+
+		windowDef VoteHint {
+			rect		22, 26, 320, 14
+			text		"gui::vote_hint"
+			forecolor	0.75, 0.85, 0.97, 0.92
+			textscale	0.21
+			textalign	1
+			textaligny	-1
+			shadow		1
+			nowrap		1
+		}
 	}
 }

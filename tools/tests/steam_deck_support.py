@@ -66,7 +66,8 @@ def validate_launcher_templates() -> None:
     require(launcher, 'if [ "${OPENPR06_FORCE_X11:-${OPENQ4_FORCE_X11:-0}}" = "1" ]; then', relative_path)
     require(launcher, "export SDL_VIDEO_DRIVER=x11", relative_path)
     require(launcher, "export SDL_VIDEODRIVER=x11", relative_path)
-    require(launcher, 'exec "$SCRIPT_DIR/@OPENPR06_CLIENT_BINARY@" +set com_platformProfile steamdeck +set r_fullscreen 0 "$@"', relative_path)
+    require(launcher, 'exec "$SCRIPT_DIR/@OPENPR06_CLIENT_BINARY@" +set com_platformProfile steamdeck "$@"', relative_path)
+    reject(launcher, "+set r_fullscreen 0", f"{relative_path} should not force windowed mode for Steam Deck players")
     reject(launcher, "WAYLAND_DISPLAY", f"{relative_path} should not force X11 in mixed Wayland sessions")
 
 
@@ -84,7 +85,8 @@ def validate_profile_defaults() -> None:
         'seta com_steamDeckFrameCap "0"',
         'seta in_joystickLowBatteryRumbleThreshold "20"',
         'seta in_joystickLowBatteryRumbleScale "0.75"',
-        # openPR06: no ui_hudScale "1.25"; that Handheld default is the Quake 4 ui-visual-design.md 13.9 rule.
+        'seta ui_hudScale "1.25"',
+        'seta ui_retainedTextScale "1.25"',
     ):
         require(profile, token, "Steam Deck platform profile")
 
@@ -132,6 +134,11 @@ def validate_common_profile_detection() -> None:
 
 def validate_filesystem_discovery() -> None:
     source = read("src/framework/FileSystem.cpp")
+    vdf = function_body(source, "static void FS_AppendSteamLibrariesFromVdf( const char *steamRoot, idStrList &libraryRoots ) {")
+    manifest = function_body(source, "static void FS_AppendSteamAppManifestCandidate( const char *libraryRoot, const char *manifestFilename, idStrList &candidates ) {")
+    library_candidates = function_body(source, "static void FS_AppendSteamPreyLibraryCandidates( const char *libraryRoot, idStrList &candidates ) {")
+    steam_registry = function_body(source, "static void FS_AppendSteamRootsFromRegistry( idStrList &steamRoots ) {")
+    explicit_env = function_body(source, "static void FS_BuildExplicitEnvInstallCandidates( idStrList &candidates ) {")
     registry = function_body(source, "static void FS_BuildRegistryInstallCandidates( idStrList &candidates ) {")
     known = function_body(source, "static void FS_BuildKnownInstallCandidates( idStrList &candidates ) {")
     steam = function_body(source, "static void FS_BuildSteamInstallCandidates( idStrList &candidates ) {")
@@ -153,14 +160,41 @@ def validate_filesystem_discovery() -> None:
         '"OPENPR06_PREY_PATH"',
         '"OPENPR06_PREY_ROOT"',
         '"OPENPR06_STEAM_ROOT"',
+        '"OPENPR06_STEAM_ROOTS"',
+        '"STEAM_COMPAT_CLIENT_INSTALL_PATH"',
         '"OPENPR06_STEAM_LIBRARY"',
-        '"Prey"',
+        '"OPENPR06_STEAM_LIBRARIES"',
     ):
+        require(explicit_env, token, "explicit Prey/Steam env override discovery")
         require(steam, token, "optional Prey Steam install discovery")
+    for token in (
+        '"XDG_DATA_HOME"',
+        '".steam"',
+        '"root"',
+        '".local"',
+        '"com.valvesoftware.Steam"',
+        '"steamapps"',
+        '"common"',
+        '"Prey"',
+        "FS_AppendSteamRootsFromRegistry",
+    ):
+        require(steam, token, "Steam install discovery candidates")
+    require(vdf, '"libraryfolders.vdf"', "Steam libraryfolders parser")
+    require(vdf, '"config"', "Steam config/libraryfolders.vdf fallback")
+    require(manifest, '"installdir"', "Steam appmanifest installdir parser")
+    require(library_candidates, '"appmanifest_3970.acf"', "Prey (2006) Steam App ID 3970 manifest lookup")
+    require(library_candidates, '"Prey 2006"', "Prey 2006 Steam common directory lookup")
+    require(library_candidates, '"prey"', "case-sensitive Linux Steam common directory lookup")
+    require(steam_registry, '"Software\\\\Valve\\\\Steam"', "Windows Steam registry root discovery")
+    require(steam_registry, '"SOFTWARE\\\\WOW6432Node\\\\Valve\\\\Steam"', "Windows WOW6432Node Steam registry root discovery")
     reject(source, '"OPENQ4_QUAKE4_PATH"', "Quake 4 install discovery")
     reject(source, '"OPENQ4_QUAKE4_ROOT"', "Quake 4 install discovery")
+    require_order(automatic, "FS_BuildExplicitEnvInstallCandidates", "FS_BuildRegistryInstallCandidates", "explicit env override precedence")
     require_order(automatic, "FS_BuildRegistryInstallCandidates", "FS_BuildKnownInstallCandidates", "CD-era discovery precedence")
     require_order(automatic, "FS_BuildKnownInstallCandidates", "FS_BuildSteamInstallCandidates", "legacy install discovery precedence")
+    require(source, 'FS_LogPathList( "Steam install discovery roots", steamRoots );', "Steam discovery logging")
+    require(source, 'FS_LogPathList( "Steam explicit library roots", explicitLibraryRoots );', "Steam discovery logging")
+    require(source, 'FS_LogPathList( "Steam library roots to probe", discoveryLibraryRoots );', "Steam discovery logging")
     require(source, 'FS_LogPathList( "Steam Prey install candidates", candidates );', "Steam discovery logging")
 
 
@@ -303,11 +337,26 @@ def validate_sdl3_input_and_lifecycle() -> None:
 
 
 def validate_menu_and_docs() -> None:
+    options_tree = read("tools/ui/retained_options_tree.py")
+    settings_rui = read("content/basepr/pak0/guis/menu/settings.rui")
     steam_deck = read("docs/user/steam-deck.md")
     input_settings = read("docs/user/input-settings.md")
     getting_started = read("docs/user/getting-started.md")
     package_readme = read("assets/release/README.html")
     qa = read("docs/dev/steam-deck-qa.md")
+
+    for token in (
+        '"in_gyro"',
+        '"in_gyroSensitivity"',
+        '"in_touchpadMode"',
+        '"in_touchpadSensitivity"',
+        '"in_touchscreen"',
+        '"in_joystickLowBatteryRumbleThreshold"',
+        '"in_joystickLowBatteryRumbleScale"',
+        '"in_joystickLowBatteryNotice"',
+    ):
+        require(options_tree, token, "Options Controls Gyro & Touchpad Deck rows")
+        require(settings_rui, token, "generated settings.rui Deck rows")
 
     for token in (
         "OPENPR06_FORCE_X11=1",
@@ -317,6 +366,7 @@ def validate_menu_and_docs() -> None:
         "in_touchpadMode",
         "in_touchscreen",
         "in_joystickLowBatteryRumbleThreshold",
+        "appmanifest_3970.acf",
     ):
         require(steam_deck + input_settings + qa, token, "Steam Deck user and QA docs")
 
@@ -325,9 +375,12 @@ def validate_menu_and_docs() -> None:
         "openPR06-steamdeck",
         "OPENPR06_STEAMDECK=1",
         "OPENPR06_FORCE_X11=1",
+        "auto-select",
+        "listControllers",
+        "Gyro & Touchpad",
     ):
         require(package_docs, token, "Steam Deck package-facing docs")
-    for token in ("openPR06-steamdeck", "OPENPR06_FORCE_X11=1", "OPENPR06_PREY_PATH", "Prey install candidates"):
+    for token in ("openPR06-steamdeck", "OPENPR06_FORCE_X11=1", "OPENPR06_PREY_PATH", "Prey install candidates", "appmanifest_3970.acf"):
         require(qa, token, "Steam Deck QA guidance")
 
 
@@ -360,21 +413,29 @@ def validate_packaging_metadata_checks() -> None:
 
 
 def validate_couch_profile() -> None:
-    """The Couch viewing profile (ui-visual-design.md 13.2) shares the platform
-    profile machinery: Big Picture (SteamTenfoot) picks it on anything but a
-    Steam Deck, and its config raises the interface, text and HUD scales."""
-    # openPR06: no couch cfg ships yet (content/baseoq4 is not imported; docs/user/display-settings.md says so).
+    """The Couch viewing profile shares the platform profile machinery:
+    Big Picture (SteamTenfoot) picks it on anything but a Steam Deck, and its
+    config raises the interface, text and HUD scales."""
+    profile = read("content/basepr/pak0/openpr06_profile_couch.cfg")
+    for token in (
+        'seta in_joystick "1"',
+        'seta ui_retainedScale "1.5"',
+        'seta ui_retainedTextScale "1.25"',
+        'seta ui_hudScale "1.25"',
+    ):
+        require(profile, token, "Couch platform profile")
     source = read("src/framework/Common.cpp")
     host_signal = function_body(source, "static bool Common_HasCouchHostSignal( void ) {")
     automatic = function_body(source, "void idCommonLocal::ApplyAutomaticPlatformProfile( void ) {")
     profile_name = function_body(source, "static idStr Common_BuildPlatformProfileConfigName( const char *profileName ) {")
-    for token in ('"OPENQ4_COUCH"', '"OPENQ4_AUTODETECT_COUCH"', '"SteamTenfoot"'):
+    for token in ('"OPENPR06_COUCH"', '"OPENPR06_AUTODETECT_COUCH"', '"OPENQ4_COUCH"', '"OPENQ4_AUTODETECT_COUCH"', '"SteamTenfoot"'):
         require(host_signal, token, "Couch host signal detection")
     require(automatic, 'com_platformProfile.SetString( "couch" );', "automatic Couch profile assignment")
     require_order(automatic, 'com_platformProfile.SetString( "steamdeck" );', "Common_HasCouchHostSignal()",
                   "a Steam Deck keeps the Handheld profile in Big Picture")
     require(profile_name, 'sanitized.Icmp( "couch" )', "platform profile allow-list")
-    require(read("tools/build/check_staged_content_edits.py"), '"openq4_profile_couch.cfg"', "stale loose profile pruning")
+    require(read("tools/build/check_staged_content_edits.py"), '"openpr06_profile_couch.cfg"', "stale loose profile pruning")
+    require(read("tools/validation/openq4_validate.py"), '"openpr06_profile_couch.cfg"', "forbidden staged loose profile check")
     require(read("docs/user/display-settings.md"), "com_platformProfile couch", "Couch profile player docs")
 
 

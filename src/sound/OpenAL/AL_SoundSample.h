@@ -330,6 +330,7 @@ protected:
 	void			WriteAllSamples( const idStr& sampleName );
 	bool			LoadGeneratedSample( const idStr& name );
 	void			WriteGeneratedSample( idFile* fileOut );
+	bool			ApplyWeaponVariantDsp( int variantIndex );
 
 	struct MS_ADPCM_decodeState_t
 	{

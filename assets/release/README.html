@@ -722,7 +722,7 @@
         <li>If openPR06 cannot find Prey, launch it with <code>+set fs_basepath "C:\path\to\Prey"</code>, pointing at the Prey root folder that contains <code>base/</code>, not at <code>base/</code> itself.</li>
       </ol>
       <h3 class="band">How openPR06 Finds Prey</h3>
-      <p>openPR06 uses the first of these locations that contains Prey's <code>base/</code> folder: an <code>fs_basepath</code> you set on the command line; the folder openPR06 was started from; on Windows, the Human Head Studios, 2K Games and 3D Realms registry keys, the <code>prey.exe</code> App Paths entry and uninstall entries; then the usual CD-era install folders such as <code>Program Files\Human Head Studios\Prey</code>, or <code>~/Games/Prey</code> on Linux.</p>
+      <p>openPR06 uses the first of these locations that contains Prey's <code>base/</code> folder: an <code>fs_basepath</code> you set on the command line; the folder openPR06 was started from; explicit <code>OPENPR06_PREY_PATH</code> / <code>OPENPR06_STEAM_ROOT</code> / <code>OPENPR06_STEAM_LIBRARY</code> overrides; on Windows, the Human Head Studios, 2K Games and 3D Realms registry keys, the <code>prey.exe</code> App Paths entry and uninstall entries; the usual CD-era install folders such as <code>Program Files\Human Head Studios\Prey</code> (or <code>~/Games/Prey</code> on Linux); and finally Steam libraries (App ID <code>3970</code> via <code>libraryfolders.vdf</code> and <code>appmanifest_3970.acf</code>) and GOG folders.</p>
       <p>Configs, saves and logs go to a per-user folder: <code>%LOCALAPPDATA%\openPR06</code> on Windows, <code>~/.local/share/openpr06</code> (or <code>$XDG_DATA_HOME/openpr06</code>) on Linux.</p>
     </section>
 
@@ -743,8 +743,8 @@
 
       <h3 class="band">Steam Deck Notes</h3>
       <ul>
-        <li>The launcher exports <code>OPENPR06_STEAMDECK=1</code> and starts the client with the <code>steamdeck</code> platform profile in windowed mode.</li>
-        <li>The profile turns on the gamepad, gyro aiming, trackpad menu control, touchscreen routing and a low-battery rumble cap. Prey's own <code>default.cfg</code> predates controller support, so bind the Deck's buttons in <strong>Options &rarr; Controls</strong> or from the console.</li>
+        <li>The launcher exports <code>OPENPR06_STEAMDECK=1</code> and starts the client with the <code>steamdeck</code> platform profile. Direct <code>openPR06-client_&lt;arch&gt;</code> launches on Steam Deck or SteamOS also auto-select the Deck profile while <code>com_platformProfile</code> is still <code>default</code>.</li>
+        <li>The profile turns on the gamepad, gyro aiming, trackpad menu control, touchscreen routing, a 125% HUD/text scale and a low-battery rumble cap. Tune all controller, gyro, touchpad, touchscreen and battery options under <strong>Options &rarr; Controls &rarr; Controller</strong> and <strong>Gyro &amp; Touchpad</strong>.</li>
         <li>Run <code>listControllers</code> from the console when reporting Deck input, battery, gyro, touchpad or touchscreen issues, and see the <a href="docs/docs/user/steam-deck.html">Steam Deck guide</a>.</li>
       </ul>
     </section>

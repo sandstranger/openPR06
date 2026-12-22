@@ -130,7 +130,7 @@ idCVar ui_controllerNotice( "ui_controllerNotice", "0", CVAR_GUI | CVAR_INTEGER 
 	"set by the session for the multiplayer HUD: 0 nothing, 1 the controller in use disconnected, 2 its battery is low, 3 it started charging", 0, 3 );
 idCVar ui_retained( "ui_retained", "1", CVAR_GUI | CVAR_BOOL | CVAR_ARCHIVE, "use the retained interface by default; 0 selects the stock interface" );
 idCVar ui_hudScale( "ui_hudScale", "1", CVAR_GUI | CVAR_FLOAT | CVAR_ARCHIVE, "retained status bar scale, independent of menus", .5f, 2.0f );
-idCVar ui_browserView( "ui_browserView", "0", CVAR_GUI | CVAR_INTEGER | CVAR_ARCHIVE, "the server browser's list: 0 rows, 1 tiles with each map's levelshot", 0, 1 );
+idCVar ui_browserView( "ui_browserView", "2", CVAR_GUI | CVAR_INTEGER | CVAR_ARCHIVE, "the server browser's list: 0 table rows, 1 compound arena banners, 2 tiled arena cards", 0, 2 );
 idCVar ui_hudSafeInset( "ui_hudSafeInset", "0", CVAR_GUI | CVAR_FLOAT | CVAR_ARCHIVE, "retained status bar safe inset in percent of viewport", 0.0f, 10.0f );
 idCVar ui_retainedCaptureLoadFade( "ui_retainedCaptureLoadFade", "0", CVAR_GUI | CVAR_BOOL | CVAR_NOCHEAT, "diagnostic: use the engine screenshot command to capture the middle and end of the retained loading fade" );
 
@@ -341,6 +341,7 @@ static const char *const RETAINED_MP_BUY_GUI = "guis/menu/mp_buy.rui";
 // openPR06: the chat line's card, which covers the game's guis/mpmsgmode.gui,
 // and the connecting screen, the client's guis/netmenu.gui retained.
 static const char *const RETAINED_MP_CHAT_GUI = "guis/menu/mp_chat.rui";
+static const char *const RETAINED_MP_MAPPICK_GUI = "guis/menu/mp_mappick.rui";
 static const char *const RETAINED_CONNECTING_GUI = "guis/menu/connecting.rui";
 static const int RETAINED_MP_BUY_ITEMS = 20;
 
@@ -5152,9 +5153,10 @@ static const char *const MAINMENU_RESET_CONTROLS_CVARS[] = {
 	"in_joystickDeadZone", "in_joystickLookDeadZone", "in_joystickLookOuterDeadZone", "in_joystickMoveDeadZone", "in_joystickMoveOuterDeadZone",
 	"in_joystickLookSensitivity", "in_joystickLookCurve",
 	"in_joystickMoveCurve", "in_joystickInvertLook", "in_promptStyle", "in_swapConfirmBack", "in_joystickTriggerThreshold",
-	"in_joystickRumble", "in_joystickRumbleScale", "in_joystickAdaptiveTriggers", "in_joystickTriggerRumble", "in_joystickDirectionalRumble", "in_joystickLight",
+	"in_joystickRumble", "in_joystickRumbleScale", "in_joystickLowBatteryRumbleThreshold", "in_joystickLowBatteryRumbleScale", "in_joystickLowBatteryNotice",
+	"in_joystickAdaptiveTriggers", "in_joystickTriggerRumble", "in_joystickDirectionalRumble", "in_joystickLight",
 	"in_gyro", "in_gyroSensitivity", "in_gyroActivation", "in_gyroSpace", "in_gyroDeadZone", "in_gyroInvertYaw", "in_gyroInvertPitch",
-	"in_gyroMenuPointer", "in_touchpadMode", "in_touchpadSensitivity"
+	"in_gyroMenuPointer", "in_touchpadMode", "in_touchpadSensitivity", "in_touchscreen"
 };
 
 static const char *const MAINMENU_RESET_VIDEO_CVARS[] = {
@@ -7438,6 +7440,9 @@ void idSessionLocal::GuiFrameEvents() {
 	// Likewise the multiplayer card, before its menu's own frame.
 	UpdateRetainedMultiplayer();
 	RetainedMultiplayerFrameEvent();
+	// openPR06: end-of-match 3-arena pick overlay during GAMEREVIEW.
+	UpdateRetainedMapPick();
+	RetainedMapPickFrameEvent();
 
 	if ( guiTest ) {
 		gui = guiTest;
@@ -8215,6 +8220,7 @@ static const retainedCreateSetting_t RETAINED_CREATE_SETTINGS[] = {
 	// off, one, two, five and ten minutes).
 	{ "createMapRotation",	"maprotation",	"g_mapRotation",			0, 3,	false },
 	{ "createMapQueue",		"mapqueue",		"g_mapQueue",				0, 1,	true },
+	{ "createMapUseBounds",	"mapbounds",	"g_mapUsePlayerBounds",		0, 1,	true },
 	{ "createItemTimers",	"itemtimers",	"si_itemTimers",			0, 2,	false },
 	{ "createTimeouts",		"timeouts",		"si_timeouts",				0, 10,	false },
 	{ "createSpectatorLock",	"spectatorlock",	"si_spectatorLock",		0, 2,	false },
@@ -8233,7 +8239,7 @@ static const retainedCreateSetting_t RETAINED_CREATE_SETTINGS[] = {
 	{ "createReadyShare",	"readyshare",	"si_warmupReadyPercentage",	0, 100,	false },	// Session_RetainedCreateValue
 	{ "createCountdown",	"countdown",	"si_countDown",				4, 30,	false },
 	{ "createRoundTime",	"roundtime",	"si_roundTimeLimit",		0, 300,	false },
-	{ "createReviewTime",	"reviewtime",	"g_gameReviewPause",		10, 60,	false },
+	{ "createReviewTime",	"reviewtime",	"g_gameReviewPause",		5, 60,	false },
 	{ "createMapPick",		"mappick",		"g_mapPick",				0, 1,	true },
 	{ "createAnnounce",		"announce",		"g_intermissionAnnounce",	0, 1,	true },
 	{ "createTimeoutLength",	"timeoutlength",	"si_timeoutLength",		10, 600,	false },
@@ -9100,6 +9106,9 @@ idUserInterface *idSessionLocal::MenuInputGUI() const {
 	if ( RetainedMultiplayerCovers() && guiRetainedMultiplayer != NULL ) {
 		return guiRetainedMultiplayer;
 	}
+	if ( RetainedMapPickActive() ) {
+		return guiRetainedMapPick;
+	}
 	return guiActive;
 }
 
@@ -9861,6 +9870,12 @@ void idSessionLocal::HandleRetainedSessionRequest( idUserInterface *gui, const c
 		// The SETTINGS page's verbs, while it presents.
 		if ( gui == guiActive ) {
 			HandleRetainedSettingsPageRequest( gui, request );
+		}
+		return;
+	}
+	if ( gui != NULL && request != NULL && gui == guiRetainedMapPick ) {
+		if ( RetainedMapPickActive() ) {
+			HandleRetainedMapPickRequest( gui, request );
 		}
 		return;
 	}
@@ -12778,7 +12793,17 @@ void idSessionLocal::OpenRetainedCreateServer() {
 	// Any levelshot the idle frames have not read yet, so browsing the maps
 	// never loads one.
 	PrecacheRetainedLevelshots( true );
+	ScanRetainedCreateCyclePresets();
+	if ( retainedCreateCycle.Count() == 0 ) {
+		const idStr activeSlug = cvarSystem->GetCVarString( "g_mapCycleFile" );
+		if ( activeSlug.Length() > 0 ) {
+			LoadRetainedCreateCycle( activeSlug.c_str() );
+		} else {
+			LoadRetainedCreateCycle( MP_MAPCYCLE_ACTIVE_SLUG );
+		}
+	}
 	PublishRetainedCreateServer( page );
+	PublishRetainedCreateCycle( page, false );
 	PublishRetainedCreateMaps( page, true );
 	SetGUI( page, NULL );
 #endif
@@ -12845,13 +12870,29 @@ void idSessionLocal::PublishRetainedCreateMaps( idUserInterface *gui, bool resca
 	if ( rescan ) {
 		const char *gametype = RETAINED_CREATE_GAMETYPES[ Session_RetainedCreateGameType() ];
 		const int count = fileSystem->GetNumMaps();
+		idStr filter = retainedCreateMapSearch;
+		filter.StripLeading( ' ' );
+		filter.StripTrailing( ' ' );
+		filter.ToLower();
 		retainedCreateMaps.Clear();
 		for ( int pass = 0; pass < 2 && retainedCreateMaps.Num() == 0; ++pass ) {
 			for ( int i = 0; i < count; ++i ) {
 				const idDict *dict = fileSystem->GetMapDecl( i );
-				if ( pass == 0 ? MapSupportsStartServerGameType( dict, gametype ) : MapSupportsAnyMPGameType( dict ) ) {
-					retainedCreateMaps.Append( i );
+				if ( !( pass == 0 ? MapSupportsStartServerGameType( dict, gametype ) : MapSupportsAnyMPGameType( dict ) ) ) {
+					continue;
 				}
+				if ( filter.Length() > 0 ) {
+					idStr pathLower = dict->GetString( "path" );
+					pathLower.ToLower();
+					const char *key = dict->GetString( "name" );
+					idStr nameLower = common->GetLanguageDict()->GetString( key[0] != '\0' ? key : dict->GetString( "path" ) );
+					nameLower.RemoveColors();
+					nameLower.ToLower();
+					if ( pathLower.Find( filter.c_str(), false ) < 0 && nameLower.Find( filter.c_str(), false ) < 0 ) {
+						continue;
+					}
+				}
+				retainedCreateMaps.Append( i );
 			}
 		}
 		retainedCreateMapSelected = retainedCreateMaps.Num() > 0 ? 0 : -1;
@@ -12868,13 +12909,23 @@ void idSessionLocal::PublishRetainedCreateMaps( idUserInterface *gui, bool resca
 	for ( int row = 0; row < RETAINED_CREATE_MAP_ROWS; ++row ) {
 		const int index = retainedCreateMapFirst + row;
 		idStr name;
+		idStr badge;
 		if ( index < retainedCreateMaps.Num() ) {
 			const idDict *dict = fileSystem->GetMapDecl( retainedCreateMaps[ index ] );
+			const char *path = dict->GetString( "path" );
 			const char *key = dict->GetString( "name" );
-			name = common->GetLanguageDict()->GetString( key[0] != '\0' ? key : dict->GetString( "path" ) );
+			name = common->GetLanguageDict()->GetString( key[0] != '\0' ? key : path );
 			name.RemoveColors();
+			int firstStep = -1;
+			const int occ = retainedCreateCycle.CountOccurrences( path, &firstStep );
+			if ( occ > 1 ) {
+				badge = va( "x%d", occ );
+			} else if ( occ == 1 && firstStep >= 0 ) {
+				badge = va( "#%d", firstStep + 1 );
+			}
 		}
 		gui->SetStateString( va( "create.map%d", row ), name.c_str() );
+		gui->SetStateString( va( "create.map%d.badge", row ), badge.c_str() );
 	}
 	idStr shot = RETAINED_LOAD_GENERIC_SHOT;
 	if ( retainedCreateMapSelected >= 0 ) {
@@ -12884,11 +12935,554 @@ void idSessionLocal::PublishRetainedCreateMaps( idUserInterface *gui, bool resca
 	} else {
 		cvarSystem->SetCVarString( "si_map", "" );
 	}
+	const int rot = idMath::ClampInt( 0, 3, cvarSystem->GetCVarInteger( "g_mapRotation" ) );
+	const char *rotText = rot == 0 ? "Same Map" : rot == 2 ? "Shuffle" : rot == 3 ? "Legacy Script" : "In Order";
+	idStr cycleSummary;
+	if ( rot == 0 ) {
+		cycleSummary = cvarSystem->GetCVarBool( "g_mapPick" ) ? "Same Map - Arena Vote" : "Same Map";
+	} else if ( rot == 3 ) {
+		cycleSummary = "Legacy Script";
+	} else if ( retainedCreateCycle.EnabledCount() > 0 ) {
+		cycleSummary = va( "%d %s - %s%s", retainedCreateCycle.EnabledCount(),
+			retainedCreateCycle.EnabledCount() == 1 ? "Arena" : "Arenas", rotText,
+			cvarSystem->GetCVarBool( "g_mapPick" ) ? " - Vote" : "" );
+	} else {
+		cycleSummary = va( "All Arenas - %s%s", rotText,
+			cvarSystem->GetCVarBool( "g_mapPick" ) ? " - Vote" : "" );
+	}
+	gui->SetStateString( "create.map_search", retainedCreateMapSearch.c_str() );
+	gui->SetStateBool( "create.map_search_active", retainedCreateMapSearch.Length() > 0 );
+	gui->SetStateString( "create.cycle_summary", cycleSummary.c_str() );
 	gui->SetStateInt( "create.map_count", retainedCreateMaps.Num() );
 	gui->SetStateInt( "create.map_first", retainedCreateMapFirst );
 	gui->SetStateInt( "create.map_selected", retainedCreateMapSelected );
 	gui->SetStateString( "create.shot", shot.c_str() );
 	gui->StateChanged( common->GetPresentationTime() );
+#endif
+}
+
+#ifndef ID_DEDICATED
+static const int RETAINED_CREATE_CYCLE_ROWS = MP_MAPCYCLE_MAX_ENTRIES;
+static const int RETAINED_CREATE_CYCLE_PRESETS_MAX = 16;
+
+struct retainedPreyCycleTemplate_t {
+	const char *	title;
+	const char *	maps[ 12 ];
+	const char *	gameTypes[ 12 ];	// empty = inherit
+	int				fragLimits[ 12 ];	// -1 = inherit
+	int				timeLimits[ 12 ];	// -1 = inherit
+};
+
+static const retainedPreyCycleTemplate_t RETAINED_PREY_CYCLE_TEMPLATES[] = {
+	{
+		"All Arenas",
+		{
+			"game/dmroadhouse", "game/dmescher", "game/dmescher2", "game/dmsalvagewalk",
+			"game/dmshuttle1", "game/dmshuttle2", "game/dmsphere", "game/dmwallwalk2",
+			"game/dmgravitylab_6", "game/dmplanes_4", "game/dmtopillogical_4", "game/dmtunnelrat_8"
+		},
+		{ "", "", "", "", "", "", "", "", "", "", "", "" },
+		{ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 },
+		{ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 }
+	},
+	{
+		"Classic Deathmatch",
+		{
+			"game/dmroadhouse", "game/dmescher", "game/dmescher2", "game/dmsalvagewalk",
+			"game/dmwallwalk2", "game/dmsphere", NULL, NULL, NULL, NULL, NULL, NULL
+		},
+		{ "deathmatch", "deathmatch", "deathmatch", "deathmatch", "deathmatch", "deathmatch", "", "", "", "", "", "" },
+		{ 20, 20, 20, 20, 20, 20, -1, -1, -1, -1, -1, -1 },
+		{ 12, 12, 12, 12, 12, 12, -1, -1, -1, -1, -1, -1 }
+	},
+	{
+		"Team Arenas",
+		{
+			"game/dmsphere", "game/dmshuttle1", "game/dmshuttle2", "game/dmgravitylab_6",
+			"game/dmplanes_4", "game/dmtunnelrat_8", NULL, NULL, NULL, NULL, NULL, NULL
+		},
+		{ "Team DM", "Team DM", "Team DM", "Team DM", "Team DM", "Team DM", "", "", "", "", "", "" },
+		{ 40, 40, 40, 40, 40, 40, -1, -1, -1, -1, -1, -1 },
+		{ 15, 15, 15, 15, 15, 15, -1, -1, -1, -1, -1, -1 }
+	},
+	{
+		"Gravity & Portals",
+		{
+			"game/dmescher", "game/dmescher2", "game/dmgravitylab_6", "game/dmplanes_4",
+			"game/dmtopillogical_4", "game/dmwallwalk2", NULL, NULL, NULL, NULL, NULL, NULL
+		},
+		{ "", "", "", "", "", "", "", "", "", "", "", "" },
+		{ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 },
+		{ -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1 }
+	},
+	{
+		"Mixed Ruleset",
+		{
+			"game/dmroadhouse", "game/dmsphere", "game/dmescher", "game/dmshuttle1",
+			"game/dmgravitylab_6", "game/dmtunnelrat_8", NULL, NULL, NULL, NULL, NULL, NULL
+		},
+		{ "deathmatch", "Team DM", "deathmatch", "Team DM", "deathmatch", "Team DM", "", "", "", "", "", "" },
+		{ 15, 30, 15, 30, 15, 30, -1, -1, -1, -1, -1, -1 },
+		{ 10, 12, 10, 12, 10, 12, -1, -1, -1, -1, -1, -1 }
+	}
+};
+static const int RETAINED_PREY_CYCLE_TEMPLATE_COUNT = static_cast<int>( sizeof( RETAINED_PREY_CYCLE_TEMPLATES ) / sizeof( RETAINED_PREY_CYCLE_TEMPLATES[0] ) );
+
+static idStr Session_MapDisplayName( const char *mapPath ) {
+	if ( mapPath == NULL || mapPath[0] == '\0' ) {
+		return idStr();
+	}
+	const int count = fileSystem->GetNumMaps();
+	for ( int i = 0; i < count; ++i ) {
+		const idDict *dict = fileSystem->GetMapDecl( i );
+		if ( dict != NULL && !idStr::Icmp( dict->GetString( "path" ), mapPath ) ) {
+			const char *key = dict->GetString( "name" );
+			idStr label = common->GetLanguageDict()->GetString( key[0] != '\0' ? key : mapPath );
+			label.RemoveColors();
+			return label;
+		}
+	}
+	const char *slash = strrchr( mapPath, '/' );
+	return idStr( slash != NULL ? slash + 1 : mapPath );
+}
+
+static bool Session_MapIsInstalled( const char *mapPath ) {
+	if ( mapPath == NULL || mapPath[0] == '\0' ) {
+		return false;
+	}
+	const int count = fileSystem->GetNumMaps();
+	for ( int i = 0; i < count; ++i ) {
+		const idDict *dict = fileSystem->GetMapDecl( i );
+		if ( dict != NULL && !idStr::Icmp( dict->GetString( "path" ), mapPath ) ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static idStr Session_FormatCycleStepMeta( const mpMapCycleEntry &step ) {
+	idStr meta;
+	if ( step.scoreLimit > 0 ) {
+		meta += va( "%df", step.scoreLimit );
+	}
+	if ( step.timeLimit > 0 ) {
+		if ( meta.Length() > 0 ) meta += " - ";
+		meta += va( "%dm", step.timeLimit );
+	}
+	if ( step.minPlayers > 0 || step.maxPlayers > 0 ) {
+		if ( meta.Length() > 0 ) meta += " - ";
+		meta += va( "%d-%dp", step.minPlayers, step.maxPlayers > 0 ? step.maxPlayers : 32 );
+	}
+	if ( !step.enabled ) {
+		if ( meta.Length() > 0 ) meta += " - ";
+		meta += "Off";
+	}
+	return meta;
+}
+#endif
+
+void idSessionLocal::ScanRetainedCreateCyclePresets() {
+#ifndef ID_DEDICATED
+	retainedCreateCycleSavedSlugs.Clear();
+	retainedCreateCycleSavedNames.Clear();
+	idFileList *files = fileSystem->ListFiles( MP_MAPCYCLE_DIR, MP_MAPCYCLE_EXT, false, false );
+	if ( files == NULL ) {
+		return;
+	}
+	for ( int i = 0; i < files->GetNumFiles(); ++i ) {
+		idStr slug = files->GetFile( i );
+		slug.StripPath();
+		slug.StripFileExtension();
+		if ( slug.Length() == 0 || !slug.Icmp( MP_MAPCYCLE_ACTIVE_SLUG ) || !mpMapCycle::IsSafeSlug( slug.c_str() ) ) {
+			continue;
+		}
+		if ( 1 + RETAINED_PREY_CYCLE_TEMPLATE_COUNT + retainedCreateCycleSavedSlugs.Num() >= RETAINED_CREATE_CYCLE_PRESETS_MAX ) {
+			break;
+		}
+		idStr title = slug;
+		void *buf = NULL;
+		const idStr rel = va( "%s/%s%s", MP_MAPCYCLE_DIR, slug.c_str(), MP_MAPCYCLE_EXT );
+		const int len = fileSystem->ReadFile( rel.c_str(), &buf, NULL );
+		if ( len > 0 && buf != NULL ) {
+			mpMapCycle parsed;
+			mpMapCycleReport report;
+			if ( parsed.Parse( static_cast<const char *>( buf ), len, report ) && parsed.Title()[0] != '\0' ) {
+				title = parsed.Title();
+			}
+			fileSystem->FreeFile( buf );
+		} else if ( buf != NULL ) {
+			fileSystem->FreeFile( buf );
+		}
+		retainedCreateCycleSavedSlugs.Append( slug );
+		retainedCreateCycleSavedNames.Append( title );
+	}
+	fileSystem->FreeFileList( files );
+#endif
+}
+
+bool idSessionLocal::LoadRetainedCreateCycle( const char *slug ) {
+#ifndef ID_DEDICATED
+	if ( slug == NULL || slug[0] == '\0' || !mpMapCycle::IsSafeSlug( slug ) ) {
+		return false;
+	}
+	const idStr rel = va( "%s/%s%s", MP_MAPCYCLE_DIR, slug, MP_MAPCYCLE_EXT );
+	void *buf = NULL;
+	const int len = fileSystem->ReadFile( rel.c_str(), &buf, NULL );
+	if ( len <= 0 || buf == NULL ) {
+		if ( buf != NULL ) {
+			fileSystem->FreeFile( buf );
+		}
+		return false;
+	}
+	mpMapCycle parsed;
+	mpMapCycleReport report;
+	const bool ok = parsed.Parse( static_cast<const char *>( buf ), len, report );
+	fileSystem->FreeFile( buf );
+	if ( !ok ) {
+		return false;
+	}
+	retainedCreateCycle = parsed;
+	retainedCreateCycleSelected = retainedCreateCycle.Count() > 0 ? 0 : -1;
+	if ( !idStr::Icmp( slug, MP_MAPCYCLE_ACTIVE_SLUG ) ) {
+		retainedCreateCycleSlug.Clear();
+		retainedCreateCyclePreset = 0;
+	} else {
+		retainedCreateCycleSlug = slug;
+		retainedCreateCyclePreset = 0;
+		for ( int i = 0; i < retainedCreateCycleSavedSlugs.Num(); ++i ) {
+			if ( !retainedCreateCycleSavedSlugs[i].Icmp( slug ) ) {
+				retainedCreateCyclePreset = 1 + RETAINED_PREY_CYCLE_TEMPLATE_COUNT + i;
+				break;
+			}
+		}
+	}
+	return true;
+#else
+	return false;
+#endif
+}
+
+bool idSessionLocal::SaveRetainedCreateCycle( const char *slug, const char *title ) {
+#ifndef ID_DEDICATED
+	if ( slug == NULL || !mpMapCycle::IsSafeSlug( slug ) ) {
+		return false;
+	}
+	if ( title != NULL && title[0] != '\0' ) {
+		retainedCreateCycle.SetTitle( title );
+	}
+	char serialized[ MP_MAPCYCLE_MAX_TEXT_BYTES ];
+	const int bytes = retainedCreateCycle.Serialize( serialized, sizeof( serialized ) );
+	if ( bytes <= 0 ) {
+		return false;
+	}
+	const idStr rel = va( "%s/%s%s", MP_MAPCYCLE_DIR, slug, MP_MAPCYCLE_EXT );
+	return fileSystem->WriteFile( rel.c_str(), serialized, bytes, "fs_savepath" ) == bytes;
+#else
+	return false;
+#endif
+}
+
+void idSessionLocal::PublishRetainedCreateCycle( idUserInterface *gui, bool rescanPresets ) {
+#ifndef ID_DEDICATED
+	if ( gui == NULL ) {
+		return;
+	}
+	if ( rescanPresets ) {
+		ScanRetainedCreateCyclePresets();
+	}
+	const int totalPresets = Min( RETAINED_CREATE_CYCLE_PRESETS_MAX, 1 + RETAINED_PREY_CYCLE_TEMPLATE_COUNT + retainedCreateCycleSavedSlugs.Num() );
+	if ( retainedCreateCyclePreset < 0 || retainedCreateCyclePreset >= totalPresets ) {
+		retainedCreateCyclePreset = 0;
+	}
+	gui->SetStateInt( "create.cycle.preset_count", totalPresets );
+	gui->SetStateInt( "create.cycle.preset", retainedCreateCyclePreset );
+	gui->SetStateString( "create.cycle.preset0", "Custom" );
+	for ( int i = 0; i < RETAINED_PREY_CYCLE_TEMPLATE_COUNT && ( 1 + i ) < RETAINED_CREATE_CYCLE_PRESETS_MAX; ++i ) {
+		gui->SetStateString( va( "create.cycle.preset%d", 1 + i ), RETAINED_PREY_CYCLE_TEMPLATES[i].title );
+	}
+	for ( int i = 0; i < retainedCreateCycleSavedNames.Num() && ( 1 + RETAINED_PREY_CYCLE_TEMPLATE_COUNT + i ) < RETAINED_CREATE_CYCLE_PRESETS_MAX; ++i ) {
+		gui->SetStateString( va( "create.cycle.preset%d", 1 + RETAINED_PREY_CYCLE_TEMPLATE_COUNT + i ), retainedCreateCycleSavedNames[i].c_str() );
+	}
+	for ( int i = totalPresets; i < RETAINED_CREATE_CYCLE_PRESETS_MAX; ++i ) {
+		gui->SetStateString( va( "create.cycle.preset%d", i ), "" );
+	}
+	const bool isSavedPreset = retainedCreateCyclePreset >= ( 1 + RETAINED_PREY_CYCLE_TEMPLATE_COUNT );
+	gui->SetStateBool( "create.cycle.can_delete", isSavedPreset );
+
+	const int count = retainedCreateCycle.Count();
+	if ( retainedCreateCycleSelected >= count ) {
+		retainedCreateCycleSelected = count - 1;
+	}
+	if ( count > 0 && retainedCreateCycleSelected < 0 ) {
+		retainedCreateCycleSelected = 0;
+	}
+	gui->SetStateInt( "create.cycle.count", count );
+	gui->SetStateInt( "create.cycle.selected", retainedCreateCycleSelected );
+	gui->SetStateString( "create.cycle.count_label",
+		count == 0 ? "All Arenas" : ( count == 1 ? "1 Step" : va( "%d Steps", count ) ) );
+
+	for ( int i = 0; i < RETAINED_CREATE_CYCLE_ROWS; ++i ) {
+		const mpMapCycleEntry *step = retainedCreateCycle.Entry( i );
+		if ( step != NULL ) {
+			const idStr name = Session_MapDisplayName( step->map );
+			const idStr meta = Session_FormatCycleStepMeta( *step );
+			int stepMode = 0;
+			if ( step->gameType[0] != '\0' ) {
+				stepMode = !idStr::Icmp( step->gameType, "Team DM" ) ? 2 : 1;
+			}
+			gui->SetStateString( va( "create.cycle%d.num", i ), va( "%02d", i + 1 ) );
+			gui->SetStateString( va( "create.cycle%d.name", i ), name.c_str() );
+			gui->SetStateString( va( "create.cycle%d.meta", i ), meta.c_str() );
+			gui->SetStateInt( va( "create.cycle%d.mode", i ), stepMode );
+			gui->SetStateBool( va( "create.cycle%d.disabled", i ), !step->enabled );
+		} else {
+			gui->SetStateString( va( "create.cycle%d.num", i ), "" );
+			gui->SetStateString( va( "create.cycle%d.name", i ), "" );
+			gui->SetStateString( va( "create.cycle%d.meta", i ), "" );
+			gui->SetStateInt( va( "create.cycle%d.mode", i ), 0 );
+			gui->SetStateBool( va( "create.cycle%d.disabled", i ), false );
+		}
+	}
+
+	const mpMapCycleEntry *sel = retainedCreateCycle.Entry( retainedCreateCycleSelected );
+	if ( sel != NULL ) {
+		int gtChoice = 0;
+		if ( sel->gameType[0] != '\0' ) {
+			gtChoice = !idStr::Icmp( sel->gameType, "Team DM" ) ? 2 : 1;
+		}
+		gui->SetStateString( "create.step.map", Session_MapDisplayName( sel->map ).c_str() );
+		gui->SetStateInt( "create.step.gametype", gtChoice );
+		gui->SetStateInt( "create.step.fraglimit", sel->scoreLimit >= 0 ? sel->scoreLimit : 0 );
+		gui->SetStateInt( "create.step.timelimit", sel->timeLimit >= 0 ? sel->timeLimit : 0 );
+		gui->SetStateInt( "create.step.minplayers", sel->minPlayers );
+		gui->SetStateInt( "create.step.maxplayers", sel->maxPlayers );
+		gui->SetStateBool( "create.step.enabled", sel->enabled );
+	} else {
+		gui->SetStateString( "create.step.map", "" );
+		gui->SetStateInt( "create.step.gametype", 0 );
+		gui->SetStateInt( "create.step.fraglimit", 0 );
+		gui->SetStateInt( "create.step.timelimit", 0 );
+		gui->SetStateInt( "create.step.minplayers", 0 );
+		gui->SetStateInt( "create.step.maxplayers", 0 );
+		gui->SetStateBool( "create.step.enabled", true );
+	}
+	gui->StateChanged( common->GetPresentationTime() );
+#endif
+}
+
+bool idSessionLocal::HandleRetainedCreateCycleRequest( idUserInterface *gui, const char *request ) {
+#ifndef ID_DEDICATED
+	if ( gui == NULL || request == NULL ) {
+		return false;
+	}
+	if ( !idStr::Icmp( request, "createMapSearch" ) ) {
+		retainedCreateMapSearch = Session_RetainedCreateText( gui, "create.map_search", 40 );
+		PublishRetainedCreateMaps( gui, true );
+		return true;
+	}
+	if ( !idStr::Icmp( request, "createMapSearchClear" ) ) {
+		retainedCreateMapSearch.Clear();
+		PublishRetainedCreateMaps( gui, true );
+		return true;
+	}
+	if ( !idStr::Icmpn( request, "createCyclePreset ", 18 ) ) {
+		const int idx = atoi( request + 18 );
+		const int totalPresets = 1 + RETAINED_PREY_CYCLE_TEMPLATE_COUNT + retainedCreateCycleSavedSlugs.Num();
+		if ( idx < 0 || idx >= totalPresets ) {
+			return true;
+		}
+		retainedCreateCyclePreset = idx;
+		if ( idx == 0 ) {
+			retainedCreateCycleSlug.Clear();
+		} else if ( idx <= RETAINED_PREY_CYCLE_TEMPLATE_COUNT ) {
+			const retainedPreyCycleTemplate_t &tpl = RETAINED_PREY_CYCLE_TEMPLATES[ idx - 1 ];
+			retainedCreateCycle.Clear();
+			retainedCreateCycle.SetTitle( tpl.title );
+			retainedCreateCycleSlug.Clear();
+			for ( int m = 0; m < 12 && tpl.maps[m] != NULL; ++m ) {
+				if ( !Session_MapIsInstalled( tpl.maps[m] ) ) {
+					continue;
+				}
+				mpMapCycleEntry entry;
+				entry.Clear();
+				mpMapCycle::NormalizeMapToken( tpl.maps[m], entry.map );
+				if ( tpl.gameTypes[m][0] != '\0' ) {
+					idStr::Copynz( entry.gameType, tpl.gameTypes[m], sizeof( entry.gameType ) );
+				}
+				entry.scoreLimit = tpl.fragLimits[m];
+				entry.timeLimit = tpl.timeLimits[m];
+				retainedCreateCycle.Append( entry );
+			}
+			retainedCreateCycleSelected = retainedCreateCycle.Count() > 0 ? 0 : -1;
+			SaveRetainedCreateCycle( MP_MAPCYCLE_ACTIVE_SLUG, tpl.title );
+		} else {
+			const int savedIdx = idx - 1 - RETAINED_PREY_CYCLE_TEMPLATE_COUNT;
+			if ( savedIdx >= 0 && savedIdx < retainedCreateCycleSavedSlugs.Num() ) {
+				LoadRetainedCreateCycle( retainedCreateCycleSavedSlugs[ savedIdx ].c_str() );
+			}
+		}
+		PublishRetainedCreateCycle( gui, false );
+		PublishRetainedCreateMaps( gui, false );
+		return true;
+	}
+	const auto markCustomAndPersist = [&]() {
+		retainedCreateCyclePreset = 0;
+		retainedCreateCycleSlug.Clear();
+		SaveRetainedCreateCycle( MP_MAPCYCLE_ACTIVE_SLUG, retainedCreateCycle.Title()[0] != '\0' ? retainedCreateCycle.Title() : "Custom Cycle" );
+	};
+	if ( !idStr::Icmp( request, "createCycleAdd" ) || !idStr::Icmp( request, "createCycleAddSelected" ) ) {
+		int mapIdx = retainedCreateMapSelected;
+		if ( !idStr::Icmp( request, "createCycleAdd" ) ) {
+			const int row = gui->State().GetInt( "create.cycle.add_pick", "-1" );
+			if ( row >= 0 && ( retainedCreateMapFirst + row ) < retainedCreateMaps.Num() ) {
+				mapIdx = retainedCreateMapFirst + row;
+			}
+		}
+		if ( mapIdx >= 0 && mapIdx < retainedCreateMaps.Num() ) {
+			const idDict *dict = fileSystem->GetMapDecl( retainedCreateMaps[ mapIdx ] );
+			if ( dict != NULL ) {
+				const int added = retainedCreateCycle.AppendMap( dict->GetString( "path" ) );
+				if ( added >= 0 ) {
+					retainedCreateCycleSelected = added;
+					markCustomAndPersist();
+				}
+			}
+		}
+		PublishRetainedCreateCycle( gui, false );
+		PublishRetainedCreateMaps( gui, false );
+		return true;
+	}
+	if ( !idStr::Icmp( request, "createCycleSelect" ) ) {
+		const int step = gui->State().GetInt( "create.cycle.pick", "-1" );
+		if ( step >= 0 && step < retainedCreateCycle.Count() ) {
+			retainedCreateCycleSelected = step;
+			PublishRetainedCreateCycle( gui, false );
+		}
+		return true;
+	}
+	if ( !idStr::Icmp( request, "createCycleRemove" ) ) {
+		if ( retainedCreateCycleSelected >= 0 && retainedCreateCycle.Remove( retainedCreateCycleSelected ) ) {
+			if ( retainedCreateCycleSelected >= retainedCreateCycle.Count() ) {
+				retainedCreateCycleSelected = retainedCreateCycle.Count() - 1;
+			}
+			markCustomAndPersist();
+			PublishRetainedCreateCycle( gui, false );
+			PublishRetainedCreateMaps( gui, false );
+		}
+		return true;
+	}
+	if ( !idStr::Icmp( request, "createCycleUp" ) ) {
+		if ( retainedCreateCycleSelected > 0 && retainedCreateCycle.Move( retainedCreateCycleSelected, retainedCreateCycleSelected - 1 ) ) {
+			--retainedCreateCycleSelected;
+			markCustomAndPersist();
+			PublishRetainedCreateCycle( gui, false );
+			PublishRetainedCreateMaps( gui, false );
+		}
+		return true;
+	}
+	if ( !idStr::Icmp( request, "createCycleDown" ) ) {
+		if ( retainedCreateCycleSelected >= 0 && retainedCreateCycleSelected + 1 < retainedCreateCycle.Count() &&
+			retainedCreateCycle.Move( retainedCreateCycleSelected, retainedCreateCycleSelected + 1 ) ) {
+			++retainedCreateCycleSelected;
+			markCustomAndPersist();
+			PublishRetainedCreateCycle( gui, false );
+			PublishRetainedCreateMaps( gui, false );
+		}
+		return true;
+	}
+	if ( !idStr::Icmp( request, "createCycleDuplicate" ) ) {
+		const int dup = retainedCreateCycle.Duplicate( retainedCreateCycleSelected );
+		if ( dup >= 0 ) {
+			retainedCreateCycleSelected = dup;
+			markCustomAndPersist();
+			PublishRetainedCreateCycle( gui, false );
+			PublishRetainedCreateMaps( gui, false );
+		}
+		return true;
+	}
+	if ( !idStr::Icmp( request, "createCycleShuffle" ) ) {
+		if ( retainedCreateCycle.Count() >= 2 ) {
+			retainedCreateCycle.Shuffle( static_cast<uint32_t>( common->GetPresentationTime() ^ 0x9e3779b9u ) );
+			markCustomAndPersist();
+			PublishRetainedCreateCycle( gui, false );
+			PublishRetainedCreateMaps( gui, false );
+		}
+		return true;
+	}
+	if ( !idStr::Icmp( request, "createCycleClear" ) ) {
+		retainedCreateCycle.Clear();
+		retainedCreateCycleSelected = -1;
+		retainedCreateCyclePreset = 0;
+		retainedCreateCycleSlug.Clear();
+		SaveRetainedCreateCycle( MP_MAPCYCLE_ACTIVE_SLUG, "" );
+		PublishRetainedCreateCycle( gui, false );
+		PublishRetainedCreateMaps( gui, false );
+		return true;
+	}
+	if ( !idStr::Icmp( request, "createCycleStepApply" ) ) {
+		mpMapCycleEntry *step = retainedCreateCycle.EntryMutable( retainedCreateCycleSelected );
+		if ( step != NULL ) {
+			const int gtChoice = idMath::ClampInt( 0, 2, gui->State().GetInt( "create.step.gametype" ) );
+			if ( gtChoice == 1 ) {
+				idStr::Copynz( step->gameType, OPENPR06_SI_GAMETYPE_DEATHMATCH, sizeof( step->gameType ) );
+			} else if ( gtChoice == 2 ) {
+				idStr::Copynz( step->gameType, "Team DM", sizeof( step->gameType ) );
+			} else {
+				step->gameType[0] = '\0';
+			}
+			const int fl = idMath::ClampInt( 0, MP_MAPCYCLE_MAX_SCORE_LIMIT, gui->State().GetInt( "create.step.fraglimit" ) );
+			const int tl = idMath::ClampInt( 0, MP_MAPCYCLE_MAX_TIME_LIMIT, gui->State().GetInt( "create.step.timelimit" ) );
+			int minP = idMath::ClampInt( 0, MP_MAPCYCLE_MAX_PLAYERS, gui->State().GetInt( "create.step.minplayers" ) );
+			int maxP = idMath::ClampInt( 0, MP_MAPCYCLE_MAX_PLAYERS, gui->State().GetInt( "create.step.maxplayers" ) );
+			if ( maxP > 0 && minP > maxP ) {
+				minP = maxP;
+			}
+			step->scoreLimit = ( fl > 0 ) ? fl : -1;
+			step->timeLimit = ( tl > 0 ) ? tl : -1;
+			step->minPlayers = minP;
+			step->maxPlayers = maxP;
+			step->enabled = gui->State().GetBool( "create.step.enabled", "1" );
+			markCustomAndPersist();
+			PublishRetainedCreateCycle( gui, false );
+			PublishRetainedCreateMaps( gui, false );
+		}
+		return true;
+	}
+	if ( !idStr::Icmp( request, "createCycleSave" ) ) {
+		const idStr rawName = Session_RetainedCreateText( gui, "create.cycle.save_name", MP_MAPCYCLE_NAME_BYTES - 1 );
+		char slug[ MP_MAPCYCLE_NAME_BYTES ];
+		if ( mpMapCycle::SanitizeSlug( rawName.c_str(), slug ) && idStr::Icmp( slug, MP_MAPCYCLE_ACTIVE_SLUG ) != 0 ) {
+			if ( SaveRetainedCreateCycle( slug, rawName.c_str() ) ) {
+				retainedCreateCycleSlug = slug;
+				ScanRetainedCreateCyclePresets();
+				retainedCreateCyclePreset = 0;
+				for ( int i = 0; i < retainedCreateCycleSavedSlugs.Num(); ++i ) {
+					if ( !retainedCreateCycleSavedSlugs[i].Icmp( slug ) ) {
+						retainedCreateCyclePreset = 1 + RETAINED_PREY_CYCLE_TEMPLATE_COUNT + i;
+						break;
+					}
+				}
+				gui->SetStateString( "create.cycle.save_name", "" );
+				PublishRetainedCreateCycle( gui, false );
+			}
+		}
+		return true;
+	}
+	if ( !idStr::Icmp( request, "createCycleDelete" ) ) {
+		const int savedIdx = retainedCreateCyclePreset - 1 - RETAINED_PREY_CYCLE_TEMPLATE_COUNT;
+		if ( savedIdx >= 0 && savedIdx < retainedCreateCycleSavedSlugs.Num() ) {
+			const idStr rel = va( "%s/%s%s", MP_MAPCYCLE_DIR, retainedCreateCycleSavedSlugs[ savedIdx ].c_str(), MP_MAPCYCLE_EXT );
+			fileSystem->RemoveFile( rel.c_str() );
+			retainedCreateCycleSlug.Clear();
+			retainedCreateCyclePreset = 0;
+			PublishRetainedCreateCycle( gui, true );
+			PublishRetainedCreateMaps( gui, false );
+		}
+		return true;
+	}
+	return false;
+#else
+	return false;
 #endif
 }
 
@@ -12954,8 +13548,24 @@ void idSessionLocal::HandleRetainedCreateServerRequest( idUserInterface *gui, co
 	}
 	if ( !idStr::Icmp( request, "createStart" ) ) {
 		Session_SyncRetainedCreateProfile();
-		cvarSystem->SetCVarString( "si_gameType", RETAINED_CREATE_GAMETYPES[ Session_RetainedCreateGameType() ], CVAR_ARCHIVE );
+		const char *chosenGameType = RETAINED_CREATE_GAMETYPES[ Session_RetainedCreateGameType() ];
+		cvarSystem->SetCVarString( "si_gameType", !idStr::Icmp( chosenGameType, "Team DM" ) ? "Team DM" : OPENPR06_SI_GAMETYPE_DEATHMATCH, CVAR_ARCHIVE );
+		const int rot = idMath::ClampInt( 0, 3, cvarSystem->GetCVarInteger( "g_mapRotation" ) );
+		cvarSystem->SetCVarBool( "g_runMapCycle", rot != 0, CVAR_ARCHIVE );
+		if ( ( rot == 1 || rot == 2 ) && retainedCreateCycle.EnabledCount() > 0 ) {
+			if ( retainedCreateCycleSlug.Length() > 0 ) {
+				cvarSystem->SetCVarString( "g_mapCycleFile", retainedCreateCycleSlug.c_str(), CVAR_ARCHIVE );
+			} else {
+				SaveRetainedCreateCycle( MP_MAPCYCLE_ACTIVE_SLUG, retainedCreateCycle.Title()[0] != '\0' ? retainedCreateCycle.Title() : "Custom Cycle" );
+				cvarSystem->SetCVarString( "g_mapCycleFile", MP_MAPCYCLE_ACTIVE_SLUG, CVAR_ARCHIVE );
+			}
+		} else {
+			cvarSystem->SetCVarString( "g_mapCycleFile", "", CVAR_ARCHIVE );
+		}
 		StartMenuServer();
+		return;
+	}
+	if ( HandleRetainedCreateCycleRequest( gui, request ) ) {
 		return;
 	}
 	if ( !idStr::Icmp( request, "createResetDefaults" ) ) {
@@ -13066,6 +13676,10 @@ void idSessionLocal::HandleRetainedCreateServerRequest( idUserInterface *gui, co
 		}
 		Session_SyncRetainedHordeWaveBounds( setting.cvar, value );
 		PublishRetainedCreateServer( gui );
+		if ( !idStr::Icmp( setting.cvar, "g_mapRotation" ) || !idStr::Icmp( setting.cvar, "g_mapPick" ) ) {
+			cvarSystem->SetCVarBool( "g_runMapCycle", cvarSystem->GetCVarInteger( "g_mapRotation" ) != 0, CVAR_ARCHIVE );
+			PublishRetainedCreateMaps( gui, false );
+		}
 		return;
 	}
 	common->Warning( "retained UI: unhandled Create Server request '%s'", request );
@@ -13185,6 +13799,22 @@ static int Session_NetworkQualityBars( int ping, float lossPercent ) {
 	}
 	return Max( 1, bars );
 }
+
+// Game-mode icon selector for retained menus: 1 = Deathmatch, 2 = Team DM, 0 = other/unknown.
+static int Session_RetainedGameModeIcon( const char *gameType ) {
+	if ( gameType == NULL || gameType[0] == '\0' ) {
+		return 0;
+	}
+	if ( !idStr::Icmp( gameType, "Team DM" ) || !idStr::Icmp( gameType, "TDM" ) ||
+		!idStr::Icmp( gameType, "Team Deathmatch" ) ) {
+		return 2;
+	}
+	if ( !idStr::Icmp( gameType, "deathmatch" ) || !idStr::Icmp( gameType, "DM" ) ||
+		!idStr::Icmp( gameType, "Deathmatch" ) ) {
+		return 1;
+	}
+	return 0;
+}
 #endif
 
 void idSessionLocal::PublishRetainedJoinGame( idUserInterface *gui ) {
@@ -13238,37 +13868,51 @@ void idSessionLocal::PublishRetainedJoinGame( idUserInterface *gui ) {
 	}
 	retainedJoinFirst = idMath::ClampInt( 0, Max( 0, count - 1 ) / RETAINED_JOIN_ROWS * RETAINED_JOIN_ROWS, retainedJoinFirst );
 	retainedJoinRowAddresses.SetNum( RETAINED_JOIN_ROWS );
+	idStrList precachedRowShots;
 	for ( int row = 0; row < RETAINED_JOIN_ROWS; ++row ) {
 		const int index = retainedJoinFirst + row;
 		const networkServer_t *server = index < count ? &servers[ retainedJoinServers[ index ] ] : NULL;
 		retainedJoinRowAddresses[ row ] = server != NULL ? Sys_NetAdrToString( server->adr ) : "";
 		idStr name, ping, players, type, map;
+		int clients = 0, maxPlayers = 0;
 		if ( server != NULL ) {
 			name = Session_RetainedColoredText( server->serverInfo.GetString( "si_name" ), 96, 1 );
 			if ( name.Length() == 0 ) {
 				name = Sys_NetAdrToString( server->adr );
 			}
 			ping = va( "%d", Max( 0, server->ping ) );
-			players = va( "%d/%d", idMath::ClampInt( 0, MAX_ASYNC_CLIENTS, server->clients ),
-				idMath::ClampInt( 0, MAX_ASYNC_CLIENTS, server->serverInfo.GetInt( "si_maxPlayers" ) ) );
+			clients = idMath::ClampInt( 0, MAX_ASYNC_CLIENTS, server->clients );
+			maxPlayers = idMath::ClampInt( 0, MAX_ASYNC_CLIENTS, server->serverInfo.GetInt( "si_maxPlayers" ) );
+			players = va( "%d/%d", clients, maxPlayers );
 			type = Session_RetainedPlayerText( idServerScan::MatchTypeName( server->serverInfo ).c_str(), 64, 1 );
 			map = Session_RetainedPlayerText( server->serverInfo.GetString( "si_mapName" ), 64, 1 );
 		}
+		const float fill = maxPlayers > 0 ? idMath::ClampFloat( 0.0f, 1.0f, static_cast<float>( clients ) / static_cast<float>( maxPlayers ) ) : 0.0f;
+		const int occ = server == NULL || clients <= 0 ? 0 : ( maxPlayers > 0 && clients >= maxPlayers ) ? 3 : fill >= 0.8f ? 2 : 1;
 		gui->SetStateBool( va( "join.row%d.fav", row ), server != NULL && servers.IsFavoriteServer( retainedJoinServers[ index ] ) );
 		gui->SetStateBool( va( "join.row%d.lock", row ), server != NULL && server->serverInfo.GetBool( "si_usePass" ) );
 		gui->SetStateBool( va( "join.row%d.ded", row ), server != NULL && server->serverInfo.GetInt( "net_serverDedicated" ) != 0 );
 		gui->SetStateBool( va( "join.row%d.rep", row ), server != NULL && server->serverInfo.GetBool( "si_repeater" ) );
-		// The row's levelshot, which the list's tiles show (ui_browserView 1);
-		// the rows look none up.
+		// The row's levelshot, shown by Compound (1) and Tiled (2) views; Table (0) looks none up.
 		const char *rowMap = server != NULL ? server->serverInfo.GetString( "si_map" ) : "";
-		gui->SetStateString( va( "join.row%d.shot", row ), server == NULL || ui_browserView.GetInteger() != 1 ? "" :
-			idServerScan::ValidMapPath( rowMap ) ? RetainedPauseShot( rowMap ).c_str() : "gfx/guis/loadscreens/generic" );
+		const idStr rowShot = server == NULL || ui_browserView.GetInteger() == 0 ? idStr() :
+			( idServerScan::ValidMapPath( rowMap ) ? RetainedPauseShot( rowMap ) : idStr( RETAINED_LOAD_GENERIC_SHOT ) );
+		if ( rowShot.Length() > 0 && precachedRowShots.FindIndex( rowShot ) < 0 ) {
+			precachedRowShots.Append( rowShot );
+			UI_RetainedPrecacheImage( rowShot.c_str() );
+		}
+		gui->SetStateString( va( "join.row%d.shot", row ), rowShot.c_str() );
+		gui->SetStateString( va( "join.row%d.address", row ), retainedJoinRowAddresses[ row ].c_str() );
+		gui->SetStateFloat( va( "join.row%d.fill", row ), fill );
+		gui->SetStateInt( va( "join.row%d.occ", row ), occ );
 		gui->SetStateString( va( "join.row%d.name", row ), name.c_str() );
 		gui->SetStateString( va( "join.row%d.ping", row ), ping.c_str() );
 		// The browser hears no packet loss, so the ping alone sets the bars.
 		gui->SetStateInt( va( "join.row%d.quality", row ), server != NULL ? Session_NetworkQualityBars( Max( 0, server->ping ), 0.0f ) : 0 );
 		gui->SetStateString( va( "join.row%d.players", row ), players.c_str() );
 		gui->SetStateString( va( "join.row%d.type", row ), type.c_str() );
+		gui->SetStateInt( va( "join.row%d.mode", row ), server != NULL ?
+			Session_RetainedGameModeIcon( server->serverInfo.GetString( "si_gameType" ) ) : 0 );
 		gui->SetStateString( va( "join.row%d.map", row ), map.c_str() );
 	}
 	// The chosen server's levelshot, looked up again only when its map
@@ -13281,7 +13925,7 @@ void idSessionLocal::PublishRetainedJoinGame( idUserInterface *gui ) {
 		retainedJoinShot.Clear();
 	} else if ( retainedJoinShot.Length() == 0 || retainedJoinShotMap.Cmp( chosenMap ) != 0 ) {
 		retainedJoinShotMap = chosenMap;
-		retainedJoinShot = idServerScan::ValidMapPath( chosenMap ) ? RetainedPauseShot( chosenMap ) : idStr( "gfx/guis/loadscreens/generic" );
+		retainedJoinShot = idServerScan::ValidMapPath( chosenMap ) ? RetainedPauseShot( chosenMap ) : idStr( RETAINED_LOAD_GENERIC_SHOT );
 		UI_RetainedPrecacheImage( retainedJoinShot.c_str() );
 	}
 	gui->SetStateString( "join.shot", chosen >= 0 ? retainedJoinShot.c_str() : RETAINED_LOAD_GENERIC_SHOT );
@@ -13298,6 +13942,8 @@ void idSessionLocal::PublishRetainedJoinGame( idUserInterface *gui ) {
 		gui->SetStateString( "join.sel.map", info != NULL ? Session_RetainedPlayerText( info->GetString( "si_mapName" ), 64, 1 ).c_str() : "" );
 		gui->SetStateString( "join.sel.type", info != NULL ?
 			Session_RetainedPlayerText( idServerScan::MatchTypeName( *info ).c_str(), 64, 1 ).c_str() : "" );
+		gui->SetStateInt( "join.sel.mode", info != NULL ?
+			Session_RetainedGameModeIcon( info->GetString( "si_gameType" ) ) : 0 );
 		gui->SetStateString( "join.sel.players", server != NULL ? va( "%d/%d", idMath::ClampInt( 0, MAX_ASYNC_CLIENTS, server->clients ),
 			idMath::ClampInt( 0, MAX_ASYNC_CLIENTS, info->GetInt( "si_maxPlayers" ) ) ) : "" );
 		gui->SetStateString( "join.sel.address", server != NULL ? Sys_NetAdrToString( server->adr ) : "" );
@@ -13614,10 +14260,14 @@ void idSessionLocal::UpdateOnScreenKeyboard() {
 		}
 		return;
 	}
-	// In a headset the system's own screen keyboard would open on the desktop
-	// no one is looking at: the laser pointer types on this one (VR-09).
+	// In a headset (or VR interface variant) the system's own screen keyboard
+	// would open on the desktop no one is looking at: the laser pointer types
+	// on this one (VR-09). Touch devices without a system keyboard use it too.
+	const openq4::ui::InterfaceVariant variant = RetainedUI_InterfaceVariant();
 	const bool wanted = edit != 0 && ( mode == 2 || VR_HasInputFocus() ||
-		( ( idKeyInput::LastInputWasController() || idKeyInput::LastPointerWasTouch() ) && !Sys_HasScreenKeyboardSupport() ) );
+		variant == openq4::ui::InterfaceVariant::Vr ||
+		( ( idKeyInput::LastInputWasController() || idKeyInput::LastPointerWasTouch() ||
+			variant == openq4::ui::InterfaceVariant::Touch ) && !Sys_HasScreenKeyboardSupport() ) );
 	if ( !wanted ) {
 		if ( oskOwner != NULL ) {
 			oskOwner = NULL;
@@ -14542,7 +15192,17 @@ void idSessionLocal::PublishRetainedMultiPrey( idUserInterface *page ) {
 	// Any levelshot the idle frames have not read yet, so browsing the maps
 	// never loads one.
 	PrecacheRetainedLevelshots( true );
+	ScanRetainedCreateCyclePresets();
+	if ( retainedCreateCycle.Count() == 0 ) {
+		const idStr activeSlug = cvarSystem->GetCVarString( "g_mapCycleFile" );
+		if ( activeSlug.Length() > 0 ) {
+			LoadRetainedCreateCycle( activeSlug.c_str() );
+		} else {
+			LoadRetainedCreateCycle( MP_MAPCYCLE_ACTIVE_SLUG );
+		}
+	}
 	PublishRetainedCreateServer( page );
+	PublishRetainedCreateCycle( page, false );
 	PublishRetainedCreateMaps( page, true );
 	page->SetStateString( "join.address", "" );
 	page->SetStateString( "join.addressError", "" );
@@ -15406,6 +16066,8 @@ void idSessionLocal::ReleaseRetainedLevelGuis() {
 
 	releaseGui( guiLoading );
 	releaseGui( guiRetainedEscape );
+	releaseGui( guiRetainedMapPick );
+	retainedMapPickOpen = false;
 	releaseGui( guiRetainedWelcome );
 	releaseGui( guiRetainedSummary );
 	releaseGui( guiRetainedBuy );
@@ -15897,6 +16559,7 @@ void idSessionLocal::UpdateRetainedMultiplayer() {
 			(void)game->HandleGuiCommands( "MAPScan" );
 			card->SetStateString( "mp.name", cvarSystem->GetCVarString( "ui_name" ) );
 			card->SetStateString( "mp.chat.text", "" );
+			PreyGame_HandleMainMenuCommands( "retainedMultiplayerState", card );
 			Session_MirrorPreyGameMenu( guiActive, card );
 			// Prey's game draws its menu itself, over the match
 			// (idMultiplayerGame::Draw): the card hides the stock windows and
@@ -15954,10 +16617,24 @@ void idSessionLocal::UpdateRetainedMultiplayer() {
 	if ( retainedSummaryTyping && retainedMultiplayerSummary && guiRetainedMultiplayer->State().GetInt( "card.tab" ) != 0 ) {
 		EndRetainedSummaryChat( false );
 	}
+	const idStr prevRotNext = guiRetainedMultiplayer->State().GetString( "mp.rot.next_path" );
+	const int prevRotNextMode = guiRetainedMultiplayer->State().GetInt( "mp.rot.next_mode" );
+	const idStr prevRotQueue = guiRetainedMultiplayer->State().GetString( "mp.rot.queue_text" );
+	const idStr prevRotBadge = guiRetainedMultiplayer->State().GetString( "mp.rot.badge" );
+	const int prevCurMode = guiRetainedMultiplayer->State().GetInt( "mp.cur.mode" );
+	const int prevVoteYes = guiRetainedMultiplayer->State().GetInt( "mp.vote.yes" );
+	const int prevVoteNo = guiRetainedMultiplayer->State().GetInt( "mp.vote.no" );
 	PreyGame_HandleMainMenuCommands( "retainedMultiplayerState", guiRetainedMultiplayer );
+	bool stateChanged = prevRotNext.Cmp( guiRetainedMultiplayer->State().GetString( "mp.rot.next_path" ) ) != 0 ||
+		prevRotNextMode != guiRetainedMultiplayer->State().GetInt( "mp.rot.next_mode" ) ||
+		prevRotQueue.Cmp( guiRetainedMultiplayer->State().GetString( "mp.rot.queue_text" ) ) != 0 ||
+		prevRotBadge.Cmp( guiRetainedMultiplayer->State().GetString( "mp.rot.badge" ) ) != 0 ||
+		prevCurMode != guiRetainedMultiplayer->State().GetInt( "mp.cur.mode" ) ||
+		prevVoteYes != guiRetainedMultiplayer->State().GetInt( "mp.vote.yes" ) ||
+		prevVoteNo != guiRetainedMultiplayer->State().GetInt( "mp.vote.no" );
 	if ( !retainedMultiplayerSummary && !retainedMultiplayerBuy && Session_IsGameMenu( guiActive ) &&
-			Session_MirrorPreyGameMenu( guiActive, guiRetainedMultiplayer ) ) {
-		// openPR06: what the game changed on its stock menu.
+			( Session_MirrorPreyGameMenu( guiActive, guiRetainedMultiplayer ) || stateChanged ) ) {
+		// openPR06: what the game changed on its stock menu or map rotation/vote state.
 		guiRetainedMultiplayer->SetStateInt( "mp.revision", guiRetainedMultiplayer->State().GetInt( "mp.revision" ) + 1 );
 	}
 	const int revision = guiRetainedMultiplayer->State().GetInt( "mp.revision" );
@@ -15986,11 +16663,12 @@ void idSessionLocal::RetireRetainedMultiplayer( bool release ) {
 	}
 	const int now = common->GetPresentationTime();
 	guiRetainedMultiplayer = NULL;
+	const bool isChatLine = retainedMultiplayerTarget != NULL && Session_IsChatLine( retainedMultiplayerTarget );
 	if ( retainedMultiplayerTarget != NULL && Session_IsGameMenu( retainedMultiplayerTarget ) ) {
 		// openPR06: the stock menu the card hid (see UpdateRetainedMultiplayer).
 		retainedMultiplayerTarget->SetPresentationValue( "BoxParent::visible", "1", false );
 		retainedMultiplayerTarget->SetPresentationValue( "Desktop::hideCursor", "0", false );
-	} else if ( retainedMultiplayerTarget != NULL && Session_IsChatLine( retainedMultiplayerTarget ) ) {
+	} else if ( isChatLine ) {
 		retainedMultiplayerTarget->SetPresentationValue( "MessageMode::visible", "1", false );
 		retainedMultiplayerTarget->SetPresentationValue( "Desktop::hideCursor", "0", false );
 	}
@@ -16002,7 +16680,7 @@ void idSessionLocal::RetireRetainedMultiplayer( bool release ) {
 		PreyGame_HandleMainMenuCommands( "retainedMultiplayerUncover", card );
 	}
 	card->Activate( false, now );
-	if ( release && mapSpawned && guiActive == NULL ) {
+	if ( release && mapSpawned && guiActive == NULL && !isChatLine ) {
 		card->HandleNamedEvent( "release" );
 		guiRetainedReleasing = card;
 		retainedReleaseUntil = now + RETAINED_RELEASE_MSEC;
@@ -16025,6 +16703,183 @@ void idSessionLocal::RetainedMultiplayerFrameEvent() {
 	}
 }
 
+/*
+===============
+openPR06: End-of-Match 3-Arena Pick overlay (guis/menu/mp_mappick.rui).
+Presents automatically during GAMEREVIEW when g_mapPick offers 2 or 3 next
+arena candidates, showing final match results alongside clickable arena cards.
+===============
+*/
+bool idSessionLocal::RetainedMapPickActive() const {
+#ifdef ID_DEDICATED
+	return false;
+#else
+	return guiRetainedMapPick != NULL && retainedMapPickOpen && mapSpawned &&
+		( idAsyncNetwork::server.IsActive() || idAsyncNetwork::client.IsActive() ) &&
+		guiActive == NULL && guiTest == NULL && !RetainedUI_IsOpen() &&
+		( console == NULL || !console->Active() );
+#endif
+}
+
+void idSessionLocal::RetireRetainedMapPick() {
+#ifndef ID_DEDICATED
+	if ( !retainedMapPickOpen ) {
+		return;
+	}
+	retainedMapPickOpen = false;
+	if ( guiRetainedMapPick != NULL ) {
+		guiRetainedMapPick->Activate( false, common->GetPresentationTime() );
+	}
+#endif
+}
+
+void idSessionLocal::UpdateRetainedMapPick() {
+#ifndef ID_DEDICATED
+	if ( !Session_RetainedScreensEnabled() || !mapSpawned || !IsMultiplayer() || game == NULL ||
+			guiTest != NULL || RetainedUI_IsOpen() || retainedStock.FindIndex( RETAINED_MP_MAPPICK_GUI ) >= 0 ) {
+		RetireRetainedMapPick();
+		return;
+	}
+	if ( guiRetainedMapPick != NULL && UI_RetainedViewFailed( guiRetainedMapPick ) ) {
+		common->Warning( "retained UI: '%s' stopped drawing", RETAINED_MP_MAPPICK_GUI );
+		retainedStock.AddUnique( RETAINED_MP_MAPPICK_GUI );
+		guiRetainedMapPick = NULL;
+		retainedMapPickOpen = false;
+		return;
+	}
+	// Quick check via serverInfo before allocating the retained GUI document.
+	const char *pickCsv = mapSpawnData.serverInfo.GetString( "si_mapPick" );
+	if ( !retainedMapPickOpen && ( pickCsv == NULL || strchr( pickCsv, ';' ) == NULL ) ) {
+		return;
+	}
+	if ( guiRetainedMapPick == NULL ) {
+		guiRetainedMapPick = FindRetainedGui( RETAINED_MP_MAPPICK_GUI, false, false );
+		if ( guiRetainedMapPick == NULL ) {
+			retainedStock.AddUnique( RETAINED_MP_MAPPICK_GUI );
+			return;
+		}
+	}
+	const int now = common->GetPresentationTime();
+	guiRetainedMapPick->SetStateBool( "mp.pick.open", false );
+	PreyGame_HandleMainMenuCommands( "retainedMapPickState", guiRetainedMapPick );
+	const bool open = guiRetainedMapPick->State().GetBool( "mp.pick.open" ) &&
+		guiRetainedMapPick->State().GetInt( "mp.pick.count" ) >= 2;
+	if ( !open ) {
+		RetireRetainedMapPick();
+		return;
+	}
+	// Upgrade candidate levelshots to sharp recaptured retained levelshots.
+	const int count = idMath::ClampInt( 0, 3, guiRetainedMapPick->State().GetInt( "mp.pick.count" ) );
+	for ( int i = 0; i < count; ++i ) {
+		const idStr path = guiRetainedMapPick->State().GetString( va( "mp.pick%d.path", i ) );
+		if ( path.Length() > 0 ) {
+			guiRetainedMapPick->SetStateString( va( "mp.pick%d.shot", i ), RetainedPauseShot( path.c_str() ).c_str() );
+		}
+	}
+	if ( !retainedMapPickOpen ) {
+		retainedMapPickOpen = true;
+		retainedMapPickLastPublish = now;
+		guiRetainedMapPick->StateChanged( now );
+		guiRetainedMapPick->Activate( true, now );
+		guiRetainedMapPick->HandleNamedEvent( "open" );
+		PumpApplicationActions( guiRetainedMapPick );
+	} else if ( now - retainedMapPickLastPublish >= 60 ) {
+		retainedMapPickLastPublish = now;
+		guiRetainedMapPick->StateChanged( now );
+	}
+#endif
+}
+
+void idSessionLocal::RetainedMapPickFrameEvent() {
+#ifndef ID_DEDICATED
+	if ( !RetainedMapPickActive() ) {
+		return;
+	}
+	sysEvent_t ev;
+	memset( &ev, 0, sizeof( ev ) );
+	ev.evType = SE_NONE;
+	const char *cmd = guiRetainedMapPick->HandleEvent( &ev, common->GetPresentationTime() );
+	if ( cmd && cmd[0] ) {
+		DispatchCommand( guiRetainedMapPick, cmd );
+	}
+#endif
+}
+
+void idSessionLocal::HandleRetainedMapPickRequest( idUserInterface *gui, const char *request ) {
+#ifndef ID_DEDICATED
+	if ( gui == NULL || request == NULL || !RetainedMapPickActive() || game == NULL ) {
+		return;
+	}
+	int choice = -1;
+	if ( !idStr::Icmp( request, "mpPickArena0" ) ) {
+		choice = 0;
+	} else if ( !idStr::Icmp( request, "mpPickArena1" ) ) {
+		choice = 1;
+	} else if ( !idStr::Icmp( request, "mpPickArena2" ) ) {
+		choice = 2;
+	} else {
+		return;
+	}
+	if ( choice >= gui->State().GetInt( "mp.pick.count" ) ) {
+		return;
+	}
+	PreyGame_HandleMainMenuCommands( va( "mpPickVote %d", choice ), NULL );
+	HandleMainMenuCommands( "play guisounds_menu_tick" );
+	PreyGame_HandleMainMenuCommands( "retainedMapPickState", gui );
+	for ( int i = 0; i < 3; ++i ) {
+		const idStr path = gui->State().GetString( va( "mp.pick%d.path", i ) );
+		if ( path.Length() > 0 ) {
+			gui->SetStateString( va( "mp.pick%d.shot", i ), RetainedPauseShot( path.c_str() ).c_str() );
+		}
+	}
+	gui->StateChanged( common->GetPresentationTime() );
+	retainedMapPickLastPublish = common->GetPresentationTime();
+#endif
+}
+
+bool idSessionLocal::ProcessRetainedMapPickEvent( const sysEvent_t *event ) {
+#ifndef ID_DEDICATED
+	if ( !RetainedMapPickActive() || event == NULL ) {
+		return false;
+	}
+	if ( event->evType == SE_KEY && event->evValue2 == 1 ) {
+		const int key = event->evValue;
+		if ( key == '1' || key == K_KP_END ) {
+			HandleRetainedMapPickRequest( guiRetainedMapPick, "mpPickArena0" );
+			return true;
+		}
+		if ( key == '2' || key == K_KP_DOWNARROW ) {
+			HandleRetainedMapPickRequest( guiRetainedMapPick, "mpPickArena1" );
+			return true;
+		}
+		if ( key == '3' || key == K_KP_PGDN ) {
+			HandleRetainedMapPickRequest( guiRetainedMapPick, "mpPickArena2" );
+			return true;
+		}
+	}
+	const bool isPointer = ( event->evType == SE_MOUSE );
+	const bool isNavOrClick = ( event->evType == SE_KEY ) && (
+		event->evValue == K_MOUSE1 || event->evValue == K_MOUSE2 ||
+		event->evValue == K_LEFTARROW || event->evValue == K_RIGHTARROW ||
+		event->evValue == K_ENTER || event->evValue == K_KP_ENTER ||
+		event->evValue == K_JOY1 || event->evValue == K_JOY13 || event->evValue == K_JOY14 ||
+		event->evValue == K_JOY15 || event->evValue == K_JOY16 );
+	if ( !isPointer && !isNavOrClick ) {
+		return false;
+	}
+	CarryMenuPointer();
+	const char *cmd = guiRetainedMapPick->HandleEvent( event, common->GetPresentationTime() );
+	menuPointerX = guiRetainedMapPick->CursorX();
+	menuPointerY = guiRetainedMapPick->CursorY();
+	if ( cmd && cmd[0] ) {
+		DispatchCommand( guiRetainedMapPick, cmd );
+	}
+	return true;
+#else
+	return false;
+#endif
+}
+
 // openPR06: Prey's in-game multiplayer menu (guis/mpmain.gui) under its card,
 // guis/menu/mp_escape.rui. Prey's game module publishes nothing for a card:
 // the session copies what the game sets on its stock menu onto the card each
@@ -16036,7 +16891,7 @@ static const int PREY_MP_CHAT_LINES = 50;		// MAX_HISTORY_LIST in the game
 static const int PREY_MP_CHAT_SHOWN = 12;		// the newest lines the card shows
 static const int PREY_MP_MAPS = 64;
 static const int PREY_MP_MODELS = 30;
-static const int PREY_MP_VOTES = 8;				// VOTE_COUNT in the game
+static const int PREY_MP_VOTES = 9;				// VOTE_COUNT in the game (includes VOTE_RANDOMMAP)
 static const int PREY_MP_KICK = 32;
 
 static bool Session_MirrorPreyState( idUserInterface *menu, idUserInterface *card, const char *from, const char *to ) {
@@ -16093,12 +16948,43 @@ static bool Session_MirrorPreyGameMenu( idUserInterface *menu, idUserInterface *
 	}
 	changed |= Session_MirrorPreyCount( card, "mp.chat.count", lines - first );
 	int maps = 0;
+	idStrList cycleEntries;
+	idStr::Split( sessLocal.mapSpawnData.serverInfo.GetString( "si_cycleList" ), cycleEntries, ';' );
 	while ( maps < PREY_MP_MAPS && menu->State().FindKey( va( "mapList_item_%d", maps ) ) != NULL ) {
 		changed |= Session_MirrorPreyState( menu, card, va( "mapList_item_%d", maps ), va( "mp.map%d", maps ) );
+		// Badge maps that belong to the active structured cycle (#1, #2, x2).
+		idStr badge;
+		if ( cycleEntries.Num() > 0 ) {
+			const char *label = menu->State().GetString( va( "mapList_item_%d", maps ) );
+			int count = 0, firstIdx = -1;
+			for ( int c = 0; c < cycleEntries.Num(); ++c ) {
+				const idStr disp = Session_MapDisplayName( cycleEntries[c].c_str() );
+				if ( !disp.Icmp( label ) ) {
+					if ( firstIdx < 0 ) firstIdx = c;
+					++count;
+				}
+			}
+			if ( count > 1 ) {
+				badge = va( "x%d", count );
+			} else if ( count == 1 && firstIdx >= 0 ) {
+				badge = va( "#%d", firstIdx + 1 );
+			}
+		}
+		if ( idStr::Cmp( card->State().GetString( va( "mp.map%d.badge", maps ) ), badge.c_str() ) ) {
+			card->SetStateString( va( "mp.map%d.badge", maps ), badge.c_str() );
+			changed = true;
+		}
 		++maps;
 	}
 	changed |= Session_MirrorPreyCount( card, "mp.map.count", maps );
 	changed |= Session_MirrorPreyCount( card, "mp.map.selected", menu->State().GetInt( "mapList_sel_0", "-1" ) );
+	// Resolve sharp recaptured levelshot for the upcoming arena preview on Vote / Next Map.
+	const idStr nextPath = card->State().GetString( "mp.rot.next_path" );
+	const idStr nextShot = nextPath.Length() > 0 ? sessLocal.RetainedPauseShot( nextPath.c_str() ) : idStr( RETAINED_LOAD_GENERIC_SHOT );
+	if ( idStr::Cmp( card->State().GetString( "mp.rot.next_shot" ), nextShot.c_str() ) ) {
+		card->SetStateString( "mp.rot.next_shot", nextShot.c_str() );
+		changed = true;
+	}
 	// The players a kick may name: "\"<client> - <name>\";..." (StartMenu).
 	idStrList kicks;
 	idStr::Split( menu->State().GetString( "kickChoices" ), kicks, ';', '"' );
@@ -16339,6 +17225,14 @@ void idSessionLocal::HandleRetainedMultiplayerRequest( idUserInterface *gui, con
 			preyCommand = "click_maplist";
 		} else if ( !idStr::Icmp( request, "mpPreyMapScan" ) ) {
 			preyCommand = "MAPScan";
+		} else if ( !idStr::Icmp( request, "mpPreyQueueSelected" ) ) {
+			preyCommand = "mpQueueSelected";
+		} else if ( !idStr::Icmp( request, "mpPreyQueueClear" ) ) {
+			preyCommand = "mpQueueClear";
+		} else if ( !idStr::Icmp( request, "mpPreyVoteRandom" ) ) {
+			menu->SetStateInt( "voteIndex", 8 );
+			menu->SetStateString( "str_voteValue", "" );
+			preyCommand = "callVote";
 		} else if ( !idStr::Icmp( request, "mpCallVote" ) ) {
 			// The vote's index is the game's vote_flags_t; the value is what
 			// the stock page's field or choice holds.

@@ -8,7 +8,7 @@ This guide covers keyboard, mouse and controller input in openPR06: the stock PR
 ## Quick Start
 
 - To rebind actions, open **Options -> Controls** in the stock PREY menu.
-- To tune the mouse, open **Options -> Game Options**. Controller settings are console cvars (see [Controller Settings](#controller-settings)).
+- To tune mouse, controller, gyro, touchpad, touchscreen and battery settings, open **Options -> Controls** (**Mouse**, **Controller** and **Gyro & Touchpad** tabs in the retained interface, or console cvars in the stock menus; see [Controller Settings](#controller-settings)).
 - Press `` ` ``, `~` or `Shift+Esc` to open the console (`con_allowConsole 1`, the default; `Shift+Esc` works on every keyboard layout).
 - Run `listBinds` to see your current bindings.
 - Run `listControllers` to print SDL gamepad, joystick, gyro, touchpad, battery and Steam Deck routing diagnostics.
@@ -32,7 +32,7 @@ To rebind an action, select its row and press the key, mouse button or controlle
 
 The game's tips ("Press C to crouch") show the key of the device you used last: the keyboard's key or mouse button, or a picture of the controller button in the same style while you play on a controller (Xbox, PlayStation, Nintendo and Steam Deck buttons follow **Button Prompt Style**). When an action has no binding on the device you are using, the tip shows its binding on the other one.
 
-The retained interface (`ui_retained 1`, the default) adds **Mouse** and **Controller** tabs to Options -> Controls: acceleration, **Invert Mouse** (`Off`, `Vertical`, `Horizontal`, `Both` via `m_invertLook`), **Keyboard Grab** (`in_grabKeyboard`), **Ignore Console Key** (`in_ignoreConsoleKey`), always run, toggle crouch, stick dead zone, look and move curves, invert look, trigger press point, rumble, gyro, touchpad, button prompt style and swapped confirm and back. Bound keys show as keycap, mouse and controller glyphs, and controllers have default bindings (`basepr/openpr06_bindings.cfg`). PREY's stock menus (`ui_retained 0`) have only the binding pages.
+The retained interface (`ui_retained 1`, the default) adds **Mouse**, **Controller** and **Gyro & Touchpad** tabs to Options -> Controls: acceleration, **Invert Mouse** (`Off`, `Vertical`, `Horizontal`, `Both` via `m_invertLook`), **Keyboard Grab** (`in_grabKeyboard`), **Ignore Console Key** (`in_ignoreConsoleKey`), always run, toggle crouch, stick dead zone, look and move curves, invert look, trigger press point, rumble, low-battery rumble limits and notices, gyro, touchpad, touchscreen, button prompt style, swapped confirm and back, and the live **Controller Test** modal. Bound keys show as keycap, mouse and controller glyphs, and controllers have default bindings (`basepr/openpr06_bindings.cfg`). PREY's stock menus (`ui_retained 0`) have only the binding pages.
 
 Every retained menu also names the keys it answers along its foot: Select and Back, and a page's own action such as Load, Delete or Save. Each shows the device you used last, the keyboard's Enter and Esc keys or your controller's buttons in its style (**Button Prompt Style**), with confirm and back trading places when **Swap Confirm/Back** is in effect or a Nintendo controller is in use. Clicking a prompt does what its key does. On a touch screen the prompts hide until you press a key or use a mouse or controller again.
 
@@ -53,7 +53,7 @@ At startup, openPR06 loads config in this order:
 
 1. `default.cfg` from your PREY installation's `base` folder, then openPR06's `openpr06_bindings.cfg`, which adds the controller layout, Caps Lock for walk/run and Z for zoom (both only for fresh bindings: a first launch, or Reset Defaults -> Controls)
 2. `openpr06_defaults.cfg` (if present; openPR06 doesn't ship one yet)
-3. `openpr06_profile_<profile>.cfg` when a platform profile is active; openPR06 ships `openpr06_profile_steamdeck.cfg`
+3. `openpr06_profile_<profile>.cfg` when a platform profile is active; openPR06 ships `openpr06_profile_steamdeck.cfg`, `openpr06_profile_couch.cfg` and `openpr06_profile_ios.cfg`
 4. `openPR06Config.cfg`
 5. `autoexec.cfg` (if present)
 
@@ -98,7 +98,7 @@ SDL3 builds use relative mouse capture during gameplay on Windows and Linux. On 
 
 ## Controller Settings
 
-Controller input works in SDL3 builds on Windows and Linux. The native Linux and legacy Win32 input fallbacks are keyboard and mouse only. The stock PREY menu has no controller page, so set these from the console or a config file.
+Controller input works in SDL3 builds on Windows and Linux. The native Linux and legacy Win32 input fallbacks are keyboard and mouse only. In the retained interface (`ui_retained 1`), tune these under **Options -> Controls -> Controller** and **Options -> Controls -> Gyro & Touchpad**; in the stock PREY menus (`ui_retained 0`), set them from the console or a config file.
 
 | Cvar | Default | What it changes |
 |---|---:|---|
@@ -153,7 +153,7 @@ Set an axis cvar to `-1` for automatic, or to a raw SDL axis number from `0` to 
 
 ## Controller Buttons
 
-SDL gamepads use fixed `JOY` button names, so binds work across Xbox, PlayStation and Steam Input layouts. PREY's `default.cfg` predates controller support, and openPR06 doesn't add controller binds yet, so bind the buttons you want from **Options -> Controls** or the console.
+SDL gamepads use fixed `JOY` button names, so binds work across Xbox, PlayStation and Steam Input layouts. PREY's `default.cfg` predates controller support, so openPR06 layers default controller binds from `openpr06_bindings.cfg` on fresh setups (and **Reset Defaults -> Controls**); rebind any button from **Options -> Controls** or the console.
 
 | Button | Name |
 |---|---|
@@ -282,7 +282,7 @@ On a Steam Deck or SteamOS, direct `openPR06-client_x64` launches auto-select th
 |---|---|
 | Console doesn't open | Press `Shift+Esc` (works on every keyboard layout, even with `in_ignoreConsoleKey 1`), check `con_allowConsole 1`, or open it with Ctrl+Alt+Tilde. |
 | Controller isn't detected | Make sure `in_joystick` is `1`, reconnect the device, run `listControllers`, and check whether Steam Input is remapping it. |
-| Controller buttons do nothing | Controller buttons have no default binds; bind them in **Options -> Controls** or with `bind`. |
+| Controller buttons do nothing | Confirm `in_joystick 1`, check your bindings in **Options -> Controls** (or run `resetController` to restore default controller binds), and verify Steam Input isn't remapping them. |
 | Movement or aim drifts | Raise `in_joystickDeadZone` until the drift stops. |
 | Aim feels too fast | Lower `in_joystickLookSensitivity`; if tiny stick movements are the problem, raise `in_joystickLookCurve`. |
 | Triggers activate by accident | Raise `in_joystickTriggerThreshold`. |

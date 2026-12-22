@@ -6,45 +6,45 @@
 
 /*
 The feed's construction (docs/dev/prey-ui-visual-design.md, 12.1), in
-640x480 units at the default type scale of 0.25. It is built as the
-multiplayer HUD's standings box is (hud_mpmisc.guifragment), so the two
-corners of the screen read as one family:
+640x480 units at the default type scale of 0.25. It shares the curved Prey
+steel-glass language of the top-right standings card (hud_mpmisc.guifragment)
+and Prey's textbar plates (tools/ui/mp_hud_plates.py):
 
-- A line is a box 15 u high, as wide as its content: 4 u of padding, the
-  killer's name, the icon 12 u high (a weapon 24 u wide), the victim's
-  name and 4 u more. Names are cut at 100 u.
-- The box is the standings' black well at 0.5 inside a 1 u #66738C rim.
-  Lines stack on a 14 u pitch, so neighbours share a rim and the feed reads
-  as one table, stepped where the lines differ in width.
-- A line naming the local player takes the scoreboard's own-row bar,
-  #B3CCE6 at 0.2.
-- Names are white with the HUD's drop shadow, the local player's deathmatch
-  yellow (#FFCC1A); team games colour every name by team (#FF0000, #3380CC).
-  Icons are HUD ink (#A0B2CA).
-- A line fades in over 200 ms and out over its last 320 ms; the lines below
-  glide up into the place it leaves, as the pickup column slides.
+- Each line sits on a 3-slice curved steel-glass strip 17 u high (10 u curved
+  leading/trailing caps around a seamless middle strip), stacked on a 19 u
+  pitch so each curved silhouette breathes cleanly.
+- A line naming the local player swaps to the brighter rollover steel-glass
+  strip (strip_self_*), echoing Prey's textbar/button highlight sheen.
+- Names are white with the HUD's drop shadow, deathmatch yellow (#FFCC1A) for
+  the local player; team games colour every name by team. Icons are HUD ink
+  (#A0B2CA). Names are cut at 96 u.
+- A line slides gently in and fades over 200 ms, fades out over its last
+  320 ms, and lines below glide up smoothly into its place.
 */
 
-static const float OBIT_ROW_HEIGHT		= 15.0f;
-static const float OBIT_ROW_PITCH		= 14.0f;	// neighbours share their 1 u rim
+static const float OBIT_ROW_HEIGHT		= 17.0f;
+static const float OBIT_ROW_PITCH		= 19.0f;	// 2 u air between curved Prey strips
+static const float OBIT_CAP_WIDTH		= 10.0f;	// matches tools/ui/mp_hud_plates.py CAP
 static const float OBIT_ICON_HEIGHT		= 12.0f;
-static const float OBIT_PADDING			= 4.0f;
-static const float OBIT_SPACING			= 3.0f;
-static const float OBIT_NAME_LIMIT		= 100.0f;
+static const float OBIT_PADDING_LEAD	= 9.0f;
+static const float OBIT_PADDING_TRAIL	= 10.0f;
+static const float OBIT_SPACING			= 4.0f;
+static const float OBIT_NAME_LIMIT		= 96.0f;
+static const float OBIT_SLIDE_IN		= 6.0f;
 static const int   OBIT_ENTER_MS		= 200;
 static const int   OBIT_EXIT_MS			= 320;
 static const int   OBIT_HURRY_MS		= 200;
 static const float OBIT_GLIDE_MS		= 60.0f;
 
-static const idVec4 OBIT_WELL			( 0.0f, 0.0f, 0.0f, 0.5f );				// the standings box
-static const idVec4 OBIT_RIM			( 0.4f, 0.45f, 0.55f, 1.0f );			// its rim, #66738C
-static const idVec4 OBIT_SELF_BAR		( 0.702f, 0.8f, 0.902f, 0.2f );			// the scoreboard's own row
-static const idVec4 OBIT_INK			( 0.627f, 0.698f, 0.792f, 1.0f );		// hud.ink
-static const idVec4 OBIT_INK_BRIGHT		( 0.792f, 0.882f, 1.0f, 1.0f );			// hud.ink's highlight
+static const idVec4 OBIT_WELL			( 0.047f, 0.078f, 0.118f, 0.76f );		// fallback dark glass
+static const idVec4 OBIT_RIM			( 0.431f, 0.522f, 0.620f, 0.94f );		// fallback steel rim
+static const idVec4 OBIT_SELF_BAR		( 0.541f, 0.690f, 0.863f, 0.28f );		// fallback self sheen
+static const idVec4 OBIT_INK			( 0.686f, 0.765f, 0.863f, 1.0f );		// bright HUD ink on glass
+static const idVec4 OBIT_INK_BRIGHT		( 0.843f, 0.914f, 1.0f, 1.0f );			// badge highlight
 static const idVec4 OBIT_NAME			( 1.0f, 1.0f, 1.0f, 1.0f );
 static const idVec4 OBIT_NAME_SELF		( 1.0f, 0.8f, 0.102f, 1.0f );			// deathmatch yellow
-static const idVec4 OBIT_TEAM_RED		( 1.0f, 0.0f, 0.0f, 1.0f );
-static const idVec4 OBIT_TEAM_BLUE		( 0.2f, 0.502f, 0.8f, 1.0f );
+static const idVec4 OBIT_TEAM_RED		( 1.0f, 0.27f, 0.27f, 1.0f );
+static const idVec4 OBIT_TEAM_BLUE		( 0.34f, 0.66f, 1.0f, 1.0f );
 
 static const int OBIT_SELF_KILLER		= 1;
 static const int OBIT_SELF_VICTIM		= 2;
@@ -70,7 +70,31 @@ static idVec4 ObitFaded( const idVec4 &color, float alpha ) {
 }
 
 idObituaryWindow::idObituaryWindow( idDeviceContext *context, idUserInterfaceLocal *owner )
-	: idWindow( context, owner ), numLines( 0 ), maxLines( 5 ), lifeTime( 3000 ), lastDrawTime( 0 ) {
+	: idWindow( context, owner ),
+	  numLines( 0 ),
+	  maxLines( 5 ),
+	  lifeTime( 3000 ),
+	  lastDrawTime( 0 ),
+	  stripLead( NULL ),
+	  stripMid( NULL ),
+	  stripTrail( NULL ),
+	  stripSelfLead( NULL ),
+	  stripSelfMid( NULL ),
+	  stripSelfTrail( NULL ),
+	  platesLoaded( false ) {
+}
+
+void idObituaryWindow::EnsurePlates() {
+	if ( platesLoaded ) {
+		return;
+	}
+	stripLead = declManager->FindMaterial( "guis/assets/hud/mp/strip_lead", false );
+	stripMid = declManager->FindMaterial( "guis/assets/hud/mp/strip_mid", false );
+	stripTrail = declManager->FindMaterial( "guis/assets/hud/mp/strip_trail", false );
+	stripSelfLead = declManager->FindMaterial( "guis/assets/hud/mp/strip_self_lead", false );
+	stripSelfMid = declManager->FindMaterial( "guis/assets/hud/mp/strip_self_mid", false );
+	stripSelfTrail = declManager->FindMaterial( "guis/assets/hud/mp/strip_self_trail", false );
+	platesLoaded = true;
 }
 
 bool idObituaryWindow::ParseInternalVar( const char *name, idParser *src ) {
@@ -102,9 +126,18 @@ void idObituaryWindow::RunNamedEvent( const char *eventName ) {
 	idWindow::RunNamedEvent( eventName );
 }
 
+void idObituaryWindow::PostParse() {
+	idWindow::PostParse();
+	EnsurePlates();
+}
+
 void idObituaryWindow::RefreshForLevelLoad() {
 	Clear();
 	lastDrawTime = 0;
+	platesLoaded = false;
+	stripLead = stripMid = stripTrail = NULL;
+	stripSelfLead = stripSelfMid = stripSelfTrail = NULL;
+	EnsurePlates();
 	idWindow::RefreshForLevelLoad();
 }
 
@@ -192,20 +225,35 @@ void idObituaryWindow::DrawLine( const line_t &line, float left, float top, int 
 	const float contentWidth = ( killer ? line.killerWidth + OBIT_SPACING : 0.0f ) + line.iconWidth +
 		OBIT_SPACING + line.victimWidth;
 	// One more unit trailing for the names' drop shadow.
-	const float boxWidth = OBIT_PADDING * 2.0f + 1.0f + contentWidth;
+	const float boxWidth = Max( OBIT_CAP_WIDTH * 2.0f + 4.0f, OBIT_PADDING_LEAD + OBIT_PADDING_TRAIL + 1.0f + contentWidth );
+	const float drawLeft = left - ( 1.0f - enter ) * OBIT_SLIDE_IN;
 
-	// The standings box: a black well in a steel rim, the own-row bar inside it.
-	dc->DrawFilledRect( left, top, boxWidth, OBIT_ROW_HEIGHT, ObitFaded( OBIT_WELL, alpha ) );
-	if ( line.self ) {
-		dc->DrawFilledRect( left + 1.0f, top + 1.0f, boxWidth - 2.0f, OBIT_ROW_HEIGHT - 2.0f, ObitFaded( OBIT_SELF_BAR, alpha ) );
+	// 3-slice curved Prey steel-glass strip (self lines take the brighter rollover sheen).
+	EnsurePlates();
+	const idMaterial *lead = line.self ? stripSelfLead : stripLead;
+	const idMaterial *mid = line.self ? stripSelfMid : stripMid;
+	const idMaterial *trail = line.self ? stripSelfTrail : stripTrail;
+	if ( lead != NULL && mid != NULL && trail != NULL ) {
+		const idVec4 plateTint( 1.0f, 1.0f, 1.0f, alpha );
+		const float midWidth = Max( 0.0f, boxWidth - OBIT_CAP_WIDTH * 2.0f );
+		dc->DrawMaterial( drawLeft, top, OBIT_CAP_WIDTH, OBIT_ROW_HEIGHT, lead, plateTint );
+		if ( midWidth > 0.0f ) {
+			dc->DrawMaterial( drawLeft + OBIT_CAP_WIDTH, top, midWidth, OBIT_ROW_HEIGHT, mid, plateTint );
+		}
+		dc->DrawMaterial( drawLeft + OBIT_CAP_WIDTH + midWidth, top, OBIT_CAP_WIDTH, OBIT_ROW_HEIGHT, trail, plateTint );
+	} else {
+		dc->DrawFilledRect( drawLeft, top, boxWidth, OBIT_ROW_HEIGHT, ObitFaded( OBIT_WELL, alpha ) );
+		if ( line.self ) {
+			dc->DrawFilledRect( drawLeft + 1.0f, top + 1.0f, boxWidth - 2.0f, OBIT_ROW_HEIGHT - 2.0f, ObitFaded( OBIT_SELF_BAR, alpha ) );
+		}
+		dc->DrawRect( drawLeft, top, boxWidth, OBIT_ROW_HEIGHT, 1.0f, ObitFaded( OBIT_RIM, alpha ) );
 	}
-	dc->DrawRect( left, top, boxWidth, OBIT_ROW_HEIGHT, 1.0f, ObitFaded( OBIT_RIM, alpha ) );
 
 	// Vertical centring seats the font's full height, accents included, so the
-	// capitals sit low: lift them to the box's middle (2 u at the 0.25 scale).
+	// capitals sit low: lift them cleanly to the curved strip's midline.
 	const float textScale = this->textScale;
 	const float textTop = top - 2.0f * textScale / 0.25f;
-	float x = left + OBIT_PADDING;
+	float x = drawLeft + OBIT_PADDING_LEAD;
 	if ( killer ) {
 		dc->DrawText( line.killer, textScale, 3, ObitFaded( line.killerInk, alpha ),
 			idRectangle( x, textTop, line.killerWidth + 4.0f, OBIT_ROW_HEIGHT ), false, -1, false, NULL, 0, 0, 1 );

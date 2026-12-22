@@ -49,9 +49,10 @@ openPR06 uses the first of these locations that contains PREY's `base/` folder:
 
 1. An `fs_basepath` you set on the command line.
 2. The folder openPR06 was started from.
-3. On Windows, the registry: the Human Head Studios, 2K Games and 3D Realms install keys, the `prey.exe` App Paths entry, and uninstall entries.
-4. The usual install folders. On Windows that means `Human Head Studios\Prey`, `2K Games\Prey`, `3D Realms\Prey` and `Prey` under Program Files, and `Games\Prey` on the system drive. On Linux it means `~/Games/Prey`.
-5. Steam and GOG library folders, if you have them. openPR06 doesn't need either one.
+3. Explicit environment overrides (`OPENPR06_PREY_PATH` / `OPENPR06_PREY_ROOT`, `OPENPR06_STEAM_ROOT` / `OPENPR06_STEAM_LIBRARY`, or `STEAM_COMPAT_CLIENT_INSTALL_PATH`), when set.
+4. On Windows, the registry: the Human Head Studios, 2K Games and 3D Realms install keys, the `prey.exe` App Paths entry, and uninstall entries.
+5. The usual install folders. On Windows that means `Human Head Studios\Prey`, `2K Games\Prey`, `3D Realms\Prey` and `Prey` under Program Files, and `Games\Prey` on the system drive. On Linux it means `~/Games/Prey`.
+6. Steam library folders (via Steam's Windows registry, OS Steam roots, `libraryfolders.vdf`, and App ID `3970`'s `appmanifest_3970.acf` / `Prey` / `Prey 2006`) and GOG install locations, checked last so disc installs never depend on them.
 
 ## Folder Layout
 
@@ -97,6 +98,14 @@ openPR06's files sit in the `basepr/` folder inside it. To keep a separate set, 
 - If a Wayland compositor has trouble with window decorations at startup, set `OPENPR06_WAYLAND_DISABLE_LIBDECOR=1` for that launch.
 - Install the system development packages listed in [BUILDING.md](../../BUILDING.md) before you build.
 - The AppImage and the `.tar.xz` hold the same files. Use the `.tar.xz` if your system can't run AppImages (they need FUSE, or `--appimage-extract-and-run`).
+
+### Steam Deck
+
+- Launch `openPR06-steamdeck` from the Linux archive. It turns on the Steam Deck profile and exports `OPENPR06_STEAMDECK=1`.
+- Direct launches of `openPR06-client_x64` on a Steam Deck or SteamOS also auto-select the Deck profile while `com_platformProfile` is still `default`.
+- Tune controller, gyro, touchpad, touchscreen and low-battery rumble settings under **Options -> Controls -> Controller** and **Options -> Controls -> Gyro & Touchpad**.
+- If the game window has trouble starting, set `OPENPR06_FORCE_X11=1` to use X11/XWayland instead of native Wayland.
+- When reporting a controller problem, run `listControllers` in the console and attach its output. See the [Steam Deck guide](steam-deck.md).
 
 ### macOS
 

@@ -1,5 +1,6 @@
 /*
-messagemode - one line prompt for quick chatting
+messagemode - one line prompt for quick chatting (classic fallback; retained
+UI uses guis/menu/mp_chat.rui with matching curved Prey steel-glass styling).
 */
 
 #include "guis/mainmenu/menucolors.guifragment"
@@ -19,23 +20,25 @@ windowDef Desktop {
 			setFocus "GlobalChat" ;
 		}
 	}
-	
+
 	onESC {
 		set "cmd" "close" ;
 	}
 
 	tabContainerDef MessageMode {
-		rect		90, 420, 400, 55
-		backcolor	0, 0, 0, 0
-		sepcolor	0.74, 0.81, 0.88, 1
-		activetab	0
-		tabMargins	140, 0
-		tabHeight	15
+		rect			120, 416, 400, 59
+		screenaligny	bottom
+		backcolor		0, 0, 0, 0
+		sepcolor		0.74, 0.81, 0.88, 0
+		activetab		0
+		tabMargins		140, 0
+		tabHeight		15
 
 		tabDef MessageMode_Global {
-			rect			0, 15, 400, 40
-			backcolor		0.29, 0.32, 0.39, 1			// Made opaque since it potentially draws over the ready tip
-			background		"guis/assets/menu/fadebg_top.tga"
+			rect			0, 15, 400, 44
+			backcolor		0, 0, 0, 0
+			background		"guis/assets/hud/mp/chat_prompt_bg"
+			matcolor		1, 1, 1, 1
 			forecolor		TABTOP_FORECOLOR_COMMA
 			hovercolor		TABTOP_HOVERCOLOR_COMMA
 			activeColor		TABTOP_ACTIVECOLOR_COMMA
@@ -43,8 +46,8 @@ windowDef Desktop {
 			text			"#str_20600"
 			textscale		0.25
 			textaligny		-2
-			seperatorLines	1, 1, 1, 1
-			seperatorMargin	1
+			seperatorLines	0, 0, 0, 0
+			seperatorMargin	0
 
 			onTabActivate {
 				set "cmd" "play guisounds_menu_tabflip" ;
@@ -52,19 +55,24 @@ windowDef Desktop {
 				setFocus "GlobalChat";
 			}
 
+			windowDef GlobalChatWell {
+				rect		10, 11, 380, 22
+				background	"guis/assets/hud/mp/chat_input_well"
+				matcolor	1, 1, 1, 1
+			}
+
 			editDef GlobalChat {
-				rect		10, 10, 380, 20
-				backcolor	0, 0, 0, 1
+				rect		20, 12, 360, 20
+				backcolor	0, 0, 0, 0
 				forecolor	1, 1, 1, 1
-				bordercolor	0.7, 0.8, 0.9, 1
-				bordersize	1
+				bordersize	0
 				text		"gui::chattext"
 				textscale	0.25
 				textalign	0
 				cursorvar	"chatcursor"
 				showcursor	1
-				textaligny	-2
-				maxchars 	80
+				textaligny	-1
+				maxchars	80
 
 				onEnterRelease {
 					set "cmd" "chatmessage" ;
@@ -73,9 +81,10 @@ windowDef Desktop {
 		}
 
 		tabDef MessageMode_Team {
-			rect			0, 15, 400, 40
-			backcolor		0.29, 0.32, 0.39, 1			// Made opaque since it potentially draws over the ready tip
-			background		"guis/assets/menu/fadebg_top.tga"
+			rect			0, 15, 400, 44
+			backcolor		0, 0, 0, 0
+			background		"guis/assets/hud/mp/chat_prompt_bg"
+			matcolor		1, 1, 1, 1
 			forecolor		TABTOP_FORECOLOR_COMMA
 			hovercolor		TABTOP_HOVERCOLOR_COMMA
 			activeColor		TABTOP_ACTIVECOLOR_COMMA
@@ -83,8 +92,8 @@ windowDef Desktop {
 			text			"#str_20601"
 			textscale		0.25
 			textaligny		-2
-			seperatorLines	1, 1, 1, 1
-			seperatorMargin	1
+			seperatorLines	0, 0, 0, 0
+			seperatorMargin	0
 
 			onTabActivate {
 				set "cmd" "play guisounds_menu_tabflip" ;
@@ -92,19 +101,24 @@ windowDef Desktop {
 				setFocus "TeamChat";
 			}
 
+			windowDef TeamChatWell {
+				rect		10, 11, 380, 22
+				background	"guis/assets/hud/mp/chat_input_well"
+				matcolor	1, 1, 1, 1
+			}
+
 			editDef TeamChat {
-				rect		10, 10, 380, 20
-				backcolor	0, 0, 0, 1
+				rect		20, 12, 360, 20
+				backcolor	0, 0, 0, 0
 				forecolor	1, 1, 1, 1
-				bordercolor	0.7, 0.8, 0.9, 1
-				bordersize	1
+				bordersize	0
 				text		"gui::chattext"
 				textscale	0.25
 				textalign	0
 				cursorvar	"chatcursor"
 				showcursor	1
-				textaligny	-2
-				maxchars 	80
+				textaligny	-1
+				maxchars	80
 
 				onEnterRelease {
 					set "cmd" "chatmessage" ;

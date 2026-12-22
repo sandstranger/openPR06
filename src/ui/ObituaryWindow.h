@@ -26,6 +26,7 @@ class idObituaryWindow : public idWindow {
 public:
 	idObituaryWindow( idDeviceContext *dc, idUserInterfaceLocal *gui );
 
+	void				PostParse() override;
 	void				Draw( int time, float x, float y ) override;
 	void				RunNamedEvent( const char *eventName ) override;
 	void				RefreshForLevelLoad() override;
@@ -55,6 +56,7 @@ private:
 	};
 
 	void				Clear();
+	void				EnsurePlates();
 	void				Push( int now );
 	void				Measure( line_t &line, float scale );
 	void				Truncate( idStr &name, float scale, float limit );
@@ -65,6 +67,13 @@ private:
 	int					maxLines;
 	int					lifeTime;
 	int					lastDrawTime;
+	const idMaterial *	stripLead;
+	const idMaterial *	stripMid;
+	const idMaterial *	stripTrail;
+	const idMaterial *	stripSelfLead;
+	const idMaterial *	stripSelfMid;
+	const idMaterial *	stripSelfTrail;
+	bool				platesLoaded;
 };
 
 #endif

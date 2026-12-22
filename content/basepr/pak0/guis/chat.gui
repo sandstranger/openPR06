@@ -1,5 +1,9 @@
 
-// Shows text chat lines in multiplayer
+// Shows text chat and system notification lines in multiplayer.
+// Each active line rests on a dynamic-width 3-slice curved Prey steel-glass
+// ribbon (tools/ui/mp_hud_plates.py) that hugs the lower-left edge above
+// Tommy's silhouette on a 16 u pitch (1 u air between curved shoulders) and
+// fades smoothly in and out.
 
 windowDef desktop {
 	rect		0, 0, 640, 480
@@ -7,98 +11,399 @@ windowDef desktop {
 	nocursor	1
 
 	windowDef History {
-		rect		0, 220, 600, 150
-		screenalignx	left		// openPR06: hugs the screen's left edge under aspect expansion, as the HUD's left groups do
+		rect			8, 198, 360, 160
+		screenalignx	left
+		screenaligny	bottom
+		noclip			1
 
+		windowDef measure9 {
+			rect		10, 0, 312, 15
+			forecolor	0, 0, 0, 0
+			textscale	0.25
+			nowrap		1
+			ellipsis	1
+			text		"gui::chat9"
+			visible		"gui::chat9_vis"
+		}
+		windowDef bg9_lead {
+			rect		0, 0, 10, 15
+			background	"guis/assets/hud/mp/chat_lead"
+			matcolor	1, 1, 1, "gui::chat9_alpha"
+			visible		( "gui::chat9_vis" && ( "measure9::textwidth" > 0 ) )
+		}
+		windowDef bg9_mid {
+			rect		10, 0, "measure9::textwidth" + 6, 15
+			background	"guis/assets/hud/mp/chat_mid"
+			matcolor	1, 1, 1, "gui::chat9_alpha"
+			visible		( "gui::chat9_vis" && ( "measure9::textwidth" > 0 ) )
+		}
+		windowDef bg9_trail {
+			rect		16 + "measure9::textwidth", 0, 24, 15
+			background	"guis/assets/hud/mp/chat_trail"
+			matcolor	1, 1, 1, "gui::chat9_alpha"
+			visible		( "gui::chat9_vis" && ( "measure9::textwidth" > 0 ) )
+		}
 		windowDef history9 {
-			rect		0, 0, 600, 15
-			forecolor	1, 1, 1, 1
-			textaligny	-3
+			rect		10, 0, 312, 15
+			forecolor	1, 1, 1, "gui::chat9_alpha"
+			textaligny	-2
 			textscale	0.25
 			shadow		1
 			nowrap		1
+			ellipsis	1
 			text		"gui::chat9"
+			visible		"gui::chat9_vis"
+		}
+
+		windowDef measure8 {
+			rect		10, 16, 312, 15
+			forecolor	0, 0, 0, 0
+			textscale	0.25
+			nowrap		1
+			ellipsis	1
+			text		"gui::chat8"
+			visible		"gui::chat8_vis"
+		}
+		windowDef bg8_lead {
+			rect		0, 16, 10, 15
+			background	"guis/assets/hud/mp/chat_lead"
+			matcolor	1, 1, 1, "gui::chat8_alpha"
+			visible		( "gui::chat8_vis" && ( "measure8::textwidth" > 0 ) )
+		}
+		windowDef bg8_mid {
+			rect		10, 16, "measure8::textwidth" + 6, 15
+			background	"guis/assets/hud/mp/chat_mid"
+			matcolor	1, 1, 1, "gui::chat8_alpha"
+			visible		( "gui::chat8_vis" && ( "measure8::textwidth" > 0 ) )
+		}
+		windowDef bg8_trail {
+			rect		16 + "measure8::textwidth", 16, 24, 15
+			background	"guis/assets/hud/mp/chat_trail"
+			matcolor	1, 1, 1, "gui::chat8_alpha"
+			visible		( "gui::chat8_vis" && ( "measure8::textwidth" > 0 ) )
 		}
 		windowDef history8 {
-			rect		0, 15, 600, 15
-			forecolor	1, 1, 1, 1
-			textaligny	-3
+			rect		10, 16, 312, 15
+			forecolor	1, 1, 1, "gui::chat8_alpha"
+			textaligny	-2
 			textscale	0.25
 			shadow		1
 			nowrap		1
+			ellipsis	1
 			text		"gui::chat8"
+			visible		"gui::chat8_vis"
+		}
+
+		windowDef measure7 {
+			rect		10, 32, 312, 15
+			forecolor	0, 0, 0, 0
+			textscale	0.25
+			nowrap		1
+			ellipsis	1
+			text		"gui::chat7"
+			visible		"gui::chat7_vis"
+		}
+		windowDef bg7_lead {
+			rect		0, 32, 10, 15
+			background	"guis/assets/hud/mp/chat_lead"
+			matcolor	1, 1, 1, "gui::chat7_alpha"
+			visible		( "gui::chat7_vis" && ( "measure7::textwidth" > 0 ) )
+		}
+		windowDef bg7_mid {
+			rect		10, 32, "measure7::textwidth" + 6, 15
+			background	"guis/assets/hud/mp/chat_mid"
+			matcolor	1, 1, 1, "gui::chat7_alpha"
+			visible		( "gui::chat7_vis" && ( "measure7::textwidth" > 0 ) )
+		}
+		windowDef bg7_trail {
+			rect		16 + "measure7::textwidth", 32, 24, 15
+			background	"guis/assets/hud/mp/chat_trail"
+			matcolor	1, 1, 1, "gui::chat7_alpha"
+			visible		( "gui::chat7_vis" && ( "measure7::textwidth" > 0 ) )
 		}
 		windowDef history7 {
-			rect		0, 30, 600, 15
-			forecolor	1, 1, 1, 1
-			textaligny	-3
+			rect		10, 32, 312, 15
+			forecolor	1, 1, 1, "gui::chat7_alpha"
+			textaligny	-2
 			textscale	0.25
 			shadow		1
 			nowrap		1
+			ellipsis	1
 			text		"gui::chat7"
+			visible		"gui::chat7_vis"
+		}
+
+		windowDef measure6 {
+			rect		10, 48, 312, 15
+			forecolor	0, 0, 0, 0
+			textscale	0.25
+			nowrap		1
+			ellipsis	1
+			text		"gui::chat6"
+			visible		"gui::chat6_vis"
+		}
+		windowDef bg6_lead {
+			rect		0, 48, 10, 15
+			background	"guis/assets/hud/mp/chat_lead"
+			matcolor	1, 1, 1, "gui::chat6_alpha"
+			visible		( "gui::chat6_vis" && ( "measure6::textwidth" > 0 ) )
+		}
+		windowDef bg6_mid {
+			rect		10, 48, "measure6::textwidth" + 6, 15
+			background	"guis/assets/hud/mp/chat_mid"
+			matcolor	1, 1, 1, "gui::chat6_alpha"
+			visible		( "gui::chat6_vis" && ( "measure6::textwidth" > 0 ) )
+		}
+		windowDef bg6_trail {
+			rect		16 + "measure6::textwidth", 48, 24, 15
+			background	"guis/assets/hud/mp/chat_trail"
+			matcolor	1, 1, 1, "gui::chat6_alpha"
+			visible		( "gui::chat6_vis" && ( "measure6::textwidth" > 0 ) )
 		}
 		windowDef history6 {
-			rect		0, 45, 600, 15
-			forecolor	1, 1, 1, 1
-			textaligny	-3
+			rect		10, 48, 312, 15
+			forecolor	1, 1, 1, "gui::chat6_alpha"
+			textaligny	-2
 			textscale	0.25
 			shadow		1
 			nowrap		1
+			ellipsis	1
 			text		"gui::chat6"
+			visible		"gui::chat6_vis"
+		}
+
+		windowDef measure5 {
+			rect		10, 64, 312, 15
+			forecolor	0, 0, 0, 0
+			textscale	0.25
+			nowrap		1
+			ellipsis	1
+			text		"gui::chat5"
+			visible		"gui::chat5_vis"
+		}
+		windowDef bg5_lead {
+			rect		0, 64, 10, 15
+			background	"guis/assets/hud/mp/chat_lead"
+			matcolor	1, 1, 1, "gui::chat5_alpha"
+			visible		( "gui::chat5_vis" && ( "measure5::textwidth" > 0 ) )
+		}
+		windowDef bg5_mid {
+			rect		10, 64, "measure5::textwidth" + 6, 15
+			background	"guis/assets/hud/mp/chat_mid"
+			matcolor	1, 1, 1, "gui::chat5_alpha"
+			visible		( "gui::chat5_vis" && ( "measure5::textwidth" > 0 ) )
+		}
+		windowDef bg5_trail {
+			rect		16 + "measure5::textwidth", 64, 24, 15
+			background	"guis/assets/hud/mp/chat_trail"
+			matcolor	1, 1, 1, "gui::chat5_alpha"
+			visible		( "gui::chat5_vis" && ( "measure5::textwidth" > 0 ) )
 		}
 		windowDef history5 {
-			rect		0, 60, 600, 15
-			forecolor	1, 1, 1, 1
-			textaligny	-3
+			rect		10, 64, 312, 15
+			forecolor	1, 1, 1, "gui::chat5_alpha"
+			textaligny	-2
 			textscale	0.25
 			shadow		1
 			nowrap		1
+			ellipsis	1
 			text		"gui::chat5"
+			visible		"gui::chat5_vis"
+		}
+
+		windowDef measure4 {
+			rect		10, 80, 312, 15
+			forecolor	0, 0, 0, 0
+			textscale	0.25
+			nowrap		1
+			ellipsis	1
+			text		"gui::chat4"
+			visible		"gui::chat4_vis"
+		}
+		windowDef bg4_lead {
+			rect		0, 80, 10, 15
+			background	"guis/assets/hud/mp/chat_lead"
+			matcolor	1, 1, 1, "gui::chat4_alpha"
+			visible		( "gui::chat4_vis" && ( "measure4::textwidth" > 0 ) )
+		}
+		windowDef bg4_mid {
+			rect		10, 80, "measure4::textwidth" + 6, 15
+			background	"guis/assets/hud/mp/chat_mid"
+			matcolor	1, 1, 1, "gui::chat4_alpha"
+			visible		( "gui::chat4_vis" && ( "measure4::textwidth" > 0 ) )
+		}
+		windowDef bg4_trail {
+			rect		16 + "measure4::textwidth", 80, 24, 15
+			background	"guis/assets/hud/mp/chat_trail"
+			matcolor	1, 1, 1, "gui::chat4_alpha"
+			visible		( "gui::chat4_vis" && ( "measure4::textwidth" > 0 ) )
 		}
 		windowDef history4 {
-			rect		0, 75, 600, 15
-			forecolor	1, 1, 1, 1
-			textaligny	-3
+			rect		10, 80, 312, 15
+			forecolor	1, 1, 1, "gui::chat4_alpha"
+			textaligny	-2
 			textscale	0.25
 			shadow		1
 			nowrap		1
+			ellipsis	1
 			text		"gui::chat4"
-		}		
-		windowDef history3 {
-			rect		0, 90, 600, 15
-			forecolor	1, 1, 1, 1
-			textaligny	-3
+			visible		"gui::chat4_vis"
+		}
+
+		windowDef measure3 {
+			rect		10, 96, 312, 15
+			forecolor	0, 0, 0, 0
 			textscale	0.25
-			shadow		1
 			nowrap		1
+			ellipsis	1
 			text		"gui::chat3"
-		}		
-		windowDef history2 {
-			rect		0, 105, 600, 15
-			forecolor	1, 1, 1, 1
-			textaligny	-3
+			visible		"gui::chat3_vis"
+		}
+		windowDef bg3_lead {
+			rect		0, 96, 10, 15
+			background	"guis/assets/hud/mp/chat_lead"
+			matcolor	1, 1, 1, "gui::chat3_alpha"
+			visible		( "gui::chat3_vis" && ( "measure3::textwidth" > 0 ) )
+		}
+		windowDef bg3_mid {
+			rect		10, 96, "measure3::textwidth" + 6, 15
+			background	"guis/assets/hud/mp/chat_mid"
+			matcolor	1, 1, 1, "gui::chat3_alpha"
+			visible		( "gui::chat3_vis" && ( "measure3::textwidth" > 0 ) )
+		}
+		windowDef bg3_trail {
+			rect		16 + "measure3::textwidth", 96, 24, 15
+			background	"guis/assets/hud/mp/chat_trail"
+			matcolor	1, 1, 1, "gui::chat3_alpha"
+			visible		( "gui::chat3_vis" && ( "measure3::textwidth" > 0 ) )
+		}
+		windowDef history3 {
+			rect		10, 96, 312, 15
+			forecolor	1, 1, 1, "gui::chat3_alpha"
+			textaligny	-2
 			textscale	0.25
 			shadow		1
 			nowrap		1
+			ellipsis	1
+			text		"gui::chat3"
+			visible		"gui::chat3_vis"
+		}
+
+		windowDef measure2 {
+			rect		10, 112, 312, 15
+			forecolor	0, 0, 0, 0
+			textscale	0.25
+			nowrap		1
+			ellipsis	1
 			text		"gui::chat2"
-		}		
-		windowDef history1 {
-			rect		0, 120, 600, 15
-			forecolor	1, 1, 1, 1
-			textaligny	-3
+			visible		"gui::chat2_vis"
+		}
+		windowDef bg2_lead {
+			rect		0, 112, 10, 15
+			background	"guis/assets/hud/mp/chat_lead"
+			matcolor	1, 1, 1, "gui::chat2_alpha"
+			visible		( "gui::chat2_vis" && ( "measure2::textwidth" > 0 ) )
+		}
+		windowDef bg2_mid {
+			rect		10, 112, "measure2::textwidth" + 6, 15
+			background	"guis/assets/hud/mp/chat_mid"
+			matcolor	1, 1, 1, "gui::chat2_alpha"
+			visible		( "gui::chat2_vis" && ( "measure2::textwidth" > 0 ) )
+		}
+		windowDef bg2_trail {
+			rect		16 + "measure2::textwidth", 112, 24, 15
+			background	"guis/assets/hud/mp/chat_trail"
+			matcolor	1, 1, 1, "gui::chat2_alpha"
+			visible		( "gui::chat2_vis" && ( "measure2::textwidth" > 0 ) )
+		}
+		windowDef history2 {
+			rect		10, 112, 312, 15
+			forecolor	1, 1, 1, "gui::chat2_alpha"
+			textaligny	-2
 			textscale	0.25
 			shadow		1
 			nowrap		1
+			ellipsis	1
+			text		"gui::chat2"
+			visible		"gui::chat2_vis"
+		}
+
+		windowDef measure1 {
+			rect		10, 128, 312, 15
+			forecolor	0, 0, 0, 0
+			textscale	0.25
+			nowrap		1
+			ellipsis	1
 			text		"gui::chat1"
+			visible		"gui::chat1_vis"
+		}
+		windowDef bg1_lead {
+			rect		0, 128, 10, 15
+			background	"guis/assets/hud/mp/chat_lead"
+			matcolor	1, 1, 1, "gui::chat1_alpha"
+			visible		( "gui::chat1_vis" && ( "measure1::textwidth" > 0 ) )
+		}
+		windowDef bg1_mid {
+			rect		10, 128, "measure1::textwidth" + 6, 15
+			background	"guis/assets/hud/mp/chat_mid"
+			matcolor	1, 1, 1, "gui::chat1_alpha"
+			visible		( "gui::chat1_vis" && ( "measure1::textwidth" > 0 ) )
+		}
+		windowDef bg1_trail {
+			rect		16 + "measure1::textwidth", 128, 24, 15
+			background	"guis/assets/hud/mp/chat_trail"
+			matcolor	1, 1, 1, "gui::chat1_alpha"
+			visible		( "gui::chat1_vis" && ( "measure1::textwidth" > 0 ) )
+		}
+		windowDef history1 {
+			rect		10, 128, 312, 15
+			forecolor	1, 1, 1, "gui::chat1_alpha"
+			textaligny	-2
+			textscale	0.25
+			shadow		1
+			nowrap		1
+			ellipsis	1
+			text		"gui::chat1"
+			visible		"gui::chat1_vis"
+		}
+
+		windowDef measure0 {
+			rect		10, 144, 312, 15
+			forecolor	0, 0, 0, 0
+			textscale	0.25
+			nowrap		1
+			ellipsis	1
+			text		"gui::chat0"
+			visible		"gui::chat0_vis"
+		}
+		windowDef bg0_lead {
+			rect		0, 144, 10, 15
+			background	"guis/assets/hud/mp/chat_lead"
+			matcolor	1, 1, 1, "gui::chat0_alpha"
+			visible		( "gui::chat0_vis" && ( "measure0::textwidth" > 0 ) )
+		}
+		windowDef bg0_mid {
+			rect		10, 144, "measure0::textwidth" + 6, 15
+			background	"guis/assets/hud/mp/chat_mid"
+			matcolor	1, 1, 1, "gui::chat0_alpha"
+			visible		( "gui::chat0_vis" && ( "measure0::textwidth" > 0 ) )
+		}
+		windowDef bg0_trail {
+			rect		16 + "measure0::textwidth", 144, 24, 15
+			background	"guis/assets/hud/mp/chat_trail"
+			matcolor	1, 1, 1, "gui::chat0_alpha"
+			visible		( "gui::chat0_vis" && ( "measure0::textwidth" > 0 ) )
 		}
 		windowDef history0 {
-			rect		0, 135, 600, 15
-			forecolor	1, 1, 1, 1
-			textaligny	-3
+			rect		10, 144, 312, 15
+			forecolor	1, 1, 1, "gui::chat0_alpha"
+			textaligny	-2
 			textscale	0.25
 			shadow		1
 			nowrap		1
+			ellipsis	1
 			text		"gui::chat0"
+			visible		"gui::chat0_vis"
 		}
 	}
 }

@@ -21,11 +21,11 @@ Use this checklist before publishing or regression-testing a Steam Deck package.
 
 ## Asset Discovery
 
-- [ ] Stock internal-storage Steam install is found automatically.
-- [ ] microSD or secondary Steam library is found through `libraryfolders.vdf`.
-- [ ] `OPENPR06_PREY_PATH` or `OPENPR06_PREY_ROOT` points directly to a Prey install and wins deterministically.
+- [ ] Stock internal-storage Steam install (App ID `3970` via `appmanifest_3970.acf`, `steamapps/common/Prey`, or `steamapps/common/Prey 2006`) is found automatically.
+- [ ] microSD or secondary Steam library is found through `libraryfolders.vdf` (`steamapps/` or `config/`).
+- [ ] `OPENPR06_PREY_PATH` or `OPENPR06_PREY_ROOT` points directly to a Prey install and wins deterministically over registry/known-path discovery.
 - [ ] `OPENPR06_STEAM_ROOT` / `OPENPR06_STEAM_ROOTS` points to a relocated Steam client root and expands its libraries.
-- [ ] `OPENPR06_STEAM_LIBRARY` / `OPENPR06_STEAM_LIBRARIES` points directly to library roots containing `steamapps/common/Prey`.
+- [ ] `OPENPR06_STEAM_LIBRARY` / `OPENPR06_STEAM_LIBRARIES` points directly to library roots containing `appmanifest_3970.acf` or `steamapps/common/Prey` / `Prey 2006`.
 - [ ] Startup logs list Steam roots, library roots, and Prey install candidates clearly enough to diagnose failures.
 
 ## Input Diagnostics

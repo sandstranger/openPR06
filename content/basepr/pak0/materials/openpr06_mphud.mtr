@@ -1,0 +1,315 @@
+// Curved Prey steel-glass HUD plates for MultiPrey (obituaries, top-right
+// mini scoreboard, HUD chat ribbons, vote/state banners and quick-chat).
+// Written by tools/ui/mp_hud_plates.py.
+
+guis/assets/hud/mp/strip_lead {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/strip_lead.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/strip_mid {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/strip_mid.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/strip_trail {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/strip_trail.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/strip_self_lead {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/strip_self_lead.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/strip_self_mid {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/strip_self_mid.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/strip_self_trail {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/strip_self_trail.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/chat_lead {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/chat_lead.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/chat_mid {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/chat_mid.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/chat_trail {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/chat_trail.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/standings_dm_1 {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/standings_dm_1.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/standings_dm_2 {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/standings_dm_2.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/standings_dm_3 {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/standings_dm_3.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/standings_dm_4 {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/standings_dm_4.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/standings_tdm {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/standings_tdm.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/standings_self {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/standings_self.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/standings_team_accent {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/standings_team_accent.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/standings_meta {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/standings_meta.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/banner_vote {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/banner_vote.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/banner_state_lead {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/banner_state_lead.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/banner_state_mid {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/banner_state_mid.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/banner_tall_lead {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/banner_tall_lead.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/banner_tall_mid {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/banner_tall_mid.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/chat_prompt_bg {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/chat_prompt_bg.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}
+
+guis/assets/hud/mp/chat_input_well {
+	noshadows
+	sort gui
+	{
+		blend blend
+		map guis/assets/hud/mp/chat_input_well.tga
+		clamp
+		nopicmip
+		highquality
+		colored
+	}
+}

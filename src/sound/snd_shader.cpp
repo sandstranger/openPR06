@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "snd_local.h"
 #include "SoundDialogue.h"
+#include "SoundWeaponVariant.h"
 
 extern idCVar s_maxSoundsPerShader;
 
@@ -487,7 +488,7 @@ bool idSoundShader::RebuildTextSource() {
 	}
 
 	for ( int i = 0; i < entries.Num(); i++ ) {
-		if ( entries[i] != NULL ) {
+		if ( entries[i] != NULL && !SoundWeaponVariant_IsVariantSampleName( entries[i]->GetName() ) ) {
 			file.WriteFloatString( "\t%s\r\n", entries[i]->GetName() );
 		}
 		if ( i < shakes.Num() && shakes[i].Length() > 0 ) {
@@ -906,6 +907,24 @@ bool idSoundShader::ParseShader( idLexer& src )
 		//	src.Warning( "unknown token '%s'", token.c_str() );
 		//	return false;
 		//}
+	}
+
+	// openPR06: expand qualifying single-sample retail weapon fire shaders into
+	// a 5-buffer standalone bank (entry 0 untouched retail + 4 DSP variants).
+	// Shaders that already author multiple samples (e.g. from a sound mod) are
+	// left untouched.
+	if( entries.Num() == 1 && leadins.Num() == 0 && entries[0] != NULL &&
+		( parms.soundShaderFlags & SSF_LOOPING ) == 0 &&
+		SoundWeaponVariant_IsTargetShader( GetName() ) )
+	{
+		const char* baseName = entries[0]->GetName();
+		if( !SoundWeaponVariant_IsVariantSampleName( baseName ) )
+		{
+			for( int variant = 1; variant <= SOUND_WEAPON_VARIANT_COUNT && entries.Num() < maxSamples; ++variant )
+			{
+				entries.Append( soundSystemLocal.LoadSample( va( "%s#var%d", baseName, variant ) ) );
+			}
+		}
 	}
 
 	UpdateScriptCaption();

@@ -399,6 +399,7 @@ void idGameLocal::Init( void ) {
 	// HUMANHEAD END
 
 	gamestate = GAMESTATE_NOMAP;
+	mpMapHost.Init();
 
 	Printf( "...%d aas types\n", aasList.Num() );
 	Printf( "game initialized.\n" );
@@ -420,9 +421,11 @@ void idGameLocal::Shutdown( void ) {
 
 	Printf( "------------ Game Shutdown -----------\n" );
 
+	mpMapHost.Shutdown();
 	mpGame.Shutdown();
 
 	MapShutdown();
+	SyncActiveArtificialPlayers();
 
 	botCharacterManager.Shutdown();
 
@@ -1173,6 +1176,7 @@ void idGameLocal::LocalMapRestart( ) {
 	botCharacterManager.ResetChatThrottle();
 
 	gamestate = GAMESTATE_SHUTDOWN;
+	mpMapHost.ServerMapShutdown();
 
 	for ( i = 0; i < MAX_CLIENTS; i++ ) {
 		if ( entities[ i ] && entities[ i ]->IsType( idPlayer::Type ) ) {
@@ -1223,6 +1227,14 @@ void idGameLocal::LocalMapRestart( ) {
 	}
 
 	gamestate = GAMESTATE_ACTIVE;
+
+	if ( isMultiplayer ) {
+		if ( !isClient ) {
+			mpMapHost.ServerMapStarted( serverInfo.GetString( "si_map" ) );
+		} else {
+			mpMapHost.ClientMapStarted();
+		}
+	}
 
 	Printf( "--------------------------------------\n" );
 }
@@ -1297,6 +1309,15 @@ bool idGameLocal::NextMap( void ) {
 	idDict				newInfo;
 	const idKeyValue	*keyval, *keyval2;
 	int					i;
+
+	// openPR06: structured map cycle / map database / end-of-match pick takes
+	// precedence unless g_mapRotation is set to Legacy Script (3) and no pick
+	// is active, in which case we fall through to Prey's legacy .scriptcfg.
+	if ( isMultiplayer && !isClient && ( mpMapHost.IsPickOpen() || g_mapDatabase.GetBool() ) ) {
+		if ( mpMapHost.ServerAdvance() ) {
+			return true;
+		}
+	}
 
 	// HUMANHEAD pdm: restart current map if cycling is disabled
 	if ( !g_runMapCycle.GetBool() ) {
@@ -1609,6 +1630,15 @@ void idGameLocal::InitFromNewMap( const char *mapName, idRenderWorld *renderWorl
 	animationLib.FlushUnusedAnims();
 
 	gamestate = GAMESTATE_ACTIVE;
+	SyncActiveArtificialPlayers();
+
+	if ( isMultiplayer ) {
+		if ( !isClient ) {
+			mpMapHost.ServerMapStarted( mapName );
+		} else {
+			mpMapHost.ClientMapStarted();
+		}
+	}
 
 	// HUMANHEAD mdl:  Start session
 	if ( !isMultiplayer && playTimeStart == ( unsigned int ) -1 ) {
@@ -1979,6 +2009,8 @@ void idGameLocal::MapClear( bool clearClients ) {
 
 	delete[] locationEntities;
 	locationEntities = NULL;
+
+	SyncActiveArtificialPlayers();
 }
 
 /*
@@ -1993,6 +2025,7 @@ void idGameLocal::MapShutdown( void ) {
 	Printf( "--------- Game Map Shutdown ----------\n" );
 	
 	gamestate = GAMESTATE_SHUTDOWN;
+	mpMapHost.ServerMapShutdown();
 
 	if ( gameRenderWorld ) {
 		// clear any debug lines, text, and polygons
@@ -3535,8 +3568,11 @@ bool idGameLocal::SpawnArtificialPlayer( const char *characterName, int skillLev
 	Printf( "Added bot %s at skill %d in client slot %d.\n",
 		bot->GetBotCharacter() ? bot->GetBotCharacter()->GetName() : apUI.GetString( "ui_name" ),
 		bot->GetBotSkill(), clientNum );
+	SyncActiveArtificialPlayers();
 	return true;
 }
+
+static idCVar g_artificialPlayersActive( "g_artificialPlayersActive", "0", CVAR_GAME | CVAR_INTEGER | CVAR_NOCHEAT | CVAR_ROM, "internal: active artificial players on the server" );
 
 int idGameLocal::NumArtificialPlayers( void ) const {
 	int count = 0;
@@ -3547,6 +3583,18 @@ int idGameLocal::NumArtificialPlayers( void ) const {
 		}
 	}
 	return count;
+}
+
+void idGameLocal::SyncActiveArtificialPlayers( void ) const {
+	int count = 0;
+	if ( isMultiplayer && isServer ) {
+		for ( int i = 0; i < MAX_CLIENTS; ++i ) {
+			if ( entities[ i ] && entities[ i ]->IsType( hhArtificialPlayer::Type ) ) {
+				++count;
+			}
+		}
+	}
+	g_artificialPlayersActive.SetInteger( count );
 }
 
 bool idGameLocal::RemoveArtificialPlayer( const char *name ) {
@@ -3683,6 +3731,7 @@ void idGameLocal::ReconcileArtificialPlayers( void ) {
 		} else if ( numExistingAP > desiredBots ) {
 			RemoveArtificialPlayer();
 		}
+		SyncActiveArtificialPlayers();
 	}
 	//HUMANHEAD END
 }
@@ -5901,7 +5950,37 @@ void idGameLocal::HandleMainMenuCommands( const char *menuCommand, idUserInterfa
 		}
 		return;
 	}
+	if ( !idStr::Icmpn( menuCommand, "serverPrepareMap", 16 ) && ( menuCommand[ 16 ] == '\0' || menuCommand[ 16 ] == ' ' ) ) {
+		const char *nextMap = ( menuCommand[ 16 ] == ' ' ) ? ( menuCommand + 17 ) : cvarSystem->GetCVarString( "si_map" );
+		while ( *nextMap == ' ' ) {
+			++nextMap;
+		}
+		mpMapHost.ServerPrepareMap( nextMap );
+		return;
+	}
+	if ( !idStr::Icmpn( menuCommand, "mpPickVote ", 11 ) ) {
+		mpMapHost.ClientPickVote( atoi( menuCommand + 11 ) );
+		return;
+	}
+	if ( !idStr::Icmpn( menuCommand, "mpQueueMap ", 11 ) ) {
+		mpMapHost.ClientQueueMap( menuCommand + 11 );
+		return;
+	}
+	if ( !idStr::Icmp( menuCommand, "mpQueueClear" ) ) {
+		mpMapHost.ClientQueueClear();
+		return;
+	}
 	if ( gui == NULL ) {
+		return;
+	}
+	if ( isMultiplayer && !idStr::Icmp( menuCommand, "retainedMultiplayerState" ) ) {
+		mpMapHost.PublishRetainedEscapeState( gui );
+		mpGame.PublishRetainedVoteState( gui );
+		return;
+	}
+	if ( isMultiplayer && !idStr::Icmp( menuCommand, "retainedMapPickState" ) ) {
+		mpMapHost.PublishRetainedMapPickState( gui );
+		mpGame.PublishMatchResultsForPick( gui );
 		return;
 	}
 	if ( !isMultiplayer && !idStr::Icmp( menuCommand, "retainedPauseState" ) ) {

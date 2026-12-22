@@ -387,9 +387,9 @@ This controls 2D UI layout: menus, HUD, console and loading screens.
 
 ## Television Viewing (Couch Profile)
 
-openPR06 keeps openQ4's Couch platform profile for television play. It's selected when the `SteamTenfoot` environment variable that Steam's Big Picture mode sets is present (a Steam Deck keeps its own profile), when you set `OPENPR06_COUCH=1`, or when you start the game with `+set com_platformProfile couch`. `OPENPR06_COUCH=0` stops Big Picture from selecting it.
+openPR06 keeps openQ4's Couch platform profile for television play. It's selected when the `SteamTenfoot` environment variable that Steam's Big Picture mode sets is present (a Steam Deck keeps its own profile), when you set `OPENPR06_COUCH=1` (or `OPENPR06_AUTODETECT_COUCH=1`), or when you start the game with `+set com_platformProfile couch`. `OPENPR06_COUCH=0` stops Big Picture from selecting it.
 
-A profile applies its settings from `openpr06_profile_<name>.cfg`. openPR06 ships only `openpr06_profile_steamdeck.cfg` so far, so the Couch profile has no settings of its own yet. The size controls openQ4's version raised (`ui_retainedScale`, `ui_retainedTextScale` and `ui_hudScale`) belong to the retained interface and its HUD.
+A profile applies its settings from `openpr06_profile_<name>.cfg`. openPR06 ships `openpr06_profile_couch.cfg` in `pak0`, which enables controller input (`in_joystick 1`) and raises the retained interface, text and HUD scales (`ui_retainedScale 1.5`, `ui_retainedTextScale 1.25`, `ui_hudScale 1.25`).
 
 ## Text Rendering
 

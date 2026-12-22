@@ -50,6 +50,10 @@ const int NOINPUT_IDLE_TIME				= 30000;
 
 const int HEARTBEAT_MSEC				= 5*60*1000;
 
+// An empty dedicated server blocks on the socket for this long instead of
+// simulating at the game tic rate. Packets still wake the wait immediately.
+const int DEDICATED_IDLE_PACKET_MSEC	= 100;
+
 const int CONNECTION_CHALLENGE_TIMEOUT_MSEC = 30000;
 const int RCON2_CHALLENGE_TIMEOUT_MSEC = 10000;
 const int RCON2_RESEND_MIN_MSEC = 500;
@@ -646,11 +650,12 @@ void idAsyncServer::ExecuteMapChange( void ) {
 	//game->GetBestGameType( cvarSystem->GetCVarString("si_map"), cvarSystem->GetCVarString("si_gametype"), bestGameType );
 	//cvarSystem->SetCVarString("si_gametype", bestGameType );
 
-	// openQ4: the game settles the settings of the map about to load before the
-	// server info is read from them: its map database gives the previous map's
-	// settings back and applies this map's (MP-13).
-	// OPENPR06-GATED(D9): Prey's v7 idGame has no map database and no
-	// ValidateServerSettings; its server info is read from the cvars as they are.
+	// openPR06: settle per-map / per-cycle-step settings before rescanSI
+	// latches serverInfo, using v7's HandleMainMenuCommands bridge.
+	if ( game != NULL ) {
+		const char *targetMap = cvarSystem->GetCVarString( "si_map" );
+		game->HandleMainMenuCommands( va( "serverPrepareMap %s", targetMap != NULL ? targetMap : "" ), NULL );
+	}
 
 	// initialize map settings
 	cmdSystem->BufferCommandText( CMD_EXEC_NOW, "rescanSI" );
@@ -4208,6 +4213,36 @@ int idAsyncServer::UpdateTime( int clamp ) {
 
 /*
 ==================
+idAsyncServer::ShouldPauseEmptyDedicated
+==================
+*/
+bool idAsyncServer::ShouldPauseEmptyDedicated( void ) const {
+	if ( idAsyncNetwork::serverDedicated.GetInteger() == 0 ) {
+		return false;
+	}
+	for ( int i = 0; i < MAX_ASYNC_CLIENTS; i++ ) {
+		if ( clients[ i ].clientState >= SCS_PUREWAIT ) {
+			return false;
+		}
+	}
+	if ( idAsyncNetwork::multiViewDemo.IsRecording() ) {
+		return false;
+	}
+	if ( cvarSystem != NULL ) {
+		// Prey's hhArtificialPlayer bots are game-side entities that do not
+		// claim idAsyncServer::clients slots, so keep ticking whenever automatic
+		// bot filling, fixed artificial player counts, or live bots are active.
+		if ( cvarSystem->GetCVarInteger( "bot_minPlayers" ) > 0 ||
+			 cvarSystem->GetCVarInteger( "g_artificialPlayerCount" ) > 0 ||
+			 cvarSystem->GetCVarInteger( "g_artificialPlayersActive" ) > 0 ) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/*
+==================
 idAsyncServer::RunFrame
 ==================
 */
@@ -4230,15 +4265,35 @@ void idAsyncServer::RunFrame( bool allowBlocking ) {
 		ProcessConnectionLessMessages();
 		return;
 	}
-	
-	gameTimeResidual += msec;
+
+	if ( ShouldPauseEmptyDedicated() ) {
+		gameTimeResidual = 0;
+	} else {
+		gameTimeResidual += msec;
+	}
+
+	const int idlePassStartTime = serverTime;
 
 	// spin in place processing incoming packets until enough time lapsed to run a new game frame
 	do {
 
 		do {
+			const bool pauseEmpty = ShouldPauseEmptyDedicated();
 			const int nextGameFrameMsec = AsyncServer_NextGameFrameMsec( gameFrame );
-			const int packetTimeout = allowBlocking ? ( nextGameFrameMsec - gameTimeResidual - 1 ) : -1;
+			int packetTimeout = -1;
+			if ( allowBlocking ) {
+				if ( pauseEmpty ) {
+					// Nobody is connected: wait on the socket instead of waking every
+					// game tic to simulate an empty map, but bound the total wait for
+					// this pass so steady queries cannot starve housekeeping below.
+					const std::uint32_t idleElapsed = AsyncServer_Elapsed( serverTime, idlePassStartTime );
+					if ( idleElapsed < static_cast<std::uint32_t>( DEDICATED_IDLE_PACKET_MSEC ) ) {
+						packetTimeout = DEDICATED_IDLE_PACKET_MSEC - static_cast<int>( idleElapsed );
+					}
+				} else {
+					packetTimeout = nextGameFrameMsec - gameTimeResidual - 1;
+				}
+			}
 
 			// Foreground listen-server play polls instead of blocking so the render loop can
 			// present repeated-state frames between authoritative server game ticks.
@@ -4249,7 +4304,13 @@ void idAsyncServer::RunFrame( bool allowBlocking ) {
 			// from before the wait: a ping reply read up to a frame short, which also
 			// lowers what lag compensation allows that client.
 			msec = UpdateTime( 100 );
-			gameTimeResidual += msec;
+			// Discard elapsed time from intervals that started empty before the packet
+			// can connect a client or run rcon, while keeping serverTime advancing.
+			if ( pauseEmpty ) {
+				gameTimeResidual = 0;
+			} else {
+				gameTimeResidual += msec;
+			}
 
 			if ( newPacket ) {
 				msg.Init( msgBuf, sizeof( msgBuf ) );
@@ -4260,13 +4321,27 @@ void idAsyncServer::RunFrame( bool allowBlocking ) {
 				}
 			}
 
+			const bool stillPauseEmpty = ShouldPauseEmptyDedicated();
+			if ( stillPauseEmpty ) {
+				if ( !pauseEmpty ) {
+					// The last client left during this pass; let housekeeping and
+					// final disconnect sends run before entering an idle wait.
+					gameTimeResidual = 0;
+					break;
+				}
+				if ( AsyncServer_Elapsed( serverTime, idlePassStartTime ) >= static_cast<std::uint32_t>( DEDICATED_IDLE_PACKET_MSEC ) ) {
+					break;
+				}
+			}
+
 		} while( newPacket );
 
 		if ( !allowBlocking ) {
 			break;
 		}
 
-	} while( gameTimeResidual < AsyncServer_NextGameFrameMsec( gameFrame ) );
+	} while( !ShouldPauseEmptyDedicated()
+		&& gameTimeResidual < AsyncServer_NextGameFrameMsec( gameFrame ) );
 
 	// send heart beat to master servers
 	MasterHeartbeat();
@@ -4304,6 +4379,15 @@ void idAsyncServer::RunFrame( bool allowBlocking ) {
 			SendUserInfoBroadcast( localClientNum, newInfo );
 		}
 		cvarSystem->ClearModifiedFlags( CVAR_USERINFO );
+	}
+
+	// An empty dedicated server keeps the loaded map but does not simulate it.
+	// serverTime still advances for heartbeats and timeouts. Game time does not,
+	// and any residual is cleared so the next player does not fast-forward every
+	// thinker that sat idle. Automatic bot filling and active artificial players
+	// keep the simulation ticking.
+	if ( ShouldPauseEmptyDedicated() ) {
+		gameTimeResidual = 0;
 	}
 
 	// advance the server game

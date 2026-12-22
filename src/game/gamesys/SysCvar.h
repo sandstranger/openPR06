@@ -299,6 +299,8 @@ extern idCVar	aas_showPushIntoArea;
 extern idCVar	net_clientPredictGUI;
 
 extern idCVar	g_voteFlags;
+extern idCVar	g_votePercent;
+extern idCVar	g_voteLimit;
 extern idCVar	g_mapCycle;
 extern idCVar	g_balanceTDM;
 
@@ -307,6 +309,8 @@ extern idCVar	si_fragLimit;
 extern idCVar	si_gameType;
 extern idCVar	si_map;
 extern idCVar	si_spectators;
+extern idCVar	si_allowVoting;
+extern idCVar	si_spectatorVote;
 
 extern idCVar	net_clientSelfSmoothing;
 extern idCVar	net_clientLagOMeter;

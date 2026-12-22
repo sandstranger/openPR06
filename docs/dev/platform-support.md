@@ -62,7 +62,8 @@ environment variables use the `OPENPR06_*` prefix:
 - `OPENPR06_STEAMDECK=1`
 
 Legacy `OPENQ4_*` names remain temporary migration aliases only. The staged
-`openPR06-steamdeck` launcher always forces windowed mode.
+`openPR06-steamdeck` launcher matches openQ4's launcher (`+set com_platformProfile steamdeck`,
+passing through user arguments without overriding display mode).
 
 ## macOS boundary
 

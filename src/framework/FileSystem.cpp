@@ -1395,22 +1395,18 @@ static void FS_BuildKnownInstallCandidates( idStrList &candidates ) {
 #endif
 }
 
-static void FS_AppendSteamLibrariesFromVdf( const char *steamRoot, idStrList &libraryRoots ) {
-	idStr		vdfPath;
+static void FS_AppendSteamLibrariesFromVdfFile( const char *vdfPath, idStrList &libraryRoots ) {
 	FILE		*f;
 	char		line[ 4096 ];
 	idStrList	quoted;
 	idStr		key;
 	idStr		value;
 
-	if ( !steamRoot || !steamRoot[ 0 ] ) {
+	if ( !vdfPath || !vdfPath[ 0 ] ) {
 		return;
 	}
 
-	vdfPath = steamRoot;
-	vdfPath.AppendPath( "steamapps" );
-	vdfPath.AppendPath( "libraryfolders.vdf" );
-	f = fopen( vdfPath.c_str(), "rb" );
+	f = fopen( vdfPath, "rb" );
 	if ( !f ) {
 		return;
 	}
@@ -1437,6 +1433,153 @@ static void FS_AppendSteamLibrariesFromVdf( const char *steamRoot, idStrList &li
 		}
 	}
 	fclose( f );
+}
+
+static void FS_AppendSteamLibrariesFromVdf( const char *steamRoot, idStrList &libraryRoots ) {
+	idStr vdfPath;
+
+	if ( !steamRoot || !steamRoot[ 0 ] ) {
+		return;
+	}
+
+	vdfPath = steamRoot;
+	vdfPath.AppendPath( "steamapps" );
+	vdfPath.AppendPath( "libraryfolders.vdf" );
+	FS_AppendSteamLibrariesFromVdfFile( vdfPath.c_str(), libraryRoots );
+
+	vdfPath = steamRoot;
+	vdfPath.AppendPath( "config" );
+	vdfPath.AppendPath( "libraryfolders.vdf" );
+	FS_AppendSteamLibrariesFromVdfFile( vdfPath.c_str(), libraryRoots );
+}
+
+static void FS_AppendSteamAppManifestCandidate( const char *libraryRoot, const char *manifestFilename, idStrList &candidates ) {
+	idStr		manifestPath;
+	FILE		*f;
+	char		line[ 4096 ];
+	idStrList	quoted;
+	idStr		installDir;
+	idStr		candidate;
+
+	if ( !libraryRoot || !libraryRoot[ 0 ] || !manifestFilename || !manifestFilename[ 0 ] ) {
+		return;
+	}
+
+	manifestPath = libraryRoot;
+	manifestPath.AppendPath( "steamapps" );
+	manifestPath.AppendPath( manifestFilename );
+	f = fopen( manifestPath.c_str(), "rb" );
+	if ( !f ) {
+		return;
+	}
+
+	while ( fgets( line, sizeof( line ), f ) != NULL ) {
+		FS_ExtractQuotedTokens( line, quoted );
+		if ( quoted.Num() < 2 || quoted[ 0 ].Icmp( "installdir" ) != 0 ) {
+			continue;
+		}
+		installDir = quoted[ 1 ];
+		installDir.Replace( "\\\\", "\\" );
+		installDir.BackSlashesToSlashes();
+		installDir.StripLeading( '/' );
+		installDir.StripTrailing( '/' );
+		if ( installDir.Length() > 0 && installDir.Find( ".." ) < 0 ) {
+			candidate = libraryRoot;
+			candidate.AppendPath( "steamapps" );
+			candidate.AppendPath( "common" );
+			candidate.AppendPath( installDir.c_str() );
+			FS_AddUniquePath( candidates, candidate.c_str() );
+		}
+		break;
+	}
+	fclose( f );
+}
+
+static void FS_AppendSteamPreyLibraryCandidates( const char *libraryRoot, idStrList &candidates ) {
+	static const char *const preySteamCommonDirs[] = {
+		"Prey",
+		"Prey 2006",
+		"prey",
+		NULL
+	};
+	idStr path;
+
+	if ( !libraryRoot || !libraryRoot[ 0 ] ) {
+		return;
+	}
+
+	// App ID 3970 is Prey (2006); prefer its manifest installdir when present
+	// so installs under "Prey 2006" or custom folder names resolve cleanly even
+	// when Prey (2017) occupies steamapps/common/Prey.
+	FS_AppendSteamAppManifestCandidate( libraryRoot, "appmanifest_3970.acf", candidates );
+
+	for ( int i = 0; preySteamCommonDirs[ i ] != NULL; i++ ) {
+		path = libraryRoot;
+		path.AppendPath( "steamapps" );
+		path.AppendPath( "common" );
+		path.AppendPath( preySteamCommonDirs[ i ] );
+		FS_AddUniquePath( candidates, path.c_str() );
+	}
+}
+
+#ifdef WIN32
+static void FS_AppendSteamRootsFromRegistry( idStrList &steamRoots ) {
+	idStr value;
+
+	if ( FS_ReadRegistryString( HKEY_CURRENT_USER, "Software\\Valve\\Steam", "SteamPath", KEY_WOW64_64KEY, value ) ) {
+		FS_AddUniquePath( steamRoots, value.c_str() );
+	}
+	if ( FS_ReadRegistryString( HKEY_CURRENT_USER, "Software\\Valve\\Steam", "SteamPath", KEY_WOW64_32KEY, value ) ) {
+		FS_AddUniquePath( steamRoots, value.c_str() );
+	}
+	if ( FS_ReadRegistryString( HKEY_LOCAL_MACHINE, "SOFTWARE\\Valve\\Steam", "InstallPath", KEY_WOW64_64KEY, value ) ) {
+		FS_AddUniquePath( steamRoots, value.c_str() );
+	}
+	if ( FS_ReadRegistryString( HKEY_LOCAL_MACHINE, "SOFTWARE\\Valve\\Steam", "InstallPath", KEY_WOW64_32KEY, value ) ) {
+		FS_AddUniquePath( steamRoots, value.c_str() );
+	}
+	if ( FS_ReadRegistryString( HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\Valve\\Steam", "InstallPath", 0, value ) ) {
+		FS_AddUniquePath( steamRoots, value.c_str() );
+	}
+}
+#endif
+
+static void FS_BuildExplicitEnvInstallCandidates( idStrList &candidates ) {
+	idStrList	explicitSteamRoots;
+	idStrList	explicitLibraryRoots;
+	idStrList	libraryRoots;
+
+	candidates.Clear();
+
+	FS_AppendEnvPathList( candidates, "OPENPR06_PREY_PATH" );
+	FS_AppendEnvPathList( candidates, "OPENPR06_PREY_ROOT" );
+	FS_AppendEnvPathList( explicitSteamRoots, "OPENPR06_STEAM_ROOT" );
+	FS_AppendEnvPathList( explicitSteamRoots, "OPENPR06_STEAM_ROOTS" );
+	FS_AppendEnvPathList( explicitSteamRoots, "STEAM_COMPAT_CLIENT_INSTALL_PATH" );
+	FS_AppendEnvPathList( explicitLibraryRoots, "OPENPR06_STEAM_LIBRARY" );
+	FS_AppendEnvPathList( explicitLibraryRoots, "OPENPR06_STEAM_LIBRARIES" );
+
+	// Temporary migration aliases. New documentation and diagnostics use only
+	// OPENPR06_* names.
+	FS_AppendEnvPathList( candidates, "OPENQ4_PREY_PATH" );
+	FS_AppendEnvPathList( candidates, "OPENQ4_PREY_ROOT" );
+	FS_AppendEnvPathList( explicitSteamRoots, "OPENQ4_STEAM_ROOT" );
+	FS_AppendEnvPathList( explicitSteamRoots, "OPENQ4_STEAM_ROOTS" );
+	FS_AppendEnvPathList( explicitLibraryRoots, "OPENQ4_STEAM_LIBRARY" );
+	FS_AppendEnvPathList( explicitLibraryRoots, "OPENQ4_STEAM_LIBRARIES" );
+
+	for ( int i = 0; i < explicitLibraryRoots.Num(); i++ ) {
+		FS_AppendSteamPreyLibraryCandidates( explicitLibraryRoots[ i ].c_str(), candidates );
+	}
+
+	for ( int i = 0; i < explicitSteamRoots.Num(); i++ ) {
+		libraryRoots.Clear();
+		FS_AddUniquePath( libraryRoots, explicitSteamRoots[ i ] );
+		FS_AppendSteamLibrariesFromVdf( explicitSteamRoots[ i ], libraryRoots );
+		for ( int j = 0; j < libraryRoots.Num(); j++ ) {
+			FS_AppendSteamPreyLibraryCandidates( libraryRoots[ j ].c_str(), candidates );
+		}
+	}
 }
 
 static void FS_BuildSteamInstallCandidates( idStrList &candidates ) {
@@ -1467,6 +1610,8 @@ static void FS_BuildSteamInstallCandidates( idStrList &candidates ) {
 	FS_AppendEnvPathList( explicitLibraryRoots, "OPENQ4_STEAM_LIBRARIES" );
 
 #ifdef WIN32
+	FS_AppendSteamRootsFromRegistry( steamRoots );
+
 	FS_AddUniquePath( steamRoots, "C:/Program Files (x86)/Steam" );
 	FS_AddUniquePath( steamRoots, "C:/Program Files/Steam" );
 
@@ -1541,11 +1686,13 @@ static void FS_BuildSteamInstallCandidates( idStrList &candidates ) {
 
 	for ( int i = 0; i < explicitLibraryRoots.Num(); i++ ) {
 		FS_AddUniquePath( discoveryLibraryRoots, explicitLibraryRoots[ i ] );
+		FS_AppendSteamAppManifestCandidate( explicitLibraryRoots[ i ].c_str(), "appmanifest_3970.acf", candidates );
 		path = explicitLibraryRoots[ i ];
 		path.AppendPath( "steamapps" );
 		path.AppendPath( "common" );
 		path.AppendPath( "Prey" );
 		FS_AddUniquePath( candidates, path.c_str() );
+		FS_AppendSteamPreyLibraryCandidates( explicitLibraryRoots[ i ].c_str(), candidates );
 	}
 
 	for ( int i = 0; i < steamRoots.Num(); i++ ) {
@@ -1554,11 +1701,7 @@ static void FS_BuildSteamInstallCandidates( idStrList &candidates ) {
 		FS_AppendSteamLibrariesFromVdf( steamRoots[ i ], libraryRoots );
 		for ( int j = 0; j < libraryRoots.Num(); j++ ) {
 			FS_AddUniquePath( discoveryLibraryRoots, libraryRoots[ j ] );
-			path = libraryRoots[ j ];
-			path.AppendPath( "steamapps" );
-			path.AppendPath( "common" );
-			path.AppendPath( "Prey" );
-			FS_AddUniquePath( candidates, path.c_str() );
+			FS_AppendSteamPreyLibraryCandidates( libraryRoots[ j ].c_str(), candidates );
 		}
 	}
 
@@ -1647,6 +1790,14 @@ static bool FS_AutoDiscoverBasePath( idStr &basePath ) {
 	if ( FS_GetCurrentWorkingDirectory( cwd ) && FS_TryResolveBasePathCandidate( cwd.c_str(), resolvedBasePath ) ) {
 		basePath = resolvedBasePath;
 		return true;
+	}
+
+	FS_BuildExplicitEnvInstallCandidates( candidates );
+	if ( candidates.Num() > 0 ) {
+		FS_LogPathList( "Explicit environment Prey install candidates", candidates );
+		if ( FS_FindFirstValidInstallPath( candidates, basePath ) ) {
+			return true;
+		}
 	}
 
 #ifdef WIN32
@@ -8305,10 +8456,11 @@ void idFileSystemLocal::Init( void ) {
 	// fs_basepath auto-discovery order:
 	// 1) valid fs_basepath override
 	// 2) current working directory
-	// 3) Windows registry/App Paths/uninstall entries for CD-era installs
-	// 4) known legacy install directories
-	// 5) Steam install paths, including explicit OPENPR06_* overrides
-	// 6) GOG install paths
+	// 3) explicit OPENPR06_* / STEAM_COMPAT_CLIENT_INSTALL_PATH environment overrides
+	// 4) Windows registry/App Paths/uninstall entries for CD-era installs
+	// 5) known legacy install directories
+	// 6) Steam install paths (registry, OS roots, libraryfolders.vdf, appmanifest_3970.acf)
+	// 7) GOG install paths
 	if ( fs_basepath.GetString()[0] ) {
 		if ( !FS_HasGameFilesAtBasePath( fs_basepath.GetString() ) ) {
 #if defined( __ANDROID__ )

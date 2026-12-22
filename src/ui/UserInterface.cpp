@@ -1557,19 +1557,21 @@ bool idUserInterfaceLocal::InitFromFile( const char *qpath, bool rebuild, bool c
 	const bool chatInput = !idStr::Icmp(qpath, "guis/mpmsgmode.gui");
 	const bool chatHud = !idStr::Icmp(qpath, "guis/mphud.gui");
 	if ((chatInput || chatHud) && chatWindow == NULL) {
+		// openPR06: only replace Quake 4's stock MainWindow / p_history chat surfaces;
+		// Prey supplies its own MessageMode (mpmsgmode.gui / mp_chat.rui) and chat.gui.
 		drawWin_t *legacy = desktop->FindChildByName(chatInput ? "MainWindow" : "p_history");
 		if (legacy != NULL) {
 			idWinVar *visibility = legacy->win != NULL ? legacy->win->GetWinVarByName("visible") : legacy->simp->GetWinVarByName("visible");
 			if (visibility != NULL) { visibility->Set("0"); visibility->SetEval(false); }
-		}
-		chatWindow = new idChatWindow(&uiManagerLocal.dc, this, chatInput);
-		desktop->InsertChild(chatWindow, NULL);
-		chatWindow->SetParent(desktop);
-		chatWindow->FixupParms();
-		if (chatInput && active) {
-			idStr ignored;
-			chatWindow->Activate(true, ignored);
-			desktop->SetFocus(chatWindow, false);
+			chatWindow = new idChatWindow(&uiManagerLocal.dc, this, chatInput);
+			desktop->InsertChild(chatWindow, NULL);
+			chatWindow->SetParent(desktop);
+			chatWindow->FixupParms();
+			if (chatInput && active) {
+				idStr ignored;
+				chatWindow->Activate(true, ignored);
+				desktop->SetFocus(chatWindow, false);
+			}
 		}
 	}
 	// The Remastered layout's document loads with its stock HUD, inside the

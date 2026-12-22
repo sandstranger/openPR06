@@ -41,6 +41,7 @@ If you have questions concerning this license or the applicable additional terms
 // openPR06: libvorbisfile recovers retail Prey Oggs that stb_vorbis stops on.
 #include <vorbis/vorbisfile.h>
 #include "../SoundSampleRepeat.h"
+#include "../SoundWeaponVariant.h"
 static_assert( SoundVorbisStream::ChunkFrames == SOUND_QUEUE_DECODE_FRAMES,
 	"voice queues fill a buffer in decoder-sized reads" );
 static_assert( SoundVorbisStream::ChunkFrames * 6 * sizeof( short ) == SOUND_QUEUE_BUFFER_BYTES,
@@ -1061,6 +1062,83 @@ static void SoundSample_BuildVariants( const char* name, idList< idStr >& sample
 
 /*
 ========================
+idSoundSample_OpenAL::ApplyWeaponVariantDsp
+
+Synthesizes standalone variant PCM in-place from a loaded 16-bit PCM buffer
+before CreateOpenALBuffer() builds the amplitude envelope and uploads to OpenAL.
+========================
+*/
+bool idSoundSample_OpenAL::ApplyWeaponVariantDsp( const int variantIndex )
+{
+	if( variantIndex < 1 || variantIndex > SOUND_WEAPON_VARIANT_COUNT )
+	{
+		return false;
+	}
+	if( IsStreamed() || buffers.Num() != 1 || buffers[0].buffer == NULL ||
+		format.basic.formatTag != idWaveFile::FORMAT_PCM ||
+		format.basic.bitsPerSample != 16 ||
+		format.basic.numChannels < 1 || format.basic.numChannels > 2 ||
+		format.basic.samplesPerSec == 0 || playBegin != 0 || playLength <= 0 )
+	{
+		// Non-PCM or streamed replacement mod asset: leave the loaded base sample untouched.
+		return true;
+	}
+
+	const int channels = static_cast<int>( format.basic.numChannels );
+	const int sampleRate = static_cast<int>( format.basic.samplesPerSec );
+	const uint64 requiredBytes = static_cast<uint64>( playLength ) * static_cast<uint64>( channels ) * sizeof( int16_t );
+	if( static_cast<uint64>( buffers[0].bufferSize ) < requiredBytes )
+	{
+		return false;
+	}
+
+	std::vector<int16_t> synthPcm;
+	if( !SoundWeaponVariant_SynthesizePcm16(
+			static_cast<const int16_t*>( buffers[0].buffer ),
+			playLength,
+			channels,
+			sampleRate,
+			variantIndex,
+			synthPcm ) )
+	{
+		return false;
+	}
+
+	const uint64 newBytes64 = static_cast<uint64>( synthPcm.size() ) * sizeof( int16_t );
+	if( newBytes64 == 0 || newBytes64 > static_cast<uint64>( idMath::INT_MAX ) )
+	{
+		return false;
+	}
+	const int newBytes = static_cast<int>( newBytes64 );
+	const int newFrames = static_cast<int>( synthPcm.size() / static_cast<size_t>( channels ) );
+
+	// Release the source buffer before allocating the variant so peak managed
+	// audio admission never double-counts both copies.
+	FreeBuffer( buffers[0].buffer );
+	buffers[0].buffer = NULL;
+
+	void* dst = AllocBuffer( newBytes, GetName() );
+	if( dst == NULL )
+	{
+		FreeData();
+		return false;
+	}
+	memcpy( dst, synthPcm.data(), static_cast<size_t>( newBytes ) );
+
+	buffers[0].buffer = GPU_CONVERT_CPU_TO_CPU_CACHED_READONLY_ADDRESS( dst );
+	buffers[0].bufferSize = newBytes;
+	buffers[0].numSamples = newFrames;
+	totalBufferSize = newBytes;
+	playBegin = 0;
+	playLength = newFrames;
+	// Drop any .amp loaded for the base file so CreateOpenALBuffer builds the
+	// 60 Hz amplitude envelope directly from this variant's waveform.
+	SoundResizeAmplitude( amplitude, amplitudeReserved, 0 );
+	return true;
+}
+
+/*
+========================
 idSoundSample_OpenAL::LoadResource
 ========================
 */
@@ -1083,8 +1161,18 @@ void idSoundSample_OpenAL::LoadResource()
 
 	loaded = false;
 
+	idStr probeName = GetName();
+	int weaponVariantIndex = 0;
+	{
+		char baseBuf[MAX_OSPATH];
+		if( SoundWeaponVariant_ParseSampleName( GetName(), baseBuf, sizeof( baseBuf ), weaponVariantIndex ) )
+		{
+			probeName = baseBuf;
+		}
+	}
+
 	idList< idStr > sampleVariants;
-	SoundSample_BuildVariants( GetName(), sampleVariants );
+	SoundSample_BuildVariants( probeName.c_str(), sampleVariants );
 
 	for( int i = 0; i < sampleVariants.Num(); i++ )
 	{
@@ -1136,6 +1224,12 @@ void idSoundSample_OpenAL::LoadResource()
 
 		if( loaded )
 		{
+			if( weaponVariantIndex > 0 && !ApplyWeaponVariantDsp( weaponVariantIndex ) )
+			{
+				loaded = false;
+				break;
+			}
+
 			//if( cvarSystem->GetCVarBool( "fs_buildresources" ) )
 			//{
 			//	fileSystem->AddSamplePreload( GetName() );
@@ -2737,7 +2831,9 @@ failure, takes the normal synchronous probe.
 void idSoundSample_OpenAL::LoadResourceAsync()
 {
 	FinishDecode();
-	if( !s_asyncSampleDecode.GetBool() || s_noSound.GetBool() || idStr::Icmpn( GetName(), "_default", 8 ) == 0 )
+	if( !s_asyncSampleDecode.GetBool() || s_noSound.GetBool() ||
+		idStr::Icmpn( GetName(), "_default", 8 ) == 0 ||
+		SoundWeaponVariant_IsVariantSampleName( GetName() ) )
 	{
 		LoadResource();
 		return;

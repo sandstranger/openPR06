@@ -13,6 +13,7 @@ from pathlib import Path
 STALE_LOOSE_ROOT_FILES = (
     "default.cfg",
     "openpr06_bindings.cfg",
+    "openpr06_profile_couch.cfg",
     "openpr06_profile_steamdeck.cfg",
     "openq4_defaults.cfg",
     "openq4_profile_couch.cfg",

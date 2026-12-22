@@ -334,7 +334,7 @@ one place, and from sampled interface art (Appendix B).
 | `prey.slider` | rail `#323C45` with `#94B2CC` ticks, knob `#BBCDDE` | Sliders |
 | `prey.arc` | `#859BAF` to `#9DB8D0`; bars `#9AB1CA` | Navigation arc and bars |
 | `prey.scrim` | `#000000` at 0.80 (Reset Defaults); 0.40–0.50 (confirmations); 0.60 (`msg`) | Dialog overlay |
-| `prey.softfocus` | A 5 u (7.5 dp) Gaussian blur at 0.80 saturation of the screen beneath, under any scrim | Retained pop-ups (openPR06; section 12.5); in no stock screen |
+| `prey.softfocus` | A 5 u (7.5 dp) Gaussian blur at 0.80 saturation of the screen beneath, under any scrim | Retained pop-ups and in-game multiplayer menus (`mp_escape.rui`, `mp_mappick.rui`) (openPR06; section 12.5); in no stock screen |
 
 ### World and brand
 
@@ -832,6 +832,8 @@ in `guis/hud/`, `guis/mphud.gui`, `guis/scoreboard.gui` and `guis/cursor.gui`
 | Boss and progress bar | 230x36 capsule at 210,70 when shown | Mirrored halves of `bossbarbg` around a 210x20 blood-red fill; caption in the alien face | `hud/hud_progressbar.guifragment:46-79` |
 | Tips | 420x164 window from 220,200 | A keycap image (96x48) with its key label, the tip text starting at the screen centre; a controller's plate while one is in use (section 12.1) | `hud/hud_tips.guifragment:51-97` |
 | Subtitles | 640x50 line at y 400, centred | Body face 0.5, white with shadow | `hud/hud_subtitles.guifragment:5-36` |
+| Game saved banner | Dynamic-width 3-slice curved Prey steel-glass plate (`banner_state_lead` / `banner_state_mid`, 26 u tall at y 14, `screenaligny top`) | Matches the multiplayer game-state banner (`GameState*`), body face 0.34, `#F0F7FF` with shadow | `save.gui:11-68` |
+| Quickload confirm banner | Dynamic-width 3-slice curved Prey steel-glass plate (`banner_tall_lead` / `banner_tall_mid`, 42 u tall at y 14, `screenaligny top`) | Wraps localized prefix/suffix text (`0.34`, `#F0F7FF`, shadow) around the 72x36 keycap or controller tip plate (`gui::keymaterial`) | `save.gui:71-275` |
 | Letterbox | 50 u black bars | Hides everything except tips and subtitles during scripted scenes | `hud.gui:36-52`; `src/Prey/game_playerview.cpp:7-8` |
 
 The groups are edge clusters: health and lighter at the bottom left, ammo at
@@ -916,24 +918,31 @@ The HUD plays no sound for weapon switches or pickups; the player entity plays
 ### 10.6 Multiplayer HUD and scoreboard
 
 - The multiplayer HUD keeps the health, spirit, ammo and pickup groups and
-  adds a top-right standings box (110x64 u in deathmatch, 110x31 u in team
-  games; black 0.5 with a `#66738C` rim),
-  frag and timer icons with `#B3CCE6` counts (the box and the counts pinned
-  to the top-right corner under aspect expansion, `hud_mpmisc.guifragment`'s
-  `screenalignx right`, `screenaligny top`), a vote line, a game-state line,
-  the player's name under the figure and the aimed player's name above the
-  crosshair. Its weapon bar uses 60x50 u tiles without enlargement.
-- In deathmatch the standings box holds four lines and marks the player's
-  own with the scoreboard's bar tint (`#B3CCE6` at 0.2). openPR06 servers
-  take 32 players, so past the top four its last line is the player's own
-  (the followed player's while spectating), under the three leaders.
-  Human Head's place counter, written but commented out of the retail HUD
-  (`SelfRank`, `gui::self_rankstring`, "12/24" in `#B3CCE6` at 0.7, the body
-  face at 0.53), stands left of the frag icon at 490,66 (60x25 u, raised
-  from the stock 72 so the scoreboard's top edge clears it), pinned to the
-  top-right corner with the box; Team DM hides it.
-- Team colours: red `#FF0000`, blue `#3380CC`, deathmatch yellow `#FFCC1A`
-  for names; `#CC3333` and `#3333CC` in the standings.
+  adds a top-right curved Prey steel-glass standings card (`tools/ui/mp_hud_plates.py`,
+  `guis/assets/hud/mp/standings_*`, 152 u wide pinned to `480,8` with
+  `screenalignx right`, `screenaligny top`), a docked inverted-arch meta pod
+  3 u beneath it (`standings_meta`, 152x22 u) carrying the place counter
+  (`SelfRank`, DM only), fraglimit skull and count, and timelimit stopwatch and
+  clock, a top-centre curved button-arch vote banner (`VoteBanner`, 364x42 u at
+  `138,58`, with live tally bar, countdown and bound Yes/No key hints), a
+  dynamic-width 3-slice curved game-state banner (`GameStateLead/Mid/Trail` at
+  `y = 14`), a top-right dynamic-width curved spectating status pill
+  (`spectate.gui:9-169`, pinned to right edge `x = 632`, `y = 114` directly
+  beneath the standings + meta cluster, using 26 u `banner_state_*` for one
+  line and 42 u `banner_tall_*` for two lines), the player's name under the figure and the aimed player's name
+  above the crosshair. Its weapon bar uses 60x50 u tiles without enlargement.
+- In deathmatch the standings card adapts its height to 1–4 active players
+  (`standings_dm_1..4`, 26/43/60/77 u tall, zero hollow empty rows), mounts
+  13x13 player portraits inside recessed curved steel sockets inside the card,
+  and marks the local player's row with the curved rollover sheen
+  (`standings_self`) and deathmatch yellow `#FFCC1A`. openPR06 servers take 32
+  players, so past the top four its last line is the player's own (the followed
+  player's while spectating), under the three leaders. In Team DM the 2-row
+  card (`standings_tdm`, 152x44 u) places curved team-colour pips beside the
+  Red and Blue labels, highlights the local player's team row, hides `SelfRank`
+  and centres the fraglimit and timelimit readouts inside the docked meta pod.
+- Team colours: red `#FF4545` / `#FF5757`, blue `#57A8FF` / `#61B2FF`,
+  deathmatch yellow `#FFCC1A` for names over dark steel glass.
 - The scoreboard is a 477x355 u slate panel (`#334D66` at 0.6, 1 u `#B3CCE6`
   border) at 75,90: Name (186 u), Frags, Wins and Ping (91 u each) over
   black 0.35 column wells. Deathmatch lists 8 rows on a 30 u pitch with
@@ -968,11 +977,16 @@ The HUD plays no sound for weapon switches or pickups; the player entity plays
     as tall as the pitch allows, up to 17 u.
 - Deaths are an icon feed at the top left by default (section 12.1,
   Obituary feed); the stock printed them as chat lines.
-- Chat shows ten lines (600x15 u from 0,220) at 0.25 with shadow, pinned to
-  the screen's left edge under aspect expansion as the health figure is
-  (`chat.gui`'s `History`, `screenalignx left`); the message
-  field is a tabbed panel (Global, Team) in `#4A5263` with a `#B3CCE6`
-  bordered field.
+- Chat shows up to ten lines (`chat.gui`'s `History`, `8,198`, 312 u text width
+  with ellipsis on a 16 u pitch, pinned with `screenalignx left`,
+  `screenaligny bottom` above Tommy's silhouette) at 0.25 with shadow; each
+  active line rests on a dynamic-width 3-slice curved Prey steel-glass ribbon
+  (`chat_lead`, `chat_mid`, `chat_trail`) that measures the line's text width,
+  fades smoothly out on its trailing edge, and fades in/out with line age. The
+  quick-chat prompt (`guis/menu/mp_chat.rui` under `ui_retained 1`, matching
+  `guis/mpmsgmode.gui` fallback) uses a curved Prey steel-glass panel (`Global`
+  and `Team` top tabs) with a curved inset input well and bottom 3-rivet
+  cluster.
 
 ### 10.7 Vehicles and weapon displays
 
@@ -1483,23 +1497,24 @@ vocabulary rather than replace it:
   lines at the HUD's top left instead of chat lines (`hud_graphicalObits 1`,
   the default; 0 restores the chat lines). The console and the in-game
   menu's chat history keep the text either way.
-  - *Construction.* Each line is built as the top-right standings box is
-    (section 10.6): a black 0.5 well in a 1 u `#66738C` rim, 15 u high and as
-    wide as its content, with 4 u of padding, names in the body face at 0.25
-    with the drop shadow, and the icon 12 u high in HUD ink (`#A0B2CA`). Lines
-    stack on a 14 u pitch, so neighbours share a rim and the feed reads as one
-    table, stepped where widths differ. A line naming the local player takes
-    the scoreboard's own-row bar (`#B3CCE6` at 0.2). Names are white, the local
-    player's deathmatch yellow; team games colour every name by team (`#FF0000`,
-    `#3380CC`). Names are cut at 100 u. No shear, accent or tint: the feed is
-    standings furniture, not new chrome.
+  - *Construction.* Each line uses Prey's curved `textbar`-inspired steel-glass
+    silhouette (matching the top-right standings card, section 10.6): a 3-slice
+    curved strip (`guis/assets/hud/mp/strip_lead`, `strip_mid`, `strip_trail`,
+    written by `tools/ui/mp_hud_plates.py`), 17 u high with 10 u curved end
+    caps, 9 u leading and 10 u trailing padding, names in the body face at 0.25
+    with drop shadow, and the icon 12 u high in bright HUD ink (`#AFC3DC`).
+    Lines stack on a 19 u pitch (2 u breathing room between curved strips). A
+    line naming the local player swaps to the brighter rollover steel-glass
+    strip (`strip_self_*`). Names are white, the local player's deathmatch
+    yellow (`#FFCC1A`); team games colour every name by team. Names are cut at
+    96 u.
   - *Life.* At most five lines, three seconds each; a sixth hurries the oldest
-    out over 200 ms. A line fades in over 200 ms and out over its last 320 ms,
-    and the lines below glide up into its place, as the pickup column slides.
-  - *Place.* Pinned to the top-left corner (`screenalignx left`). On a screen
-    16:9 or wider its top meets the standings box's at 21 u, the two mirroring
-    each other across the top; on a narrower one it starts at 66 u, under the
-    band the weapon bar takes while switching.
+    out over 200 ms. A line slides gently in (6 u) and fades in over 200 ms,
+    fades out over its last 320 ms, and the lines below glide up into its place.
+  - *Place.* Pinned to the top-left corner (`screenalignx left`, `screenaligny
+    top`). On a screen 16:9 or wider its top meets the standings card's at 8 u,
+    mirroring the top-right corner; on a narrower one it starts at 66 u, under
+    the band the weapon bar takes while switching.
   - *Icons.* openPR06's own silhouettes, not retail art: the eight weapons
     (wrench, spirit bow, Hunter rifle, crawler, auto cannon, acid sprayer,
     rocket launcher, leech gun) as solid side views on one 2:1 frame, muzzle
@@ -2031,8 +2046,7 @@ and 4.5x at 720p, so their material keeps mipmaps where every other retained
 image samples one level, and the rasteriser gives each transparent texel the
 colour of the drawn texels beside it, since the engine filters and shrinks
 straight alpha and a black one would darken the edge. The others (`tabedge`, `tabstrip` and their active
-forms, `scrollbarv`, `scrollbar_thumb`, the lock icon) are drawn as the stock
-draws them. A 3-slice draws its
+forms) are drawn as the stock draws them. A 3-slice draws its
 start piece, stretches its middle and mirrors the start piece for a missing
 end (`DrawRetailSegments`); a frame mirrors one corner into four and
 stretches its strips between them (`DrawRetailSuperWindowFrame`). A mirrored
@@ -2042,12 +2056,18 @@ same pixel. The traces keep one colour at every alpha, as the stock art
 does, and where the stock pieces disagree they agree: `tabhstrip` is filled
 at the alpha of `tabtop` and `tabbottom` (0.40, where the stock strip has
 0.46), so an idle side tab is one surface, and the corners of the setting
-rows and buttons carry their strip's rims to the joint. Vectors remain only
-where the stock has no texture: focus
-outlines, the choice and tile lists, pager arrows and dots, the two-way
-switch, prompts and their key glyphs, list selection bands, field wells and
-separators. The other bitmaps are pictures, not furniture: Tommy's three New
-Game portraits, the save previews and the map shots.
+rows and buttons carry their strip's rims to the joint. Vectors remain where
+the stock has no crisp texture or where modern precision improves readability:
+focus outlines, modernized steel-glass list frames (translucent glass body,
+0.9 u steel border, top rim and corner instrument ticks) with hairline row
+dividers and luminous leading-rail selection bands, capsule vector scroll bars
+(14–16 u touch/VR hit target with a recessed capsule trough, steel end ticks
+and a cylindrical metallic pill thumb with a 3-line grip), recessed steel-glass
+text and number wells with built-in subtle placeholders, choice and tile lists,
+pager arrows and dots, the two-way switch, segmented controls, prompts and
+their key glyphs, and server-browser status icons (star, lock, dedicated,
+4-bar ping quality). The other bitmaps are pictures, not furniture: Tommy's
+three New Game portraits, the save previews and the map shots.
 
 - **Canvas.** 720 dp spans the view's height; the stock 4:3 canvas is the
   central 960 dp (1 u = 1.5 dp), so the navigation stays in the leading half
@@ -2435,26 +2455,29 @@ remastered-HUD settings, which no Prey HUD document reads yet, and HRTF
     walks or runs and Z zooms.
 - **Choices.** The value shows the current option, named from its language
   list. Left and Right cycle it, as a click cycles the stock control; Accept
-  or a click unfolds a list across the row, black with the `prey.separator`
-  outline, 18 u a row, with each option under the value.
+  or a click unfolds a modernized steel-glass popup across the row (dark
+  translucent navy-black with a 0.9 u steel-blue border, top highlight rim,
+  18 u rows with hairline dividers and a rounded pill scrollbar thumb), with
+  each option under the value.
 - **Settings change at once**, as the stock controls' do, through the
   engine's list of settings a page may change (`FindPlayerSetting`), which
   bounds each one to the values its row offers. The generator refuses to
   write the page while a row names a setting the list does not hold, or one
   no Reset Defaults box resets.
-- **Tooltips.** A row whose setting needs more than its label (the tree's
-  `tip`) explains itself in a tooltip; the stock page has none. The card is
-  the choice list's body, black at 0.96 inside a 1 u `prey.separator`
-  outline, sized to its text and wrapping at 214 u, about a column's width,
-  with 6 u of padding at the sides and 4 u above and 5 u below. The text is
-  the rows' body face at 0.28 in `prey.text.label`, ranged left. The runtime
-  shows it once the pointer has rested 300 ms on the row, or the focus 500
-  ms, and places it beside the pointer or under the focused row. It fades
-  in over the stock 150 ms hover transition and does not move: only the
-  navigation moves on hover (section 7). It never shows under a finger or
-  over an open list, any press or key hides it until the next row, and
-  `ui_tooltips 0` turns tooltips off. Soft Particles and Original Game
-  Sound name one.
+- **Tooltips.** Controls whose setting or icon benefits from extra context
+  (Options rows and MultiPrey icon buttons, switches and filters) explain
+  themselves in a compact tooltip card; the stock pages have none. The card is
+  translucent navy-black (`[0.016, 0.026, 0.046, 0.94]`) inside a 0.85 u
+  steel-blue border (`#99B2D0`), sized to its text and wrapping at 186 u with
+  5 u horizontal and 3 u vertical padding. The text is the body face scaled
+  slightly down at 0.23 in `prey.text.label`, ranged left (and scaled upward
+  by `ui_retainedVRTextScale` in VR). The runtime shows it once the pointer
+  has rested 300 ms on the control, focus 500 ms, or a touch long-press 500 ms,
+  placing it beside the pointer or under the focused control. It fades in over
+  the stock 150 ms hover transition and does not move: only the navigation
+  moves on hover (section 7). It never shows over an open list, any press or
+  key hides it until the next control, and `ui_tooltips 0` turns tooltips off.
+  Soft Particles, Original Game Sound and Find Servers' controls name one.
 - **Video.** Four side tabs (Display, Quality, Post FX, Advanced FX), 82.5 u
   tall each:
   - *Lists the session builds.* Video Resolution, Monitor, Refresh Rate and
@@ -2641,73 +2664,179 @@ the 570x370 u tab page as Options' do.
   other, and turning flips the page with the tab sound. Data Rate offers the stock ISDN,
   DSL/Cable and T1/LAN (16000, 24000 and 32000) and Broadband (128000,
   openPR06's default), slowest first; another value shows as its number.
-- **Create Server.** The stock Create and Advanced side tabs and openPR06's
-  Bots (80 u wide, sharing 310 u below a 40 u margin) beside the 440x350 u
-  inner page. Create names the server and shows the chosen map's picture
-  (170x120 u) over Game Map and the map list, beside Server Type, Game Type,
-  Team Damage, Team Balance, Frag Limit, Time Limit, Max Players, Do Warmup,
-  Allow Spectators and Dedicated (220x24 u rows on a 27 u pitch, the values
-  right-aligned as the stock choices are). Team Damage and Team Balance
-  (`g_balanceTDM`) are drawn at 0.40 and take no input outside Team DM.
-  Advanced has its heading bar and the password, remote console, reload,
-  server-side mods, map cycle, pure and rate rows; the password dims while
-  Use Password is No, the map cycle file while Run Map Cycle Script is No.
-  Configure Server Rate offers today's upload speeds: No Change, 5, 10 and
-  25 Mbit, Fiber (50 Mbit and up) and LAN, a per-client cap of 32000, 64000,
-  80000 and 128000 B/s for up to 16, 16, 32 and 32 players, and 128000 on a
-  LAN (the stock 128 to 512 kbit presets held a listen server to two to four
-  players and its LAN preset to 25600).
-  Bots has its heading bar, Minimum Players (0 to 32, `bot_minPlayers`):
-  bots keep the server up to that many players, leaving as people join and
-  coming back as they leave. Then Bot Skill, Skill Spread, Bot Chat and
-  Named Characters (`bot_skill`, `bot_skillVariance`, `bot_chat`,
-  `bot_characters`), the last four dimmed while Minimum Players is 0, and a
-  note at 0.26 in `#BFD1FF` at 0.72 on what bots
-  do. Typed values (the names, passwords, map cycle file and the numbers)
-  sit in a black well at 0.45 inset 3 u from the plate's top and foot and
-  clear of its slanted end, so an empty field still reads as one. Create on
-  each side tab (120x30 u, 284 u below the inner page's rows) starts the
-  server as the stock button does (`StartMenuServer`, with its warnings),
-  which clears any fixed bot count (`g_artificialPlayerCount`) so that only
-  Minimum Players brings bots in (`idGameLocal::ReconcileArtificialPlayers`).
-  The verbs are the Create Server page's (`HandleRetainedCreateServerRequest`),
-  which offer Prey's two game types, up to 32 players and a frag limit of
-  at most 100 (`MP_PLAYER_MAXFRAGS`). Server Type and
-  Dedicated bind `net_menulanserver` and `net_serverMenuDedicated`, which the
-  stock page now binds too: it kept them in GUI keys nothing read.
-- **Find Servers.** The server list with its column headings (each sorts its
-  column; the lock column, which leads, sorts by password, and Server takes
-  the 228 u the stock game and PunkBuster icon columns left), the passworded
-  servers' lock, Quick Refresh, Refresh All and the source switch: a
-  140x22 u capsule track (black at 0.6 under a `#CCDEFA` edge at 0.65) with
-  Internet and LAN on it, the chosen one white on a thumb in
-  `prey.radio.active` and the other in `prey.text.tab`. A press anywhere on
-  it, or Accept, takes the other source and scans it; the thumb glides
-  across in 140 ms (at once under reduced motion), the pointer or focus
-  brightens the track and focus adds the `prey.rail` outline. While the list is empty the scan's notice stands in it. Under it the
-  Selected Server tab (Summary with the map's picture, Details with the
-  address, map, game type, password and players, and Players with every
-  name: the first half down the stock's leading box of four and the rest
-  down the other, as the stock's eight were; past eight both columns
-  lengthen and scroll together by whole 15 u rows inside the boxes, with a
-  scroll bar at the trailing box's edge), the Filters tab with the stock filters as plated rows
-  (400x21 u on a 23 u pitch, at 0.29), which the list follows as each
-  changes (`idSessionLocal::UpdateRetainedJoinGame`), and IP Connect with its
-  field and Connect to IP; a refused address says why in place of the
-  instructions. A row chooses its server, and Accept on the chosen one, or
-  Join Game, joins it. The verbs are the Join Game page's
-  (`HandleRetainedJoinGameRequest`); a join that fails returns to the title.
+- **Create Server.** Four side tabs — Create, Map Cycle, Advanced, and Bots
+  (80 u wide, sharing 310 u below a 40 u margin) — beside the 440x350 u inner
+  page (`420 u` aligned content column) and a shared `tooltip_card` that
+  surfaces plain-language descriptions on hover or focus so row captions stay
+  short and scannable.
+  - *Create* holds Server Name across the top (`420x24 u` plated text row with
+    a dark bordered input well), a `174x100 u` arena preview viewport with a
+    bottom gradient cycle-summary ribbon over a unified `174x20 u` search bar
+    (magnifying-glass icon, live placeholder, docked `×` clear chip), an exact
+    8-row (`128 u`) arena list showing cycle-order badges (`#1`, `#2`, ...),
+    and `+ Add to Cycle` flush with `Create` (`120x28 u`) at the bottom. The
+    `236 u` right column groups match settings with Prey graphical controls
+    separated by `prey_hook_hairline` dividers: `Server Type` (`Internet |
+    LAN`) and `Game Type` (`Deathmatch | Team DM`, carrying the high-clarity DM
+    Frag Skull and Red-vs-Blue TDM clash emblems) as 1-click Prey Radio
+    Segment bars (`ControlRole::Slider` discrete tracks), side-by-side compact
+    `Team Damage` and `Team Balance` (`g_balanceTDM`) slide-switch chips
+    (drawn at 0.40 without shadow bleed-through and taking no input outside
+    Team DM), `Frag Limit` (`1..100`), `Time Limit` (`0..60`, showing `Off` at
+    0 and `m` suffix), and `Max Players` (`1..32`) as Prey `sliderbackground`
+    + luminous steel-blue fill beam + `sliderbutton` sliders, and `Warmup`,
+    `Spectators`, and `Dedicated` as 1-click Prey steel-glass slide switches.
+  - *Map Cycle* opens with a header bar carrying the live step count, a 4-way
+    icon+label `Rotation` segmented bar (`Same | Order | Shuffle | Script`)
+    beside `Preset`, and three compact toggle chips (`Arena Vote`, `Map
+    Queue`, `Player Bounds`). Below them sit split lists on exact row
+    multiples: `Available Arenas` (`13 × 15 u`) on the left and `Cycle
+    Playlist` (`10 × 16 u`, displaying DM/TDM mode icons on steps with mode
+    overrides and dimming disabled steps to 0.45) on the right,
+    above a flush icon step toolbar (`↑`, `↓`, `Rules`, `Duplicate`, `Remove`)
+    and a bottom cycle toolbar (`Shuffle`, `Save`, `Delete Preset`, `Clear`)
+    separated by a wide gap from `Create`. `Rules` opens the *Step Rules*
+    modal (`cycleStepModal`) with plated rows: a 3-way `Game Type` segmented
+    bar (`Inherit | DM | Team DM`, with DM/TDM mode icons), sliders for `Frag Limit` (`Inherit` at 0),
+    `Time Limit` (`Inherit` at 0, `m` suffix), `Min Players` and `Max Players`
+    (`Any` at 0), and a `Step Enabled` slide switch. `Save` opens *Save Map
+    Cycle* (`cycleSaveModal`) with a bordered cycle-name field and commits any
+    pending text draft before saving.
+  - *Advanced* organizes settings under three `section_heading` dividers:
+    *Security & Access* (lock-icon `Use Password` slide switch beside the
+    bordered `Password` field, dimmed at 0.40 when disabled, plus key-icon
+    `RCON Password`), *Match & Rotation* (`Arena Vote` slide switch beside a
+    `Review Time` `5..60 s` slider and script-icon `Legacy Script File`,
+    dimmed outside `Script` rotation), and *Network & Engine* (three inline
+    toggle chips for `Pure Server`, `Server Mods`, and `Map Reload` binding
+    `net_serverReloadEngine` via boolean `select`, over `Server Rate` with a
+    live 5-bar graphical bandwidth signal meter). `Server Rate` offers today's
+    upload speeds: No Change, 5, 10 and 25 Mbit, Fiber (50+ Mbit) and LAN, a
+    per-client cap of 32000, 64000, 80000 and 128000 B/s for up to 16, 16, 32
+    and 32 players, and 128000 on a LAN (the stock 128 to 512 kbit presets
+    held a listen server to two to four players and its LAN preset to 25600).
+  - *Bots* leads with `Minimum Players` (`0..32`, `bot_minPlayers`, showing
+    `Off` at 0) as a full-width Prey slider above a live 32-slot steel-glass
+    roster visualizer grouped `8 | 8 | 8 | 8` (`Bot Fill` bright slots, `Open`
+    human slots up to `si_maxPlayers`, and half-height ghost slots when
+    `bot_minPlayers > si_maxPlayers` with `Bots Disabled`, `Auto-Fill Active`,
+    or `Capped at Max Players` status) replacing static explanatory prose.
+    Below it sit a 5-bar ascending graphical `Bot Skill` slider (`1..5`,
+    `Easiest`..`Hardest`), 3-way segmented bars for `Skill Spread` (`None |
+    ±1 | ±2`, `bot_skillVariance`) and `Bot Chat` (`Off | Normal | Frequent`,
+    `bot_chat`), and a `Named Characters` (`bot_characters`) slide switch —
+    the last four dimmed cleanly at 0.40 while `Minimum Players` is 0.
+  - Typed values sit in a dark recessed bordered well inset 3 u from the
+    plate's top and foot and clear of its slanted end, so an empty field still
+    reads as an input. `Create` on each side tab starts the server as the
+    stock button does (`StartMenuServer`, with its warnings), clearing any
+    fixed bot count (`g_artificialPlayerCount`) so that only `Minimum Players`
+    brings bots in (`idGameLocal::ReconcileArtificialPlayers`). The verbs are
+    the Create Server page's (`HandleRetainedCreateServerRequest`), offering
+    Prey's two game types, up to 32 players and a frag limit of at most 100
+    (`MP_PLAYER_MAXFRAGS`). `Server Type` and `Dedicated` bind
+    `net_menulanserver` and `net_serverMenuDedicated`, which the stock page
+    now binds too: it kept them in GUI keys nothing read.
+- **Find Servers.** Housed inside a sculpted organic Prey steel-glass chamber
+  (`prey_browser_frame`: asymmetric swept Bezier hull `prey_row_hull_d` with
+  triple metallic rim, curved slate-glass header arch masked cleanly to the top
+  shoulder, and 3-rivet bottom hardware — avoiding plain rectangular frames).
+  Three persisted view modes (`ui_browserView` `0..2`, defaulting to `2`
+  **Tiled**, morphing each semantic `server-{i}` control in place so focus and
+  selection carry across views; every row/banner/tile exposes the server's exact
+  gametype string `join.row{i}.type` via tooltip) sit inside the chamber beside
+  the modernized capsule scroll bar:
+  - *Table (`ui_browserView 0`).* Compact sortable multi-column list fitting
+    ten exact 16 u rows inside the chamber, with curved-arch column headings,
+    translucent steel dividers, crisp vector favorite-star, lock, dedicated, and
+    an icon-only `Type` column (`11×11 u` centered DM/TDM icon via
+    `join.row{i}.mode`, reclaiming 44 u for wider Server and Map columns),
+    occupancy-colored player counts (`join.row{i}.occ`), and color-coded 4-bar
+    ascending ping quality meters (`join.row{i}.quality` via bound vector
+    symbols `mp_qmeter_0..4`).
+  - *Compound (`ui_browserView 1`).* Three sculpted full-width organic Prey
+    curved-hull dossiers (`529x50 u`, `prey_row_hull_d` with curved top-left
+    selection glow arc and slanted steel divider rib) under a curved **Capsule
+    Sort Rail** (`★`, `🔒`, `Server`, `Players`, `Ping`, `Type`, `Map`). Each
+    banner pairs a Bezier-masked left arena levelshot viewport (`92x40 u`,
+    `join.row{i}.shot`), inline status crests, bold server title, curved
+    `prey_hook_hairline`, leading icon-only `12×12 u` DM/TDM badge + expanded
+    arena and IP telemetry (`join.row{i}.address`), 4-bar ping quality + numeric
+    latency, and a live capsule occupancy gauge (`join.row{i}.fill`, color-coded
+    portal-blue/amber/coral by occupancy tier).
+  - *Tiled (`ui_browserView 2`, default).* A 3-column by 2-row grid of six
+    sculpted organic Prey arena cards (`172x76 u`) under the Capsule Sort Rail.
+    Each card masks its full-bleed map levelshot inside `prey_row_hull_d` with a
+    triple riveted steel bezel, compact top-left frosted glass emblem crest
+    (`22×20 u`) showcasing an enlarged icon-only `14.5×14.5 u` DM/TDM badge
+    (hover/focus tooltip displays the gametype name), top-right frosted circular
+    status badges, dark translucent portal-glass lower scrim, bold server title,
+    arena name, occupancy-colored players, 4-bar ping meter, and a glowing
+    bottom occupancy rail.
+  - While scanning (`join.scanning`), a 20-segment capsule Prey progress rule
+    sweeps along the curved header seam (`join.progress`). While empty, the
+    scan's notice stands in the chamber, offering a 1-click `Reset Filters`
+    button whenever servers were listed but filtered out
+    (`join.count == 0 && join.listed > 0`).
+  - *Action bar.* Drops static prose in favour of compact icon buttons (`Quick
+    Refresh`, `Refresh All`), a wide sculpted capsule status pill
+    (`• Showing X out of Y`), a sculpted 3-way capsule **View Switcher**
+    (`Table | Compound | Tiled`, each with its own tooltip and backed by
+    `ui_browserView`), and the twin capsule `two_way_switch` with globe and LAN
+    node icons for `Internet | LAN` (140 ms thumb glide, instant under reduced
+    motion, hover and `prey.rail` focus feedback).
+  - *Selected Server.* Three sub-tabs (`Summary`, `Details`, `Players`) above a
+    bottom action rail with `Favorite`/`Unfavorite` (star toggle), `Spectate`
+    (`joinSpectate`) and `Join Game`. *Summary* shows the map inside the curved
+    `prey_arena_viewport` thumbnail beside icon-led `Arena`, `Game Type` (using
+    the dynamic DM/TDM mode icon from `join.sel.mode`) and `Players` readouts;
+    *Details* pairs crisp micro-icons (including the dynamic DM/TDM mode icon)
+    with Title Case `IP Address`, `Arena`, `Game Type`, `Password` and `Players`
+    telemetry; *Players* renders the 2-column roster inside a curved organic
+    `prey_steel_panel` with a center hairline divider, synchronized 15 u
+    scrolling past eight players and a sculpted capsule `Players N/M` badge.
+  - *Filters.* Replaces dropdown menus with 1-click graphical controls that
+    update the browser live (`idSessionLocal::UpdateRetainedJoinGame`): 3-way
+    segmented bar for `Game Type` (`Any` + icon-only `12×12 u` DM and TDM
+    segment buttons with per-segment `Deathmatch` / `Team DM` tooltips) and
+    `Password` (`Any | Locked | Open`), a 4-way segmented bar for `Players` (`Any | Not
+    Full | Not Empty | Active`, unlocking `gui_filter_players = 2` for Hide
+    Empty alongside Hide Full and Hide Both), and a `Show Idle` slide switch
+    (`gui_filter_idle`). Below sits a curved organic steel-glass `Search
+    Player` input well with subtle placeholder text, docked `×` clear chip,
+    `Search` and `Reset Filters` icon buttons.
+  - *IP Connect.* Concise `Direct Address` heading (swapping to a refused-join
+    reason on failure), a wide 358x28 u curved organic steel-glass address well
+    (`curved_rim=True`, `host:port (default 27719)` placeholder) and a
+    `Connect` icon button.
+  - *Controller, VR, mobile & on-screen keyboard.* On Find Servers, controller
+    triggers (`onSectionPrevious`/`onSectionNext`) cycle `Selected Server`,
+    `Filters` and `IP Connect`; West (`onSecondary`) toggles Favorite (or runs
+    Quick Refresh when none is selected); North (`onTertiary`) cycles column
+    sort (`joinSortNext`); View (`onViewButton`) cycles `Table -> Compound ->
+    Tiled -> Table`; Left Stick (`onLeftStick`) spectates the selected server.
+    Focusing any text field activates native system text input
+    (`SDL_StartTextInput`) on mobile or automatically opens Prey's retained
+    on-screen keyboard (`guis/menu/keyboard.rui`, docked top or bottom clear of
+    the focused field) on controllers, VR headsets / VR interface variant, and
+    touch setups without native OSK support
+    (`idSessionLocal::UpdateOnScreenKeyboard`). A row or card chooses its
+    server, and Accept on the chosen one, or Join Game, joins it. The verbs are
+    the Join Game page's (`HandleRetainedJoinGameRequest`); a join that fails
+    returns to the title.
 
 Differences from the stock page: PunkBuster, a discontinued service, has no
-row, column or filter; the game column is not drawn; the players filter's
-Hide both hides full and empty servers, as the browser reads the setting,
-where the stock choice wrote the value that hides empty ones only; the
-filters apply as they change, so Apply Filters has no button; Create Server
-has Team Balance and the Bots tab, and dims the rows that do not apply; Data
-Rate offers Broadband; Configure Server Rate offers today's upload speeds;
-the portraits page with arrows rather than numbered tabs; the source is a
-switch rather than two buttons; and Run Map Cycle Script is in Title Case (the stock
-`#str_41025` is not). The page names `guis/loading/loading` until the
+row, column or filter; the game column is not drawn; the players filter offers
+all four live states (`Any`, `Not Full`, `Not Empty`, `Active`) matching the
+browser's bitmask (`gui_filter_players` 0–3), whereas the stock dropdown wrote
+the hide-empty value for "Hide both"; the filters apply as they change, so
+Apply Filters has no button; Find Servers adds 1-click `Spectate`, favorite
+toggling, 4-bar ping meters, and a live scan progress bar; Create Server has
+Team Balance and the Bots tab, and dims the rows that do not apply; Data Rate
+offers Broadband; Configure Server Rate offers today's upload speeds; the
+portraits page with arrows rather than numbered tabs; the source is an icon
+switch rather than two buttons; and Run Map Cycle Script is in Title Case (the
+stock `#str_41025` is not). The page names `guis/loading/loading` until the
 session fills a portrait: the stock windows named
 `guis/assets/menu/questionmark`, which no retail archive holds.
 
@@ -2741,9 +2870,17 @@ A match's Escape menu (`guis/mpmain.gui`) presents under
 at 70,110): the status bar (350x25 u) with Ready or Not Ready while the match
 warms up, else Game in Progress; the Chat, Player, Vote and Call Vote tabs
 (at 0.25) over the 500x230 u page; and Main Menu, Spectate (or Play) and
-Disconnect. Like the stock menu it draws over the running match with no
-scrim, and each opening starts on Chat with the field ready, or on Vote while
-a vote is in progress.
+Disconnect. While active over the running match it applies `prey.softfocus`
+across everything beneath it (the live 3D scene, HUD, obituaries and active
+subtitles), ramping in over 250 ms on open and hiding the menu at once on close
+while releasing the soft focus smoothly over 250 ms (`ui_retainedReducedMotion`
+jumps the blur immediately). Where soft focus is unavailable or
+`ui_retainedOpaqueBacking` is set (`ui_retainedSoftFocus` is 0) a 0.50 black
+scrim stands in; in VR the floating panel leaves the surrounding world sharp
+and undimmed. The end-of-match arena pick overlay (`guis/menu/mp_mappick.rui`)
+uses the same `prey.softfocus` and fallback treatment over the arena review
+view. Each opening of `mp_escape.rui` starts on Chat with the field ready, or
+on Vote while a vote is in progress.
 
 - **Chat.** The twelve newest lines (colour codes removed), the say mode
   (Global or Team, which a press toggles) and the line being typed; Enter
@@ -2751,11 +2888,16 @@ a vote is in progress.
 - **Player.** The chosen model and its portraits on two side tabs, the
   weapon switch, the team (Red or Blue, in team games) and the name.
 - **Vote.** The vote in progress with Yes and No, or that it is registered,
-  and when it expires; or that none is in progress.
+  and when it expires; or that none is in progress. Below it sits the Next Arena
+  card showing the upcoming arena preview, DM/TDM mode icon (`mp.rot.next_mode`)
+  beside its rules summary, and the map queue.
 - **Call Vote.** Eight side tabs: Restart Now, Time Limit, Frag Limit, Game
-  Type, Kick Player, Change Map (the map list beside the chosen map's
-  picture), Next Match and Spectators. Each page's Call Vote is lit while the
-  server allows that vote and none is in progress.
+  Type (two sculpted Prey steel-glass mode cards showcasing large 36 u DM Frag
+  Skull and Red-vs-Blue TDM clash emblems over a frosted current-mode badge pill
+  driven by `mp.cur.mode`), Kick Player, Change Map (the map list beside the
+  chosen map's picture), Next Match (with the upcoming arena preview and DM/TDM
+  mode icon) and Spectators. Each page's Call Vote is lit while the server
+  allows that vote and none is in progress.
 
 Prey's game module keeps its stock menu and draws it itself, so the session
 answers for the game: it copies what the game sets on the stock menu onto the
@@ -3494,6 +3636,111 @@ carries their summaries.
   (`def/consoles.def:497,534`), which are not in the archives.
 
 ## Appendix D. Change record
+
+### Version 1.40, 21 December 2026
+
+- Section 10.1 and Section 10.6, Unified Curved Steel-Glass Top Banners:
+  added a 42 u tall 3-slice curved Prey button-arch plate (`banner_tall_lead` /
+  `banner_tall_mid`, 22 u caps) in `tools/ui/mp_hud_plates.py`, restyled the
+  single-player quickload confirmation (`GameLoadMessage` in `guis/save.gui`)
+  off legacy `plaque.tga` onto a dynamic-width `y = 14..56 u`, `screenaligny top`
+  plate sized around the localized text and 72x36 keycap / controller plate, and
+  wrapped multiplayer `spectate.gui`'s top-right status lines (`SpectatePill`)
+  in dynamic-width curved steel-glass pills (`banner_state_*` for 1-line,
+  `banner_tall_*` for 2-line) right-aligned beneath the standings + meta pod.
+- Section 10.1, Single-Player Game Saved Banner: restyled `GameSavedMessage` in
+  `guis/save.gui` to match the multiplayer game-state banner (`GameState*`,
+  `y = 14..40 u`, `screenaligny top`), using the dynamic-width 3-slice curved
+  Prey steel-glass plate (`guis/assets/hud/mp/banner_state_lead` and
+  `banner_state_mid`, measured via `GameSavedMeasure::textwidth`) with
+  `textscale 0.34`, `#F0F7FF` (`0.94, 0.97, 1, 1`) and drop shadow.
+- Section 4 and Section 12.5, In-Game Menu Soft Focus: applied full-screen
+  `prey.softfocus` (5 u / 7.5 dp Gaussian blur at 0.80 saturation, with a 0.50
+  black scrim fallback when `ui_retainedSoftFocus` is 0 and VR passthrough)
+  under `mp_escape.rui` and `mp_mappick.rui` while active, with 250 ms open and
+  close-release ramps, ordered `guiSubtitles` beneath active in-game menus so
+  every gameplay layer under the menu softens, and skipped the 250 ms release
+  hold for the one-line `mp_chat.rui` prompt.
+- Section 12.5, Default Tiled Server List & Icon-First Game-Mode Presentation:
+  made **Tiled (`ui_browserView 2`)** the default Find Servers view across CVar
+  defaults (`src/framework/Session_menu.cpp`) and `multiplayer.rui` (`join.view`
+  initial `2`).
+- Trimmed redundant gametype text wherever the DM/TDM icon communicates mode on
+  its own and added floating Prey tooltips across `multiplayer.rui`,
+  `mp_escape.rui`, and `mp_mappick.rui`:
+  - Find Servers: enlarged top-left icon-only `14.5×14.5 u` mode crest on Tiled
+    cards (`22×20 u` frosted glass pod), icon-only `12×12 u` mode badge on
+    Compound banners, icon-only `11×11 u` `Type` column in Table rows (freeing
+    44 u for Server and Map names), dynamic `join.row{i}.type` tooltips on every
+    server slot, and icon-only DM/TDM segment buttons with individual tooltips
+    in Filters and Map Cycle Step Rules (`mp_icon_segmented_row`).
+  - Map Cycle, Escape & Arena Pick: stripped redundant `DM`/`TDM`/`Deathmatch`/
+    `Team DM` prefixes from cycle step meta (`Session_FormatCycleStepMeta`) and
+    retained Next Arena / Arena Pick rule summaries (`MpMapHost.cpp`), moved
+    `mp_escape.rui` Next Arena mode badges to frosted `13.5×13.5 u` top-left
+    viewport crests with hover tooltips, compacted `Call Vote -> Game Type`'s
+    active pill to `Current` + `12×12 u` mode icon + tooltip, anchored
+    `13.5×13.5 u` mode emblems beside Arena Pick card titles, and wired
+    `tooltip_card` onto `mp_escape.rui` and `mp_mappick.rui`. Explicit gametype
+    names remain only where needed: Create Server primary `Game Type`, Call Vote
+    `Game Type` cards, and Selected Server `Summary` / `Details`.
+
+### Version 1.39, 21 December 2026
+
+- Section 12.5, High-Clarity DM & TDM Game-Mode Icons: designed matched Prey
+  steel-glass vector icons on a 14×14 grid (`dm`: sculpted Prey Frag Skull with
+  vertical steel-white gradient, dark recess cutouts and dark outer keyline;
+  `tdm`: symmetrical Red vs. Blue armored combatants with parallel inner bevels
+  parted by a luminous steel diagonal clash slash, distinct from the monochrome
+  `users` icon), with shared size-matched document symbols (`mp_ic_dm*`,
+  `mp_ic_tdm*`, `mp_ic_mode*`) and flex-centered icon+label segments in
+  `mp_segmented_row`.
+- Published integer mode icon state across `PublishRetainedJoinGame`
+  (`join.row{i}.mode`, `join.sel.mode`), `PublishRetainedCreateCycle`
+  (`create.cycle{i}.mode`), `mpMapHost::PublishRetainedEscapeState`
+  (`mp.rot.next_mode`, `mp.cur.mode`), and `mpMapHost::PublishRetainedMapPickState`
+  (`mp.pick{i}.mode`), integrating the DM and TDM icons across MultiPrey Create
+  Server (`Game Type`, Map Cycle playlist rows, Step Rules modal), Find Servers
+  (Table, Compound, Tiled, Selected Summary, Selected Details, Filters),
+  `mp_escape.rui` (Vote Next Arena, sculpted Call Vote → Game Type mode cards,
+  Call Vote → Next Match), and `mp_mappick.rui` (Match Standings header and the
+  3 end-of-match Arena Pick cards).
+
+### Version 1.38, 21 December 2026
+
+- Section 12.5, Alternative Prey Server List Views: extended `ui_browserView`
+  (`0..2`) and `PublishRetainedJoinGame` (`join.row{i}.shot`, `.fill`, `.occ`,
+  `.address`, fixing the levelshot fallback to `RETAINED_LOAD_GENERIC_SHOT`) to
+  power three sculpted Prey steel-glass server browser layouts inside an organic
+  curved `prey_browser_frame` chamber (replacing plain rectangular frames across
+  Find Servers): **Table (`0`)**, **Compound (`1`, 3 curved-hull arena banners
+  with Bezier-masked previews, hook-hairlines, IP telemetry and color-coded
+  capsule occupancy gauges)**, and **Tiled (`2`, 3×2 grid of curved-hull arena
+  cards with frosted capsule mode/status crests and glowing foot occupancy
+  rails)**, paired with a curved Capsule Sort Rail, a 3-way capsule View
+  Switcher in the Action Bar, and controller `onViewButton` cycling plus
+  `onLeftStick` Spectate.
+
+### Version 1.37, 21 December 2026
+
+- Section 12.5, Find Servers & Modernized Retained Controls: redesigned
+  `guis/menu/multiplayer.rui`'s Find Servers tree with Prey steel-glass widgets
+  (vector star/lock/dedicated icons, 4-bar ascending ping quality meters,
+  20-segment header scan bar, icon Action Bar with `• N Servers` pill and
+  icon `Internet | LAN` capsule switch, curved `prey_arena_viewport` summary,
+  unified 2-column `Players` roster, 1-click `Spectate`, segmented 1-click
+  Filters unlocking `gui_filter_players = 2` (`Not Empty`) and `Show Idle`
+  slide switch, unified `Search Player` and wide `Direct Address` IP Connect),
+  controller shortcuts (`LT/RT` side-tab cycling, `West/X` favorite/refresh,
+  `North/Y` sort cycling), and VR/touch on-screen keyboard auto-activation
+  (`idSessionLocal::UpdateOnScreenKeyboard`).
+- Section 12.5, Tooltips, List Boxes, Text Boxes & Scroll Bars: scaled tooltips
+  down globally (`0.23` body text, `186 u` wrap, translucent steel-glass card)
+  and modernized shared retained list frames (`modern_list_frame`, hairline row
+  dividers, luminous leading-rail selection bands), capsule vector scroll bars
+  (14–16 u touch/VR hit target with cylindrical metallic pill thumb and 3-line
+  grip), choice popups, and recessed steel-glass text/number input wells across
+  all retained menus.
 
 ### Version 1.36, 14 December 2026
 

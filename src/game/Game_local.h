@@ -123,6 +123,7 @@ const int MAX_SAVEGAME_ANIMATED_ANIMS = 256;
 
 #include "Pvs.h"
 #include "MultiplayerGame.h"
+#include "MpMapHost.h"
 #include "bots/BotCharacter.h"
 
 // HUMANHEAD
@@ -200,7 +201,8 @@ enum {
 	GAME_RELIABLE_MESSAGE_STARTSTATE,
 	GAME_RELIABLE_MESSAGE_MENU,
 	GAME_RELIABLE_MESSAGE_WARMUPTIME,
-	GAME_RELIABLE_MESSAGE_EVENT
+	GAME_RELIABLE_MESSAGE_EVENT,
+	GAME_RELIABLE_MESSAGE_MAPDB
 };
 
 typedef enum {
@@ -470,6 +472,7 @@ public:
 	idStr					sessionCommand;			// a target_sessionCommand can set this to return something to the session 
 
 	idMultiplayerGame		mpGame;					// handles rules for standard dm
+	mpMapHost				mpMapHost;				// openPR06: arena database, structured map cycles, queue & end-of-match pick
 
 	idSmokeParticles *		smokeParticles;			// global smoke trails
 	idEditEntities *		editEntities;			// in game editing
@@ -761,6 +764,7 @@ public:
 	bool					RemoveArtificialPlayer( const char *name = NULL );
 	int					RemoveArtificialPlayers( void );
 	int					NumArtificialPlayers( void ) const;
+	void					SyncActiveArtificialPlayers( void ) const;
 	void					ListArtificialPlayers( void ) const;
 	void					RebindArtificialPlayers( void );
 	//HUMANHEAD END

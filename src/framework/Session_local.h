@@ -31,6 +31,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "NativeInputPublications.h"
 #include "PresentationPacing.h"
 #include "LoadingFramePacer.h"
+#include "../idlib/MapCycle.h"
 
 /*
 
@@ -527,8 +528,13 @@ public:
 	void				OpenRetainedCreateServer();
 	void				PublishRetainedCreateServer( idUserInterface *gui );
 	void				PublishRetainedCreateMaps( idUserInterface *gui, bool rescan );
+	void				PublishRetainedCreateCycle( idUserInterface *gui, bool rescanPresets = false );
 	void				PublishRetainedCreateBans( idUserInterface *gui );
 	void				HandleRetainedCreateServerRequest( idUserInterface *gui, const char *request );
+	bool				HandleRetainedCreateCycleRequest( idUserInterface *gui, const char *request );
+	void				ScanRetainedCreateCyclePresets();
+	bool				LoadRetainedCreateCycle( const char *slug );
+	bool				SaveRetainedCreateCycle( const char *slug, const char *title );
 	bool				StartMenuServer();
 	// The retained Join Game sub-page (guis/menu/joingame.rui), which JOIN
 	// GAME on the Multiplayer page goes deeper to: the session lists the
@@ -619,6 +625,13 @@ public:
 	void				RetainedMultiplayerFrameEvent();
 	void				RetireRetainedMultiplayer( bool release );
 	void				HandleRetainedMultiplayerRequest( idUserInterface *gui, const char *request );
+	// openPR06: end-of-match 3-arena pick overlay (guis/menu/mp_mappick.rui).
+	bool				RetainedMapPickActive() const;
+	void				UpdateRetainedMapPick();
+	void				RetainedMapPickFrameEvent();
+	void				RetireRetainedMapPick();
+	void				HandleRetainedMapPickRequest( idUserInterface *gui, const char *request );
+	bool				ProcessRetainedMapPickEvent( const sysEvent_t *event );
 	// The match summary card (section 14.14) covers the game's summary the
 	// same way; the session owns its chat field's typing, into the stock
 	// summary's chattext, at most the chat input's 128 bytes.
@@ -949,6 +962,9 @@ public:
 	// game's guis/mpmsgmode.gui as the Escape card covers its menu.
 	idUserInterface *	guiRetainedChat;
 	idUserInterface *	guiRetainedMultiplayer;
+	idUserInterface *	guiRetainedMapPick;
+	bool				retainedMapPickOpen;
+	int					retainedMapPickLastPublish;
 	idUserInterface *	retainedMultiplayerTarget;		// the game GUI the cover was last decided for
 	bool				retainedMultiplayerSummary;		// the card covers the summary
 	bool				retainedMultiplayerBuy;			// the card covers the buy menu
@@ -1024,6 +1040,13 @@ public:
 	idList<int>			retainedCreateMaps;		// the map decls the chosen game type plays, in list order
 	int					retainedCreateMapFirst;	// the first of them the list holds
 	int					retainedCreateMapSelected;	// the chosen one among them (-1: none)
+	idStr				retainedCreateMapSearch;	// filter substring for the Create Server arena list
+	mpMapCycle			retainedCreateCycle;		// structured map cycle playlist edited in Create Server
+	idStr				retainedCreateCycleSlug;	// saved .cycle slug when matching a saved file (empty: custom/template)
+	int					retainedCreateCyclePreset;	// 0=Custom, 1..N=built-in templates, N+1..=saved files
+	int					retainedCreateCycleSelected;	// selected step in retainedCreateCycle (-1: none)
+	idStrList			retainedCreateCycleSavedSlugs;
+	idStrList			retainedCreateCycleSavedNames;
 	idStrList			retainedCreateBanGuids;		// PLAYER BAN LIST's rows' GUIDs, in list order
 	int					retainedCreateBanSelected;	// the chosen row (-1: none)
 	idUserInterface *	guiRetainedJoin;		// the retained Join Game sub-page (NULL until it loads)

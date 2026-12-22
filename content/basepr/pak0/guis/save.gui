@@ -8,59 +8,152 @@ windowDef Desktop {
 	nocursor		1
 	menugui			1
 
+	// Game saved banner ("Game saved."): dynamic-width 3-slice curved Prey
+	// button-arch plate matching the MP game-state banner (14..40 u).
 	windowDef GameSavedMessage {
-		rect			160, 5, 320, 40
-		background		"guis/assets/menu/plaque.tga"
+		rect			0, 0, 640, 480
+		noclip			1
 		visible			("gui::messagetype" == 1)
 
+		windowDef GameSavedMeasure {
+			rect			0, 14, 640, 26
+			screenaligny	top
+			forecolor		0, 0, 0, 0
+			text			"#str_00839"
+			textscale		0.34
+			textalign		1
+			nowrap			1
+			visible			1
+		}
+
+		windowDef GameSavedLead {
+			rect			304 - ( 48 + ( ( ( "GameSavedMeasure::textwidth" * 0.5 ) + 8 ) - 48 ) * ( ( ( "GameSavedMeasure::textwidth" * 0.5 ) + 8 ) > 48 ) ), 14, 16, 26
+			screenaligny	top
+			background		"guis/assets/hud/mp/banner_state_lead"
+			matcolor		1, 1, 1, 1
+			visible			( "GameSavedMeasure::textwidth" > 0 )
+		}
+
+		windowDef GameSavedMid {
+			rect			320 - ( 48 + ( ( ( "GameSavedMeasure::textwidth" * 0.5 ) + 8 ) - 48 ) * ( ( ( "GameSavedMeasure::textwidth" * 0.5 ) + 8 ) > 48 ) ), 14, ( 48 + ( ( ( "GameSavedMeasure::textwidth" * 0.5 ) + 8 ) - 48 ) * ( ( ( "GameSavedMeasure::textwidth" * 0.5 ) + 8 ) > 48 ) ) * 2, 26
+			screenaligny	top
+			background		"guis/assets/hud/mp/banner_state_mid"
+			matcolor		1, 1, 1, 1
+			visible			( "GameSavedMeasure::textwidth" > 0 )
+		}
+
+		windowDef GameSavedTrail {
+			rect			320 + ( 48 + ( ( ( "GameSavedMeasure::textwidth" * 0.5 ) + 8 ) - 48 ) * ( ( ( "GameSavedMeasure::textwidth" * 0.5 ) + 8 ) > 48 ) ), 14, 16, 26
+			screenaligny	top
+			background		"guis/assets/hud/mp/banner_state_lead"
+			matcolor		1, 1, 1, 1
+			matscalex		-1
+			visible			( "GameSavedMeasure::textwidth" > 0 )
+		}
+
 		windowDef saveText {		// Game saved.
-			text		"#str_00839"
-			rect		0, 10, 320, 20
-			backcolor	0, 0, 0, 0
-			forecolor	1, 1, 1, 1
-			textscale	0.33
-			textalign	1
-			textaligny  -5
-			noclip		1
-			visible		1
-			shadow		1
+			text			"#str_00839"
+			rect			0, 14, 640, 26
+			screenaligny	top
+			backcolor		0, 0, 0, 0
+			forecolor		0.94, 0.97, 1, 1
+			textscale		0.34
+			textalign		1
+			textaligny		0
+			nowrap			1
+			noclip			1
+			visible			1
+			shadow			1
 		}
 	}
 
 
-	// Loading text: Press <key> again to load game.
+	// Quickload confirmation banner ("Press <key> again to load game."):
+	// dynamic-width 3-slice curved Prey button-arch plate (42 u tall at
+	// y = 14..56 u, screenaligny top) sized around the localized text and
+	// keycap / controller tip plate.
 	windowDef GameLoadMessage {
-		rect			60, 5, 520, 60
-		background		"guis/assets/menu/plaque.tga"
+		rect			0, 0, 640, 480
+		noclip			1
 		visible			("gui::messagetype" == 2)
 
-
 		windowDef Narrow {
-			rect		0, 0, 520, 60
+			rect		0, 0, 640, 480
+			noclip		1
 			visible		("gui::keywide" == 0)
 
+			windowDef NarrowPreMeasure {
+				rect			0, 22, 240, 26
+				screenaligny	top
+				forecolor		0, 0, 0, 0
+				text			"#str_41043"
+				textscale		0.34
+				nowrap			1
+				visible			1
+			}
+
+			windowDef NarrowPostMeasure {
+				rect			0, 22, 360, 26
+				screenaligny	top
+				forecolor		0, 0, 0, 0
+				text			"#str_41044"
+				textscale		0.34
+				nowrap			1
+				visible			1
+			}
+
+			windowDef NarrowLead {
+				rect			298 - ( 90 + ( ( ( ( "NarrowPreMeasure::textwidth" + "NarrowPostMeasure::textwidth" + 54 ) * 0.5 ) + 2 ) - 90 ) * ( ( ( ( "NarrowPreMeasure::textwidth" + "NarrowPostMeasure::textwidth" + 54 ) * 0.5 ) + 2 ) > 90 ) ), 14, 22, 42
+				screenaligny	top
+				background		"guis/assets/hud/mp/banner_tall_lead"
+				matcolor		1, 1, 1, 1
+				visible			( ( "NarrowPreMeasure::textwidth" > 0 ) || ( "NarrowPostMeasure::textwidth" > 0 ) )
+			}
+
+			windowDef NarrowMid {
+				rect			320 - ( 90 + ( ( ( ( "NarrowPreMeasure::textwidth" + "NarrowPostMeasure::textwidth" + 54 ) * 0.5 ) + 2 ) - 90 ) * ( ( ( ( "NarrowPreMeasure::textwidth" + "NarrowPostMeasure::textwidth" + 54 ) * 0.5 ) + 2 ) > 90 ) ), 14, ( 90 + ( ( ( ( "NarrowPreMeasure::textwidth" + "NarrowPostMeasure::textwidth" + 54 ) * 0.5 ) + 2 ) - 90 ) * ( ( ( ( "NarrowPreMeasure::textwidth" + "NarrowPostMeasure::textwidth" + 54 ) * 0.5 ) + 2 ) > 90 ) ) * 2, 42
+				screenaligny	top
+				background		"guis/assets/hud/mp/banner_tall_mid"
+				matcolor		1, 1, 1, 1
+				visible			( ( "NarrowPreMeasure::textwidth" > 0 ) || ( "NarrowPostMeasure::textwidth" > 0 ) )
+			}
+
+			windowDef NarrowTrail {
+				rect			320 + ( 90 + ( ( ( ( "NarrowPreMeasure::textwidth" + "NarrowPostMeasure::textwidth" + 54 ) * 0.5 ) + 2 ) - 90 ) * ( ( ( ( "NarrowPreMeasure::textwidth" + "NarrowPostMeasure::textwidth" + 54 ) * 0.5 ) + 2 ) > 90 ) ), 14, 22, 42
+				screenaligny	top
+				background		"guis/assets/hud/mp/banner_tall_lead"
+				matcolor		1, 1, 1, 1
+				matscalex		-1
+				visible			( ( "NarrowPreMeasure::textwidth" > 0 ) || ( "NarrowPostMeasure::textwidth" > 0 ) )
+			}
+
 			windowDef NarrowPress {
-				rect		5, 20, 180, 20
-				forecolor	1, 1, 1, 1
-				textscale	0.33
-				textalign	2
-				textaligny	-3
-				shadow		1
-				text		"#str_41043"
+				rect			320 - ( ( "NarrowPreMeasure::textwidth" + "NarrowPostMeasure::textwidth" + 54 ) * 0.5 ), 22, "NarrowPreMeasure::textwidth" + 4, 26
+				screenaligny	top
+				backcolor		0, 0, 0, 0
+				forecolor		0.94, 0.97, 1, 1
+				textscale		0.34
+				textalign		0
+				textaligny		0
+				nowrap			1
+				noclip			1
+				shadow			1
+				text			"#str_41043"
 			}
 
 			windowDef NarrowKey {
-				rect		150, 5, 96, 48
-				matcolor	1, 1, 1, 1
-				background	"gui::keymaterial"
+				rect			( 295 + "NarrowPreMeasure::textwidth" ) - ( ( "NarrowPreMeasure::textwidth" + "NarrowPostMeasure::textwidth" + 54 ) * 0.5 ), 17, 72, 36
+				screenaligny	top
+				matcolor		1, 1, 1, 1
+				background		"gui::keymaterial"
 
 				windowDef TipKeyText {
-					rect		54, 4, 34, 32
+					rect		41, 4, 25.5, 24
 					backcolor	0, 0, 0, 0
 					forecolor	1, 1, 1, 1
-					textscale	0.3
+					textscale	0.225
 					textalign	1
-					textaligny	2
+					textaligny	3.5
 					shadow		1
 					shear		0, 0.22
 					text		"gui::saveKey"
@@ -68,59 +161,116 @@ windowDef Desktop {
 			}
 
 			windowDef NarrowPostText {
-				text		"#str_41044"
-				rect		250, 20, 250, 20
-				backcolor	0, 0, 0, 0
-				forecolor	1, 1, 1, 1
-				textscale	0.33
-				textalign	0
-				textaligny  -3
-				shadow		1
+				text			"#str_41044"
+				rect			( 374 + "NarrowPreMeasure::textwidth" ) - ( ( "NarrowPreMeasure::textwidth" + "NarrowPostMeasure::textwidth" + 54 ) * 0.5 ), 22, "NarrowPostMeasure::textwidth" + 4, 26
+				screenaligny	top
+				backcolor		0, 0, 0, 0
+				forecolor		0.94, 0.97, 1, 1
+				textscale		0.34
+				textalign		0
+				textaligny		0
+				nowrap			1
+				noclip			1
+				shadow			1
 			}
 		}
-		
+
 		windowDef Wide {
-			rect		0, 0, 520, 60
+			rect		0, 0, 640, 480
+			noclip		1
 			visible		"gui::keywide"
 
+			windowDef WidePreMeasure {
+				rect			0, 22, 240, 26
+				screenaligny	top
+				forecolor		0, 0, 0, 0
+				text			"#str_41043"
+				textscale		0.34
+				nowrap			1
+				visible			1
+			}
+
+			windowDef WidePostMeasure {
+				rect			0, 22, 360, 26
+				screenaligny	top
+				forecolor		0, 0, 0, 0
+				text			"#str_41044"
+				textscale		0.34
+				nowrap			1
+				visible			1
+			}
+
+			windowDef WideLead {
+				rect			298 - ( 106 + ( ( ( ( "WidePreMeasure::textwidth" + "WidePostMeasure::textwidth" + 84 ) * 0.5 ) + 2 ) - 106 ) * ( ( ( ( "WidePreMeasure::textwidth" + "WidePostMeasure::textwidth" + 84 ) * 0.5 ) + 2 ) > 106 ) ), 14, 22, 42
+				screenaligny	top
+				background		"guis/assets/hud/mp/banner_tall_lead"
+				matcolor		1, 1, 1, 1
+				visible			( ( "WidePreMeasure::textwidth" > 0 ) || ( "WidePostMeasure::textwidth" > 0 ) )
+			}
+
+			windowDef WideMid {
+				rect			320 - ( 106 + ( ( ( ( "WidePreMeasure::textwidth" + "WidePostMeasure::textwidth" + 84 ) * 0.5 ) + 2 ) - 106 ) * ( ( ( ( "WidePreMeasure::textwidth" + "WidePostMeasure::textwidth" + 84 ) * 0.5 ) + 2 ) > 106 ) ), 14, ( 106 + ( ( ( ( "WidePreMeasure::textwidth" + "WidePostMeasure::textwidth" + 84 ) * 0.5 ) + 2 ) - 106 ) * ( ( ( ( "WidePreMeasure::textwidth" + "WidePostMeasure::textwidth" + 84 ) * 0.5 ) + 2 ) > 106 ) ) * 2, 42
+				screenaligny	top
+				background		"guis/assets/hud/mp/banner_tall_mid"
+				matcolor		1, 1, 1, 1
+				visible			( ( "WidePreMeasure::textwidth" > 0 ) || ( "WidePostMeasure::textwidth" > 0 ) )
+			}
+
+			windowDef WideTrail {
+				rect			320 + ( 106 + ( ( ( ( "WidePreMeasure::textwidth" + "WidePostMeasure::textwidth" + 84 ) * 0.5 ) + 2 ) - 106 ) * ( ( ( ( "WidePreMeasure::textwidth" + "WidePostMeasure::textwidth" + 84 ) * 0.5 ) + 2 ) > 106 ) ), 14, 22, 42
+				screenaligny	top
+				background		"guis/assets/hud/mp/banner_tall_lead"
+				matcolor		1, 1, 1, 1
+				matscalex		-1
+				visible			( ( "WidePreMeasure::textwidth" > 0 ) || ( "WidePostMeasure::textwidth" > 0 ) )
+			}
+
 			windowDef WidePreText {
-				rect		5, 20, 155, 20
-				forecolor	1, 1, 1, 1
-				textscale	0.33
-				textalign	2
-				textaligny	-3
-				shadow		1
-				text		"#str_41043"
+				rect			320 - ( ( "WidePreMeasure::textwidth" + "WidePostMeasure::textwidth" + 84 ) * 0.5 ), 22, "WidePreMeasure::textwidth" + 4, 26
+				screenaligny	top
+				backcolor		0, 0, 0, 0
+				forecolor		0.94, 0.97, 1, 1
+				textscale		0.34
+				textalign		0
+				textaligny		0
+				nowrap			1
+				noclip			1
+				shadow			1
+				text			"#str_41043"
 			}
 
 			windowDef WideKey {
-				rect		168, 5, 96, 48
-				matcolor	1, 1, 1, 1
-				background	"gui::keymaterial"
+				rect			( 326 + "WidePreMeasure::textwidth" ) - ( ( "WidePreMeasure::textwidth" + "WidePostMeasure::textwidth" + 84 ) * 0.5 ), 17, 72, 36
+				screenaligny	top
+				matcolor		1, 1, 1, 1
+				background		"gui::keymaterial"
 
 				windowDef TipKeyTextWide {
-					rect		5, 9, 80, 30
+					rect		5, 7.5, 62, 22.5
 					backcolor	0, 0, 0, 0
 					forecolor	1, 1, 1, 1
-					textscale	0.3
+					textscale	0.225
 					textalign	1
-					textaligny	-2
+					textaligny	-0.5
+					shadow		1
 					shear		0, 0.22
 					text		"gui::saveKey"
 				}
 			}
 
 			windowDef WidePostText {
-				text		"#str_41044"
-				rect		270, 20, 240, 20
-				backcolor	0, 0, 0, 0
-				forecolor	1, 1, 1, 1
-				textscale	0.33
-				textalign	0
-				textaligny  -3
-				shadow		1
+				text			"#str_41044"
+				rect			( 404 + "WidePreMeasure::textwidth" ) - ( ( "WidePreMeasure::textwidth" + "WidePostMeasure::textwidth" + 84 ) * 0.5 ), 22, "WidePostMeasure::textwidth" + 4, 26
+				screenaligny	top
+				backcolor		0, 0, 0, 0
+				forecolor		0.94, 0.97, 1, 1
+				textscale		0.34
+				textalign		0
+				textaligny		0
+				nowrap			1
+				noclip			1
+				shadow			1
 			}
 		}
-
 	}
 }

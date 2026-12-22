@@ -30,6 +30,7 @@ If you have questions concerning this license or the applicable additional terms
 
 #include "snd_local.h"
 #include "SoundDialogue.h"
+#include "SoundWeaponVariant.h"
 #include "../framework/declLipSync.h"
 
 idCVar s_singleEmitter( "s_singleEmitter", "0", CVAR_INTEGER, "mute all sounds but this emitter" );
@@ -1942,38 +1943,91 @@ int idSoundEmitterLocal::StartSound( const idSoundShader* shader, const s_channe
 
 	idSoundSample* leadinSample = NULL;
 	idSoundSample* loopingSample = NULL;
-	int choice = SoundSampleChoiceFromDiversity( shader->entries.Num(), diversity );
-
-	if( ( chanParms.soundShaderFlags & SSF_NO_DUPS ) && shader->entries.Num() > 1 )
+	int numEntries = shader->entries.Num();
+	if( numEntries > 1 && shader->entries[1] != NULL &&
+		SoundWeaponVariant_IsVariantSampleName( shader->entries[1]->GetName() ) )
 	{
-		idSoundSample* selectedSample = NULL;
-		if( choice < shader->leadins.Num() && shader->leadins[choice] != NULL )
+		if( s_weaponSoundVariants.GetBool() )
 		{
-			selectedSample = shader->leadins[choice];
+			chanParms.soundShaderFlags |= SSF_NO_DUPS;
 		}
 		else
 		{
-			selectedSample = shader->entries[choice];
+			numEntries = 1;
 		}
+	}
+	int choice = SoundSampleChoiceFromDiversity( numEntries, diversity );
 
-		bool duplicate = false;
-		for( int i = 0; i < channels.Num() && !duplicate; i++ )
+	if( ( chanParms.soundShaderFlags & SSF_NO_DUPS ) && numEntries > 1 )
+	{
+		auto sampleForChoice = [shader]( const int idx ) -> idSoundSample*
 		{
-			duplicate = ( channels[i]->leadinSample == selectedSample );
-		}
-		// the last sample this shader started here, even if it has finished
-		for( int i = 1; i <= RECENT_SAMPLES && !duplicate; i++ )
+			if( idx < shader->leadins.Num() && shader->leadins[idx] != NULL )
+			{
+				return shader->leadins[idx];
+			}
+			return shader->entries[idx];
+		};
+
+		const idSoundSample* lastSample = NULL;
+		for( int i = 1; i <= RECENT_SAMPLES; i++ )
 		{
 			const int slot = ( recentNext - i + RECENT_SAMPLES ) % RECENT_SAMPLES;
 			if( recentShaders[slot] == shader )
 			{
-				duplicate = ( recentSamples[slot] == selectedSample );
+				lastSample = recentSamples[slot];
 				break;
 			}
 		}
-		if( duplicate )
+
+		auto isDuplicate = [&]( const int idx, const bool checkActiveChannels ) -> bool
 		{
-			choice = ( choice + 1 ) % shader->entries.Num();
+			const idSoundSample* candidate = sampleForChoice( idx );
+			if( candidate == lastSample )
+			{
+				return true;
+			}
+			if( checkActiveChannels )
+			{
+				for( int i = 0; i < channels.Num(); i++ )
+				{
+					if( channels[i]->leadinSample == candidate )
+					{
+						return true;
+					}
+				}
+			}
+			return false;
+		};
+
+		if( isDuplicate( choice, true ) )
+		{
+			int picked = -1;
+			for( int step = 1; step < numEntries; step++ )
+			{
+				const int candidate = ( choice + step ) % numEntries;
+				if( !isDuplicate( candidate, true ) )
+				{
+					picked = candidate;
+					break;
+				}
+			}
+			if( picked < 0 )
+			{
+				for( int step = 1; step < numEntries; step++ )
+				{
+					const int candidate = ( choice + step ) % numEntries;
+					if( !isDuplicate( candidate, false ) )
+					{
+						picked = candidate;
+						break;
+					}
+				}
+			}
+			if( picked >= 0 )
+			{
+				choice = picked;
+			}
 		}
 	}
 

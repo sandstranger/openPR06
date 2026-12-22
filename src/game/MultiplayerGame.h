@@ -192,6 +192,7 @@ public:
 		VOTE_MAP,
 		VOTE_SPECTATORS,
 		VOTE_NEXTMAP,
+		VOTE_RANDOMMAP,
 		VOTE_COUNT,
 		VOTE_NONE
 	} vote_flags_t;
@@ -206,7 +207,7 @@ public:
 
 	static void		Vote_f( const idCmdArgs &args );
 	static void		CallVote_f( const idCmdArgs &args );
-	void			ClientCallVote( vote_flags_t voteIndex, const char *voteValue );
+	void			ClientCallVote( vote_flags_t voteIndex, const char *voteValue, int kickSpawnId = -1 );
 	void			ServerCallVote( int clientNum, const idBitMsg &msg );
 #if _HH_LOCALIZE_VOTESTRINGS
 	typedef enum {
@@ -260,6 +261,8 @@ public:
 	void			PlayerStats( int clientNum, char *data, const int len );
 	void			ShutdownMapResources( void );
 	static bool		SanitizeText( const char *in, char *out, int outSize, int maxVisible );
+	void			PublishRetainedVoteState( idUserInterface *gui ) const;
+	void			PublishMatchResultsForPick( idUserInterface *gui ) const;
 
 private:
 	static const char	*MPGuis[];
@@ -280,15 +283,22 @@ private:
 	vote_flags_t	vote;					// active vote or VOTE_NONE
 	int				voteTimeOut;			// when the current vote expires
 	int				voteExecTime;			// delay between vote passed msg and execute
-	float			yesVotes;				// counter for yes votes
-	float			noVotes;				// and for no votes
+	int				yesVotes;				// counter for yes votes
+	int				noVotes;				// and for no votes
+	int				voteEligibleCount;		// frozen electorate size at vote start
+	int				voteKickClientNum;		// target slot when vote == VOTE_KICK, else -1
+	int				voteKickSpawnId;		// spawnId captured for voteKickClientNum, else -1
 	idStr			voteValue;				// the data voted upon ( server )
 	idStr			voteString;				// the vote string ( client )
 	bool			voted;					// hide vote box ( client )
 	int				kickVoteMap[ MAX_CLIENTS ];
+	int				kickVoteSpawnId[ MAX_CLIENTS ];
+	int				kickVoteCount;
 	int				serverChatThrottle[ MAX_CLIENTS ];
 	int				serverVoiceThrottle[ MAX_CLIENTS ];
-	int				serverVoteThrottle[ MAX_CLIENTS ];
+	int				nextVoteAllowedTime[ MAX_CLIENTS ];
+	int				nextVoteRejectNoticeTime[ MAX_CLIENTS ];
+	int				votesCalledThisMap[ MAX_CLIENTS ];
 
 	// time related
 	int				nextStateSwitch;		// time next state switch
@@ -358,9 +368,15 @@ private:
 	void			UpdateHud( idPlayer *player, idUserInterface *hud );
 	bool			Warmup( void );
 	void			CheckVote( void );
-	//HUMANHEAD rww
-	void			DisconnectVotingPlayer(int clientNum);
-	//HUMANHEAD END
+	void			ResetVoteState( void );
+	void			AbortActiveVote( void );
+	void			ExecuteVoteInternal( vote_flags_t execVote, const char *execValue, int execKickClient, int execKickSpawnId );
+	bool			VoteKickTargetCurrent( void ) const;
+	bool			VoteRateLimitAccepted( int clientNum );
+	bool			VoteLimitAccepted( int clientNum );
+	void			StampVoteRateLimit( int clientNum );
+	void			ResetVoteCooldownSlot( int clientNum );
+	void			PopulateKickChoices( void );
 	bool			AllPlayersReady( void );
 	idPlayer *		FragLimitHit( void );
 	idPlayer *		FragLeader( void );

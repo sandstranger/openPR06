@@ -258,7 +258,7 @@ Controller input works in SDL3 builds on Windows and Linux. The stock PREY menu 
 - `in_joystickRumble` / `in_joystickRumbleScale` — enable and scale rumble.
 - `com_platformProfile` — startup profile (`default`, `steamdeck` or `couch`).
 
-Controllers can be connected or disconnected at any time and every button can be bound; PREY's `default.cfg` has no controller binds, so bind the buttons you want. `JOY7` (Start) and `JOY8` (Back) both open the in-game menu. See [Input Settings](docs/user/input-settings.md) and [Steam Deck](docs/user/steam-deck.md).
+Controllers can be connected or disconnected at any time and every button can be bound; openPR06 layers default controller bindings from `openpr06_bindings.cfg` on fresh setups. `JOY7` (Start) and `JOY8` (Back) both open the in-game menu. See [Input Settings](docs/user/input-settings.md) and [Steam Deck](docs/user/steam-deck.md).
 
 ---
 
@@ -270,9 +270,10 @@ openPR06 looks for your PREY installation in this order:
 
 1. A valid `fs_basepath` set with a cvar or on the command line
 2. The current working directory
-3. Windows registry install entries: the Human Head Studios, 2K Games and 3D Realms keys, the `prey.exe` App Paths entry and uninstall metadata
-4. Known CD-era install roots: `Human Head Studios/Prey`, `2K Games/Prey`, `3D Realms/Prey` and `Prey` under Program Files, and `Games/Prey` on the system drive; `~/Games/Prey` on Linux
-5. Steam library and GOG install locations, checked last so disc installs never depend on them
+3. Explicit environment overrides (`OPENPR06_PREY_PATH` / `OPENPR06_PREY_ROOT`, `OPENPR06_STEAM_ROOT` / `OPENPR06_STEAM_LIBRARY`, or `STEAM_COMPAT_CLIENT_INSTALL_PATH`) when set
+4. Windows registry install entries: the Human Head Studios, 2K Games and 3D Realms keys, the `prey.exe` App Paths entry and uninstall metadata
+5. Known CD-era install roots: `Human Head Studios/Prey`, `2K Games/Prey`, `3D Realms/Prey` and `Prey` under Program Files, and `Games/Prey` on the system drive; `~/Games/Prey` on Linux
+6. Steam libraries (Windows Steam registry, OS Steam roots, `libraryfolders.vdf`, and App ID `3970`'s `appmanifest_3970.acf` / `Prey` / `Prey 2006` / `prey`) and GOG install locations, checked last so disc installs never depend on them
 
 The registry and known-root candidates are written to the log, which helps when an install isn't found.
 

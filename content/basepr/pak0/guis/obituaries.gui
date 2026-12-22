@@ -5,7 +5,7 @@
 //
 // It hugs the screen's top-left corner under aspect expansion. Where the screen
 // is 16:9 or wider, the room left of the weapon bar takes its lines, so its top
-// meets the standings box's (21 u); on a narrower screen it drops just under the
+// meets the standings card's (8 u); on a narrower screen it drops just under the
 // band the weapon bar takes while switching (66 u).
 
 windowDef desktop {
@@ -14,7 +14,7 @@ windowDef desktop {
 	nocursor	1
 
 	obituaryDef ObituaryFeed {
-		rect			8, 21 + 45 * ( "gui::virtual_screen_x_expand" < 75 ), 300, 100
+		rect			8, 8 + 58 * ( "gui::virtual_screen_x_expand" < 75 ), 310, 110
 		screenalignx	left
 		screenaligny	top
 		noclip			1

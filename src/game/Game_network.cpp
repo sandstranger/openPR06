@@ -304,6 +304,7 @@ void idGameLocal::ServerClientConnect( int clientNum ) {
 		}
 		common->DPrintf( "ServerClientConnect: remove old player entity\n" );
 		delete entities[ clientNum ];
+		SyncActiveArtificialPlayers();
 	}
 	userInfo[ clientNum ].Clear();
 	mpGame.ServerClientConnect( clientNum );
@@ -380,6 +381,7 @@ void idGameLocal::ServerClientDisconnect( int clientNum ) {
 
 	// delete the player entity
 	delete entities[ clientNum ];
+	SyncActiveArtificialPlayers();
 
 	mpGame.DisconnectClient( clientNum );
 
@@ -970,8 +972,19 @@ void idGameLocal::ServerProcessReliableMessage( int clientNum, const idBitMsg &m
 			break;
 		}
 		case GAME_RELIABLE_MESSAGE_CASTVOTE: {
+			if ( msg.GetRemainingReadBits() != 8 ) {
+				common->Warning( "GAME_RELIABLE_MESSAGE_CASTVOTE: malformed payload from client %d (%d bits)", clientNum, msg.GetRemainingReadBits() );
+				break;
+			}
 			bool vote = ( msg.ReadByte() != 0 );
+			if ( msg.IsReadOverflowed() ) {
+				break;
+			}
 			mpGame.CastVote( clientNum, vote );
+			break;
+		}
+		case GAME_RELIABLE_MESSAGE_MAPDB: {
+			mpMapHost.ServerReceiveMessage( clientNum, msg );
 			break;
 		}
 #if 0
@@ -1816,6 +1829,10 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 			gameLocal.SetServerInfo( info );
 			break;
 		}
+		case GAME_RELIABLE_MESSAGE_MAPDB: {
+			mpMapHost.ClientReceiveMessage( msg );
+			break;
+		}
 		case GAME_RELIABLE_MESSAGE_RESTART: {
 			MapRestart();
 			break;
@@ -1836,15 +1853,26 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 			int clientNum = msg.ReadByte( );
 			int strType = msg.ReadBits(6);
 			int numStrings = msg.ReadBits(4);
+			if ( msg.IsReadOverflowed() || numStrings < 0 || numStrings > 16 ) {
+				common->Warning( "GAME_RELIABLE_MESSAGE_STARTVOTE: malformed header" );
+				break;
+			}
 			for (int i = 0; i < numStrings; i++) {
 				msg.ReadString( strings[i], sizeof( strings[i] ) );
 				strPtr[i] = &strings[i][0];
+			}
+			if ( msg.IsReadOverflowed() ) {
+				common->Warning( "GAME_RELIABLE_MESSAGE_STARTVOTE: truncated vote strings" );
+				break;
 			}
 			mpGame.ClientStartVote( clientNum, (idMultiplayerGame::voteStringType_e)strType, numStrings, strPtr );
 #else
 			char voteString[ MAX_STRING_CHARS ];
 			int clientNum = msg.ReadByte( );
 			msg.ReadString( voteString, sizeof( voteString ) );
+			if ( msg.IsReadOverflowed() ) {
+				break;
+			}
 			mpGame.ClientStartVote( clientNum, voteString );
 #endif
 			break;
@@ -1853,6 +1881,10 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 			int result = msg.ReadByte( );
 			int yesCount = msg.ReadByte( );
 			int noCount = msg.ReadByte( );
+			if ( msg.IsReadOverflowed() || result < idMultiplayerGame::VOTE_UPDATE || result > idMultiplayerGame::VOTE_RESET ) {
+				common->Warning( "GAME_RELIABLE_MESSAGE_UPDATEVOTE: malformed update (%d)", result );
+				break;
+			}
 			mpGame.ClientUpdateVote( (idMultiplayerGame::vote_result_t)result, yesCount, noCount );
 			break;
 		}

@@ -353,6 +353,10 @@ if get_option('build_native_tests')
     args: [files('tools/build/vulkan_material_sources.py'), '--check'], timeout: 30)
   test('openpr06-retained-screens', py,
     args: [files('tools/ui/build_retained_screens.py'), '--check'], timeout: 30)
+  test('openpr06-mp-map-cycle-database', py,
+    args: [files('tools/tests/mp_map_cycle_database_contract.py')], timeout: 60)
+  test('openpr06-mp-ingame-menu-softfocus', py,
+    args: [files('tools/tests/mp_ingame_menu_softfocus_contract.py')], timeout: 30)
   # The multiplayer scoreboard's compact layouts for 32 players.
   test('openpr06-scoreboard', py,
     args: [files('tools/ui/build_scoreboard.py'), '--check'], timeout: 30)
@@ -374,6 +378,9 @@ if get_option('build_native_tests')
   # The multiplayer obituary feed's icons and their materials, from their construction.
   test('openpr06-obituary-icons', py,
     args: [files('tools/ui/obituary_icons.py'), '--check'], timeout: 120)
+  # Curved Prey steel-glass HUD plates for MultiPrey (obituaries, standings, chat, banners).
+  test('openpr06-mp-hud-plates', py,
+    args: [files('tools/ui/mp_hud_plates.py'), '--check'], timeout: 120)
   # Repaints the initializing screen's textures from their seeds: about a minute.
   test('openpr06-retained-initialization', py,
     args: [files('tools/ui/build_retained_initialization.py'), '--check'], timeout: 300)
@@ -1115,6 +1122,14 @@ if get_option('build_native_tests')
     install: false,
   )
   test('openq4-sound-capture', openq4_sound_capture_test, timeout: 30)
+
+  openpr06_sound_weapon_variant_test = executable(
+    'openpr06-sound-weapon-variant-test',
+    files('tools/tests/native/SoundWeaponVariantTest.cpp'),
+    include_directories: root_include_dir,
+    install: false,
+  )
+  test('openpr06-sound-weapon-variant', openpr06_sound_weapon_variant_test, timeout: 30)
 
   openq4_voice_packet_test = executable(
     'openq4-voice-packet-test',

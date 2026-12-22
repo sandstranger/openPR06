@@ -33,6 +33,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "SoundRestart.h"
 #include "SoundMemoryTrim.h"
 #include "SoundCapture.h"
+#include "SoundWeaponVariant.h"
 #include "VoiceChat.h"
 #include "OpenAL/AL_LoadingMusic.h"
 #include "../framework/Session_local.h"
@@ -101,6 +102,7 @@ idCVar s_controllerRumble( "s_controllerRumble", "1", CVAR_ARCHIVE | CVAR_BOOL, 
 // carries ~218MB of PCM, so the duplicate is one of the largest single items in
 // the process. Off restores the old behaviour for A/B testing an audio problem.
 idCVar s_releaseSamplePayload( "s_releaseSamplePayload", "1", CVAR_ARCHIVE | CVAR_BOOL, "free the CPU copy of a sound sample once OpenAL has it" );
+idCVar s_weaponSoundVariants( "s_weaponSoundVariants", "1", CVAR_SOUND | CVAR_ARCHIVE | CVAR_BOOL, "synthesize 4 standalone DSP variants at load time for single-sample Prey weapon fire shaders (5-sound no_dups rotation)" );
 
 #ifdef ID_RETAIL
 	idCVar s_useCompression( "s_useCompression", "1", CVAR_BOOL, "Use compressed sound files (mp3/xma)" );
@@ -1611,8 +1613,11 @@ idSoundSystemLocal::LoadSample
 */
 idSoundSample* idSoundSystemLocal::LoadSample( const char* name )
 {
-	fileSystem->RecordLevelLoadResource( LEVEL_LOAD_RESOURCE_SOUND, name,
-		va( "language=%s", cvarSystem->GetCVarString( "sys_lang" ) ), 0, 1 );
+	if( !SoundWeaponVariant_IsVariantSampleName( name ) )
+	{
+		fileSystem->RecordLevelLoadResource( LEVEL_LOAD_RESOURCE_SOUND, name,
+			va( "language=%s", cvarSystem->GetCVarString( "sys_lang" ) ), 0, 1 );
+	}
 	idStr canonical = name;
 	canonical.ToLower();
 	canonical.BackSlashesToSlashes();
