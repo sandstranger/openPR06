@@ -2914,6 +2914,26 @@ bool RB_GLES3_TemporalResolve( GLuint sceneColor, const float sceneTransform[4],
 
 /*
 ====================
+RB_GLES3_TemporalResolveInto
+
+The spatial resolve (screen space reflections and GI, no history, no vectors) drawn into the bound target over its
+viewport, the scene's depth bound by the caller (RB_GLES3_PostReadDepthFrom): RB_GLES3_EndFrameTail's, the frame's own
+colour and depth in place. What RB_GLES3_TemporalResolve's spatial branch draws into its target, which the present
+then copied into the frame.
+====================
+*/
+void RB_GLES3_TemporalResolveInto( GLuint sceneColor, const float sceneTransform[4], int width, int height ) {
+	const viewDef_t *view = backEnd.viewDef;
+	const temporalPresentationFrameState_t &frame = R_TemporalPresentation_GetFrameState();
+	const bool captureFrame = tr.takingScreenshot || view->temporalCaptureFrame || frame.captureFrozen || frame.captureForcedNative;
+	RB_GLES3_PostCheckContext();
+	RB_GLES3_ClearTemporalEntities();
+	RB_GLES3_DrawTemporalResolve( view, sceneColor, sceneTransform, width, height, width, height, 0, false, false, true, NULL, frame, 0 );
+	R_TemporalPresentation_RecordResolve( captureFrame ? TEMPORAL_RESOLVE_CAPTURE : TEMPORAL_RESOLVE_SPATIAL, NULL, -1 );
+}
+
+/*
+====================
 RB_GLES3_TemporalPresent
 
 The view's region of the frame (bound, its viewport and scissor set): the image with its sharpening, or the scene's

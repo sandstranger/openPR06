@@ -1424,6 +1424,8 @@ static void RB_GLES3_DrawView( void ) {
 	RB_GLES3_EndViewTargets();
 	if ( sceneTarget ) {
 		RB_GLES3_EndSceneTarget();
+	} else {
+		RB_GLES3_EndFrameTail();
 	}
 	// the frame's or the capture's depth and stencil, unless a copy reads them before the next 3D view clears them (a
 	// subview of a prepared group is followed by the next view of the same pass, which clears them on the tile)
