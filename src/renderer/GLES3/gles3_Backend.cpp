@@ -291,12 +291,21 @@ static idCVar r_gles3PassTrace( "r_gles3PassTrace", "0", CVAR_RENDERER | CVAR_IN
 struct gles3TraceEvent_t {
 	const char	*name;		// the GL function, or "draws"
 	long long	a, b;		// two of its arguments (gen_gl_guard.py's TRACE), the count for draws
+	long long	c;			// bytes a pixel: the draws' attachments (RB_GLES3_TraceBytes), a copy's source
 };
 static std::mutex &gles3TraceMutex = *new std::mutex;	// the guard calls in from any thread with the context
 static std::vector<gles3TraceEvent_t> &gles3TraceEvents = *new std::vector<gles3TraceEvent_t>;
 static int gles3TracePendingDraws = 0;
 static int gles3TracePendingAttachments = 0;	// the draws' framebuffer's attachments (RB_GLES3_TraceAttachments)
+static long long gles3TracePendingBytes = 0;	// and their bytes a pixel (RB_GLES3_TraceBytes)
 static int gles3TraceFrame = 0;
+// the traced frames together: passes, breaks, traffic, ANGLE's passes and loads
+struct gles3TraceTotals_t {
+	int			frames, minPasses, maxPasses, maxBreaks;
+	double		loaded, stored, copied;
+	long long	anglePasses, angleLoads;
+};
+static gles3TraceTotals_t gles3TraceTotals;
 
 // ANGLE's counters read before every traced call and draw: where ANGLE began its render passes and ended those that loaded
 // an attachment, which its GL calls alone do not tell (ANGLE ends a pass for an upload into what the pass reads, a
@@ -358,6 +367,14 @@ static bool RB_GLES3_TraceReadAngle( uint64_t values[GLES3_TRACE_ANGLE_COUNTERS]
 	return found == GLES3_TRACE_ANGLE_COUNTERS;
 }
 
+// (gles3TraceMutex held) the draws counted since the last call, as one event
+static void RB_GLES3_TraceFlushDrawsLocked( void ) {
+	if ( gles3TracePendingDraws > 0 ) {
+		gles3TraceEvents.push_back( { "draws", gles3TracePendingDraws, gles3TracePendingAttachments, gles3TracePendingBytes } );
+		gles3TracePendingDraws = 0;
+	}
+}
+
 // (gles3TraceMutex held) what ANGLE did since the last reading, as an event before the next call's
 static void RB_GLES3_TraceAngleLocked( void ) {
 	uint64_t now[GLES3_TRACE_ANGLE_COUNTERS];
@@ -375,10 +392,7 @@ static void RB_GLES3_TraceAngleLocked( void ) {
 	}
 	gles3TraceAngleHave = true;
 	if ( changed ) {
-		if ( gles3TracePendingDraws > 0 ) {
-			gles3TraceEvents.push_back( { "draws", gles3TracePendingDraws, gles3TracePendingAttachments } );
-			gles3TracePendingDraws = 0;
-		}
+		RB_GLES3_TraceFlushDrawsLocked();
 		gles3TraceEvents.push_back( { "ANGLE", delta[GLES3_TRACE_ANGLE_PASSES], ( delta[GLES3_TRACE_ANGLE_COLOR_LOADS] & 0xffff )
 			| ( delta[GLES3_TRACE_ANGLE_DEPTH_LOADS] & 0xffff ) << 16 | ( delta[GLES3_TRACE_ANGLE_STENCIL_LOADS] & 0xffff ) << 32 } );
 	}
@@ -403,14 +417,90 @@ static int RB_GLES3_TraceAttachments( void ) {
 	return bits;
 }
 
+/*
+the bytes a pixel of a framebuffer's attachments, as GL tells their formats: what a load or a store of the pass moves
+(a renderbuffer's samples each, as ANGLE's MSAA path keeps them; EXT_multisampled_render_to_texture's samples stay on
+the tile and move resolved). Packed: colour (every colour attachment) | depth << 16 | stencil << 32; a depth-stencil
+format counts as depth.
+*/
+static int RB_GLES3_TraceFormatBytes( int bits ) {
+	const int bytes = ( bits + 7 ) / 8;
+	int pow2 = 1;
+	while ( pow2 < bytes ) {
+		pow2 <<= 1;
+	}
+	return bytes > 0 ? pow2 : 0;
+}
+
+static int RB_GLES3_TraceSamples( GLenum target, GLenum attachment, GLint type ) {
+	if ( type != GL_RENDERBUFFER ) {
+		return 1;
+	}
+	GLint name = 0, bound = 0, samples = 0;
+	glGetFramebufferAttachmentParameteriv( target, attachment, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME, &name );
+	glGetIntegerv( GL_RENDERBUFFER_BINDING, &bound );
+	glBindRenderbuffer( GL_RENDERBUFFER, ( GLuint )name );
+	glGetRenderbufferParameteriv( GL_RENDERBUFFER, GL_RENDERBUFFER_SAMPLES, &samples );
+	glBindRenderbuffer( GL_RENDERBUFFER, ( GLuint )bound );
+	return Max( 1, samples );
+}
+
+static long long RB_GLES3_TraceBytes( GLenum target ) {
+	GLint fbo = 0;
+	glGetIntegerv( target == GL_READ_FRAMEBUFFER ? GL_READ_FRAMEBUFFER_BINDING : GL_DRAW_FRAMEBUFFER_BINDING, &fbo );
+	auto param = [target]( GLenum attachment, GLenum pname ) {
+		GLint value = 0;
+		glGetFramebufferAttachmentParameteriv( target, attachment, pname, &value );
+		return value;
+	};
+	long long colour = 0;
+	const int colourAttachments = fbo == 0 ? 1 : 4;
+	for ( int i = 0; i < colourAttachments; i++ ) {
+		const GLenum attachment = fbo == 0 ? ( GLenum )GL_BACK : ( GLenum )( GL_COLOR_ATTACHMENT0 + i );
+		const GLint type = param( attachment, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE );
+		if ( type == GL_NONE ) {
+			continue;
+		}
+		const int bits = param( attachment, GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE ) + param( attachment, GL_FRAMEBUFFER_ATTACHMENT_GREEN_SIZE )
+			+ param( attachment, GL_FRAMEBUFFER_ATTACHMENT_BLUE_SIZE ) + param( attachment, GL_FRAMEBUFFER_ATTACHMENT_ALPHA_SIZE );
+		colour += RB_GLES3_TraceFormatBytes( bits ) * RB_GLES3_TraceSamples( target, attachment, type );
+	}
+	const GLenum depthAttachment = fbo == 0 ? ( GLenum )GL_DEPTH : ( GLenum )GL_DEPTH_ATTACHMENT;
+	const GLenum stencilAttachment = fbo == 0 ? ( GLenum )GL_STENCIL : ( GLenum )GL_STENCIL_ATTACHMENT;
+	const GLint depthType = param( depthAttachment, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE );
+	const GLint stencilType = param( stencilAttachment, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE );
+	const int depthBits = depthType != GL_NONE ? param( depthAttachment, GL_FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE ) : 0;
+	const int stencilBits = stencilType != GL_NONE ? param( stencilAttachment, GL_FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE ) : 0;
+	const bool shared = fbo != 0 && depthType != GL_NONE && stencilType != GL_NONE && depthType == stencilType
+		&& param( depthAttachment, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME ) == param( stencilAttachment, GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME );
+	long long depth = 0, stencil = 0;
+	if ( shared ) {
+		depth = RB_GLES3_TraceFormatBytes( depthBits + stencilBits ) * RB_GLES3_TraceSamples( target, depthAttachment, depthType );
+	} else {
+		depth = depthBits > 0 ? RB_GLES3_TraceFormatBytes( depthBits ) * RB_GLES3_TraceSamples( target, depthAttachment, depthType ) : 0;
+		stencil = stencilBits > 0 ? RB_GLES3_TraceFormatBytes( stencilBits ) * RB_GLES3_TraceSamples( target, stencilAttachment, stencilType ) : 0;
+	}
+	return ( colour & 0xffff ) | ( depth & 0xffff ) << 16 | ( stencil & 0xffff ) << 32;
+}
+
+static bool RB_GLES3_TraceCopies( const char *name ) {
+	return strcmp( name, "glBlitFramebuffer" ) == 0 || idStr::Cmpn( name, "glCopyTex", 9 ) == 0 || strcmp( name, "glReadPixels" ) == 0;
+}
+
 extern "C" void OPR06_GLTrace_Call( const char *name, long long a, long long b ) {
 	std::lock_guard<std::mutex> lock( gles3TraceMutex );
 	RB_GLES3_TraceAngleLocked();
-	if ( gles3TracePendingDraws > 0 ) {
-		gles3TraceEvents.push_back( { "draws", gles3TracePendingDraws, gles3TracePendingAttachments } );
-		gles3TracePendingDraws = 0;
+	RB_GLES3_TraceFlushDrawsLocked();
+	// a copy's source: the read framebuffer's colour, or its depth for a depth blit
+	long long c = 0;
+	if ( RB_GLES3_TraceCopies( name ) ) {
+		const long long bytes = RB_GLES3_TraceBytes( GL_READ_FRAMEBUFFER );
+		c = strcmp( name, "glBlitFramebuffer" ) == 0 && ( a & GL_COLOR_BUFFER_BIT ) == 0 ? ( ( bytes >> 16 ) & 0xffff ) + ( ( bytes >> 32 ) & 0xffff )
+			: ( bytes & 0xffff );
+	} else if ( idStr::Cmpn( name, "glCopyImageSubData", 18 ) == 0 ) {
+		c = 4;	// (the format is the texture's: not asked)
 	}
-	gles3TraceEvents.push_back( { name, a, b } );
+	gles3TraceEvents.push_back( { name, a, b, c } );
 }
 
 extern "C" void OPR06_GLTrace_Draw( void ) {
@@ -418,6 +508,7 @@ extern "C" void OPR06_GLTrace_Draw( void ) {
 	RB_GLES3_TraceAngleLocked();
 	if ( gles3TracePendingDraws == 0 ) {
 		gles3TracePendingAttachments = RB_GLES3_TraceAttachments();
+		gles3TracePendingBytes = RB_GLES3_TraceBytes( GL_DRAW_FRAMEBUFFER );
 	}
 	gles3TracePendingDraws++;
 }
@@ -451,16 +542,13 @@ static void RB_GLES3_PassTrace( void ) {
 		{
 			std::lock_guard<std::mutex> lock( gles3TraceMutex );
 			RB_GLES3_TraceAngleLocked();
-			if ( gles3TracePendingDraws > 0 ) {
-				gles3TraceEvents.push_back( { "draws", gles3TracePendingDraws, gles3TracePendingAttachments } );
-				gles3TracePendingDraws = 0;
-			}
+			RB_GLES3_TraceFlushDrawsLocked();
 			events.swap( gles3TraceEvents );
 		}
 		common->Printf( "---- GLES3 pass trace, frame %d: %d calls ----\n", gles3TraceFrame, ( int )events.size() );
 		// the walk: which framebuffer draws, whether its pass started from a clear or an invalidation, what ended it
 		long long drawFbo = -1;
-		struct fboState_t { long long fbo; int width, height, passes, resumed, startsLoaded; };
+		struct fboState_t { long long fbo; int width, height, passes, resumed, startsLoaded; double loaded, stored; };
 		std::vector<fboState_t> fbos;
 		auto fboState = [&fbos]( long long fbo ) -> fboState_t & {
 			for ( fboState_t &f : fbos ) {
@@ -468,7 +556,7 @@ static void RB_GLES3_PassTrace( void ) {
 					return f;
 				}
 			}
-			fbos.push_back( { fbo, 0, 0, 0, 0, 0 } );
+			fbos.push_back( { fbo, 0, 0, 0, 0, 0, 0.0, 0.0 } );
 			return fbos.back();
 		};
 		bool passOpen = false;			// draws since the pass started, nothing ended it
@@ -477,6 +565,23 @@ static void RB_GLES3_PassTrace( void ) {
 		const char *endedBy = "";
 		int breaks = 0;
 		int tracePasses = 0;
+		// the traffic (the attachments' formats, RB_GLES3_TraceBytes): what a pass loads at its start, what it stores at its
+		// end (all but what was invalidated while it was open), what copies and blits move
+		long long viewportArea = 0, passArea = 0, passBytes = 0;
+		int passInvalid = 0;				// 1 colour, 2 depth, 4 stencil invalidated while the pass was open
+		double loadedBytes = 0.0, storedBytes = 0.0, copiedBytes = 0.0;
+		const double MB = 1.0 / ( 1024.0 * 1024.0 );
+		auto endPass = [&]( void ) {
+			const long long colour = ( passInvalid & 1 ) ? 0 : passBytes & 0xffff;
+			const long long depth = ( passInvalid & 2 ) ? 0 : ( passBytes >> 16 ) & 0xffff;
+			const long long stencil = ( passInvalid & 4 ) ? 0 : ( passBytes >> 32 ) & 0xffff;
+			const double bytes = static_cast<double>( passArea ) * static_cast<double>( colour + depth + stencil );
+			storedBytes += bytes;
+			fboState( drawFbo ).stored += bytes;
+			common->Printf( "  fb %lld: the pass ends, stores%s%s%s%s %.1f MB\n", drawFbo, colour ? " colour" : "", depth ? " depth" : "",
+				stencil ? " stencil" : "", colour + depth + stencil == 0 ? " nothing" : "", bytes * MB );
+			passOpen = false;
+		};
 		long long anglePasses = 0, angleColorLoads = 0, angleDepthLoads = 0, angleStencilLoads = 0;
 		for ( const gles3TraceEvent_t &e : events ) {
 			if ( strcmp( e.name, "ANGLE" ) == 0 ) {
@@ -496,6 +601,9 @@ static void RB_GLES3_PassTrace( void ) {
 			const bool draws = strcmp( e.name, "draws" ) == 0;
 			if ( strcmp( e.name, "glBindFramebuffer" ) == 0 && ( e.a == GL_FRAMEBUFFER || e.a == GL_DRAW_FRAMEBUFFER ) ) {
 				if ( e.b != drawFbo ) {
+					if ( passOpen ) {
+						endPass();
+					}
 					// a framebuffer drawn into earlier this frame resumes its pass unless cleared or invalidated first
 					drawFbo = e.b;
 					passOpen = false;
@@ -510,6 +618,7 @@ static void RB_GLES3_PassTrace( void ) {
 				fboState_t &f = fboState( drawFbo );
 				f.width = ( int )e.a;
 				f.height = ( int )e.b;
+				viewportArea = e.a * e.b;
 				continue;	// (not printed: one a draw group)
 			}
 			if ( strcmp( e.name, "glClear" ) == 0 ) {
@@ -518,9 +627,14 @@ static void RB_GLES3_PassTrace( void ) {
 				fresh |= e.a == GL_COLOR ? GL_COLOR_BUFFER_BIT : e.a == GL_DEPTH ? GL_DEPTH_BUFFER_BIT
 					: e.a == GL_STENCIL ? GL_STENCIL_BUFFER_BIT : GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
 			} else if ( strcmp( e.name, "glInvalidateFramebuffer" ) == 0 || strcmp( e.name, "glDiscardFramebufferEXT" ) == 0 ) {
-				// at a pass' end it drops what the pass leaves; before its first draw the pass loads nothing
+				// the attachments it names (1 colour, 2 depth, 4 stencil): at a pass' end it drops what the pass leaves,
+				// before its first draw the pass loads none of them
+				const int named = static_cast<int>( e.b );
 				if ( !passOpen ) {
-					fresh |= GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT;
+					fresh |= ( ( named & 1 ) ? GL_COLOR_BUFFER_BIT : 0 ) | ( ( named & 2 ) ? GL_DEPTH_BUFFER_BIT : 0 )
+						| ( ( named & 4 ) ? GL_STENCIL_BUFFER_BIT : 0 );
+				} else {
+					passInvalid |= named;
 				}
 			}
 			if ( draws ) {
@@ -532,45 +646,86 @@ static void RB_GLES3_PassTrace( void ) {
 					const bool known = ( e.b & GLES3_TRACE_ATTACHMENTS_KNOWN ) != 0;
 					const bool colourLoads = ( fresh & GL_COLOR_BUFFER_BIT ) == 0 && ( !known || ( e.b & GLES3_TRACE_HAS_COLOR ) != 0 );
 					const bool depthLoads = ( fresh & GL_DEPTH_BUFFER_BIT ) == 0 && ( !known || ( e.b & GLES3_TRACE_HAS_DEPTH ) != 0 );
+					const bool stencilLoads = ( fresh & GL_STENCIL_BUFFER_BIT ) == 0 && known && ( e.b & GLES3_TRACE_HAS_STENCIL ) != 0;
 					const bool loads = colourLoads || depthLoads;
+					passArea = viewportArea;
+					passBytes = e.c;
+					passInvalid = 0;
+					const double loadBytes = static_cast<double>( passArea ) * static_cast<double>( ( colourLoads ? e.c & 0xffff : 0 )
+						+ ( depthLoads ? ( e.c >> 16 ) & 0xffff : 0 ) + ( stencilLoads ? ( e.c >> 32 ) & 0xffff : 0 ) );
+					if ( loads && drawFbo >= 0 ) {
+						loadedBytes += loadBytes;
+						f.loaded += loadBytes;
+					}
 					if ( loads && passEnded ) {
 						f.resumed++;
 						breaks++;
-						common->Printf( "  fb %lld (%dx%d): BREAK - resumes its pass after %s, %s loaded\n", drawFbo,
-							f.width, f.height, endedBy, colourLoads ? "colour" : "depth" );
+						common->Printf( "  fb %lld (%dx%d): BREAK - resumes its pass after %s, %s loaded (%.1f MB)\n", drawFbo,
+							f.width, f.height, endedBy, colourLoads ? ( depthLoads ? "colour and depth" : "colour" ) : "depth", loadBytes * MB );
 					} else if ( loads ) {
 						f.startsLoaded++;
 					}
 					passOpen = true;
 				}
+				passArea = Max( passArea, viewportArea );
 				common->Printf( "  fb %lld: %lld draws\n", drawFbo, e.a );
 				continue;
 			}
 			const bool ender = RB_GLES3_TraceEndsPass( e.name );
 			const bool upload = RB_GLES3_TraceUpload( e.name );
-			common->Printf( "  fb %lld: %s 0x%llx %lld%s\n", drawFbo, e.name, e.a, e.b,
+			// a copy or a blit: its area (b, glReadPixels: a x b) of the source's bytes a pixel (c)
+			double copyBytes = 0.0;
+			if ( RB_GLES3_TraceCopies( e.name ) || idStr::Cmpn( e.name, "glCopyImageSubData", 18 ) == 0 ) {
+				copyBytes = static_cast<double>( strcmp( e.name, "glReadPixels" ) == 0 ? e.a * e.b : e.b ) * static_cast<double>( e.c );
+				copiedBytes += copyBytes;
+			}
+			common->Printf( "  fb %lld: %s 0x%llx %lld%s%s\n", drawFbo, e.name, e.a, e.b,
+				copyBytes > 0.0 ? va( " (%.1f MB)", copyBytes * MB ) : "",
 				ender && passOpen ? "   <- ends the pass" : upload && passOpen ? "   <- inside the pass (ANGLE ends it if the pass reads it)" : "" );
 			if ( ender && passOpen ) {
-				passOpen = false;
+				endPass();
 				passEnded = true;
 				endedBy = e.name;
 				fresh = 0;
 			}
 		}
+		if ( passOpen ) {
+			endPass();	// (the window's at the swap)
+		}
 		for ( const fboState_t &f : fbos ) {
 			if ( f.passes > 0 ) {
-				common->Printf( "  summary fb %lld (%dx%d): %d passes, %d resumed (breaks), %d starting with a load\n", f.fbo,
-					f.width, f.height, f.passes, f.resumed, f.startsLoaded );
+				common->Printf( "  summary fb %lld (%dx%d): %d passes, %d resumed (breaks), %d starting with a load, %.1f MB loaded, "
+					"%.1f MB stored\n", f.fbo, f.width, f.height, f.passes, f.resumed, f.startsLoaded, f.loaded * MB, f.stored * MB );
 			}
 		}
-		common->Printf( "---- frame %d: %d breaks; %d passes traced", gles3TraceFrame, breaks, tracePasses );
+		common->Printf( "---- frame %d: %d breaks; %d passes traced; %.1f MB loaded, %.1f MB stored, %.1f MB copied", gles3TraceFrame,
+			breaks, tracePasses, loadedBytes * MB, storedBytes * MB, copiedBytes * MB );
 		if ( gles3TraceAngle ) {
 			common->Printf( ", ANGLE began %lld (loads: %lld colour, %lld depth, %lld stencil)", anglePasses, angleColorLoads,
 				angleDepthLoads, angleStencilLoads );
 		}
 		common->Printf( " ----\n" );
+		gles3TraceTotals_t &t = gles3TraceTotals;
+		t.minPasses = t.frames == 0 ? tracePasses : Min( t.minPasses, tracePasses );
+		t.maxPasses = Max( t.maxPasses, tracePasses );
+		t.maxBreaks = Max( t.maxBreaks, breaks );
+		t.loaded += loadedBytes;
+		t.stored += storedBytes;
+		t.copied += copiedBytes;
+		t.anglePasses += anglePasses;
+		t.angleLoads += angleColorLoads + angleDepthLoads + angleStencilLoads;
+		t.frames++;
 		gles3TraceFrame++;
 		if ( --gles3TraceFramesLeft == 0 ) {
+			// the traced frames in one line: what a sweep of many views and modes compares
+			common->Printf( "==== r_gles3PassTrace, %d frames: %d..%d passes a frame, breaks %d at most, %.1f MB loaded, %.1f MB stored, "
+				"%.1f MB copied a frame", t.frames, t.minPasses, t.maxPasses, t.maxBreaks, t.loaded * MB / t.frames,
+				t.stored * MB / t.frames, t.copied * MB / t.frames );
+			if ( gles3TraceAngle ) {
+				common->Printf( ", ANGLE %.1f passes and %.1f loads a frame", static_cast<double>( t.anglePasses ) / t.frames,
+					static_cast<double>( t.angleLoads ) / t.frames );
+			}
+			common->Printf( " ====\n" );
 			OPR06_GLTrace_Enable( 0 );
 			gles3TraceAngle = false;
 		}
@@ -580,6 +735,7 @@ static void RB_GLES3_PassTrace( void ) {
 		// from the next frame on (this one is half over)
 		gles3TraceFramesLeft = r_gles3PassTrace.GetInteger();
 		r_gles3PassTrace.SetInteger( 0 );
+		memset( &gles3TraceTotals, 0, sizeof( gles3TraceTotals ) );
 		{
 			std::lock_guard<std::mutex> lock( gles3TraceMutex );
 			gles3TraceEvents.clear();

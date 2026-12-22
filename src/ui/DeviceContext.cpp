@@ -4325,8 +4325,9 @@ idRectangle::String
 =============
 */
 char *idRectangle::String( void ) const {
-	static	int		index = 0;
-	static	char	str[ 8 ][ 48 ];
+	// per thread, as va(): the render thread and the game thread both format
+	static thread_local int		index = 0;
+	static thread_local char	str[ 8 ][ 48 ];
 	char	*s;
 
 	// use an array so that multiple toString's won't collide

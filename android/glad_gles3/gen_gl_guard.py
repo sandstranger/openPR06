@@ -45,16 +45,17 @@ TRACE = {
     'glClearBufferiv': ('buffer', 'drawbuffer'),
     'glClearBufferuiv': ('buffer', 'drawbuffer'),
     'glClearBufferfi': ('buffer', 'drawbuffer'),
-    'glInvalidateFramebuffer': ('target', 'numAttachments > 0 ? attachments[0] : 0'),
-    'glInvalidateSubFramebuffer': ('target', 'numAttachments > 0 ? attachments[0] : 0'),
-    'glDiscardFramebufferEXT': ('target', 'numAttachments > 0 ? attachments[0] : 0'),
-    'glBlitFramebuffer': ('mask', 'dstX1 - dstX0'),
-    'glCopyTexSubImage2D': ('target', 'width'),
-    'glCopyTexImage2D': ('target', 'width'),
-    'glCopyTexSubImage3D': ('target', 'width'),
-    'glCopyImageSubData': ('srcName', 'dstName'),
-    'glCopyImageSubDataEXT': ('srcName', 'dstName'),
-    'glCopyImageSubDataOES': ('srcName', 'dstName'),
+    # (an invalidation: the attachments it drops, 1 colour 2 depth 4 stencil; copies and blits: their area in pixels)
+    'glInvalidateFramebuffer': ('target', 'opr06_attach_mask(numAttachments, attachments)'),
+    'glInvalidateSubFramebuffer': ('target', 'opr06_attach_mask(numAttachments, attachments)'),
+    'glDiscardFramebufferEXT': ('target', 'opr06_attach_mask(numAttachments, attachments)'),
+    'glBlitFramebuffer': ('mask', 'opr06_area(dstX1 - dstX0, dstY1 - dstY0)'),
+    'glCopyTexSubImage2D': ('target', '(long long)width * height'),
+    'glCopyTexImage2D': ('target', '(long long)width * height'),
+    'glCopyTexSubImage3D': ('target', '(long long)width * height'),
+    'glCopyImageSubData': ('srcName', '(long long)srcWidth * srcHeight * srcDepth'),
+    'glCopyImageSubDataEXT': ('srcName', '(long long)srcWidth * srcHeight * srcDepth'),
+    'glCopyImageSubDataOES': ('srcName', '(long long)srcWidth * srcHeight * srcDepth'),
     'glReadPixels': ('width', 'height'),
     'glTexImage2D': ('target', 'width'),
     'glTexSubImage2D': ('target', 'width'),
@@ -143,6 +144,21 @@ def main():
     w('void OPR06_GLTrace_Enable(int on) { __atomic_store_n(&opr06_traceOn, on, __ATOMIC_RELEASE); }')
     w('#define OPR06_TRACE(name, a, b) do { if (__atomic_load_n(&opr06_traceOn, __ATOMIC_RELAXED)) OPR06_GLTrace_Call(name, (long long)(a), (long long)(b)); } while (0)')
     w('#define OPR06_TRACE_DRAW() do { if (__atomic_load_n(&opr06_traceOn, __ATOMIC_RELAXED)) OPR06_GLTrace_Draw(); } while (0)')
+    w('')
+    w('/* the trace\'s arguments: the attachments an invalidation drops (1 colour, 2 depth, 4 stencil), an area */')
+    w('static inline long long opr06_attach_mask(GLsizei n, const GLenum *a) {')
+    w('    long long m = 0;')
+    w('    for (GLsizei i = 0; i < n; i++) {')
+    w('        switch (a[i]) {')
+    w('        case GL_DEPTH: case GL_DEPTH_ATTACHMENT: m |= 2; break;')
+    w('        case GL_STENCIL: case GL_STENCIL_ATTACHMENT: m |= 4; break;')
+    w('        case GL_DEPTH_STENCIL_ATTACHMENT: m |= 6; break;')
+    w('        default: m |= 1; break; /* GL_COLOR, GL_COLOR_ATTACHMENTi */')
+    w('        }')
+    w('    }')
+    w('    return m;')
+    w('}')
+    w('static inline long long opr06_area(GLint w, GLint h) { const long long a = (long long)w * h; return a < 0 ? -a : a; }')
     w('')
     w('static inline void opr06_guard(const char *name) {')
     w('    if (!__atomic_load_n(&opr06_guardOwnerSet, __ATOMIC_ACQUIRE) || !pthread_equal(pthread_self(), opr06_guardOwner)) {')
