@@ -91,11 +91,16 @@ struct gles3Stream_t {
 	GLenum	target;
 	GLuint	buffer;
 	int		used;
+	// GL_EXT_buffer_storage (R_GLES3_StreamPersistent): the buffer mapped for good, GLES3_STREAM_FRAMES segments of
+	// 'segment' bytes, the frame 'frame' writing into its own
+	byte *	mapped;
+	int		segment;
+	int		frame;
 };
 
 // the vertices, the indexes, the multi draws' indirect commands, the light instances' lights
-static gles3Stream_t gles3Streams[4] = { { GL_ARRAY_BUFFER, 0, 0 }, { GL_ELEMENT_ARRAY_BUFFER, 0, 0 },
-	{ GL_DRAW_INDIRECT_BUFFER, 0, 0 }, { GL_UNIFORM_BUFFER, 0, 0 } };
+static gles3Stream_t gles3Streams[4] = { { GL_ARRAY_BUFFER, 0, 0, NULL, 0, -1 }, { GL_ELEMENT_ARRAY_BUFFER, 0, 0, NULL, 0, -1 },
+	{ GL_DRAW_INDIRECT_BUFFER, 0, 0, NULL, 0, -1 }, { GL_UNIFORM_BUFFER, 0, 0, NULL, 0, -1 } };
 static const int GLES3_NUM_STREAMS = 4;
 static GLuint gles3BoundIndirect = 0;	// what GL_DRAW_INDIRECT_BUFFER names (R_GLES3_BindStream)
 static bool gles3IndexRebind = false;	// ANGLE: the index buffer bound again after a multi draw (RB_GLES3_DrawIndexRanges)
@@ -116,12 +121,165 @@ static void R_GLES3_BindStream( const gles3Stream_t &stream ) {
 	}
 }
 
+/*
+====================
+The streams on GL_EXT_buffer_storage
+
+Each stream one buffer mapped for good: GLES3_STREAM_FRAMES segments, a frame's writes going into its own (a memcpy and
+one glFlushMappedBufferRange of what it wrote: the user's rule for GLES uploads, as RendererUpload's frame stream - mapped
+for good on every driver, ANGLE included, flushed explicitly, never coherent memory). One fence at
+the end of a frame that wrote (R_GLES3_StreamsEndFrame, after the upload manager's own), waited on before that segment
+is written again GLES3_STREAM_FRAMES frames later - long signalled by then. A map and an unmap a write were ~2300 pairs
+of a frame's 7500 GL calls with rain outside the roadhouse (stand), the render thread's time under ANGLE. A frame that
+fills its segment moves the stream into a buffer of twice the segment (the old one deleted: the GL keeps it for the
+draws that read it).
+====================
+*/
+static idCVar r_gles3PersistentStreams( "r_gles3PersistentStreams", "1", CVAR_RENDERER | CVAR_BOOL,
+	"the GLES3 backend's own streams (batch indexes, multi draw commands, instance rows, CPU-side vertices) persistently "
+	"mapped on GL_EXT_buffer_storage, a write flushed explicitly; 0: a map and an unmap a write (from the next context)" );
+static bool		gles3StreamsPersistent = false;
+static int		gles3StreamFrame = 0;				// the frames ended (R_GLES3_StreamsEndFrame)
+static bool		gles3StreamFrameWrote = false;
+static bool		gles3StreamFrameRetired = false;	// the segment of this frame waited for
+static GLsync	gles3StreamFences[GLES3_STREAM_FRAMES];
+
+static void R_GLES3_StreamsSetup( void ) {
+	for ( int i = 0; i < GLES3_STREAM_FRAMES; i++ ) {
+		gles3StreamFences[i] = NULL;
+	}
+	gles3StreamFrame = 0;
+	gles3StreamFrameWrote = gles3StreamFrameRetired = false;
+	gles3StreamsPersistent = r_gles3PersistentStreams.GetBool() && GLAD_GL_EXT_buffer_storage && glBufferStorage != NULL
+		&& glMapBufferRange != NULL && glFlushMappedBufferRange != NULL && glFenceSync != NULL && glClientWaitSync != NULL
+		&& glDeleteSync != NULL;
+	common->Printf( "GLES3: the backend's streams %s\n", gles3StreamsPersistent
+		? "persistently mapped, a write flushed explicitly (glFlushMappedBufferRange)" : "mapped and unmapped a write" );
+}
+
+static void R_GLES3_StreamRetire( int slot ) {
+	GLsync fence = gles3StreamFences[slot];
+	if ( fence == NULL ) {
+		return;
+	}
+	GLenum status = glClientWaitSync( fence, 0, 0 );
+	while ( status == GL_TIMEOUT_EXPIRED ) {
+		status = glClientWaitSync( fence, GL_SYNC_FLUSH_COMMANDS_BIT, 50000000 );
+	}
+	glDeleteSync( fence );
+	gles3StreamFences[slot] = NULL;
+}
+
+static void R_GLES3_BindStream( const gles3Stream_t &stream );
+
+// the stream in a fresh buffer of GLES3_STREAM_FRAMES segments of 'segment' bytes, mapped
+static bool R_GLES3_StreamAllocate( gles3Stream_t &stream, int segment ) {
+	if ( stream.buffer != 0 ) {
+		glDeleteBuffers( 1, &stream.buffer );
+		stream.buffer = 0;
+	}
+	stream.mapped = NULL;
+	// (the binding caches may name the deleted buffer, and a new one may get its name)
+	memset( &gles3Bound, 0, sizeof( gles3Bound ) );
+	idVertexCache::InvalidateBufferBindings();
+	gles3BoundIndirect = 0;
+	glGenBuffers( 1, &stream.buffer );
+	R_GLES3_BindStream( stream );
+	stream.mapped = R_GLES3_PersistentStorage( stream.target, static_cast<GLsizeiptr>( segment ) * GLES3_STREAM_FRAMES );
+	if ( stream.mapped == NULL ) {
+		glDeleteBuffers( 1, &stream.buffer );
+		stream.buffer = 0;
+		idVertexCache::InvalidateBufferBindings();
+		return false;
+	}
+	stream.segment = segment;
+	stream.used = 0;
+	return true;
+}
+
+// storage of bytes on the buffer bound to target, mapped for good for explicitly flushed writes; NULL if refused
+byte *R_GLES3_PersistentStorage( GLenum target, GLsizeiptr bytes ) {
+	glBufferStorage( target, bytes, NULL, GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT_EXT );
+	if ( glGetError() != GL_NO_ERROR ) {
+		return NULL;
+	}
+	return static_cast<byte *>( glMapBufferRange( target, 0, bytes, GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT_EXT | GL_MAP_FLUSH_EXPLICIT_BIT ) );
+}
+
+bool R_GLES3_PersistentStreams( void ) {
+	return gles3StreamsPersistent;
+}
+
+// the segment of the frame being drawn, its fence of GLES3_STREAM_FRAMES frames ago waited for, the frame marked as
+// writing (fenced at its end); frameId: the frame's number, another for the next frame that writes
+int R_GLES3_StreamSlot( int &frameId ) {
+	const int slot = gles3StreamFrame % GLES3_STREAM_FRAMES;
+	if ( !gles3StreamFrameRetired ) {
+		R_GLES3_StreamRetire( slot );
+		gles3StreamFrameRetired = true;
+	}
+	gles3StreamFrameWrote = true;
+	frameId = gles3StreamFrame;
+	return slot;
+}
+
+static int R_GLES3_StreamPersistent( gles3Stream_t &stream, const void *data, int bytes, int alignment, int reserve ) {
+	int frameId = 0;
+	const int slot = R_GLES3_StreamSlot( frameId );
+	if ( stream.frame != gles3StreamFrame ) {
+		stream.frame = gles3StreamFrame;
+		stream.used = 0;
+	}
+	if ( stream.buffer == 0 && !R_GLES3_StreamAllocate( stream, GLES3_STREAM_BYTES ) ) {
+		return -1;
+	}
+	int offset = ( stream.used + alignment - 1 ) & ~( alignment - 1 );
+	if ( offset + reserve > stream.segment ) {
+		// this frame filled its segment: twice the segment (from the next frame on every segment is the new buffer's)
+		int segment = stream.segment * 2;
+		while ( segment < reserve ) {
+			segment *= 2;
+		}
+		if ( !R_GLES3_StreamAllocate( stream, segment ) ) {
+			return -1;
+		}
+		common->Printf( "GLES3: a backend stream grew to %d KB a frame\n", segment / 1024 );
+		offset = 0;
+	}
+	R_GLES3_BindStream( stream );
+	const int at = slot * stream.segment + offset;
+	memcpy( stream.mapped + at, data, bytes );
+	glFlushMappedBufferRange( stream.target, at, bytes );
+	stream.used = offset + reserve;
+	return at;
+}
+
+// R_ExecuteBackEndCommands' end, after the upload manager's fence: the frame's segment fenced if it was written
+void R_GLES3_StreamsEndFrame( void ) {
+	if ( !gles3StreamsPersistent ) {
+		return;
+	}
+	if ( gles3StreamFrameWrote ) {
+		const int slot = gles3StreamFrame % GLES3_STREAM_FRAMES;
+		if ( gles3StreamFences[slot] != NULL ) {
+			glDeleteSync( gles3StreamFences[slot] );
+		}
+		gles3StreamFences[slot] = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
+		gles3StreamFrame++;
+	}
+	gles3StreamFrameWrote = false;
+	gles3StreamFrameRetired = false;
+}
+
 // The data in the stream of its target, bound there; its offset, -1 if it does not fit
 // (reserve: the bytes it takes, when they are more; alignment a power of two)
 static int R_GLES3_Stream( gles3Stream_t &stream, const void *data, int bytes, int alignment = 16, int reserve = 0 ) {
 	reserve = Max( reserve, bytes );
 	if ( bytes <= 0 || reserve > GLES3_STREAM_BYTES ) {
 		return -1;
+	}
+	if ( gles3StreamsPersistent ) {
+		return R_GLES3_StreamPersistent( stream, data, bytes, alignment, reserve );
 	}
 	R_GLES3_BindStream( stream );
 	const int offset = ( stream.used + alignment - 1 ) & ~( alignment - 1 );
@@ -443,6 +601,7 @@ void R_GLES3_Geometry_Init( void ) {
 	// a buffer the element binding of the array object may still name from before
 	idVertexCache::InvalidateBufferBindings();
 
+	R_GLES3_StreamsSetup();
 	R_GLES3_TestMultiDrawIndirect();
 }
 
@@ -452,7 +611,14 @@ void R_GLES3_Geometry_Shutdown( void ) {
 	for ( int i = 0; i < GLES3_NUM_STREAMS; i++ ) {
 		gles3Streams[i].buffer = 0;
 		gles3Streams[i].used = 0;
+		gles3Streams[i].mapped = NULL;
+		gles3Streams[i].segment = 0;
+		gles3Streams[i].frame = -1;
 	}
+	for ( int i = 0; i < GLES3_STREAM_FRAMES; i++ ) {
+		gles3StreamFences[i] = NULL;	// (with the context)
+	}
+	gles3StreamsPersistent = false;
 	memset( &gles3Bound, 0, sizeof( gles3Bound ) );
 	gles3MultiDrawIndirect = false;
 	gles3BaseInstances = false;

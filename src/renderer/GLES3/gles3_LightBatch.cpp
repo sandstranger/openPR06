@@ -189,6 +189,76 @@ static GLuint	gles3LightMaskBuffer = 0;
 static GLuint	gles3LightMaskTexture = 0;
 static int		gles3LightMaskUsed = 0;
 static int		gles3LightMaskGeneration = -1;
+// GL_EXT_buffer_storage (the backend's streams on it, gles3_Geometry.cpp): the buffer mapped for good, a frame's region
+// of gles3LightMaskWindows windows of GLES3_LIGHT_MASK_TEXELS in each of GLES3_STREAM_FRAMES segments, the texture on
+// one window at a time (glTexBufferRange: the texel count floor of a texture buffer is a window), a write flushed
+static unsigned int *gles3LightMaskMapped = NULL;
+static int		gles3LightMaskWindows = 0;
+static int		gles3LightMaskFrame = -1;
+static int		gles3LightMaskWindow = -1;		// the window the texture is on (of the whole buffer)
+static bool		gles3LightMaskPlain = false;	// the storage was refused: map and unmap
+
+// the buffer of 'windows' windows a frame, mapped (a new one: the old one's draws keep it)
+static bool RB_GLES3_LightMaskStorage( int windows ) {
+	if ( gles3LightMaskBuffer != 0 ) {
+		glDeleteBuffers( 1, &gles3LightMaskBuffer );
+	}
+	glGenBuffers( 1, &gles3LightMaskBuffer );
+	glBindBuffer( GL_TEXTURE_BUFFER, gles3LightMaskBuffer );
+	gles3LightMaskMapped = reinterpret_cast<unsigned int *>( R_GLES3_PersistentStorage( GL_TEXTURE_BUFFER,
+		static_cast<GLsizeiptr>( windows ) * GLES3_STREAM_FRAMES * GLES3_LIGHT_MASK_TEXELS * sizeof( unsigned int ) ) );
+	gles3LightMaskWindows = windows;
+	gles3LightMaskWindow = -1;
+	gles3LightMaskFrame = -1;
+	return gles3LightMaskMapped != NULL;
+}
+
+static void RB_GLES3_LightMaskWindow( int window ) {
+	const GLsizeiptr bytes = GLES3_LIGHT_MASK_TEXELS * sizeof( unsigned int );
+	glTexBufferRange( GL_TEXTURE_BUFFER, GL_R32UI, gles3LightMaskBuffer, static_cast<GLintptr>( window ) * bytes, bytes );
+	gles3LightMaskWindow = window;
+}
+
+static int RB_GLES3_StreamLightMasksPersistent( const unsigned int *masks, int count ) {
+	GL_SelectTexture( 7 );
+	if ( gles3LightMaskBuffer == 0 ) {
+		glGenTextures( 1, &gles3LightMaskTexture );
+		if ( !RB_GLES3_LightMaskStorage( 4 ) ) {
+			return -2;
+		}
+	}
+	int frameId = 0;
+	const int slot = R_GLES3_StreamSlot( frameId );
+	glBindBuffer( GL_TEXTURE_BUFFER, gles3LightMaskBuffer );
+	glBindTexture( GL_TEXTURE_BUFFER, gles3LightMaskTexture );
+	int window = gles3LightMaskWindow;
+	if ( gles3LightMaskFrame != frameId ) {
+		gles3LightMaskFrame = frameId;
+		window = slot * gles3LightMaskWindows;
+		gles3LightMaskUsed = 0;
+	} else if ( gles3LightMaskUsed + count > GLES3_LIGHT_MASK_TEXELS ) {
+		// the window is full: the frame's next one, or (none left) a buffer of twice the windows
+		window++;
+		gles3LightMaskUsed = 0;
+		if ( window >= ( slot + 1 ) * gles3LightMaskWindows ) {
+			if ( !RB_GLES3_LightMaskStorage( gles3LightMaskWindows * 2 ) ) {
+				return -2;
+			}
+			glBindTexture( GL_TEXTURE_BUFFER, gles3LightMaskTexture );
+			gles3LightMaskFrame = frameId;
+			window = slot * gles3LightMaskWindows;
+		}
+	}
+	if ( window != gles3LightMaskWindow ) {
+		RB_GLES3_LightMaskWindow( window );
+	}
+	const int first = gles3LightMaskUsed;
+	const GLintptr at = ( static_cast<GLintptr>( window ) * GLES3_LIGHT_MASK_TEXELS + first ) * static_cast<GLintptr>( sizeof( unsigned int ) );
+	memcpy( reinterpret_cast<byte *>( gles3LightMaskMapped ) + at, masks, count * sizeof( unsigned int ) );
+	glFlushMappedBufferRange( GL_TEXTURE_BUFFER, at, static_cast<GLsizeiptr>( count ) * static_cast<GLsizeiptr>( sizeof( unsigned int ) ) );
+	gles3LightMaskUsed += count;
+	return first;
+}
 
 // the masks in the texture buffer, bound on unit 7: their first texel; -1 if they do not fit
 static int RB_GLES3_StreamLightMasks( const unsigned int *masks, int count ) {
@@ -200,6 +270,23 @@ static int RB_GLES3_StreamLightMasks( const unsigned int *masks, int count ) {
 		gles3LightMaskGeneration = tr.glContextGeneration;
 		gles3LightMaskBuffer = 0;
 		gles3LightMaskTexture = 0;
+		gles3LightMaskMapped = NULL;
+		gles3LightMaskWindows = 0;
+		gles3LightMaskFrame = gles3LightMaskWindow = -1;
+		gles3LightMaskPlain = false;
+	}
+	if ( R_GLES3_PersistentStreams() && !gles3LightMaskPlain ) {
+		const int first = RB_GLES3_StreamLightMasksPersistent( masks, count );
+		if ( first != -2 ) {
+			return first;
+		}
+		// storage refused: the buffer and the map and unmap path below, from a fresh buffer
+		if ( gles3LightMaskBuffer != 0 ) {
+			glDeleteBuffers( 1, &gles3LightMaskBuffer );
+			gles3LightMaskBuffer = 0;
+		}
+		gles3LightMaskMapped = NULL;
+		gles3LightMaskPlain = true;
 	}
 	const GLsizeiptr bytes = GLES3_LIGHT_MASK_TEXELS * sizeof( unsigned int );
 	GL_SelectTexture( 7 );

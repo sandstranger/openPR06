@@ -2230,6 +2230,13 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 	// also covers offscreen/capture frames that never execute RC_SWAP_BUFFERS.
 	R_RendererUpload_FenceFrame( R_BackEndFrameData()->uploadFrameBuffer,
 		R_BackEndFrameData()->uploadFrameSerial );
+#if defined( OPR06_GLES3 )
+	{
+		// the GLES3 backend's persistently mapped streams: their own fence for what this command stream wrote
+		extern void R_GLES3_StreamsEndFrame( void );
+		R_GLES3_StreamsEndFrame();
+	}
+#endif
 
 	// stop rendering on this thread
 	R_RendererMetrics_EndGpuBackendFrame();

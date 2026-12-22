@@ -77,6 +77,7 @@ struct gles3Pool_t {
 	GLuint	buffer;
 	int		storage;		// bytes
 	int		used;
+	byte *	mapped;			// the index pool on GL_EXT_buffer_storage: mapped for good (RB_GLES3_PoolIndexes)
 };
 
 static gles3Pool_t		gles3Pools[GLES3_NUM_POOLS];
@@ -156,6 +157,7 @@ static void R_GLES3_PoolForget( void ) {
 		gles3Pools[i].buffer = 0;
 		gles3Pools[i].storage = 0;
 		gles3Pools[i].used = 0;
+		gles3Pools[i].mapped = NULL;	// (unmapped with its buffer)
 	}
 }
 
@@ -197,7 +199,17 @@ static bool R_GLES3_PoolReserve( int which, int bytes ) {
 	GLuint buffer = 0;
 	glGenBuffers( 1, &buffer );
 	glBindBuffer( GL_COPY_WRITE_BUFFER, buffer );
-	glBufferData( GL_COPY_WRITE_BUFFER, storage, NULL, GL_STATIC_DRAW );
+	// the index pool takes the back end's own lists too (RB_GLES3_PoolIndexes): mapped for good, a write flushed, as the
+	// back end's streams; the vertex pool only ever gets GPU copies
+	byte *mapped = which == GLES3_POOL_INDEXES && R_GLES3_PersistentStreams() ? R_GLES3_PersistentStorage( GL_COPY_WRITE_BUFFER, storage ) : NULL;
+	if ( mapped == NULL ) {
+		if ( which == GLES3_POOL_INDEXES && R_GLES3_PersistentStreams() ) {
+			glDeleteBuffers( 1, &buffer );		// (storage refused: a buffer of the plain kind)
+			glGenBuffers( 1, &buffer );
+			glBindBuffer( GL_COPY_WRITE_BUFFER, buffer );
+		}
+		glBufferData( GL_COPY_WRITE_BUFFER, storage, NULL, GL_STATIC_DRAW );
+	}
 	if ( pool.buffer != 0 ) {
 		if ( pool.used > 0 ) {
 			glBindBuffer( GL_COPY_READ_BUFFER, pool.buffer );
@@ -208,6 +220,7 @@ static bool R_GLES3_PoolReserve( int which, int bytes ) {
 	}
 	pool.buffer = buffer;
 	pool.storage = storage;
+	pool.mapped = mapped;
 	return true;
 }
 
@@ -352,12 +365,18 @@ int RB_GLES3_PoolIndexes( const glIndex_t *indexes, int numIndexes ) {
 		return -1;
 	}
 	glBindBuffer( GL_COPY_WRITE_BUFFER, pool.buffer );
-	void *mapped = glMapBufferRange( GL_COPY_WRITE_BUFFER, pool.used, bytes, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT );
-	if ( mapped == NULL ) {
-		return -1;
+	if ( pool.mapped != NULL ) {
+		// where nothing was written yet: no fence to wait for, the write flushed for the draws after it
+		memcpy( pool.mapped + pool.used, indexes, bytes );
+		glFlushMappedBufferRange( GL_COPY_WRITE_BUFFER, pool.used, bytes );
+	} else {
+		void *mapped = glMapBufferRange( GL_COPY_WRITE_BUFFER, pool.used, bytes, GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT );
+		if ( mapped == NULL ) {
+			return -1;
+		}
+		memcpy( mapped, indexes, bytes );
+		glUnmapBuffer( GL_COPY_WRITE_BUFFER );
 	}
-	memcpy( mapped, indexes, bytes );
-	glUnmapBuffer( GL_COPY_WRITE_BUFFER );
 	const int first = pool.used / static_cast<int>( sizeof( glIndex_t ) );
 	pool.used += bytes;
 	gles3FrameStats.poolCopies++;

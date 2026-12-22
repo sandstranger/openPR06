@@ -302,6 +302,12 @@ const char *	R_GLES3_MaterialProgramSource( gles3ProgramId_t id, bool fragment )
 */
 void			R_GLES3_Geometry_Init( void );
 void			R_GLES3_Geometry_Shutdown( void );
+void			R_GLES3_StreamsEndFrame( void );
+// the backend's writes on GL_EXT_buffer_storage (gles3_Geometry.cpp): a frame's segment each of GLES3_STREAM_FRAMES
+static const int GLES3_STREAM_FRAMES = 3;
+bool			R_GLES3_PersistentStreams( void );
+int				R_GLES3_StreamSlot( int &frameId );
+byte *			R_GLES3_PersistentStorage( GLenum target, GLsizeiptr bytes );
 // the idDrawVert arrays of the triangle's ambient cache; false: nothing to draw
 bool			RB_GLES3_BindDrawVerts( const srfTriangles_t *tri, bool needsLighting );
 // a texgen's coordinates (dynamicTexCoords) as the texcoord attribute, 3 floats a vertex
