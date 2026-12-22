@@ -287,6 +287,9 @@ drops lines on some phones).
 static idCVar r_gles3PassTrace( "r_gles3PassTrace", "0", CVAR_RENDERER | CVAR_INTEGER,
 	"the GL calls of the next N frames' render passes and their breaks, printed at each frame's end (needs "
 	"r_glRenderThread: the GL guard reports them); 0 off", 0, 100 );
+static idCVar r_gles3PassTraceLines( "r_gles3PassTraceLines", "500", CVAR_RENDERER | CVAR_INTEGER,
+	"the call lines a traced frame lists at most; its passes' ends, breaks, copies and ANGLE's loads always (a frame of "
+	"thousands of calls, a scene with rain, lost its tail and its summary in Android's log)", 0, 100000 );
 
 struct gles3TraceEvent_t {
 	const char	*name;		// the GL function, or "draws"
@@ -583,6 +586,16 @@ static void RB_GLES3_PassTrace( void ) {
 			passOpen = false;
 		};
 		long long anglePasses = 0, angleColorLoads = 0, angleDepthLoads = 0, angleStencilLoads = 0;
+		int listed = 0, unlisted = 0;
+		const int listMax = r_gles3PassTraceLines.GetInteger();
+		auto listLine = [&]( void ) -> bool {
+			if ( listed < listMax ) {
+				listed++;
+				return true;
+			}
+			unlisted++;
+			return false;
+		};
 		for ( const gles3TraceEvent_t &e : events ) {
 			if ( strcmp( e.name, "ANGLE" ) == 0 ) {
 				// what ANGLE did in the calls since the last line: a render pass begun, passes ended that loaded
@@ -591,7 +604,7 @@ static void RB_GLES3_PassTrace( void ) {
 				angleColorLoads += colour;
 				angleDepthLoads += depth;
 				angleStencilLoads += stencil;
-				common->Printf( "  fb %lld:     ANGLE:%s%s%s%s\n", drawFbo,
+				if ( colour + depth + stencil > 0 || listLine() ) common->Printf( "  fb %lld:     ANGLE:%s%s%s%s\n", drawFbo,
 					e.a > 0 ? va( " %lld render pass%s begun", e.a, e.a > 1 ? "es" : "" ) : "",
 					colour > 0 ? va( " / a pass that loaded colour ended (%lld)", colour ) : "",
 					depth > 0 ? va( " / a pass that loaded depth ended (%lld)", depth ) : "",
@@ -611,7 +624,9 @@ static void RB_GLES3_PassTrace( void ) {
 					endedBy = "another framebuffer's pass";
 					fresh = 0;
 				}
-				common->Printf( "  fb %lld: bind\n", drawFbo );
+				if ( listLine() ) {
+					common->Printf( "  fb %lld: bind\n", drawFbo );
+				}
 				continue;
 			}
 			if ( strcmp( e.name, "glViewport" ) == 0 ) {
@@ -668,7 +683,9 @@ static void RB_GLES3_PassTrace( void ) {
 					passOpen = true;
 				}
 				passArea = Max( passArea, viewportArea );
-				common->Printf( "  fb %lld: %lld draws\n", drawFbo, e.a );
+				if ( listLine() ) {
+					common->Printf( "  fb %lld: %lld draws\n", drawFbo, e.a );
+				}
 				continue;
 			}
 			const bool ender = RB_GLES3_TraceEndsPass( e.name );
@@ -679,7 +696,7 @@ static void RB_GLES3_PassTrace( void ) {
 				copyBytes = static_cast<double>( strcmp( e.name, "glReadPixels" ) == 0 ? e.a * e.b : e.b ) * static_cast<double>( e.c );
 				copiedBytes += copyBytes;
 			}
-			common->Printf( "  fb %lld: %s 0x%llx %lld%s%s\n", drawFbo, e.name, e.a, e.b,
+			if ( copyBytes > 0.0 || ( ender && passOpen ) || listLine() ) common->Printf( "  fb %lld: %s 0x%llx %lld%s%s\n", drawFbo, e.name, e.a, e.b,
 				copyBytes > 0.0 ? va( " (%.1f MB)", copyBytes * MB ) : "",
 				ender && passOpen ? "   <- ends the pass" : upload && passOpen ? "   <- inside the pass (ANGLE ends it if the pass reads it)" : "" );
 			if ( ender && passOpen ) {
@@ -691,6 +708,9 @@ static void RB_GLES3_PassTrace( void ) {
 		}
 		if ( passOpen ) {
 			endPass();	// (the window's at the swap)
+		}
+		if ( unlisted > 0 ) {
+			common->Printf( "  (%d call lines not listed: r_gles3PassTraceLines %d)\n", unlisted, listMax );
 		}
 		for ( const fboState_t &f : fbos ) {
 			if ( f.passes > 0 ) {
