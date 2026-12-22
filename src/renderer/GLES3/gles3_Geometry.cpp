@@ -98,10 +98,12 @@ struct gles3Stream_t {
 	int		frame;
 };
 
-// the vertices, the indexes, the multi draws' indirect commands, the light instances' lights
-static gles3Stream_t gles3Streams[4] = { { GL_ARRAY_BUFFER, 0, 0, NULL, 0, -1 }, { GL_ELEMENT_ARRAY_BUFFER, 0, 0, NULL, 0, -1 },
-	{ GL_DRAW_INDIRECT_BUFFER, 0, 0, NULL, 0, -1 }, { GL_UNIFORM_BUFFER, 0, 0, NULL, 0, -1 } };
-static const int GLES3_NUM_STREAMS = 4;
+// the vertices, the indexes, the multi draws' indirect commands, the light instances' lights, GPU skinning's joint
+// palettes (R_GLES3_StreamStorage)
+static gles3Stream_t gles3Streams[5] = { { GL_ARRAY_BUFFER, 0, 0, NULL, 0, -1 }, { GL_ELEMENT_ARRAY_BUFFER, 0, 0, NULL, 0, -1 },
+	{ GL_DRAW_INDIRECT_BUFFER, 0, 0, NULL, 0, -1 }, { GL_UNIFORM_BUFFER, 0, 0, NULL, 0, -1 }, { GL_SHADER_STORAGE_BUFFER, 0, 0, NULL, 0, -1 } };
+static const int GLES3_NUM_STREAMS = 5;
+static int gles3StorageAlignment = 256;	// GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, asked once a context (R_GLES3_StreamsSetup)
 static GLuint gles3BoundIndirect = 0;	// what GL_DRAW_INDIRECT_BUFFER names (R_GLES3_BindStream)
 static bool gles3IndexRebind = false;	// ANGLE: the index buffer bound again after a multi draw (RB_GLES3_DrawIndexRanges)
 
@@ -155,6 +157,12 @@ static void R_GLES3_StreamsSetup( void ) {
 		&& glDeleteSync != NULL;
 	common->Printf( "GLES3: the backend's streams %s\n", gles3StreamsPersistent
 		? "persistently mapped, a write flushed explicitly (glFlushMappedBufferRange)" : "mapped and unmapped a write" );
+	GLint alignment = 0;
+	glGetIntegerv( GL_SHADER_STORAGE_BUFFER_OFFSET_ALIGNMENT, &alignment );
+	gles3StorageAlignment = 16;
+	while ( gles3StorageAlignment < alignment ) {
+		gles3StorageAlignment *= 2;	// (a power of two for R_GLES3_Stream's offsets)
+	}
 }
 
 static void R_GLES3_StreamRetire( int slot ) {
@@ -301,6 +309,22 @@ static int R_GLES3_Stream( gles3Stream_t &stream, const void *data, int bytes, i
 		glUnmapBuffer( stream.target );
 	}
 	stream.used = offset + reserve;
+	return offset;
+}
+
+/*
+====================
+R_GLES3_StreamStorage
+
+GPU skinning's joint palettes of a frame (GpuSkinningGL.cpp's R_GpuSkinningGL_RunQueued), bound by the caller with
+glBindBufferRange at the offset: in the stream of GL_SHADER_STORAGE_BUFFER as the backend's other writes (mapped for
+good, flushed explicitly, its frame's segment fenced), not a glBufferData of the palettes every frame. The buffer and
+the offset; -1 if they do not fit.
+====================
+*/
+int R_GLES3_StreamStorage( const void *data, int bytes, GLuint &buffer ) {
+	const int offset = R_GLES3_Stream( gles3Streams[4], data, bytes, gles3StorageAlignment );
+	buffer = gles3Streams[4].buffer;
 	return offset;
 }
 

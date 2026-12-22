@@ -35,6 +35,7 @@ If you have questions concerning this license or the applicable additional terms
 #include <array>
 #include <map>
 #include <mutex>
+#include <string>
 #if defined( __ANDROID__ )
 #include <dlfcn.h>
 #include <unwind.h>
@@ -65,6 +66,25 @@ static std::mutex &vertexCacheTraceMutex = *new std::mutex;
 static std::map<vertexCacheTraceKey_t, vertexCacheTraceSite_t> &vertexCacheTraceSites = *new std::map<vertexCacheTraceKey_t, vertexCacheTraceSite_t>;
 static int vertexCacheTraceFramesLeft = 0;
 static int vertexCacheTraceFrames = 0;
+// what the front end knows of a static block's surface (R_VertexCacheTrace_Note): a key (model, material, vertexes),
+// its count and the last frame's ages
+struct vertexCacheTraceNote_t {
+	int			count;
+	idStr		last;
+};
+static std::map<std::string, vertexCacheTraceNote_t> &vertexCacheTraceNotes = *new std::map<std::string, vertexCacheTraceNote_t>;
+
+// the trace running: the front end notes the surfaces it gives static blocks
+bool R_VertexCacheTrace_Active( void ) {
+	return vertexCacheTraceFramesLeft > 0;
+}
+
+void R_VertexCacheTrace_Note( const char *key, const char *detail ) {
+	std::lock_guard<std::mutex> lock( vertexCacheTraceMutex );
+	vertexCacheTraceNote_t &note = vertexCacheTraceNotes[key];
+	note.count++;
+	note.last = detail;
+}
 
 #if defined( __ANDROID__ )
 struct vertexCacheBacktrace_t {
@@ -120,6 +140,7 @@ static void R_VertexCacheTrace_EndFrame( void ) {
 		if ( r_vertexCacheStaticTrace.GetInteger() > 0 ) {
 			std::lock_guard<std::mutex> lock( vertexCacheTraceMutex );
 			vertexCacheTraceSites.clear();
+			vertexCacheTraceNotes.clear();
 			vertexCacheTraceFramesLeft = r_vertexCacheStaticTrace.GetInteger();
 			vertexCacheTraceFrames = 0;
 			r_vertexCacheStaticTrace.SetInteger( 0 );
@@ -132,10 +153,13 @@ static void R_VertexCacheTrace_EndFrame( void ) {
 		return;
 	}
 	std::vector<std::pair<vertexCacheTraceKey_t, vertexCacheTraceSite_t>> sites;
+	std::vector<std::pair<std::string, vertexCacheTraceNote_t>> notes;
 	{
 		std::lock_guard<std::mutex> lock( vertexCacheTraceMutex );
 		sites.assign( vertexCacheTraceSites.begin(), vertexCacheTraceSites.end() );
 		vertexCacheTraceSites.clear();
+		notes.assign( vertexCacheTraceNotes.begin(), vertexCacheTraceNotes.end() );
+		vertexCacheTraceNotes.clear();
 	}
 	std::sort( sites.begin(), sites.end(), []( const auto &a, const auto &b ) { return a.second.count > b.second.count; } );
 	int total = 0;
@@ -159,6 +183,10 @@ static void R_VertexCacheTrace_EndFrame( void ) {
 		}
 #endif
 		common->Printf( "%s\n", line.c_str() );
+	}
+	std::sort( notes.begin(), notes.end(), []( const auto &a, const auto &b ) { return a.second.count > b.second.count; } );
+	for ( size_t i = 0; i < notes.size() && i < 24; i++ ) {
+		common->Printf( "  %6d x %s (last: %s)\n", notes[i].second.count, notes[i].first.c_str(), notes[i].second.last.c_str() );
 	}
 }
 
@@ -964,6 +992,10 @@ vertCache_t *idVertexCache::AllocFrameTemp( void *data, int size, bool indexBuff
 idVertexCache::EndFrame
 ===========
 */
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
+bool GLimp_ContextCurrentHere( void );	// gl_ContextSDL3.cpp: the context is current on the calling thread
+#endif
+
 void idVertexCache::EndFrame() {
 	R_VertexCacheTrace_EndFrame();
 	// display debug information
@@ -1002,7 +1034,13 @@ void idVertexCache::EndFrame() {
 	// producer's frame at the hand-off): it has the context, and a staged
 	// frame's upload leaves the bindings at zero itself.
 #ifndef OPENQ4_RENDERER_VK_MODULE
+#if defined( OPR06_GL_RENDER_THREAD_MODULE )
+	// and only with the context here: a frame handed over may be done before this runs (in flight no more), its
+	// context still the render thread's; a bind then took it back from the main thread (the guard's log, the phone)
+	if ( !R_RenderThread_InFlight() && GLimp_ContextCurrentHere() ) {
+#else
 	if ( !R_RenderThread_InFlight() ) {
+#endif
 		BindArrayBuffer( 0 );
 		BindIndexBuffer( 0 );
 	}

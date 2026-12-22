@@ -419,16 +419,24 @@ void R_GpuSkinningGL_RunQueued( void ) {
 	if ( !gpuSkinningGL.available || running.jobs.empty() ) {
 		return;
 	}
+	const int jointBytes = static_cast<int>( running.joints.size() * sizeof( float ) );
 #if defined( OPR06_GLES3 )
 	R_GLES3_UnbindProgram();	// the tile renderer keeps track of its own
+	// the palettes in the backend's storage stream (persistently mapped, flushed explicitly): no glBufferData a frame
+	GLuint jointStream = 0;
+	const int jointOffset = R_GLES3_StreamStorage( running.joints.data(), jointBytes, jointStream );
+	if ( jointOffset >= 0 ) {
+		glBindBufferRange( GL_SHADER_STORAGE_BUFFER, 2, jointStream, jointOffset, jointBytes );
+	} else
 #endif
-	glBindBuffer( GL_SHADER_STORAGE_BUFFER, gpuSkinningGL.jointBuffer );
-	glBufferData( GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>( running.joints.size() * sizeof( float ) ),
-			running.joints.data(), GL_STREAM_DRAW );
+	{
+		glBindBuffer( GL_SHADER_STORAGE_BUFFER, gpuSkinningGL.jointBuffer );
+		glBufferData( GL_SHADER_STORAGE_BUFFER, static_cast<GLsizeiptr>( jointBytes ), running.joints.data(), GL_STREAM_DRAW );
+		glBindBufferBase( GL_SHADER_STORAGE_BUFFER, 2, gpuSkinningGL.jointBuffer );
+	}
 	glUseProgram( gpuSkinningGL.program );
 	glUniform1ui( gpuSkinningGL.sourceWordOffset, 0 );
 	glUniform1ui( gpuSkinningGL.skinWordOffset, 0 );
-	glBindBufferBase( GL_SHADER_STORAGE_BUFFER, 2, gpuSkinningGL.jointBuffer );
 	GLuint verts = 0, skin = 0, output = 0;
 	for ( const gpuSkinningJob_t &job : running.jobs ) {
 		if ( job.output == 0 ) {

@@ -222,6 +222,9 @@ each frame they are drawn in: the next pose replaces them. Only a pose that live
 (a pose lived two frames at a 120 Hz render, and promoted on its second it made a buffer every tic).
 ====================
 */
+bool R_VertexCacheTrace_Active( void );					// VertexCache.cpp: r_vertexCacheStaticTrace running
+void R_VertexCacheTrace_Note( const char *key, const char *detail );
+
 bool R_DeformedSurfaceUsesFrameTemp( const srfTriangles_t *tri ) {
 	return r_deformedFrameTempCache.GetBool()
 		&& ( ( tri->deformedFrame > 0 && tr.frameCount - tri->deformedFrame < R_YOUNG_SURFACE_FRAMES ) || R_SurfaceYoung( tri ) )
@@ -4147,9 +4150,17 @@ static void R_AddAmbientDrawsurfs( viewEntity_t *vEntity ) {
 					return;
 				}
 			} else {
+				const bool hadAmbientCache = tri->ambientCache != NULL;
 				if ( !R_CreateAmbientCache( tri, shader->ReceivesLighting() ) ) {
 					// don't add anything if the vertex cache was too full to give us an ambient cache
 					return;
+				}
+				if ( !hadAmbientCache && !tri->tempAmbientCache && R_VertexCacheTrace_Active() ) {
+					// r_vertexCacheStaticTrace: which surface got a static block, how old it is
+					R_VertexCacheTrace_Note( va( "ambient %s, %s, %d verts%s", model->Name(), shader->GetName(), tri->numVerts,
+							def->dynamicModel != NULL ? ", dynamic model" : "" ),
+						va( "made %d, deformed %d frames ago, entity %d", tri->createdFrame > 0 ? tr.frameCount - tri->createdFrame : -1,
+							tri->deformedFrame > 0 ? tr.frameCount - tri->deformedFrame : -1, def->index ) );
 				}
 
 				if ( !tri->indexCache && tri->indexes != NULL && tri->numIndexes > 0 && R_StaticIndexCacheAllowed( def, tri ) ) {

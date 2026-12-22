@@ -283,6 +283,7 @@ void			R_GLES3_UseProgram( gles3Program_t *program );
 void			R_GLES3_UploadSlots( gles3Program_t *program, const float *data, int vec4s );
 void			R_GLES3_CommitParms( void );
 void			R_GLES3_UnbindProgram( void );
+int				R_GLES3_StreamStorage( const void *data, int bytes, GLuint &buffer );	// gles3_Geometry.cpp: GPU skinning's palettes
 const char *	R_GLES3_ProgramName( gles3ProgramId_t id );
 void			R_GLES3_Programs_Init( void );
 void			R_GLES3_Programs_Shutdown( void );		// the context is gone: nothing is deleted through GL
