@@ -1959,6 +1959,13 @@ GLuint RB_GLES3_FrameDepthTexture( void ) {
 	return gles3Frame.active && backEnd.renderTexture == NULL && gles3Frame.depthTexture ? gles3Frame.depthStencil : 0;
 }
 
+// the frame's depth texture as its pass stores it, to be read once the pass has ended (RB_GLES3_FrameRestart's
+// condition): of one sample, or EXT_multisampled_render_to_texture2's samples resolved into it
+static GLuint R_GLES3_FrameDepthStored( void ) {
+	return gles3Frame.active && backEnd.renderTexture == NULL && gles3Frame.depthIsTexture && gles3Frame.depthStencil != 0
+		&& gles3Frame.mode != GLES3_MSAA_RENDERBUFFERS ? gles3Frame.depthStencil : 0;
+}
+
 bool RB_GLES3_FrameFreshColor( GLuint &replaced, bool read ) {
 	replaced = 0;
 	if ( read && gles3Frame.mode != GLES3_MSAA_RENDERBUFFERS ) {
@@ -2263,6 +2270,27 @@ static void RB_GLES3_ViewOutputRect( const viewDef_t *view, int &x, int &y, int 
 	height = view->viewport.y2 - view->viewport.y1 + 1;
 }
 
+/*
+====================
+RB_GLES3_ScaledViewOwnsFrame
+
+The main view drawn scaled into a corner of the frame (r_screenFraction) whose upscale draws over the whole frame
+(RB_GLES3_ResolveSceneResolutionScale): until then nothing reads the frame outside the corner (the upscale's lookups
+clamp inside it), so an effect that writes every pixel of the corner may begin the frame's pass on a fresh colour and
+depth (RB_GLES3_FrameFreshColorDepth) as over a view that is the whole frame, instead of loading the old ones back.
+====================
+*/
+bool RB_GLES3_ScaledViewOwnsFrame( const viewDef_t *view ) {
+	if ( view == NULL || view->viewEntitys == NULL || view->isSubview || view->superView != NULL
+			|| ( view->renderFlags & RF_PORTAL_SKY ) != 0 || !RB_GLES3_ViewScaled( view ) || tr.resolutionScaleSuppressed
+			|| !gles3Frame.active || backEnd.renderTexture != NULL || RB_TileOffsetX() != 0 || RB_TileOffsetY() != 0
+			|| gles3Frame.width != glConfig.vidWidth || gles3Frame.height != glConfig.vidHeight ) {
+		return false;
+	}
+	return view->viewport.x1 == 0 && view->viewport.y1 == 0 && view->viewport.x2 < gles3Frame.width
+		&& view->viewport.y2 < gles3Frame.height;
+}
+
 void RB_GLES3_EndSceneTarget( void ) {
 	if ( !gles3SceneActive ) {
 		return;
@@ -2287,7 +2315,10 @@ void RB_GLES3_EndSceneTarget( void ) {
 	( void )RB_GLES3_FrameReadFramebuffer( x, y, width, height );
 	// (a scene of the target's size in a texture: the temporal tail reads that, no copy)
 	const bool wholeScene = x == 0 && y == 0 && regionWidth == gles3Frame.width && regionHeight == gles3Frame.height;
-	const GLuint depthInPlace = gles3SceneTemporal && wholeScene ? RB_GLES3_FrameDepthTexture() : 0;
+	// (what the scene's pass stores of its depth: one sample, or the samples on the tile resolved into its texture. The
+	// temporal passes draw into targets of their own, so they read it where it is; the copy of it was the same texture
+	// copied texel for texel, every frame)
+	const GLuint depthInPlace = gles3SceneTemporal && wholeScene ? R_GLES3_FrameDepthStored() : 0;
 	RB_GLES3_PostReadDepthFrom( depthInPlace );
 	gles3SceneDepthCopied = gles3SceneTemporal && ( depthInPlace != 0
 		|| RB_GLES3_CopyFrameDepthToImage( globalImages->currentDepthImage, x, y, regionWidth, regionHeight ) );
@@ -2762,22 +2793,37 @@ GLuint RB_GLES3_ImageAlias( const idImage *image ) {
 	return 0;
 }
 
+// the view's viewport is the whole frame, whatever its scissor (a mirror's or a portal's subview draws in its rectangle of
+// a viewport of the frame's size): _currentRender and _currentDepth of the frame's size are its screen as the programs
+// read it, the view's own copy of its viewport would copy the whole frame
+static bool R_GLES3_ViewportCoversFrame( const viewDef_t *view ) {
+	if ( view == NULL || !gles3Frame.active || backEnd.renderTexture != NULL || RB_TileOffsetX() != 0 || RB_TileOffsetY() != 0 ) {
+		return false;
+	}
+	return view->viewport.x1 == 0 && view->viewport.y1 == 0 && view->viewport.x2 - view->viewport.x1 + 1 == gles3Frame.width
+		&& view->viewport.y2 - view->viewport.y1 + 1 == gles3Frame.height;
+}
+
 // colorSource 0: the old pass' colour starts the new pass and stays for _currentRender; else that texture (the chain's
 // _currentRender, not the pool's) starts it, the old colour going back to the pool
 // the frame's pass can end and go on in fresh targets started by a draw (RB_GLES3_FrameRestart, RB_GLES3_FrameFreshColorDepth);
-// a view short of the frame (r_screenFraction's corner) where 'cover' is false (the draw covers the whole frame anyway)
-static bool R_GLES3_FrameRestartable( bool cover = true ) {
+// a view short of the frame (r_screenFraction's corner) where 'cover' is false (the draw covers the whole frame anyway).
+// 'scissored': the restart draws every pixel of the old colour and depth, so a view whose scissor is short of its frame's
+// viewport (a subview's) restarts too; an effect that writes the colour itself (RB_GLES3_FrameFreshColorDepth) wants the
+// view's scissor to cover the frame (the pixels outside it would stay the fresh target's)
+static bool R_GLES3_FrameRestartable( bool cover = true, bool scissored = false ) {
 	const viewDef_t *view = backEnd.viewDef;
 	// (not over a backdrop the interface reads in place: its texture would go back to the pool at the next restart)
 	return r_gles3FrameRestart.GetBool() && gles3Frame.active && gles3Frame.depthIsTexture && !gles3FrameSingle
 		&& !gles3StencilKept && gles3BackdropImage == NULL && gles3Frame.colorTexture != 0 && gles3Frame.depthStencil != 0
 		&& gles3Frame.mode != GLES3_MSAA_RENDERBUFFERS && gles3NumCaptures == 0 && backEnd.renderTexture == NULL
-		&& gles3Frame.generation == tr.glContextGeneration && view != NULL && ( !cover || RB_GLES3_ViewCoversFrame( view ) )
+		&& gles3Frame.generation == tr.glContextGeneration && view != NULL
+		&& ( !cover || ( scissored ? R_GLES3_ViewportCoversFrame( view ) : RB_GLES3_ViewCoversFrame( view ) ) )
 		&& RB_TileOffsetX() == 0 && RB_TileOffsetY() == 0;
 }
 
 static bool RB_GLES3_FrameRestart( GLuint colorSource, bool cover = true ) {
-	if ( !R_GLES3_FrameRestartable( cover ) ) {
+	if ( !R_GLES3_FrameRestartable( cover, true ) ) {
 		return false;
 	}
 	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_BLIT, GLES3_VAR_PROGRAM_D );
@@ -2880,7 +2926,7 @@ void RB_GLES3_FrameFinalCaptures( bool final ) {
 }
 
 static bool RB_GLES3_FrameRestartToWindow( void ) {
-	if ( !gles3FinalCaptures || !R_GLES3_FrameRestartable() || gles3SceneActive || gles3Frame.samples > 1 || !RB_GLES3_FrameCanMoveToWindow()
+	if ( !gles3FinalCaptures || !R_GLES3_FrameRestartable( true, true ) || gles3SceneActive || gles3Frame.samples > 1 || !RB_GLES3_FrameCanMoveToWindow()
 			|| gles3Frame.width != glConfig.vidWidth || gles3Frame.height != glConfig.vidHeight ) {
 		return false;
 	}
@@ -3000,9 +3046,10 @@ tests it). 'replaced' and 'replacedDepth' hold the old textures (the chain reads
 for the pool after the effect's draw. False: RB_GLES3_FrameFreshColor's way.
 ====================
 */
-bool RB_GLES3_FrameFreshColorDepth( GLuint &replaced, GLuint &replacedDepth ) {
+bool RB_GLES3_FrameFreshColorDepth( GLuint &replaced, GLuint &replacedDepth, bool scaledView ) {
 	replaced = replacedDepth = 0;
-	if ( !R_GLES3_FrameRestartable() ) {
+	// (a scaled view in its corner: RB_GLES3_ScaledViewOwnsFrame said the frame outside it is read by nothing)
+	if ( !R_GLES3_FrameRestartable( !scaledView ) ) {
 		return false;
 	}
 	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_BLIT, GLES3_VAR_PROGRAM_D );
@@ -3101,7 +3148,8 @@ bool RB_GLES3_FrameRestartForCapture( void ) {
 		}
 		// the images of the copy: of the frame's size where the restart's textures stand for them, of the view's where its
 		// region is copied into them (a view in a corner of the frame)
-		const bool cover = RB_GLES3_ViewCoversFrame( backEnd.viewDef );
+		// (a subview's scissor short of the frame: its viewport's copy would be the whole frame, the old textures are it)
+		const bool cover = R_GLES3_ViewportCoversFrame( backEnd.viewDef );
 		const int width = cover ? gles3Frame.width : backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1;
 		const int height = cover ? gles3Frame.height : backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1;
 		const idImageOpts &opts = render->GetOpts();
@@ -3495,6 +3543,12 @@ void RB_GLES3_ResolveSceneResolutionScale( void ) {
 			inPlace = true;
 		} else if ( RB_GLES3_FrameFreshColor( replaced, true ) ) {
 			inPlace = true;
+			// the upscale tests no depth and the frame's depth holds the scene's corner: what follows (the interface, the
+			// CRT) reads it only where a depth copy asks for it before a 3D view clears it. Else given up here: the pass
+			// the upscale begins loads none (it was loaded back for the upscale and the CRT)
+			if ( !R_GLES3_SurfaceDepthReadAhead( gles3ViewNextCommand, false ) ) {
+				RB_GLES3_DiscardFrameDepth();
+			}
 		}
 	}
 	const gles3TargetDesc_t desc = { false, sourceWidth, sourceHeight, gles3Frame.colorFormat, 0, false, !nearest };

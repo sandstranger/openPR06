@@ -955,6 +955,8 @@ ends with it (RB_GLES3_MoveFrameToWindow), else the surface with a fresh colour 
 */
 struct gles3PostOutput_t {
 	bool	whole;			// the effect writes every pixel of the surface, the scene is its own colour texture
+	bool	ownsFrame;		// not whole, but a scaled main view whose upscale covers the frame: the effect writes every
+							// pixel of its corner and the frame outside it is read by nothing (RB_GLES3_ScaledViewOwnsFrame)
 	bool	toWindow;
 	bool	toCurrentRender;	// post process stages follow that begin with a copy of the view: the effect draws the copy, the surface takes it
 	bool	currentRenderDrawn;
@@ -981,16 +983,18 @@ static void RB_GLES3_PostBeginOutput( const viewDef_t *view, int viewWidth, int 
 			output.depthRead = false;
 		}
 	}
+	// (a scaled view's corner like a whole surface: its scene is a copy, the fresh colour reads nothing of the old)
+	const bool fresh = output.whole || output.ownsFrame;
 	if ( output.toWindow ) {
 		RB_GLES3_MoveFrameToWindow( output.depthRead );
-	} else if ( output.whole && !output.depthFree && RB_GLES3_FrameFreshColorDepth( output.replaced, output.replacedDepth ) ) {
+	} else if ( fresh && !output.depthFree && RB_GLES3_FrameFreshColorDepth( output.replaced, output.replacedDepth, output.ownsFrame ) ) {
 		// the depth that what follows tests drawn into a fresh one, not loaded (the chain read the old textures)
-	} else if ( output.whole && !RB_GLES3_FrameFreshColor( output.replaced, scene.texture == output.sceneColor ) ) {
+	} else if ( fresh && !RB_GLES3_FrameFreshColor( output.replaced, scene.texture == output.sceneColor ) ) {
 		// no second colour texture: the copy
-		if ( scene.texture == output.sceneColor ) {
+		if ( output.whole && scene.texture == output.sceneColor ) {
 			( void )RB_GLES3_PostCopyScene( view, viewWidth, viewHeight, scene );
 		}
-	} else if ( output.whole && output.depthFree ) {
+	} else if ( fresh && output.depthFree ) {
 		// a fresh colour, and nothing after the composite tests depth: the pass loads none (its draws test ALWAYS)
 		RB_GLES3_DiscardFrameDepth();
 	}
@@ -1176,7 +1180,8 @@ static bool RB_GLES3_DrawDepthOfField( const viewDef_t *view, int viewWidth, int
 	RB_GLES3_PostBindTexture( 2, focus );
 	RB_GLES3_PostBindTexture( 3, gles3DofTargets[GLES3_DOF_POSTFILTER].color );
 	// (over the view as it was, the pixels in focus are left alone; a target of its own gets every pixel)
-	RB_GLES3_DofBlock( view, settings, DOF_PASS_COMPOSITE, viewWidth, viewHeight, scene, 1.0f, false, toView && !gles3PostOutput.whole );
+	RB_GLES3_DofBlock( view, settings, DOF_PASS_COMPOSITE, viewWidth, viewHeight, scene, 1.0f, false,
+		toView && !gles3PostOutput.whole && !gles3PostOutput.ownsFrame );
 	R_GLES3_UseProgram( program );
 	RB_GLES3_DrawFullscreenTriangle();
 	for ( int unit = 3; unit >= 1; unit-- ) {
@@ -2285,6 +2290,7 @@ void RB_GLES3_ScenePostProcess( bool endsView, bool currentRenderNext ) {
 	gles3PostOutput_t &output = gles3PostOutput;
 	memset( &output, 0, sizeof( output ) );
 	output.whole = RB_GLES3_ViewCoversFrame( view );
+	output.ownsFrame = !output.whole && RB_GLES3_ScaledViewOwnsFrame( view );
 	output.toWindow = output.whole && endsView && RB_GLES3_FrameCanMoveToWindow();
 	// (the copy is RGBA8: a scene past 1 that no tone mapping brings back keeps its own)
 	output.toCurrentRender = output.whole && !output.toWindow && currentRenderNext && r_gles3LateWindow.GetBool()
@@ -2335,6 +2341,7 @@ void RB_GLES3_ScenePostProcess( bool endsView, bool currentRenderNext ) {
 	bool sceneRead = inPlace;
 	if ( inPlace ) {
 		output.whole = false;		// the composite over the surface as it is
+		output.ownsFrame = false;
 	} else if ( output.whole ) {
 		memset( &scene, 0, sizeof( scene ) );
 		scene.texture = RB_GLES3_FrameColorResolved( scene.textureWidth, scene.textureHeight );

@@ -748,7 +748,8 @@ bool			RB_GLES3_FrameRestartForCapture( void );
 // the view's surface goes on from that texture (the post chain's _currentRender) and its stored depth: nothing loaded
 bool			RB_GLES3_FrameRestartFrom( GLuint texture );
 // a fresh colour and depth of the surface for the post chain's last effect, the old depth drawn in: nothing loaded
-bool			RB_GLES3_FrameFreshColorDepth( GLuint &replaced, GLuint &replacedDepth );
+bool			RB_GLES3_FrameFreshColorDepth( GLuint &replaced, GLuint &replacedDepth, bool scaledView = false );
+bool			RB_GLES3_ScaledViewOwnsFrame( const viewDef_t *view );
 // around the captures of a view's post process stages (its last): they may move the frame into the window
 void			RB_GLES3_FrameFinalCaptures( bool final );
 // between the material passes and the cel outline shells the stencil they wrote is read on: no restart there
