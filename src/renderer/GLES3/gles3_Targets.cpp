@@ -3307,6 +3307,93 @@ void RB_GLES3_EndFrameOverwrite( GLuint replaced ) {
 
 /*
 ====================
+R_GLES3_ImageReadAhead
+
+Whether a material of the views after cmd reads the image before the frame ends or a new copy into it is made. The
+game's _scratch of the whole frame under a view overlay (hhPlayerView::DrawViewOverlays' requiresScratch: the Land of
+the Ancients transitions, the Sphere's voice, the scan burn) is read by none of PREY's overlays: they read
+_currentRender, which the frame's colour serves as it is. The copy for nothing ended the frame's pass and the overlay
+read the frame back in, every frame of those scenes.
+====================
+*/
+static idCVar r_gles3ScratchReadAhead( "r_gles3ScratchReadAhead", "1", CVAR_RENDERER | CVAR_BOOL,
+	"the game's capture of the whole frame into _scratch is not copied when no material reads _scratch before the frame "
+	"ends (the view overlays read _currentRender): no copy, the frame's pass goes on; 0: always copied" );
+
+static bool R_GLES3_StageReadsImage( const shaderStage_t *stage, const idImage *image ) {
+	if ( stage->texture.image == image ) {
+		return true;
+	}
+	const newShaderStage_t *program = stage->newStage;
+	if ( program != NULL ) {
+		for ( int i = 0; i < program->numFragmentProgramImages; i++ ) {
+			if ( program->fragmentProgramImages[i] == image ) {
+				return true;
+			}
+		}
+		for ( int i = 0; i < program->numShaderTextures; i++ ) {
+			if ( program->shaderTextureImages[i] == image ) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+static bool R_GLES3_MaterialReadsImage( const idMaterial *material, const idImage *image ) {
+	if ( material == NULL ) {
+		return false;
+	}
+	for ( int i = 0; i < material->GetNumStages(); i++ ) {
+		if ( R_GLES3_StageReadsImage( material->GetStage( i ), image ) ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool R_GLES3_ImageReadAhead( const emptyCommand_t *cmd, const idImage *image ) {
+	int scanned = 0;
+	for ( ; cmd != NULL; cmd = R_GLES3_NextCommand( cmd ) ) {
+		if ( ++scanned > 4096 ) {
+			return true;
+		}
+		switch ( cmd->commandId ) {
+			case RC_DRAW_VIEW: {
+				const viewDef_t *view = reinterpret_cast<const drawSurfsCommand_t *>( cmd )->viewDef;
+				if ( view == NULL ) {
+					break;
+				}
+				for ( int i = 0; i < view->numDrawSurfs; i++ ) {
+					if ( view->drawSurfs[i] != NULL && R_GLES3_MaterialReadsImage( view->drawSurfs[i]->material, image ) ) {
+						return true;
+					}
+				}
+				for ( const viewLight_t *vLight = view->viewLights; vLight != NULL; vLight = vLight->next ) {
+					if ( R_GLES3_MaterialReadsImage( vLight->lightShader, image ) ) {
+						return true;
+					}
+				}
+				break;
+			}
+			case RC_COPY_RENDER:
+				if ( reinterpret_cast<const copyRenderCommand_t *>( cmd )->image == image ) {
+					return false;		// copied anew before any read
+				}
+				break;
+			case RC_DRAW_SPECIAL_EFFECTS:
+				return true;			// (its images are not the materials')
+			case RC_SWAP_BUFFERS:
+				return false;
+			default:
+				break;
+		}
+	}
+	return true;	// the list ended before the frame (it can go on in the next one): kept
+}
+
+/*
+====================
 RB_GLES3_CopyRender
 
 RC_COPY_RENDER (tr_backend.cpp): the subview captures, remote cameras,
@@ -3315,6 +3402,14 @@ mirrors, PREY's portals and the game's _scratch.
 */
 void RB_GLES3_CopyRender( const copyRenderCommand_t *cmd ) {
 	if ( cmd->image == NULL ) {
+		return;
+	}
+	// the game's _scratch of the whole frame that nothing reads this frame (R_GLES3_ImageReadAhead)
+	if ( r_gles3ScratchReadAhead.GetBool() && !cmd->copyDepth && cmd->cubeFace == 0 && gles3Frame.active
+			&& backEnd.renderTexture == NULL && gles3NumCaptures == 0 && cmd->x == 0 && cmd->y == 0
+			&& cmd->imageWidth == gles3Frame.width && cmd->imageHeight == gles3Frame.height
+			&& idStr::Icmp( cmd->image->GetName(), "_scratch" ) == 0
+			&& !R_GLES3_ImageReadAhead( reinterpret_cast<const emptyCommand_t *>( cmd->next ), cmd->image ) ) {
 		return;
 	}
 	if ( gles3Frame.active && backEnd.renderTexture == NULL ) {
