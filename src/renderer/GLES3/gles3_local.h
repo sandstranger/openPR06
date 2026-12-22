@@ -664,7 +664,8 @@ bool			R_GLES3_FloatFrameKnownAvailable( void );	// no GL: any thread
 // the HDR scene target (gles3_Targets.cpp): the main 3D view into it, its region into the frame at the view's end
 bool			RB_GLES3_BeginSceneTarget( void );
 void			RB_GLES3_EndSceneTarget( void );
-void			RB_GLES3_EndFrameTail( void );				// gles3_Targets.cpp: SSR / SSGI without temporal AA, resolved in the frame
+void			RB_GLES3_EndFrameTail( void );
+bool			RB_GLES3_ScaledSceneTargetWanted( const viewDef_t *view );	// gles3_Targets.cpp: a scaled main view's own target				// gles3_Targets.cpp: SSR / SSGI without temporal AA, resolved in the frame
 void			RB_GLES3_TemporalResolveInto( GLuint sceneColor, const float sceneTransform[4], int width, int height );	// gles3_Post.cpp
 bool			RB_GLES3_SceneTargetActive( void );
 // the colour format the view draws into, 0 without the frame target; a region of it into a texture at its corner

@@ -500,7 +500,8 @@ bool RB_GLES3_SMAAWanted( const viewDef_t *view ) {
 bool RB_GLES3_TemporalWanted( const viewDef_t *view );
 
 bool RB_GLES3_SceneTargetWanted( void ) {
-	return RB_GLES3_SceneHDRWanted() || RB_GLES3_SMAAWanted( backEnd.viewDef ) || RB_GLES3_TemporalWanted( backEnd.viewDef );
+	return RB_GLES3_SceneHDRWanted() || RB_GLES3_SMAAWanted( backEnd.viewDef ) || RB_GLES3_TemporalWanted( backEnd.viewDef )
+		|| RB_GLES3_ScaledSceneTargetWanted( backEnd.viewDef );
 }
 
 // the scene's view region, as the effects read it: a texture and the scale of its texture coordinates
