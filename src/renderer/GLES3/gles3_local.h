@@ -729,6 +729,7 @@ GLuint			RB_GLES3_BackdropTexture( const idImage *image );
 void			RB_GLES3_CopyBackdrop( void );
 GLuint			RB_GLES3_BeginFrameOverwrite( bool readsBackdrop );
 void			RB_GLES3_EndFrameOverwrite( GLuint replaced );
+bool			RB_GLES3_SurfaceCoversFrame( const drawSurf_t *surf );
 int64			R_GLES3_TargetPoolBytes( void );	// what the pool takes now (gles3_Targets.cpp)
 void			R_GLES3_Targets_Init( void );
 void			R_GLES3_Targets_PurgeGL( void );

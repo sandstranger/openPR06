@@ -341,8 +341,11 @@ static bool RB_GLES3_DrawInterfaceStage( const drawSurf_t *surf, const shaderSta
 	const idImage *source = newStage->numShaderTextures > 0 ? newStage->shaderTextureImages[0] : NULL;
 	const bool readsBackdrop = RB_GLES3_BackdropTexture( source ) != 0;
 	const bool intoFrame = backEnd.renderTexture == NULL;
-	// (the soft focus' result says itself that it covers the window)
-	const bool covers = intoFrame && ( def->program == GLES3_PROG_UI_SOFT_RESULT ? parms[3] > 0.5f : def->covers && readsBackdrop );
+	// (the soft focus' result says itself that it covers the window; the view and the surface's scissor over all of the
+	// frame as well: the pass goes into a fresh colour attachment, a pixel it leaves would show what the pool's texture
+	// held, a frame of another time)
+	const bool covers = intoFrame && ( def->program == GLES3_PROG_UI_SOFT_RESULT ? parms[3] > 0.5f : def->covers && readsBackdrop )
+		&& RB_GLES3_SurfaceCoversFrame( surf );
 	GLuint replaced = 0;
 	if ( covers ) {
 		replaced = RB_GLES3_BeginFrameOverwrite( readsBackdrop );

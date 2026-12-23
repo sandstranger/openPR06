@@ -453,6 +453,15 @@ static bool					gles3StencilKept = false;
 static bool					gles3DepthTextureRefused = false;
 static int					gles3CopyFboGeneration = -1;
 
+// the retained interface's capture of the window while nothing was copied (RB_GLES3_TakeBackdrop): the image it was made
+// for and the frame's colour texture that holds it
+static const idImage *		gles3BackdropImage = NULL;
+static GLuint				gles3BackdropTexture = 0;
+// the texture of the frame's colour that a pass writing the whole frame read the capture from and went on without
+// (RB_GLES3_BeginFrameOverwrite): it still holds the captured window, the backdrop's later reads of the frame read it.
+// The pool's again when the frame ends or the next capture is taken (RB_GLES3_DropBackdrop)
+static GLuint				gles3BackdropHeld = 0;
+
 static void R_GLES3_FrameForgetNames( void ) {
 	gles3Frame.colorTexture = 0;
 	gles3Frame.colorRenderbuffer = 0;
@@ -472,15 +481,20 @@ static void R_GLES3_FrameForgetNames( void ) {
 	gles3RestartColor = gles3RestartDepth = 0;
 	gles3RestartRenderImage = gles3RestartDepthImage = NULL;
 	gles3RestartUnused = false;
+	gles3BackdropImage = NULL;
+	gles3BackdropHeld = 0;
 }
 
-// the retained interface's capture of the window while nothing was copied (RB_GLES3_TakeBackdrop): the image it was made
-// for and the frame's colour texture that holds it
-static const idImage *		gles3BackdropImage = NULL;
-static GLuint				gles3BackdropTexture = 0;
+static void RB_GLES3_DropBackdrop( void ) {
+	gles3BackdropImage = NULL;
+	if ( gles3BackdropHeld != 0 ) {
+		R_GLES3_ReleaseTarget( gles3BackdropHeld, false );
+		gles3BackdropHeld = 0;
+	}
+}
 
 static void R_GLES3_FrameReleaseAttachments( void ) {
-	gles3BackdropImage = NULL;
+	RB_GLES3_DropBackdrop();
 	R_GLES3_ReleaseTarget( gles3Frame.colorTexture, false );
 	R_GLES3_ReleaseTarget( gles3Frame.colorRenderbuffer, true );
 	R_GLES3_ReleaseTarget( gles3Frame.depthStencil, !gles3Frame.depthIsTexture );
@@ -1817,7 +1831,7 @@ void RB_GLES3_MoveFrameToWindow( bool depthRead ) {
 	}
 	gles3Frame.active = false;
 	gles3Frame.clearPending = false;
-	gles3BackdropImage = NULL;
+	RB_GLES3_DropBackdrop();
 	R_GLES3_NotePendingClear();
 	R_SetDefaultFramebufferStandIn( 0 );
 	idRenderTexture::BindNull();
@@ -1958,7 +1972,7 @@ bool RB_GLES3_ResolveFrameToWindowFetch( void ) {
 	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, 0 );
 	gles3Frame.active = false;
 	gles3Frame.clearPending = false;
-	gles3BackdropImage = NULL;
+	RB_GLES3_DropBackdrop();
 	R_GLES3_NotePendingClear();
 	R_SetDefaultFramebufferStandIn( 0 );
 	idRenderTexture::BindNull();
@@ -2067,7 +2081,7 @@ bool RB_GLES3_BeginFrame( GLenum drawBuffer, const emptyCommand_t *frameCommands
 	gles3Frame.active = false;
 	gles3Frame.presented = false;
 	gles3Frame.clearPending = false;
-	gles3BackdropImage = NULL;
+	RB_GLES3_DropBackdrop();
 	R_GLES3_NotePendingClear();
 	gles3WindowFrame = false;
 	gles3WindowClearPending = false;
@@ -3016,7 +3030,7 @@ static bool RB_GLES3_FrameRestartToWindow( void ) {
 	// the window is the frame from here on (RB_GLES3_MoveFrameToWindow's), cleared where its pass starts
 	gles3Frame.active = false;
 	gles3Frame.clearPending = false;
-	gles3BackdropImage = NULL;
+	RB_GLES3_DropBackdrop();
 	R_GLES3_NotePendingClear();
 	R_SetDefaultFramebufferStandIn( 0 );
 	idRenderTexture::BindNull();
@@ -3685,7 +3699,7 @@ static void RB_GLES3_RestoreFrameSamples( void ) {
 */
 
 static bool RB_GLES3_TakeBackdrop( const copyRenderCommand_t *cmd ) {
-	gles3BackdropImage = NULL;
+	RB_GLES3_DropBackdrop();
 	if ( cmd->copyDepth || cmd->cubeFace != 0 || !gles3Frame.active || gles3SceneActive || gles3NumCaptures > 0 || backEnd.renderTexture != NULL
 			|| cmd->x != 0 || cmd->y != 0 || cmd->imageWidth != gles3Frame.width || cmd->imageHeight != gles3Frame.height
 			|| gles3Frame.colorFormat != GL_RGBA8 || idStr::Icmp( cmd->image->GetName(), "_retainedBackdrop" ) != 0 ) {
@@ -3707,12 +3721,30 @@ GLuint RB_GLES3_BackdropTexture( const idImage *image ) {
 	return image != NULL && image == gles3BackdropImage && gles3Frame.active ? gles3BackdropTexture : 0;
 }
 
+// a pass draws a part of the frame and reads the capture: while the capture is the frame's colour itself (the texture
+// drawn into), it is copied into the image after all; a capture held apart (gles3BackdropHeld) is read where it is
 void RB_GLES3_CopyBackdrop( void ) {
+	if ( gles3BackdropImage != NULL && gles3BackdropTexture != gles3Frame.colorTexture ) {
+		return;
+	}
 	idImage *image = const_cast<idImage *>( gles3BackdropImage );
-	gles3BackdropImage = NULL;
+	RB_GLES3_DropBackdrop();
 	if ( image != NULL && gles3Frame.active ) {
 		( void )RB_GLES3_CopyFrameToImage( image, 0, 0, gles3Frame.width, gles3Frame.height, 0 );
 	}
+}
+
+// the surface's draw writes every pixel of the frame: the view over all of it and the surface's scissor over all of
+// the view (a pass over a fresh colour attachment leaves whatever the pool's texture held where it does not draw)
+bool RB_GLES3_SurfaceCoversFrame( const drawSurf_t *surf ) {
+	const viewDef_t *view = backEnd.viewDef;
+	if ( surf == NULL || !R_GLES3_ViewportCoversFrame( view ) ) {
+		return false;
+	}
+	const int width = view->viewport.x2 - view->viewport.x1 + 1;
+	const int height = view->viewport.y2 - view->viewport.y1 + 1;
+	const idScreenRect &scissor = surf->scissorRect;
+	return scissor.x1 <= 0 && scissor.y1 <= 0 && scissor.x2 >= width - 1 && scissor.y2 >= height - 1;
 }
 
 /*
@@ -3755,7 +3787,17 @@ GLuint RB_GLES3_BeginFrameOverwrite( bool readsBackdrop ) {
 }
 
 void RB_GLES3_EndFrameOverwrite( GLuint replaced ) {
-	gles3BackdropImage = NULL;		// the frame no longer holds what was captured
+	// the frame no longer holds what was captured, the texture the pass read still does: the backdrop's later reads
+	// in this frame read it (they read the image's own texture before: the last copy into it, a frame of whatever level
+	// had it, a menu's backdrop of the first chapter showing up in the second)
+	if ( replaced != 0 && gles3BackdropImage != NULL && gles3BackdropTexture == replaced ) {
+		if ( gles3BackdropHeld != 0 && gles3BackdropHeld != replaced ) {
+			R_GLES3_ReleaseTarget( gles3BackdropHeld, false );
+		}
+		gles3BackdropHeld = replaced;
+		return;
+	}
+	RB_GLES3_DropBackdrop();
 	R_GLES3_ReleaseTarget( replaced, false );
 }
 
