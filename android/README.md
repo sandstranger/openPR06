@@ -29,10 +29,17 @@ What differs from upstream's Android build:
   programs). They are kept in the engine's generated image cache, whose ASTC files carry a magic of the encoder's
   settings (`R_BinaryImageAstcMagic`); immutable storage (`glTexStorage2D`).
   The programs' driver binaries are kept in `SDL_GetAndroidCachePath()/openpr06_shaders`, keyed on the driver.
-- **SIMD on ARM** (`src/sys/sys_sse2neon.h`): arm64-v8a and armeabi-v7a compile the engine's SSE / SSE2 code
-  through the app's sse2neon (`third_party/sse2neon`, NEON), as its Doom 3 BFG port does: idSIMD_SSE2 (client,
-  game and renderer modules), the particle math, the interaction cull bits and the PNG filters, which upstream builds
-  for x86 only. Min/max keep x86's NaN results; ARMv7 takes sse2neon's precise division and square root.
+- **SIMD on ARM** (`ID_SSE2NEON`, android/Android.cmake): arm64-v8a compiles the engine's SSE / SSE2 code through
+  the app's sse2neon (its submodule `third_party/sse2neon` on the include path, `#include <sse2neon.h>`, NEON), as
+  its Doom 3 BFG port does: idSIMD_SSE2 (client, game and renderer modules), the particle math, the interaction cull
+  bits and the PNG filters, which upstream builds for x86 only. Min/max keep x86's NaN results
+  (`SSE2NEON_PRECISE_MINMAX`).
+- **Libraries**: the app's, none vendored here. Its submodules `third_party/RmlUi` (6.3), `third_party/jsoncpp`
+  (1.9.8), `third_party/libtess2` (8dbd6483) and `third_party/zlib-ng` (2.3.3) are compiled into the engine; openQ4's
+  patches to the first three (`subprojects/packagefiles/<lib>/*.patch`, what its Meson wraps apply) go on a copy in
+  the build tree at configure time (`opr06_patched_copy`), zlib-ng's configured headers are made there too. Ogg and
+  Vorbis are the app's libraries (`OGG_LIBRARY`, `VORBISFILE_LIBRARIES`); stb_vorbis is openQ4's own
+  (`subprojects/stb_vorbis`).
 - **Host**: the launcher draws the on-screen controls (the built-in touch controls are the SigmaTouch stubs) and gives
   the paths through JNA (`android/src/opr06_launcher.cpp`); `android/src/opr06_engine.cpp` prepares the start, binds
   the on-screen buttons' keys once and answers the launcher's per-frame queries. Controllers
@@ -48,8 +55,10 @@ What differs from upstream's Android build:
 
 ## The generated parts
 
-`android/cmake/openpr06_targets_<abi>.cmake` (one per ABI), `android/third_party` (the wrap dependencies) and
-`android/generated` (the headers Meson generates) come from configured Meson builds, one per ABI. To regenerate after
+`android/cmake/openpr06_targets_<abi>.cmake` (one per ABI) and `android/generated` (the headers Meson generates)
+come from configured Meson builds, one per ABI; the wrap dependencies' paths become the app's (see **Libraries**).
+A new version of one of them in upstream's wraps = the app's submodule moved to it, and the generator's
+`APP_DEPENDENCIES` told. To regenerate after
 upstream changes the source lists (Linux or WSL, Android NDK, Python, Meson >= 1.6, Ninja):
 
 ```sh
@@ -69,9 +78,8 @@ for abi in arm64-v8a armeabi-v7a x86_64; do
     ninja -C build-$abi openq4_version_generated.h openq4_build_id_generated.h \
         openq4_savegame_compat_generated.h openq4_paks_generated.h pak0.pk4 pak1.pk4 pak2.pk4
 done
-# the ABIs share android/third_party and android/generated (the generator stops if one would write them
-# differently): clear the old output first
-rm -rf <openPR06>/android/cmake/openpr06_targets_*.cmake <openPR06>/android/third_party <openPR06>/android/generated
+# the ABIs share android/generated (the generator stops if one would write it differently): clear the old output
+rm -rf <openPR06>/android/cmake/openpr06_targets_*.cmake <openPR06>/android/generated
 for abi in arm64-v8a armeabi-v7a x86_64; do
     python3 <openPR06>/android/tools/gen_cmake_from_meson.py --abi $abi --source src --build build-$abi \
         --deps <prefix-$abi> --out <openPR06>

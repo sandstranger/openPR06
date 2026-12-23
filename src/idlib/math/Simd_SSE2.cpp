@@ -3,7 +3,7 @@
 
 #ifdef ID_SIMD_SSE2_AVAILABLE
 
-#if !defined( ID_SSE2NEON )	// (on ARM sys_sse2neon.h declared them, Simd_SSE2.h)
+#if !defined( ID_SSE2NEON )	// (on ARM sse2neon.h declared them, Simd_SSE2.h)
 #include <emmintrin.h>
 #endif
 

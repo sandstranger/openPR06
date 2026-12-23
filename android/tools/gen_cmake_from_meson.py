@@ -10,12 +10,15 @@ on Android) and writes, for every target the app builds:
                                               names for every ABI (the game and renderer modules as OPR06_GAME and
                                               OPR06_RENDERER_GL, their file name tag in OPR06_MODULE_ARCH, zlib-ng's
                                               architecture libraries in OPR06_ZNG_ARCH_TARGETS)
-  android/third_party/<dependency>/           the wrap dependencies' sources and headers (no network at build time)
   android/generated/                          the headers the Meson build generates (version, save compatibility,
                                               content pack table)
 
-Run once per ABI the app builds (arm64-v8a, armeabi-v7a, x86_64). The ABIs share android/third_party and
-android/generated: a file one ABI would write differently from what is there stops the run.
+The wrap dependencies are not copied: their paths become the app's libraries (APP_DEPENDENCIES: its third_party
+submodules, its Ogg and Vorbis, openQ4's own stb_vorbis), the variables android/Android.cmake sets. Ogg and Vorbis
+are the app's shared libraries, not targets here.
+
+Run once per ABI the app builds. The ABIs share android/generated: a file one ABI would write differently from what
+is there stops the run.
 
 Usage (in the build machine, e.g. WSL):
   gen_cmake_from_meson.py --abi <abi> --source <meson source dir> --build <meson build dir>
@@ -32,7 +35,7 @@ ABI_MODULE_ARCH = {"arm64-v8a": "arm64", "armeabi-v7a": "arm32", "x86_64": "x64"
 # The app builds the client, the GL renderer module and the game module with everything they link; zlib-ng's
 # architecture libraries (which depend on the ABI) are found from the introspection.
 TARGETS = [
-    "rmlui-core", "jsoncpp", "tess2", "stb_vorbis", "ogg", "z-ng", "vorbis", "vorbisfile",
+    "rmlui-core", "jsoncpp", "tess2", "stb_vorbis", "z-ng",
     "openq4-retained-ui", "openq4-text-ingress", "openq4-native-queue", "openpr06_bse", "openq4_imagetools",
     "openq4_render_geo", "openpr06_game_idlib", "openq4_renderer_idlib", "openpr06",
 ]
@@ -42,6 +45,35 @@ HEADER_SUFFIXES = {".h", ".hh", ".hpp", ".hxx", ".inl", ".inc", ".ipp", ".tcc"}
 DROP_EXACT = {"-fdiagnostics-color=always", "-fpch-instantiate-templates", "-Winvalid-pch", "-stdlib=libc++",
               "-DNDEBUG", "-fPIC", "-pipe"}
 DROP_PREFIX = ("-O", "-W", "-g")
+
+
+# A wrap dependency's directory (subprojects/<name>, by its name's start) -> where the app has it (android/Android.cmake
+# sets the variables); a path under it keeps its place in it. Meson's generated directories of a dependency:
+# GENERATED_DEPENDENCIES, the others are dropped (per-target private directories, empty).
+APP_DEPENDENCIES = {
+    "RmlUi-": "${OPR06_RMLUI_DIR}",
+    "jsoncpp-": "${OPR06_JSONCPP_DIR}",
+    "libtess2-": "${OPR06_TESS2_DIR}",
+    "zlib-ng-": "${OPR06_ZLIBNG_DIR}",
+    "stb_vorbis": "${OPR06_ROOT}/subprojects/stb_vorbis",
+    "packagefiles": "${OPR06_ROOT}/subprojects/packagefiles",
+}
+# include directories of the app's Ogg and Vorbis (their sources are not built here)
+APP_INCLUDES = {
+    ("libogg-", "include"): "${OGG_INCLUDE_DIR}",
+    ("libvorbis-", "include"): "${VORBISFILE_INCLUDE_DIRS}",
+}
+GENERATED_DEPENDENCIES = {
+    ("zlib-ng-", ""): "${OPR06_ZLIBNG_GENERATED}",
+    ("libogg-", "include"): "${OPR06_OGG_CONFIG_INCLUDE}",
+}
+
+
+def app_dependency(table, name: str, rel: Path):
+    for (prefix, sub), value in table.items():
+        if name.startswith(prefix) and "/".join(rel.parts) == sub:
+            return value
+    return None
 
 
 def cmake_quote(value: str) -> str:
@@ -55,7 +87,6 @@ class PathMap:
         self.deps = deps.resolve()
         self.out = out
         self.copies: dict[Path, Path] = {}       # file to copy -> destination
-        self.dep_roots: set[tuple[Path, Path]] = set()
 
     def dep_dir(self, path: Path, base: Path):
         """(dependency root, path relative to it) for a path under <base>/subprojects/<name>, else None."""
@@ -82,14 +113,17 @@ class PathMap:
         dep = self.dep_dir(path, self.source)
         if dep is not None:
             root, rel = dep
-            self.dep_roots.add((root, self.out / "android" / "third_party" / root.name))
-            return "${OPR06_ROOT}/android/third_party/" + "/".join((root.name,) + rel.parts)
+            include = app_dependency(APP_INCLUDES, root.name, rel)
+            if include is not None:
+                return include if is_include else None
+            for prefix, value in APP_DEPENDENCIES.items():
+                if root.name.startswith(prefix):
+                    return value + ("/" + "/".join(rel.parts) if rel.parts else "")
+            raise SystemExit(f"{path}: a wrap dependency the app does not have (APP_DEPENDENCIES)")
         dep = self.dep_dir(path, self.build)
         if dep is not None:
             root, rel = dep
-            dest_root = self.out / "android" / "third_party" / root.name / "meson-generated"
-            self.dep_roots.add((root, dest_root))
-            return "${OPR06_ROOT}/android/third_party/" + "/".join((root.name, "meson-generated") + rel.parts)
+            return app_dependency(GENERATED_DEPENDENCIES, root.name, rel)
         try:
             rel = path.relative_to(self.build)
             if rel.parts and rel.parts[0].endswith(".p"):
@@ -189,11 +223,6 @@ def main():
                 lines.append(")")
         lines.append("")
 
-    # the dependencies: every header under their roots (and the build's generated ones), plus the sources used
-    for root, dest_root in sorted(pmap.dep_roots):
-        for path in root.rglob("*"):
-            if path.is_file() and path.suffix.lower() in HEADER_SUFFIXES:
-                pmap.copies[path] = dest_root / path.relative_to(root)
     # the headers Meson generates at the top of the build directory
     for path in pmap.build.glob("*.h"):
         pmap.copies[path] = args.out / "android" / "generated" / path.name
@@ -208,13 +237,6 @@ def main():
     for src, dest in sorted(pmap.copies.items()):
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dest)
-    # the dependencies' licences travel with them
-    for root, dest_root in sorted(pmap.dep_roots):
-        if dest_root.name == "meson-generated":
-            continue
-        for path in root.iterdir():
-            if path.is_file() and path.name.upper().startswith(("LICENSE", "COPYING", "LICENCE", "NOTICE", "AUTHORS")):
-                shutil.copyfile(path, dest_root / path.name)
 
     out_cmake = args.out / "android" / "cmake" / f"openpr06_targets_{args.abi}.cmake"
     out_cmake.parent.mkdir(parents=True, exist_ok=True)

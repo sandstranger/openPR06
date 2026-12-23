@@ -23,7 +23,9 @@
 ===============================================================================
 */
 
-#include "../sys/sys_sse2neon.h"	// ID_SSE2NEON: the SSE2 code on ARM through sse2neon (NEON)
+#if defined( ID_SSE2NEON )	// the app's build on ARM (android/Android.cmake): the SSE code as NEON
+#include <sse2neon.h>	// the app's third_party/sse2neon
+#endif
 
 #if defined( _M_X64 ) || defined( __x86_64__ ) || defined( ID_SSE2NEON )
 
