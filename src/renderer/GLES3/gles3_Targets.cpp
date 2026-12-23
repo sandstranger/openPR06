@@ -401,6 +401,7 @@ static bool					gles3SceneSMAA = false;		// r_postAA: the end of the scene targe
 static bool					gles3SceneTemporal = false;	// temporal AA, SSR, SSGI: it ends through the temporal tail
 static bool					gles3FrameTail = false;		// SSR / SSGI alone: the main view in the frame, resolved at its end (RB_GLES3_EndFrameTail)
 static bool					gles3SceneScaled = false;	// the scene target is a scaled main view's own, of its size (RB_GLES3_EndScaledScene)
+static bool					gles3SceneEarly = false;	// that target begun at the view's subviews, not yet taken by the view
 static bool					gles3SceneDepthCopied = false;	// its end copied the depth to _currentDepth before the samples went
 // the frame's region the subviews drew into before the scene target began (RB_GLES3_NoteFrameSubview)
 static bool					gles3FrameSubviews = false;
@@ -1804,7 +1805,7 @@ void RB_GLES3_MoveFrameToWindow( bool depthRead ) {
 		RB_GLES3_DiscardFrameSamples( !depthRead );
 		R_GLES3_SwapSurfaces();
 		gles3SceneActive = false;
-		gles3SceneSMAA = gles3SceneTemporal = gles3SceneScaled = false;
+		gles3SceneSMAA = gles3SceneTemporal = gles3SceneScaled = gles3SceneEarly = false;
 		// nothing of the frame under the scene is wanted
 		if ( !gles3Frame.clearPending ) {
 			R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
@@ -2142,9 +2143,21 @@ view; the scene's depth and stencil are never stored. False: the view draws into
 */
 static void RB_GLES3_SceneTakeFrameSubviews( GLuint frameColor, float scaleS, float scaleT );
 static bool RB_GLES3_FrameTailWanted( const viewDef_t *view );
-static bool RB_GLES3_ScaledSceneWanted( const viewDef_t *view );
+static bool RB_GLES3_ScaledSceneWanted( const viewDef_t *view, const emptyCommand_t *next, bool subviewsInFrame );
+static bool RB_GLES3_StartSceneTarget( const viewDef_t *view, bool smaa, bool temporal, bool scaled, bool hdr );
 
 bool RB_GLES3_BeginSceneTarget( void ) {
+	if ( gles3SceneActive && gles3SceneEarly ) {
+		// begun at the view's subviews (RB_GLES3_BeginScaledSubviewScene): the view goes on in it, its subviews there
+		// already (no clear, no blit of them)
+		gles3SceneEarly = false;
+		gles3FrameTail = false;
+		const bool temporal = RB_GLES3_TemporalWanted( backEnd.viewDef );
+		gles3SceneSMAA = false;
+		gles3SceneTemporal = temporal;
+		gles3SceneScaled = !temporal;
+		return true;
+	}
 	gles3FrameTail = false;
 	gles3SceneScaled = false;
 	if ( !gles3Frame.active || gles3SceneActive || backEnd.renderTexture != NULL || gles3NumCaptures > 0 ) {
@@ -2155,7 +2168,7 @@ bool RB_GLES3_BeginSceneTarget( void ) {
 	const bool temporal = RB_GLES3_TemporalWanted( backEnd.viewDef );
 	// a scaled main view without SMAA: a target of its own size (RB_GLES3_ScaledSceneWanted), its captures no copies; the
 	// temporal tail's resolve upscales such a scene as it upscaled its corner (its region the whole texture now)
-	const bool scaled = !smaa && RB_GLES3_ScaledSceneWanted( backEnd.viewDef );
+	const bool scaled = !smaa && RB_GLES3_ScaledSceneWanted( backEnd.viewDef, gles3ViewNextCommand, gles3FrameSubviews );
 	if ( !smaa && !temporal && !scaled ) {
 		return false;	// an RGBA8 scene would only add a copy (and hold a target of the view's size for it)
 	}
@@ -2165,10 +2178,16 @@ bool RB_GLES3_BeginSceneTarget( void ) {
 		gles3FrameTail = true;
 		return false;
 	}
+	return RB_GLES3_StartSceneTarget( backEnd.viewDef, smaa, temporal, scaled, hdr );
+}
+
+// the scene target begins: the frame's surfaces swapped for the scene's (of the window's size, or a scaled view's corner),
+// cleared, the subviews drawn into the frame so far taken into it
+static bool RB_GLES3_StartSceneTarget( const viewDef_t *view, bool smaa, bool temporal, bool scaled, bool hdr ) {
 	const int frameWidth = gles3Frame.width;
 	const int frameHeight = gles3Frame.height;
-	const int sceneWidth = scaled ? backEnd.viewDef->viewport.x2 - backEnd.viewDef->viewport.x1 + 1 : glConfig.vidWidth;
-	const int sceneHeight = scaled ? backEnd.viewDef->viewport.y2 - backEnd.viewDef->viewport.y1 + 1 : glConfig.vidHeight;
+	const int sceneWidth = scaled ? view->viewport.x2 - view->viewport.x1 + 1 : glConfig.vidWidth;
+	const int sceneHeight = scaled ? view->viewport.y2 - view->viewport.y1 + 1 : glConfig.vidHeight;
 	R_GLES3_SwapSurfaces();
 	if ( !R_GLES3_EnsureFrameTarget( sceneWidth, sceneHeight, true, hdr )
 			|| ( gles3Frame.colorFormat != GL_RGBA16F && !smaa && !temporal && !scaled ) ) {
@@ -3103,7 +3122,7 @@ into the frame, the window if the frame can move there. Not when something after
 (R_GLES3_SurfaceDepthReadAhead: it held the corner's), nor with temporal AA or SMAA (their own scene target).
 ====================
 */
-static bool RB_GLES3_ScaledSceneWanted( const viewDef_t *view ) {
+static bool RB_GLES3_ScaledSceneWanted( const viewDef_t *view, const emptyCommand_t *next, bool subviewsInFrame ) {
 	if ( !r_gles3ScaledViewTarget.GetBool() || view == NULL || !RB_GLES3_ViewScaled( view ) || view->isSubview
 			|| view->superView != NULL || ( view->renderFlags & RF_PORTAL_SKY ) != 0 || tr.resolutionScaleSuppressed
 			|| !gles3Frame.active || backEnd.renderTexture != NULL || RB_TileOffsetX() != 0 || RB_TileOffsetY() != 0
@@ -3118,22 +3137,96 @@ static bool RB_GLES3_ScaledSceneWanted( const viewDef_t *view ) {
 	}
 	// subviews already in the frame (a portal, a mirror): the scene target takes them with a blit, a pass of the frame
 	// more; worth it only where the view captures (else nothing is copied to save)
-	if ( gles3FrameSubviews && !R_GLES3_ViewCapturesRender( view ) && !R_SoftParticlesEnabled() && !R_HeatHazeDepthRejectCaptures() ) {
+	if ( subviewsInFrame && !R_GLES3_ViewCapturesRender( view ) && !R_SoftParticlesEnabled() && !R_HeatHazeDepthRejectCaptures() ) {
 		return false;
 	}
-	return !R_GLES3_SurfaceDepthReadAhead( gles3ViewNextCommand, false );
+	return !R_GLES3_SurfaceDepthReadAhead( next, false );
+}
+
+/*
+====================
+RB_GLES3_BeginScaledSubviewScene
+
+A scaled main view's direct subviews (its mirrors, its portals: drawn under it into the frame, on the same corner)
+came before it: drawn into the frame, their captures copied the corner out (RB_GLES3_FrameRestartCopyingView), and the
+view's own target took their region with a blit. When the view will take a target of its own size
+(RB_GLES3_ScaledSceneWanted), it begins at the first of them instead: they draw into it (their viewport is all of it:
+their captures restart, no copies) and the view goes on in it (RB_GLES3_BeginSceneTarget: no clear, no blit). Only when
+nothing but such subviews comes between (a 2D view, a capture, another command: the frame as before).
+====================
+*/
+static bool RB_GLES3_SameViewport( const viewDef_t *a, const viewDef_t *b ) {
+	return a->viewport.x1 == b->viewport.x1 && a->viewport.y1 == b->viewport.y1 && a->viewport.x2 == b->viewport.x2
+		&& a->viewport.y2 == b->viewport.y2;
+}
+
+void RB_GLES3_BeginScaledSubviewScene( void ) {
+	const viewDef_t *view = backEnd.viewDef;
+	if ( !r_gles3ScaledViewTarget.GetBool() || gles3SceneActive || view == NULL || view->viewEntitys == NULL
+			|| !view->isSubview || !view->sceneResolutionScaled || backEnd.renderTexture != NULL || !gles3Frame.active
+			|| gles3NumCaptures > 0 || gles3FrameSubviews ) {
+		return;
+	}
+	const drawSurfsCommand_t *mainCmd = NULL;
+	int scanned = 0;
+	for ( const emptyCommand_t *cmd = gles3ViewNextCommand; cmd != NULL && ++scanned <= 64; cmd = reinterpret_cast<const emptyCommand_t *>( cmd->next ) ) {
+		if ( cmd->commandId == RC_DRAW_VIEW ) {
+			const viewDef_t *next = reinterpret_cast<const drawSurfsCommand_t *>( cmd )->viewDef;
+			if ( next == NULL || next->viewEntitys == NULL || !RB_GLES3_SameViewport( next, view ) ) {
+				return;
+			}
+			if ( next->isSubview || next->superView != NULL ) {
+				continue;	// another subview of the same view
+			}
+			mainCmd = reinterpret_cast<const drawSurfsCommand_t *>( cmd );
+			break;
+		}
+		if ( cmd->commandId != RC_NOP && cmd->commandId != RC_UPLOAD_IMAGE_REGION ) {
+			return;
+		}
+	}
+	if ( mainCmd == NULL ) {
+		return;
+	}
+	const viewDef_t *main = mainCmd->viewDef;
+	// (RB_GLES3_IsMainSceneView's: the world's main view)
+	if ( ( main->renderFlags & RF_PORTAL_SKY ) != 0 || main->subviewSurface != NULL || main->renderView.viewID < 0
+			|| main->isXraySubview || ( main->renderWorld != NULL && main->renderWorld->mapName.Length() == 0 )
+			|| RB_GLES3_SMAAWanted( main )
+			|| !RB_GLES3_ScaledSceneWanted( main, reinterpret_cast<const emptyCommand_t *>( mainCmd->next ), false ) ) {
+		return;
+	}
+	if ( RB_GLES3_StartSceneTarget( main, false, false, true, false ) ) {
+		gles3SceneEarly = true;
+	}
+}
+
+// a scene target begun at subviews that no view took (the list went otherwise than looked ahead): ended as the scaled
+// view's would be, its picture upscaled into the frame
+static void RB_GLES3_EndScaledScene( void );
+static void RB_GLES3_EndEarlyScene( void ) {
+	if ( gles3SceneActive && gles3SceneEarly ) {
+		gles3SceneEarly = false;
+		gles3SceneScaled = true;
+		RB_GLES3_EndScaledScene();
+	}
 }
 
 // gles3_Post.cpp's RB_GLES3_SceneTargetWanted: a scaled main view alone takes a scene target too
 bool RB_GLES3_ScaledSceneTargetWanted( const viewDef_t *view ) {
-	return RB_GLES3_ScaledSceneWanted( view );
+	if ( gles3SceneActive && gles3SceneEarly ) {
+		return true;	// begun at its subviews (RB_GLES3_BeginScaledSubviewScene)
+	}
+	return RB_GLES3_ScaledSceneWanted( view, gles3ViewNextCommand, gles3FrameSubviews );
 }
 
 static void RB_GLES3_EndScaledScene( void ) {
 	const viewDef_t *view = backEnd.viewDef;
 	gles3SceneScaled = false;
-	int outX, outY, outWidth, outHeight;
-	RB_GLES3_ViewOutputRect( view, outX, outY, outWidth, outHeight );
+	int outX = 0, outY = 0, outWidth = glConfig.vidWidth, outHeight = glConfig.vidHeight;
+	if ( RB_GLES3_ViewScaled( view ) ) {
+		RB_GLES3_ViewOutputRect( view, outX, outY, outWidth, outHeight );
+	}	// (else a target begun at subviews that no view took: the display)
 	const int sceneWidth = gles3Frame.width;
 	const int sceneHeight = gles3Frame.height;
 	// the scene's pass ends: its colour stored for the upscale, its depth and samples given up
@@ -3942,6 +4035,7 @@ attachments never loaded.
 ====================
 */
 bool RB_GLES3_PresentFrame( void ) {
+	RB_GLES3_EndEarlyScene();
 	RB_GLES3_PopAllCaptures();
 	if ( !gles3Frame.active ) {
 		return false;
@@ -4039,6 +4133,7 @@ void R_GLES3_Targets_PurgeGL( void ) {
 		if ( gles3SceneActive ) {
 			R_GLES3_SwapSurfaces();
 			gles3SceneActive = false;
+			gles3SceneEarly = false;
 		}
 		for ( gles3FrameTarget_t *surface : { &gles3Frame, &gles3Scene } ) {
 			if ( surface->generation == tr.glContextGeneration && surface->fbo != 0 ) {
@@ -4080,6 +4175,7 @@ void R_GLES3_Targets_Shutdown( void ) {
 	if ( gles3SceneActive ) {
 		R_GLES3_SwapSurfaces();
 		gles3SceneActive = false;
+		gles3SceneEarly = false;
 	}
 	R_GLES3_FrameForgetNames();
 	gles3Frame.generation = -1;
