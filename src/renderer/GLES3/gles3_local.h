@@ -304,8 +304,10 @@ const char *	R_GLES3_MaterialProgramSource( gles3ProgramId_t id, bool fragment )
 void			R_GLES3_Geometry_Init( void );
 void			R_GLES3_Geometry_Shutdown( void );
 void			R_GLES3_StreamsEndFrame( void );
-// the backend's writes on GL_EXT_buffer_storage (gles3_Geometry.cpp): a frame's segment each of GLES3_STREAM_FRAMES
-static const int GLES3_STREAM_FRAMES = 3;
+// the backend's writes on GL_EXT_buffer_storage (gles3_Geometry.cpp): a frame's segment each of GLES3_STREAM_FRAMES;
+// four as RendererUpload's ring (RENDERER_UPLOAD_GLES3_FRAME_BUFFERS): with the render thread and a triple buffered
+// swap chain the GPU can still read a frame three frames back, a third segment waited for its fence then
+static const int GLES3_STREAM_FRAMES = 4;
 bool			R_GLES3_PersistentStreams( void );
 int				R_GLES3_StreamSlot( int &frameId );
 byte *			R_GLES3_PersistentStorage( GLenum target, GLsizeiptr bytes );
