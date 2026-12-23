@@ -1406,6 +1406,15 @@ static bool R_GLES3_ViewImages( const viewDef_t *view, idList<const idImage *> &
 					images.AddUnique( newStage->fragmentProgramImages[f] );
 				}
 			}
+			// a GLSL stage's images (the retained interface's: the soft focus under a menu reads the window's capture and
+			// its blur's targets through them; unseen, its layer went ahead of the menu it blurs and read a black frame)
+			for ( int t = 0; newStage != NULL && t < newStage->numShaderTextures; t++ ) {
+				if ( newStage->shaderTextureImages[t] != NULL ) {
+					images.AddUnique( newStage->shaderTextureImages[t] );
+				} else {
+					plain = false;
+				}
+			}
 		}
 	}
 	return plain;
