@@ -13,13 +13,14 @@
 # android/tools/gen_cmake_from_meson.py), the headers Meson generates in android/generated.
 #
 # The libraries are the app's, nothing is vendored here: its third_party submodules (sse2neon on the include path,
-# RmlUi, jsoncpp, libtess2, zlib-ng compiled into the engine from them), its Ogg and Vorbis libraries. openQ4's
+# RmlUi, jsoncpp, libtess2 compiled into the engine from them), its zlib-ng (ZLIB::ZLIB, the zlib API every engine
+# of the app uses), its Ogg and Vorbis libraries. openQ4's
 # patches to RmlUi, jsoncpp and libtess2 (subprojects/packagefiles/<lib>/*.patch, the ones its Meson wraps apply)
 # go on a copy in the build tree made at configure time: the submodules stay as they are. stb_vorbis is openQ4's own
 # (subprojects/stb_vorbis).
 #
 # Expected from the app's CMakeLists: SDL3_INCLUDE_DIR, SDL3_LIBRARY, OPENAL_INCLUDE_DIR, OPENAL_LIBRARY,
-# OGG_INCLUDE_DIR, OGG_LIBRARY, VORBISFILE_INCLUDE_DIRS, VORBISFILE_LIBRARIES, the third_party submodules and the
+# OGG_INCLUDE_DIR, OGG_LIBRARY, VORBISFILE_INCLUDE_DIRS, VORBISFILE_LIBRARIES, ZLIB::ZLIB, the third_party submodules and the
 # AndroidGraphicsLayer target (Swappy frame pacing, ANGLE shader cache).
 # -----------------------------------------------------------------------------
 
@@ -40,7 +41,8 @@ set(OPR06_APP_THIRD_PARTY "${CMAKE_SOURCE_DIR}/third_party")
 find_package(Git REQUIRED)
 
 # <name>: a copy of the submodule's tracked files in the build tree with openQ4's patches on it (git apply), made
-# again when the submodule's commit or a patch changes. The result directory in <out_var>.
+# again when the submodule's commit or a patch changes. The result directory in <out_var>. LF files whatever the
+# work tree's settings (core.autocrlf, core.eol, a submodule's text attributes): the patches are LF.
 function(opr06_patched_copy NAME SUBMODULE PATCH_DIR PATCHES OUT_VAR)
     set(SOURCE "${OPR06_APP_THIRD_PARTY}/${SUBMODULE}")
     set(DEPS "${CMAKE_BINARY_DIR}/opr06_deps")
@@ -62,7 +64,8 @@ function(opr06_patched_copy NAME SUBMODULE PATCH_DIR PATCHES OUT_VAR)
     if(NOT OLD_STAMP STREQUAL STAMP OR NOT EXISTS "${DEST}")
         file(REMOVE_RECURSE "${DEST}")
         file(MAKE_DIRECTORY "${DEST}")
-        execute_process(COMMAND "${GIT_EXECUTABLE}" -C "${SOURCE}" archive --format=tar -o "${DEST}.tar" HEAD
+        execute_process(COMMAND "${GIT_EXECUTABLE}" -c core.autocrlf=false -c core.eol=lf -C "${SOURCE}"
+                                archive --format=tar -o "${DEST}.tar" HEAD
                         RESULT_VARIABLE RESULT)
         if(NOT RESULT EQUAL 0)
             message(FATAL_ERROR "openPR06: git archive of ${SOURCE} failed")
@@ -73,7 +76,8 @@ function(opr06_patched_copy NAME SUBMODULE PATCH_DIR PATCHES OUT_VAR)
             # (no repository above the copy: the build tree may be inside the app's work tree, where git apply
             # would take the patch's paths from its top)
             execute_process(COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${DEPS}"
-                            "${GIT_EXECUTABLE}" apply --whitespace=nowarn "${PATCH_DIR}/${PATCH}"
+                            "${GIT_EXECUTABLE}" -c core.autocrlf=false -c core.eol=lf
+                            apply --whitespace=nowarn "${PATCH_DIR}/${PATCH}"
                             WORKING_DIRECTORY "${DEST}" RESULT_VARIABLE RESULT ERROR_VARIABLE ERROR)
             if(NOT RESULT EQUAL 0)
                 message(FATAL_ERROR "openPR06: ${PATCH} does not apply to third_party/${SUBMODULE}: ${ERROR}")
@@ -91,18 +95,6 @@ opr06_patched_copy(rmlui RmlUi "${OPR06_PATCHES}"
 opr06_patched_copy(jsoncpp jsoncpp "${OPR06_PATCHES}" "jsoncpp/subnormal-numbers.patch;jsoncpp/fast-double.patch"
     OPR06_JSONCPP_DIR)
 opr06_patched_copy(libtess2 libtess2 "${OPR06_PATCHES}" "libtess2/double-precision.patch" OPR06_TESS2_DIR)
-
-# zlib-ng as it is; its configured headers as its own build makes them without a symbol prefix
-set(OPR06_ZLIBNG_DIR "${OPR06_APP_THIRD_PARTY}/zlib-ng")
-set(OPR06_ZLIBNG_GENERATED "${CMAKE_BINARY_DIR}/opr06_deps/zlib-ng-generated")
-set(ZLIB_SYMBOL_PREFIX "")
-configure_file("${OPR06_ZLIBNG_DIR}/zlib-ng.h.in" "${OPR06_ZLIBNG_GENERATED}/zlib-ng.h" @ONLY)
-configure_file("${OPR06_ZLIBNG_DIR}/zlib_name_mangling.h.empty" "${OPR06_ZLIBNG_GENERATED}/zlib_name_mangling-ng.h"
-               COPYONLY)
-file(READ "${OPR06_ZLIBNG_DIR}/zconf-ng.h.in" OPR06_ZCONF)
-string(REPLACE "#ifdef HAVE_UNISTD_H    /* may be set to #if 1 by configure/cmake/etc */" "#if 1" OPR06_ZCONF
-       "${OPR06_ZCONF}")
-file(CONFIGURE OUTPUT "${OPR06_ZLIBNG_GENERATED}/zconf-ng.h" CONTENT "${OPR06_ZCONF}" @ONLY)
 
 # Ogg's configured types header of the app's ogg module
 set(OPR06_OGG_CONFIG_INCLUDE "${OPR06_APP_THIRD_PARTY}/ogg/src/main/include")
@@ -172,14 +164,6 @@ opr06_static(opr06_rmlui_core OPR06_RMLUI_CORE)
 opr06_static(opr06_jsoncpp OPR06_JSONCPP)
 opr06_static(opr06_tess2 OPR06_TESS2)
 opr06_static(opr06_stb_vorbis OPR06_STB_VORBIS)
-# zlib-ng's architecture code (crc32, NEON / SSE / AVX), picked at run time by its CPU feature checks
-opr06_static(opr06_zng OPR06_Z_NG)
-foreach(ZNG_ARCH IN LISTS OPR06_ZNG_ARCH_TARGETS)
-    string(MAKE_C_IDENTIFIER "${ZNG_ARCH}" ZNG_ARCH_ID)
-    string(TOUPPER "${ZNG_ARCH_ID}" ZNG_ARCH_VAR)
-    opr06_static(opr06_zng_${ZNG_ARCH_ID} OPR06_ZNG_ARCH_${ZNG_ARCH_VAR})
-    target_link_libraries(opr06_zng PRIVATE opr06_zng_${ZNG_ARCH_ID})
-endforeach()
 
 # --- the engine's own libraries ---------------------------------------------------------------------------------
 opr06_static(opr06_retained_ui OPR06_OPENQ4_RETAINED_UI)
@@ -198,8 +182,8 @@ add_library(openpr06 SHARED ${OPR06_OPENPR06_SOURCES} ${OPR06_ANDROID_GLUE_SOURC
 opr06_configure(openpr06 OPR06_OPENPR06)
 target_include_directories(openpr06 PRIVATE "${OPR06_ANDROID}/src")
 target_link_libraries(openpr06 PRIVATE
-    "$<LINK_GROUP:RESCAN,opr06_bse,opr06_imagetools,opr06_render_geo,opr06_stb_vorbis,opr06_zng,opr06_retained_ui,opr06_rmlui_core,opr06_jsoncpp,opr06_tess2,opr06_text_ingress,opr06_native_queue>"
-    ${VORBISFILE_LIBRARIES} ${OGG_LIBRARY} ${OPENAL_LIBRARY} ${SDL3_LIBRARY} android log dl m)
+    "$<LINK_GROUP:RESCAN,opr06_bse,opr06_imagetools,opr06_render_geo,opr06_stb_vorbis,opr06_retained_ui,opr06_rmlui_core,opr06_jsoncpp,opr06_tess2,opr06_text_ingress,opr06_native_queue>"
+    ZLIB::ZLIB ${VORBISFILE_LIBRARIES} ${OGG_LIBRARY} ${OPENAL_LIBRARY} ${SDL3_LIBRARY} android log dl m)
 target_link_options(openpr06 PRIVATE "LINKER:-z,relro" "LINKER:-z,now" "LINKER:-z,noexecstack")
 
 # --- android/gpu: what the GPU takes (DXT, ASTC), the driver's identity, the shader cache; plain C++, no idlib -------

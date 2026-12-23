@@ -34,11 +34,12 @@ What differs from upstream's Android build:
   its Doom 3 BFG port does: idSIMD_SSE2 (client, game and renderer modules), the particle math, the interaction cull
   bits and the PNG filters, which upstream builds for x86 only. Min/max keep x86's NaN results
   (`SSE2NEON_PRECISE_MINMAX`).
-- **Libraries**: the app's, none vendored here. Its submodules `third_party/RmlUi` (6.3), `third_party/jsoncpp`
-  (1.9.8), `third_party/libtess2` (8dbd6483) and `third_party/zlib-ng` (2.3.3) are compiled into the engine; openQ4's
-  patches to the first three (`subprojects/packagefiles/<lib>/*.patch`, what its Meson wraps apply) go on a copy in
-  the build tree at configure time (`opr06_patched_copy`), zlib-ng's configured headers are made there too. Ogg and
-  Vorbis are the app's libraries (`OGG_LIBRARY`, `VORBISFILE_LIBRARIES`); stb_vorbis is openQ4's own
+- **Libraries**: the app's, none vendored here. Its submodules `third_party/RmlUi` (6.3, the version openQ4's
+  patches are for), `third_party/jsoncpp` and `third_party/libtess2` are compiled into the engine; openQ4's patches
+  (`subprojects/packagefiles/<lib>/*.patch`, what its Meson wraps apply) go on an LF copy in the build tree at
+  configure time (`opr06_patched_copy`). zlib: the app's zlib-ng with the zlib API (`ZLIB::ZLIB`, one build for every
+  engine; `src/framework/Unzip.h` maps its five `zng_*` names). Ogg and Vorbis are the app's libraries
+  (`OGG_LIBRARY`, `VORBISFILE_LIBRARIES`, loaded by the launcher before the engine); stb_vorbis is openQ4's own
   (`subprojects/stb_vorbis`).
 - **Host**: the launcher draws the on-screen controls (the built-in touch controls are the SigmaTouch stubs) and gives
   the paths through JNA (`android/src/opr06_launcher.cpp`); `android/src/opr06_engine.cpp` prepares the start, binds

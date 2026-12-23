@@ -53,9 +53,8 @@
   3. This notice may not be removed or altered from any source distribution.
 */
 
-/* Inflate and CRC-32 come from zlib-ng (subprojects/zlib-ng.wrap); this file
- * used to embed the zlib 1.1.3 sources for them. */
-#include <zlib-ng.h>
+/* Inflate and CRC-32 come from zlib-ng (subprojects/zlib-ng.wrap; the app's zlib-ng with the zlib API in the
+ * com.mobilerpgpack.phone build, see Unzip.h); this file used to embed the zlib 1.1.3 sources for them. */
 
 #if !defined(unix) && !defined(CASESENSITIVITYDEFAULT_YES) && \
                       !defined(CASESENSITIVITYDEFAULT_NO)

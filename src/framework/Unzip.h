@@ -33,7 +33,22 @@ If you have questions concerning this license or the applicable additional terms
 #include <stdint.h>
 #include <stdio.h>
 
+#if defined( OPR06_APP_LAUNCHER )
+// The com.mobilerpgpack.phone app's zlib-ng, built once for all its engines with the zlib API (ZLIB_COMPAT,
+// ZLIB::ZLIB): the native names this code uses are the same functions there; its input pointer const, as zlib-ng's
+// native stream has it.
+#ifndef ZLIB_CONST
+#define ZLIB_CONST
+#endif
+#include <zlib.h>
+#define zng_stream			z_stream
+#define zng_inflateInit2	inflateInit2
+#define zng_inflate			inflate
+#define zng_inflateEnd		inflateEnd
+#define zng_crc32_z			crc32_z
+#else
 #include <zlib-ng.h>
+#endif
 
 #if defined(STRICTUNZIP) || defined(STRICTZIPUNZIP)
 /* like the STRICT of WIN32, we define a pointer that cannot be converted

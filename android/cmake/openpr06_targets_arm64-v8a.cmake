@@ -2,7 +2,6 @@
 # Do not edit: regenerate after the Meson source lists change.
 
 set(OPR06_MODULE_ARCH "arm64")
-set(OPR06_ZNG_ARCH_TARGETS "armv8" "neon")
 
 set(OPR06_RMLUI_CORE_SOURCES
     "${OPR06_RMLUI_DIR}/Source/Core/BaseXMLParser.cpp"
@@ -254,67 +253,6 @@ set(OPR06_STB_VORBIS_C_OPTIONS
 )
 
 
-set(OPR06_Z_NG_SOURCES
-    "${OPR06_ZLIBNG_DIR}/arch/generic/adler32_c.c"
-    "${OPR06_ZLIBNG_DIR}/arch/generic/adler32_fold_c.c"
-    "${OPR06_ZLIBNG_DIR}/arch/generic/crc32_braid_c.c"
-    "${OPR06_ZLIBNG_DIR}/arch/generic/crc32_fold_c.c"
-    "${OPR06_ZLIBNG_DIR}/adler32.c"
-    "${OPR06_ZLIBNG_DIR}/compress.c"
-    "${OPR06_ZLIBNG_DIR}/cpu_features.c"
-    "${OPR06_ZLIBNG_DIR}/crc32.c"
-    "${OPR06_ZLIBNG_DIR}/crc32_braid_comb.c"
-    "${OPR06_ZLIBNG_DIR}/deflate.c"
-    "${OPR06_ZLIBNG_DIR}/deflate_fast.c"
-    "${OPR06_ZLIBNG_DIR}/deflate_huff.c"
-    "${OPR06_ZLIBNG_DIR}/deflate_medium.c"
-    "${OPR06_ZLIBNG_DIR}/deflate_quick.c"
-    "${OPR06_ZLIBNG_DIR}/deflate_rle.c"
-    "${OPR06_ZLIBNG_DIR}/deflate_slow.c"
-    "${OPR06_ZLIBNG_DIR}/deflate_stored.c"
-    "${OPR06_ZLIBNG_DIR}/functable.c"
-    "${OPR06_ZLIBNG_DIR}/infback.c"
-    "${OPR06_ZLIBNG_DIR}/inflate.c"
-    "${OPR06_ZLIBNG_DIR}/inftrees.c"
-    "${OPR06_ZLIBNG_DIR}/insert_string.c"
-    "${OPR06_ZLIBNG_DIR}/insert_string_roll.c"
-    "${OPR06_ZLIBNG_DIR}/trees.c"
-    "${OPR06_ZLIBNG_DIR}/uncompr.c"
-    "${OPR06_ZLIBNG_DIR}/zutil.c"
-    "${OPR06_ZLIBNG_DIR}/arch/generic/crc32_chorba_c.c"
-    "${OPR06_ZLIBNG_DIR}/arch/generic/chunkset_c.c"
-    "${OPR06_ZLIBNG_DIR}/arch/generic/compare256_c.c"
-    "${OPR06_ZLIBNG_DIR}/arch/generic/slide_hash_c.c"
-    "${OPR06_ZLIBNG_DIR}/arch/arm/arm_features.c"
-)
-set(OPR06_Z_NG_C_DEFINES
-    "_FILE_OFFSET_BITS=64"
-    "WITH_OPTIM"
-    "_LARGEFILE64_SOURCE=1"
-    "__USE_LARGEFILE64"
-    "HAVE_LINUX_AUXVEC_H"
-    "HAVE_SYS_AUXV_H"
-    "HAVE_ARM_ACLE_H"
-    "HAVE_BUILTIN_ASSUME_ALIGNED"
-    "HAVE_BUILTIN_CTZ"
-    "HAVE_BUILTIN_CTZLL"
-    "HAVE_ATTRIBUTE_ALIGNED"
-    "HAVE_VISIBILITY_HIDDEN"
-    "HAVE_VISIBILITY_INTERNAL"
-    "WITH_ALL_FALLBACKS"
-    "ARM_FEATURES"
-    "ARM_CRC32"
-    "ARM_CRC32_INTRIN"
-    "ARM_NEON"
-    "ARM_NEON_HASLD4"
-)
-set(OPR06_Z_NG_C_INCLUDES
-    "${OPR06_ZLIBNG_GENERATED}"
-    "${OPR06_ZLIBNG_DIR}"
-)
-set(OPR06_Z_NG_C_OPTIONS
-    "-std=c11"
-)
 
 
 
@@ -1047,8 +985,6 @@ set(OPR06_OPENPR06_CXX_INCLUDES
     "${OPR06_OGG_CONFIG_INCLUDE}"
     "${OGG_INCLUDE_DIR}"
     "${VORBISFILE_INCLUDE_DIRS}"
-    "${OPR06_ZLIBNG_GENERATED}"
-    "${OPR06_ZLIBNG_DIR}"
     "${OPR06_JSONCPP_DIR}/include"
 )
 set(OPR06_OPENPR06_CXX_OPTIONS
@@ -1062,72 +998,7 @@ set(OPR06_OPENPR06_CXX_OPTIONS
     "-fno-sanitize=vptr"
 )
 
-set(OPR06_ZNG_ARCH_ARMV8_SOURCES
-    "${OPR06_ZLIBNG_DIR}/arch/arm/crc32_armv8.c"
-)
-set(OPR06_ZNG_ARCH_ARMV8_C_DEFINES
-    "_FILE_OFFSET_BITS=64"
-    "WITH_OPTIM"
-    "_LARGEFILE64_SOURCE=1"
-    "__USE_LARGEFILE64"
-    "HAVE_LINUX_AUXVEC_H"
-    "HAVE_SYS_AUXV_H"
-    "HAVE_ARM_ACLE_H"
-    "HAVE_BUILTIN_ASSUME_ALIGNED"
-    "HAVE_BUILTIN_CTZ"
-    "HAVE_BUILTIN_CTZLL"
-    "HAVE_ATTRIBUTE_ALIGNED"
-    "HAVE_VISIBILITY_HIDDEN"
-    "HAVE_VISIBILITY_INTERNAL"
-    "WITH_ALL_FALLBACKS"
-    "ARM_FEATURES"
-    "ARM_CRC32"
-    "ARM_CRC32_INTRIN"
-)
-set(OPR06_ZNG_ARCH_ARMV8_C_INCLUDES
-    "${OPR06_ZLIBNG_GENERATED}"
-    "${OPR06_ZLIBNG_DIR}"
-)
-set(OPR06_ZNG_ARCH_ARMV8_C_OPTIONS
-    "-std=c11"
-    "-march=armv8-a+crc"
-)
 
-set(OPR06_ZNG_ARCH_NEON_SOURCES
-    "${OPR06_ZLIBNG_DIR}/arch/arm/adler32_neon.c"
-    "${OPR06_ZLIBNG_DIR}/arch/arm/chunkset_neon.c"
-    "${OPR06_ZLIBNG_DIR}/arch/arm/compare256_neon.c"
-    "${OPR06_ZLIBNG_DIR}/arch/arm/slide_hash_neon.c"
-)
-set(OPR06_ZNG_ARCH_NEON_C_DEFINES
-    "_FILE_OFFSET_BITS=64"
-    "WITH_OPTIM"
-    "_LARGEFILE64_SOURCE=1"
-    "__USE_LARGEFILE64"
-    "HAVE_LINUX_AUXVEC_H"
-    "HAVE_SYS_AUXV_H"
-    "HAVE_ARM_ACLE_H"
-    "HAVE_BUILTIN_ASSUME_ALIGNED"
-    "HAVE_BUILTIN_CTZ"
-    "HAVE_BUILTIN_CTZLL"
-    "HAVE_ATTRIBUTE_ALIGNED"
-    "HAVE_VISIBILITY_HIDDEN"
-    "HAVE_VISIBILITY_INTERNAL"
-    "WITH_ALL_FALLBACKS"
-    "ARM_FEATURES"
-    "ARM_CRC32"
-    "ARM_CRC32_INTRIN"
-    "ARM_NEON"
-    "ARM_NEON_HASLD4"
-)
-set(OPR06_ZNG_ARCH_NEON_C_INCLUDES
-    "${OPR06_ZLIBNG_GENERATED}"
-    "${OPR06_ZLIBNG_DIR}"
-)
-set(OPR06_ZNG_ARCH_NEON_C_OPTIONS
-    "-std=c11"
-    "-march=armv8-a+simd"
-)
 
 set(OPR06_RENDERER_GL_SOURCES
     "${OPR06_ROOT}/src/renderer/CelShading.cpp"
