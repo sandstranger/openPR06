@@ -2707,7 +2707,16 @@ void idRenderSystemLocal::CaptureRenderToFile( const char *fileName, bool fixAlp
 	byte *data2 = (byte *)R_StaticAlloc( (size_t)sourcePixelCount * 4 );
 	guard.sourceBuf = data2;
 	memset( data2, 0, (size_t)sourcePixelCount * 4 );
+#if defined( OPR06_GLES3 )
+	// a multisampled window (MSAA in it on a native driver) read through its samples resolved
+	const bool windowResolved = R_DefaultFramebufferHandle() == 0 && RB_GLES3_BeginWindowRead( rc->x, rc->y, rc->width, rc->height );
+#endif
 	glReadPixels( rc->x, rc->y, rc->width, rc->height, GL_RGBA, GL_UNSIGNED_BYTE, data2 );
+#if defined( OPR06_GLES3 )
+	if ( windowResolved ) {
+		RB_GLES3_EndWindowRead();
+	}
+#endif
 	tr.takingScreenshot = guard.wasTakingScreenshot;
 
 	// Save previews have always been opaque, regardless of framebuffer alpha.

@@ -855,8 +855,13 @@ bool RB_GLES3_FrameTargetActive( void ) {
 	return gles3Frame.active;
 }
 
+static int R_GLES3_WindowSamples( void );
+// the samples the frame draws with: the frame target's, the window's for a frame drawn straight into it
 int RB_GLES3_FrameSamples( void ) {
-	return gles3Frame.active ? gles3Frame.samples : 0;
+	if ( gles3Frame.active ) {
+		return gles3Frame.samples;
+	}
+	return gles3WindowFrame && backEnd.renderTexture == NULL ? R_GLES3_WindowSamples() : 0;
 }
 
 // the colour format the view draws into (GL_RGBA8 since 2026-12-18), 0 without the frame target
@@ -1681,6 +1686,103 @@ static bool R_GLES3_WindowHasStencil( void ) {
 	return gles3WindowStencilBits > 0;
 }
 
+/*
+====================
+R_GLES3_WindowSamples / RB_GLES3_BeginWindowRead / RB_GLES3_EndWindowRead
+
+The window's own samples, asked of the window once a context. On a native driver the window carries r_multiSamples
+(R_WindowMultiSamplesForNewDevice): the frame is drawn straight into it, its samples resolved on the tile where its
+pass ends, one pass and no frame target nor present (the Arx, Doom 3 BFG, FTEQW way). Under ANGLE it has none: ANGLE's
+multisampled window is an image of its own, resolved by a pass of its own wherever the pass is closed before the swap
+(Swappy's fence closes it), every sample stored.
+
+A multisampled window cannot be read (glReadPixels, the copies: GL_INVALID_OPERATION): its readers (the save preview,
+the video capture, the screenshots) resolve the region they read into a single sampled renderbuffer, which is bound
+for reading until RB_GLES3_EndWindowRead lets it go. False: the window is read as it is.
+====================
+*/
+static int	gles3WindowSamples = 0;
+static int	gles3WindowSamplesGeneration = -1;
+
+static int R_GLES3_WindowSamples( void ) {
+	if ( gles3WindowSamplesGeneration != tr.glContextGeneration ) {
+		gles3WindowSamplesGeneration = tr.glContextGeneration;
+		GLint previous = 0;
+		glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &previous );
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, 0 );
+		GLint buffers = 0, samples = 0;
+		glGetIntegerv( GL_SAMPLE_BUFFERS, &buffers );
+		glGetIntegerv( GL_SAMPLES, &samples );
+		glBindFramebuffer( GL_DRAW_FRAMEBUFFER, static_cast<GLuint>( previous ) );
+		gles3WindowSamples = buffers > 0 && samples > 1 ? samples : 0;
+		if ( gles3WindowSamples > 1 ) {
+			common->Printf( "GLES3: the window has %d samples: MSAA drawn straight into it, resolved on the tile\n", gles3WindowSamples );
+		}
+	}
+	return gles3WindowSamples;
+}
+
+static GLuint	gles3WindowReadFbo = 0;
+static GLuint	gles3WindowReadColor = 0;
+static GLint	gles3WindowReadPrevious = 0;
+
+bool RB_GLES3_BeginWindowRead( int x, int y, int width, int height ) {
+	RB_GLES3_EndWindowRead();
+	if ( !glConfig.isInitialized || R_GLES3_WindowSamples() <= 1 || width <= 0 || height <= 0 || x < 0 || y < 0 ) {
+		return false;
+	}
+	// of the window's size: a resolve takes the same rectangle in both
+	const int targetWidth = Max( glConfig.vidWidth, x + width );
+	const int targetHeight = Max( glConfig.vidHeight, y + height );
+	GLint previousDraw = 0;
+	glGetIntegerv( GL_READ_FRAMEBUFFER_BINDING, &gles3WindowReadPrevious );
+	glGetIntegerv( GL_DRAW_FRAMEBUFFER_BINDING, &previousDraw );
+	glGenRenderbuffers( 1, &gles3WindowReadColor );
+	glBindRenderbuffer( GL_RENDERBUFFER, gles3WindowReadColor );
+	glRenderbufferStorage( GL_RENDERBUFFER, GL_RGBA8, targetWidth, targetHeight );
+	glBindRenderbuffer( GL_RENDERBUFFER, 0 );
+	glGenFramebuffers( 1, &gles3WindowReadFbo );
+	glBindFramebuffer( GL_DRAW_FRAMEBUFFER, gles3WindowReadFbo );
+	glFramebufferRenderbuffer( GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, gles3WindowReadColor );
+	glBindFramebuffer( GL_READ_FRAMEBUFFER, 0 );
+	const GLboolean scissor = glIsEnabled( GL_SCISSOR_TEST );
+	glDisable( GL_SCISSOR_TEST );
+	glBlitFramebuffer( x, y, x + width, y + height, x, y, x + width, y + height, GL_COLOR_BUFFER_BIT, GL_NEAREST );
+	if ( scissor ) {
+		glEnable( GL_SCISSOR_TEST );
+	}
+	glBindFramebuffer( GL_DRAW_FRAMEBUFFER, static_cast<GLuint>( previousDraw ) );
+	glBindFramebuffer( GL_READ_FRAMEBUFFER, gles3WindowReadFbo );
+	glReadBuffer( GL_COLOR_ATTACHMENT0 );
+	static bool logged = false;
+	if ( !logged ) {
+		logged = true;
+		common->Printf( "GLES3: the multisampled window read through its samples resolved (save preview, screenshot)\n" );
+	}
+	return true;
+}
+
+void RB_GLES3_EndWindowRead( void ) {
+	if ( gles3WindowReadFbo == 0 && gles3WindowReadColor == 0 ) {
+		return;
+	}
+	glBindFramebuffer( GL_READ_FRAMEBUFFER, static_cast<GLuint>( gles3WindowReadPrevious ) );
+	if ( gles3WindowReadFbo != 0 ) {
+		glDeleteFramebuffers( 1, &gles3WindowReadFbo );
+	}
+	if ( gles3WindowReadColor != 0 ) {
+		glDeleteRenderbuffers( 1, &gles3WindowReadColor );
+	}
+	gles3WindowReadFbo = gles3WindowReadColor = 0;
+	gles3WindowReadPrevious = 0;
+}
+
+// whether the frame's samples are the window's own (none and none, or MSAA in a window that carries the same)
+static bool R_GLES3_WindowTakesFrameSamples( void ) {
+	gles3MsaaMode_t mode;
+	return Max( R_GLES3_FrameSamples( mode ), 1 ) == Max( R_GLES3_WindowSamples(), 1 );
+}
+
 // a 3D view whose post process stages read _currentRender (glass, the heat haze): with the frame target its capture ends
 // the frame's pass and the frame goes on in the window or in fresh targets (RB_GLES3_FrameRestartForCapture); in the
 // window the copy out of it broke the window's pass
@@ -1697,8 +1799,8 @@ static bool RB_GLES3_FrameTargetNeeded( const emptyCommand_t *cmds ) {
 	if ( !R_GLES3_WindowHasStencil() ) {
 		return true;
 	}
-	gles3MsaaMode_t mode;
-	if ( R_GLES3_FrameSamples( mode ) > 0 || tr.takingScreenshot || RB_GLES3_PostNeedsFrameTarget()
+	// MSAA in a window that carries the frame's samples (a native driver) needs no target of its own
+	if ( !R_GLES3_WindowTakesFrameSamples() || tr.takingScreenshot || RB_GLES3_PostNeedsFrameTarget()
 			|| R_SoftParticlesEnabled() || R_HeatHazeDepthRejectCaptures() ) {
 		return true;
 	}
@@ -3003,7 +3105,8 @@ A frame that took its target for a view's capture of _currentRender alone (RB_GL
 drew into the window and copied out of it, the window's pass loaded again after the copy): at the capture its pass ends,
 the window takes over as for the last effect of a view (RB_GLES3_MoveFrameToWindow, no present of the frame target) and
 begins - cleared - with one draw of the frame's colour and depth. _currentRender and _currentDepth read the frame
-target's textures, which stay its own. Not with samples (the window has none: the restart in fresh targets keeps them).
+target's textures, which stay its own. Only with the window's samples (none, or a native driver's MSAA window of as
+many): else the restart in fresh targets keeps the frame's.
 ====================
 */
 void RB_GLES3_FrameFinalCaptures( bool final ) {
@@ -3011,7 +3114,8 @@ void RB_GLES3_FrameFinalCaptures( bool final ) {
 }
 
 static bool RB_GLES3_FrameRestartToWindow( void ) {
-	if ( !gles3FinalCaptures || !R_GLES3_FrameRestartable( true, true ) || gles3SceneActive || gles3Frame.samples > 1 || !RB_GLES3_FrameCanMoveToWindow()
+	if ( !gles3FinalCaptures || !R_GLES3_FrameRestartable( true, true ) || gles3SceneActive
+			|| Max( gles3Frame.samples, 1 ) != Max( R_GLES3_WindowSamples(), 1 ) || !RB_GLES3_FrameCanMoveToWindow()
 			|| gles3Frame.width != glConfig.vidWidth || gles3Frame.height != glConfig.vidHeight ) {
 		return false;
 	}

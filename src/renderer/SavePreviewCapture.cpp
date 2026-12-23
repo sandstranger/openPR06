@@ -143,14 +143,27 @@ static void RB_QueueSavePreviewRead( GLuint framebuffer, int width, int height )
 			if ( allocated == pixels * 4 ) {
 				for ( int i = 0; i < NUM_PACK; ++i ) glPixelStorei( packNames[i], i == 0 ? 1 : 0 );
 				const bool target = framebuffer != 0;
-				if ( glBindFramebuffer != NULL ) {
-					glBindFramebuffer( GL_READ_FRAMEBUFFER, framebuffer );
+#if defined( OPR06_GLES3 )
+				// a multisampled window (MSAA in it on a native driver) read through its samples resolved
+				const bool resolved = !target && RB_GLES3_BeginWindowRead( 0, 0, width, height );
+#else
+				const bool resolved = false;
+#endif
+				if ( resolved ) {
+					glReadPixels( 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, NULL );
+#if defined( OPR06_GLES3 )
+					RB_GLES3_EndWindowRead();
+#endif
+				} else {
+					if ( glBindFramebuffer != NULL ) {
+						glBindFramebuffer( GL_READ_FRAMEBUFFER, framebuffer );
+					}
+					// the read buffer is per framebuffer: read the one bound now, put it back
+					glGetIntegerv( GL_READ_BUFFER, &oldReadBuffer );
+					glReadBuffer( target ? GL_COLOR_ATTACHMENT0 : GL_BACK );
+					glReadPixels( 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, NULL );
+					glReadBuffer( oldReadBuffer );
 				}
-				// the read buffer is per framebuffer: read the one bound now, put it back
-				glGetIntegerv( GL_READ_BUFFER, &oldReadBuffer );
-				glReadBuffer( target ? GL_COLOR_ATTACHMENT0 : GL_BACK );
-				glReadPixels( 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, NULL );
-				glReadBuffer( oldReadBuffer );
 				if ( glBindFramebuffer != NULL ) {
 					glBindFramebuffer( GL_READ_FRAMEBUFFER, (GLuint)oldReadFramebuffer );
 				}
@@ -315,15 +328,29 @@ void RB_QueueVideoFrame() {
 		}
 	}
 	for ( int i = 0; i < NUM_PACK; ++i ) glPixelStorei( packNames[i], i == 0 ? 1 : 0 );
-	if ( glBindFramebuffer != NULL ) {
-		glBindFramebuffer( GL_READ_FRAMEBUFFER, 0 );
+#if defined( OPR06_GLES3 )
+	// a multisampled window (MSAA in it on a native driver) read through its samples resolved
+	const bool resolved = RB_GLES3_BeginWindowRead( 0, 0, width, height );
+#else
+	const bool resolved = false;
+#endif
+	if ( resolved ) {
+		glReadPixels( 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, NULL );
+		videoSlots[index].fence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
+#if defined( OPR06_GLES3 )
+		RB_GLES3_EndWindowRead();
+#endif
+	} else {
+		if ( glBindFramebuffer != NULL ) {
+			glBindFramebuffer( GL_READ_FRAMEBUFFER, 0 );
+		}
+		// the window's back buffer, read as the swap has it bound
+		glGetIntegerv( GL_READ_BUFFER, &oldReadBuffer );
+		glReadBuffer( GL_BACK );
+		glReadPixels( 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, NULL );
+		videoSlots[index].fence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
+		glReadBuffer( oldReadBuffer );
 	}
-	// the window's back buffer, read as the swap has it bound
-	glGetIntegerv( GL_READ_BUFFER, &oldReadBuffer );
-	glReadBuffer( GL_BACK );
-	glReadPixels( 0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, NULL );
-	videoSlots[index].fence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
-	glReadBuffer( oldReadBuffer );
 	if ( glBindFramebuffer != NULL ) {
 		glBindFramebuffer( GL_READ_FRAMEBUFFER, (GLuint)oldReadFramebuffer );
 	}

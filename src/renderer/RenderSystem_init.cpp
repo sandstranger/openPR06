@@ -42,6 +42,9 @@ If you have questions concerning this license or the applicable additional terms
 // the com.mobilerpgpack.phone build: the GPU's own ASTC and DXT support (android/gpu), the encoder's settings
 #include "opr06_gpu.h"
 #include "AstcTextures.h"
+#if defined( OPR06_GLES3 )
+#include "AngleShaderCache.h"	// angle_enabled (AndroidGraphicsLayer): the window's MSAA on a native driver only
+#endif
 #endif
 #include "CelShading.h"
 #include "RendererBootstrap.h"
@@ -928,9 +931,18 @@ r_glWindowMultisample says so.
 */
 int R_WindowMultiSamplesForNewDevice( void ) {
 #if defined( OPR06_GLES3 )
-	// the tile renderer draws into a frame target of its own, multisampled on the tile (GLES3/gles3_Targets.cpp),
-	// and draws it into the window once: a window's samples would be paid for and never seen
+	// r_multiSamples applies to the running renderer (its frame target is multisampled on the tile), the menu's MSAA
+	// change needs no restart
 	r_windowCarriesMultisampling = false;
+#if defined( OPR06_ANDROID_RENDERER )
+	// a native driver: the window carries the samples, the frame drawn straight into it is resolved on the tile where
+	// its pass ends - one pass, no frame target and no present (GLES3/gles3_Targets.cpp, R_GLES3_WindowSamples).
+	// Not under ANGLE: its multisampled window is an image of its own, resolved by a pass of its own once Swappy's
+	// fence has closed the frame's pass before the swap, every sample stored; there the frame target keeps them
+	if ( !angle_enabled() && r_multiSamples.GetInteger() > 1 ) {
+		return r_multiSamples.GetInteger() >= 4 ? 4 : 2;
+	}
+#endif
 	return 0;
 #elif defined( __ANDROID__ )
 	r_windowCarriesMultisampling = true;
@@ -2508,6 +2520,16 @@ static bool R_CreateOpenGLContext( bool legacyPolicy, bool forceWindow, char *er
 			// it worked
 			break;
 		}
+#if defined( OPR06_GLES3 )
+		// no window of those samples: one without, the frame target takes the samples (R_WindowMultiSamplesForNewDevice)
+		if ( parms.multiSamples > 0 ) {
+			common->Printf( "no window with %d samples: one without them, the frame target multisampled instead\n", parms.multiSamples );
+			parms.multiSamples = 0;
+			if ( GLimp_Init( parms ) ) {
+				break;
+			}
+		}
+#endif
 
 		if ( !legacyPolicy || i == 1 ) {
 			return R_RendererRestartError( error, errorSize, "Unable to initialize OpenGL" );
@@ -3432,7 +3454,16 @@ bool R_ReadTiledPixels( int width, int height, byte *buffer, renderView_t *ref =
 			// Metal backend hands back an empty default framebuffer unless the
 			// work is forced to complete first -- which is why ES screenshots
 			// came out uniformly black while the frame on screen was correct.
+#if defined( OPR06_GLES3 )
+			// a multisampled window (MSAA in it on a native driver) read through its samples resolved
+			const bool windowResolved = RB_GLES3_BeginWindowRead( 0, 0, w, h );
+#endif
 			glReadPixels( 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, rgbaTemp );
+#if defined( OPR06_GLES3 )
+			if ( windowResolved ) {
+				RB_GLES3_EndWindowRead();
+			}
+#endif
 #ifdef OPENQ4_RENDERER_VK_MODULE
 			if ( VK_GLStubs_ConsumeReadPixelsFailure() ) {
 				captured = false;

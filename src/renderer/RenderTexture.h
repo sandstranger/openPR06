@@ -128,6 +128,11 @@ bool				R_PremultipliedDefaultTargetBound( void );
 // framebuffer of its own rather than a render texture, stands in for the
 // window from RB_SetBuffer to the present; 0 gives the window back.
 void				R_SetDefaultFramebufferStandIn( unsigned int framebuffer );
+// A multisampled window (MSAA in it on a native driver) cannot be read: the
+// region is resolved into a single sampled framebuffer bound for reading (true)
+// until RB_GLES3_EndWindowRead; false: read the window as it is.
+bool				RB_GLES3_BeginWindowRead( int x, int y, int width, int height );
+void				RB_GLES3_EndWindowRead( void );
 #endif
 
 #endif //!__RENDERTEXTURE_H__
