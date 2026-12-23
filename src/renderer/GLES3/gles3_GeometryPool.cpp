@@ -55,6 +55,10 @@ static idCVar r_gles3GeometryPool( "r_gles3GeometryPool", "1", CVAR_RENDERER | C
 	"OpenGL ES 3.2 renderer: surfaces of different geometry that draw alike go into one multi draw, every static surface "
 	"copied once into a buffer they share (needs GL_EXT_multi_draw_indirect and GL_EXT_base_instance, both tested)" );
 extern idCVar r_gles3Instancing;
+static idCVar r_gles3PoolCopiesPerFrame( "r_gles3PoolCopiesPerFrame", "128", CVAR_RENDERER | CVAR_INTEGER,
+	"OpenGL ES 3.2 renderer: the most static blocks copied into the geometry pool in one frame, 0 no limit. Geometry seen "
+	"for the first time (a map's start, a new room, a view moved far) gave thousands of copies in one frame (2067 on the "
+	"stand at roadhouse); the rest wait for the next frames, drawn from their own buffers as before (the same picture)" );
 
 bool RB_GLES3_MixedBatches( void ) {
 	return r_gles3GeometryPool.GetBool() && r_gles3Instancing.GetBool() && RB_GLES3_MultiDrawBaseInstances();
@@ -224,10 +228,22 @@ static bool R_GLES3_PoolReserve( int which, int bytes ) {
 	return true;
 }
 
+// the copies of this frame (r_gles3PoolCopiesPerFrame)
+static int gles3PoolCopiesFrame = -1;
+static int gles3PoolCopiesThisFrame = 0;
+
 static void R_GLES3_PoolBlock( const vertCache_t *cache, int which ) {
 	if ( cache == NULL || cache->vbo == 0 || cache->serial == 0 || cache->tag == TAG_FREE || cache->offset < 0 || cache->size <= 0
 			|| R_GLES3_PoolFind( cache->serial ) >= 0 ) {
 		return;
+	}
+	if ( gles3PoolCopiesFrame != backEnd.frameCount ) {
+		gles3PoolCopiesFrame = backEnd.frameCount;
+		gles3PoolCopiesThisFrame = 0;
+	}
+	const int budget = r_gles3PoolCopiesPerFrame.GetInteger();
+	if ( budget > 0 && gles3PoolCopiesThisFrame >= budget ) {
+		return;	// next frame: the surface draws from its own buffer till then
 	}
 	const int unit = GLES3_POOL_UNIT[which];
 	const int bytes = ( cache->size + unit - 1 ) / unit * unit;
@@ -242,6 +258,7 @@ static void R_GLES3_PoolBlock( const vertCache_t *cache, int which ) {
 	R_GLES3_PoolInsert( cache->serial, pool.used / unit );
 	pool.used += bytes;
 	gles3FrameStats.poolCopies++;
+	gles3PoolCopiesThisFrame++;
 }
 
 // whether a block has lasted frames: the frame it was first seen in, by its serial. A block that has gone from view for
