@@ -75,6 +75,10 @@ It is the app's only PREY renderer: the OpenGL module, gl4es for PREY and the AR
   after its read (`SavePreviewCapture.cpp`: the game's thread makes no GL call for it). The `benchmark` command and
   `recordVideo` do not wait either.
 - No `glFlush` / `glFinish`, anywhere (a8b4a518).
+- The end of the frame asks the driver for nothing (2026-12-24): the depth / stencil discard before the swap and the
+  opaque alpha of a frame not presented opaque take the bound framebuffer from the state cache
+  (`RB_BoundDrawFramebuffer` in `tr_backend.cpp`; a `glGetIntegerv( GL_FRAMEBUFFER_BINDING )` every swapped frame
+  before).
 - No streaming into a buffer the GPU still reads, and no EGL fence before the swap with window MSAA under ANGLE: both
   broke Mali's render passes there (the app's ANGLE notes). Swappy's own is made after the swap for such a window
   (the app's `AndroidGraphicsLayer/SwappyController.cpp`).
@@ -131,7 +135,12 @@ Every step above is written; none was run on a device before it was committed (t
   r_brightness / r_gamma into the invalidated window; captures blit out of a single-sampled read of it; a render
   target pool (`listGLES3Targets`). The window carries `r_multiSamples` (2026-12-24, native drivers and ANGLE, not yet
   run on a device: `R_WindowMultiSamplesForNewDevice`): a frame that needs no target of its own draws straight into it,
-  one pass, resolved on the tile. Single-sampled where the driver has no such window, and under ANGLE where the
+  one pass, resolved on the tile. Run on the stand the same day (Mesa's d3d12, windows of 0, 2 and 4 samples, 6 maps
+  x 3 views x 20 modes, the engine's ANGLE decisions through stubs, the render thread on and off: 1133 frames): the
+  window comes with the samples asked for, such a frame is one pass with nothing loaded and 3.5 MB stored (the frame
+  target's: two passes, 17.6 MB at 4 samples), no GL error, the engine's resolved read of the window equal to the
+  window's own. Against the frame target's MSAA the pictures differ on the edges alone: Mesa mirrors the sample
+  pattern of a window (its y runs the other way), as many pixels antialiased either way. Single-sampled where the driver has no such window, and under ANGLE where the
   framebuffer fetch stays unused and r_gamma is not 1 (r_brightness alone is a blended multiply at the end of the
   window's pass, `RB_GLES3_ColorMapWindowInPlace`): the frame target takes the samples there.
 - Passes on the tile (2026-12-14, not yet run on a device): the frame's clear (and a capture target's) waits for its
@@ -168,7 +177,9 @@ Every step above is written; none was run on a device before it was committed (t
   textures (the soft particles after the fog read a stale depth). Still breaking a pass: a capture before the cel outline shells (their stencil), a frame whose depth
   stays a renderbuffer (no EXT_multisampled_render_to_texture2: the renderbuffer MSAA path, the stand's d3d12, not a
   phone), a render map captured inside a portal's view (its group then runs view by view), and retained menu layers
-  redrawn between the menu's draws. `r_gles3PassTrace N` lists a frame's passes and breaks.
+  redrawn between the menu's draws. `r_gles3PassTrace N` lists a frame's passes and breaks; its frame is cut after the
+  swap (`RB_GLES3_EndFrameTrace`, 2026-12-24: cut before it, the brightness draw and the discard at the end of the
+  window's pass were listed as a pass of the next frame that starts with a load).
 - The view (`gles3_Backend.cpp`, `gles3_Passes.cpp`): the classic order of `RB_STD_DrawView`; the depth pre-pass;
   per light the stencil volumes (retail) or the shadow maps; the material stages (every texgen, texture matrices,
   vertex colour, alpha test, cube maps, decal colours, reflections as environment.vfp / bumpyEnvironment.vfp); fog
@@ -258,8 +269,8 @@ Every step above is written; none was run on a device before it was committed (t
   its atlas, and one block past 2048 made it 4096.
 - Fewer render passes a frame (2026-12-14, not yet run on a device; the roadhouse frame bound 9 framebuffers):
   - a frame that needs nothing of the frame target (no MSAA, HDR scene, SMAA, temporal AA, depth of field, motion blur,
-    CRT, resolution scale, RC_COPY_RENDER captures, depth copies, screenshot; brightness / gamma need a framebuffer
-    fetch) draws straight into the window (`r_gles3WindowFrames`, `RB_GLES3_FrameTargetNeeded` over the frame's
+    CRT, resolution scale, screen space reflections or GI, RC_COPY_RENDER captures, depth copies, screenshot;
+    brightness / gamma need a framebuffer fetch) draws straight into the window (`r_gles3WindowFrames`, `RB_GLES3_FrameTargetNeeded` over the frame's
     commands): its clear waits for the window's first pass (`gles3WindowClearPending`), r_brightness / r_gamma are
     applied by one fetch draw at the end of that pass (`RB_GLES3_ColorMapWindowInPlace`, alpha 1), the depth and
     stencil discarded before the swap: no frame target stored and no present reading it back (a read and a write of
@@ -394,7 +405,7 @@ for the pass that composites over the view. An item is done when it is drawn on 
 | Motion blur | `r_motionBlur`, `r_motionBlurStrength`, `r_motionBlurMaxPixels`, `r_motionBlurSamples`, `r_motionBlurObjectVectors`, `r_motionBlurShutterMsec`, `r_motionBlurDebug` | written: the camera's reprojection, the object vectors (rigid, posed by previous positions, the view weapon held still) in an RGBA16F target of their own, MotionBlurCore's history and shutter, `motionBlurStatus` statistics; the blur into the post chain or over the view (`gles3_Post.cpp`); checked on the phone (Mali, 2026-12-11): `r_motionBlurDebug` saturates on a fast turn (the yaw's vertical component changes sign across the diagonals), the blur shows at `r_motionBlurStrength 2` |
 | SMAA | `r_postAA` 1-4 | written: the full window game view draws into the scene target (RGBA8 when nothing reads its range), the edges and weights from its colour in pool targets, the blend is the scene target's draw into the frame, after the glow and every effect, before the HUD (`gles3_Post.cpp`, `gles3_Targets.cpp`); checked on the phone (Mali, 2026-12-11): the window frames' edges smoothed with temporal AA off |
 | Temporal AA and its upscale | `r_temporalAA` (1; 2 stays off on ES, as the GL module's automatic mode), `r_temporalAAFeedback`, `r_temporalAAReactiveScale`, `r_temporalAAReactiveEffects`, `r_temporalAASharpness`, `r_temporalAADebug` | written: at the scene target's end the scene's depth copied out, the vectors with the per pixel reactive channel, builtin/temporal_resolve into one of two persistent RGBA16F histories, presented with CAS; a scene below the view's size (`r_screenFraction`) upscaled by the resolve (`gles3_Post.cpp`, `gles3_Targets.cpp`); checked on the phone (Mali, 2026-12-11): a still frame stable (about 6700 pixels move between frames from the jitter, none with it off), every pixel's history used; the upscale below 100% not checked |
-| Screen space reflections, diffuse GI | `r_rendererModernQuality` with `r_rendererSSR`, `r_screenReflection*`, `r_rendererSSGI`, `r_screenGIIntensity` | written: the temporal resolve's screen space tail, a spatial resolve when temporal AA is off; checked on the phone (Mali, 2026-12-11): both change the frame (the floor boards' reflections, the GI's light), weak at the default strengths |
+| Screen space reflections, diffuse GI | `r_rendererModernQuality` with `r_rendererSSR`, `r_screenReflection*`, `r_rendererSSGI`, `r_screenGIIntensity` | written: the temporal resolve's screen space tail, a spatial resolve when temporal AA is off; checked on the phone (Mali, 2026-12-11): both change the frame (the floor boards' reflections, the GI's light), weak at the default strengths; a view with either takes the frame target (`RB_GLES3_PostViewNeedsFrameTarget`, 2026-12-24: a frame drawn straight into the window showed the view without them, 13-17% darker on the stand's salvage with both on; since then the two pictures differ no more than two frames of one mode do) |
 | MSAA alpha to coverage | `r_msaaAlphaToCoverage` | written: a perforated surface's depth fill into the multisampled frame with GL_SAMPLE_ALPHA_TO_COVERAGE, its alpha test's edge sharpened to a pixel as the coverage; the later passes' EQUAL test keeps to the covered samples (`gles3_Passes.cpp`); checked on the phone (Mali, 2026-12-11) with `r_multiSamples 4` (renderbuffers, the phone has no multisampled render to texture): the perforated signs' edges smoothed |
 | CRT | `r_crt`, `r_crtAmount`, `r_crtScanlineStrength`, `r_crtMaskStrength`, `r_crtCurvature`, `r_crtChromatic` | written: crt.fs in the frame target's present with its colour mapping (no copy of the frame); over a copy of the window without a frame target (`gles3_Post.cpp`, `gles3_Targets.cpp`); checked on the phone (Mali, 2026-12-11): curvature, the vignette and the mask in the present |
 | Underwater view | `r_underwater`, `r_underwater*` | written: underwater.fs over the main view after its glow, its colour and depth copied (`gles3_Post.cpp`); PREY's game library never calls `SetUnderwaterView`, so the GL module never draws it either and the phone cannot show it in play |

@@ -556,7 +556,8 @@ RB_GLES3_PostNeedsFrameTarget / RB_GLES3_PostViewNeedsFrameTarget
 
 What of the post process needs the frame target (RB_GLES3_BeginFrame draws a frame without it straight into the
 window): the HDR scene target (bloom, tone mapping), SMAA, temporal AA, motion blur and the CRT, as their settings ask;
-depth of field as a view asks for it (the game's soft focus too).
+depth of field as a view asks for it (the game's soft focus too), and screen space reflections and GI over the view
+they are drawn for.
 ====================
 */
 bool RB_GLES3_PostNeedsFrameTarget( void ) {
@@ -603,6 +604,14 @@ static void RB_GLES3_PostBindDepth( int unit ) {
 bool RB_GLES3_PostViewNeedsFrameTarget( const viewDef_t *view ) {
 	if ( r_skipPostProcess.GetBool() || !RB_GLES3_PostSceneView( view ) ) {
 		return false;
+	}
+	// screen space reflections and GI (r_rendererSSR, r_rendererSSGI): the temporal tail's resolve draws them from the
+	// view's colour and depth (RB_GLES3_TemporalWanted), which a frame drawn straight into the window does not keep -
+	// such a frame showed the view without either effect
+	if ( R_TemporalPresentation_ScreenSpaceEffectsRequested() && !tr.vrFrame.active && R_GLES3_FloatFrameAvailable()
+			&& view->viewport.x1 <= 0 && view->viewport.y1 <= 0 && view->viewport.x2 >= glConfig.vidWidth - 1
+			&& view->viewport.y2 >= glConfig.vidHeight - 1 ) {
+		return true;
 	}
 	depthOfFieldSettings_t settings;
 	const int width = view->viewport.x2 - view->viewport.x1 + 1;

@@ -1091,6 +1091,26 @@ with the Vulkan back end); the renderer's own scene target starts from it too
 (draw_common.cpp).
 =============
 */
+/*
+====================
+RB_BoundDrawFramebuffer
+
+The draw framebuffer bound. The tile renderer binds through the state cache, whose record answers: the end of every
+frame asked the driver instead (the discard of the window's depth and stencil, the window's alpha).
+====================
+*/
+static GLint RB_BoundDrawFramebuffer( void ) {
+#if defined( OPR06_GLES3 )
+	GLuint cached = 0;
+	if ( R_GLStateCache().TryGetDrawFramebuffer( cached ) ) {
+		return static_cast<GLint>( cached );
+	}
+#endif
+	GLint framebuffer = 0;
+	glGetIntegerv( GL_FRAMEBUFFER_BINDING, &framebuffer );
+	return framebuffer;
+}
+
 #if defined( OPR06_ANDROID_RENDERER )
 /*
 ====================
@@ -1137,9 +1157,7 @@ static void RB_TBDR_DiscardDepthStencil( void ) {
 	if ( glInvalidateFramebuffer == NULL ) {
 		return;
 	}
-	GLint framebuffer = 0;
-	glGetIntegerv( GL_FRAMEBUFFER_BINDING, &framebuffer );
-	if ( framebuffer != 0 ) {
+	if ( RB_BoundDrawFramebuffer() != 0 ) {
 		return;	// the window's attachments only
 	}
 	static const GLenum attachments[2] = { GL_DEPTH, GL_STENCIL };
@@ -1263,8 +1281,7 @@ static void RB_ForceOpaquePresentAlpha( void ) {
 	// The DEFAULT framebuffer specifically. Whatever the frame left bound is
 	// not necessarily it, and clearing a render texture's alpha here would
 	// both miss the fix and corrupt a buffer a later frame samples.
-	GLint previousFbo = 0;
-	glGetIntegerv( GL_FRAMEBUFFER_BINDING, &previousFbo );
+	const GLint previousFbo = RB_BoundDrawFramebuffer();
 	if ( previousFbo != 0 ) {
 		glBindFramebuffer( GL_FRAMEBUFFER, 0 );
 	}
@@ -1359,6 +1376,11 @@ const void	RB_SwapBuffers( const void *data ) {
 		R_GLES3_StreamsPresented();
 #endif
 	}
+#if defined( OPR06_GLES3 )
+	// r_gles3PassTrace: the frame's calls end here, the end of the window's pass and the swap's fence with them
+	extern void RB_GLES3_EndFrameTrace( void );
+	RB_GLES3_EndFrameTrace();
+#endif
 }
 
 /*

@@ -585,6 +585,7 @@ ID_INLINE void	RB_GLES3_CountDraw( int numIndexes ) {
 }
 // tr_backend.cpp's RB_SwapBuffers: the frame's line, then the counters start again
 void			RB_GLES3_EndFrameStats( void );
+void			RB_GLES3_EndFrameTrace( void );	// r_gles3PassTrace's frame, cut after the swap
 
 /*
 ===============================================================================

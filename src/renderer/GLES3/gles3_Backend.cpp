@@ -548,7 +548,10 @@ static void RB_GLES3_PassTrace( void ) {
 			RB_GLES3_TraceFlushDrawsLocked();
 			events.swap( gles3TraceEvents );
 		}
-		common->Printf( "---- GLES3 pass trace, frame %d: %d calls ----\n", gles3TraceFrame, ( int )events.size() );
+		common->Printf( "---- GLES3 pass trace, frame %d: %d calls%s ----\n", gles3TraceFrame, ( int )events.size(),
+			// (asked here, of the frame that has just been drawn: the guard comes with the render thread, which the frame
+			// the trace is switched on in may still have ahead of it)
+			events.empty() && !OPR06_GLGuard_Installed() ? " - the GL guard is not installed (r_glRenderThread 0): nothing is seen" : "" );
 		// the walk: which framebuffer draws, whether its pass started from a clear or an invalidation, what ended it
 		long long drawFbo = -1;
 		struct fboState_t { long long fbo; int width, height, passes, resumed, startsLoaded; double loaded, stored; };
@@ -764,15 +767,21 @@ static void RB_GLES3_PassTrace( void ) {
 		gles3TraceEvents.reserve( 4096 );
 		gles3TraceAngle = RB_GLES3_TraceAngleSetup();
 		OPR06_GLTrace_Enable( 1 );
-		common->Printf( "GLES3 pass trace: the next %d frames%s%s\n", gles3TraceFramesLeft,
-			gles3TraceAngle ? ", ANGLE's counters read before every call" : "",
-			OPR06_GLGuard_Installed() ? "" : " - but the GL guard is not installed (r_glRenderThread 0): nothing will be seen" );
+		common->Printf( "GLES3 pass trace: the next %d frames%s\n", gles3TraceFramesLeft,
+			gles3TraceAngle ? ", ANGLE's counters read before every call" : "" );
 	}
+}
+
+// r_gles3PassTrace's frame ends after the swap (RB_SwapBuffers' last call): what is drawn at the end of the window's pass
+// (r_brightness, the window's alpha), the discard of its depth and stencil and the frame's fence are the frame's own. With
+// the frame cut before them a multiply of r_brightness read as one more pass of the window that started with a load, and
+// the window's pass as one that stored its depth and stencil.
+void RB_GLES3_EndFrameTrace( void ) {
+	RB_GLES3_PassTrace();
 }
 
 void RB_GLES3_EndFrameStats( void ) {
 	RB_GLES3_AngleCounters();
-	RB_GLES3_PassTrace();
 	if ( r_gles3ShowStats.GetBool() ) {
 		const gles3FrameStats_t &s = gles3FrameStats;
 		const glStateCacheStats_t &cache = R_GLStateCache().Stats();
