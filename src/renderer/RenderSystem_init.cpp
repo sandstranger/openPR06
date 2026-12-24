@@ -940,9 +940,10 @@ int R_WindowMultiSamplesForNewDevice( void ) {
 	// at the swap, and Swappy's fence, which closed it before, is made after the swap for such a window (the app's
 	// AndroidGraphicsLayer/SwappyController.cpp)
 	if ( r_multiSamples.GetInteger() > 1 ) {
-		// but where ANGLE leaves the framebuffer fetch unused (R_GLES3_FramebufferFetchMode) and r_brightness / r_gamma
-		// need it: every frame goes through the frame target then, the window's samples would be drawn for nothing
-		const bool neutral = idMath::Fabs( r_brightness.GetFloat() - 1.0f ) <= 0.0001f && idMath::Fabs( r_gamma.GetFloat() - 1.0f ) <= 0.0001f;
+		// but where ANGLE leaves the framebuffer fetch unused (R_GLES3_FramebufferFetchMode) and r_gamma needs it (the
+		// brightness does not: RB_GLES3_ColorMapWindowInPlace): every frame goes through the frame target then, the
+		// window's samples would be drawn for nothing
+		const bool neutral = idMath::Fabs( r_gamma.GetFloat() - 1.0f ) <= 0.0001f;
 		if ( !neutral && angle_enabled() && angle_framebuffer_fetch_permanent() ) {
 			return 0;
 		}

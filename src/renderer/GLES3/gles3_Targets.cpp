@@ -1804,6 +1804,13 @@ static bool R_GLES3_ViewCapturesRender( const viewDef_t *view ) {
 	return last != NULL && last->material != NULL && last->material->GetSort() >= SS_POST_PROCESS;
 }
 
+// whether r_brightness and r_gamma can be applied to the window at the end of its own pass (RB_GLES3_ColorMapWindowInPlace):
+// the brightness is a multiply the blending does, the gamma has to read the finished pixel (framebuffer fetch)
+static bool R_GLES3_ColorMapsInPlace( void ) {
+	const float gamma = Max( r_gamma.GetFloat(), 0.001f );
+	return idMath::Fabs( gamma - 1.0f ) <= 0.0001f || R_GLES3_FramebufferFetchMode() != 0;
+}
+
 static bool RB_GLES3_FrameTargetNeeded( const emptyCommand_t *cmds ) {
 	if ( !R_GLES3_WindowHasStencil() ) {
 		return true;
@@ -1813,10 +1820,7 @@ static bool RB_GLES3_FrameTargetNeeded( const emptyCommand_t *cmds ) {
 			|| R_SoftParticlesEnabled() || R_HeatHazeDepthRejectCaptures() ) {
 		return true;
 	}
-	const float brightness = idMath::ClampFloat( 0.0f, 16.0f, r_brightness.GetFloat() );
-	const float gamma = Max( r_gamma.GetFloat(), 0.001f );
-	const bool neutral = idMath::Fabs( brightness - 1.0f ) <= 0.0001f && idMath::Fabs( gamma - 1.0f ) <= 0.0001f;
-	if ( !neutral && R_GLES3_FramebufferFetchMode() == 0 ) {
+	if ( !R_GLES3_ColorMapsInPlace() ) {
 		return true;
 	}
 	int scanned = 0;
@@ -1885,9 +1889,7 @@ bool RB_GLES3_FrameCanMoveToWindow( void ) {
 			|| ( r_crt.GetBool() && r_crtAmount.GetFloat() > 0.001f && !r_skipPostProcess.GetBool() ) ) {
 		return false;
 	}
-	const float brightness = idMath::ClampFloat( 0.0f, 16.0f, r_brightness.GetFloat() );
-	const float gamma = Max( r_gamma.GetFloat(), 0.001f );
-	if ( ( idMath::Fabs( brightness - 1.0f ) > 0.0001f || idMath::Fabs( gamma - 1.0f ) > 0.0001f ) && R_GLES3_FramebufferFetchMode() == 0 ) {
+	if ( !R_GLES3_ColorMapsInPlace() ) {
 		return false;
 	}
 	int scanned = 0;
@@ -2141,13 +2143,38 @@ bool RB_GLES3_FrameFreshColor( GLuint &replaced, bool read ) {
 ====================
 RB_GLES3_ColorMapWindowInPlace
 
-r_brightness and r_gamma over a frame drawn straight into the window: one draw at the end of the window's pass reads
-each pixel on the tile (framebuffer fetch) and writes it mapped, its alpha 1. False when it drew nothing (no window
-frame, both neutral, no program): the caller's path then.
+r_brightness and r_gamma over a frame drawn straight into the window, at the end of the window's pass. The brightness
+alone is a multiply by the blending, as RB_GLES3_LightScale's (at most twice a draw, the alpha kept): no pixel read, no
+framebuffer fetch needed. With a gamma one draw reads each pixel on the tile (framebuffer fetch) and writes it mapped,
+its alpha 1. False when it drew nothing (no window frame, both neutral, no program): the caller's path then.
 ====================
 */
 bool RB_GLES3_ColorMapWindowInPlace( float brightness, float gamma ) {
-	if ( !gles3WindowFrame || R_GLES3_FramebufferFetchMode() == 0 || glConfig.vidWidth <= 0 || glConfig.vidHeight <= 0 ) {
+	if ( !gles3WindowFrame || glConfig.vidWidth <= 0 || glConfig.vidHeight <= 0 ) {
+		return false;
+	}
+	if ( idMath::Fabs( gamma - 1.0f ) <= 0.0001f ) {
+		RB_GLES3_ClearPendingSurface();		// (a frame that drew nothing: its clear multiplied)
+		idRenderTexture::BindNull();
+		backEnd.renderTexture = NULL;
+		R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, 0 );
+		glViewport( 0, 0, glConfig.vidWidth, glConfig.vidHeight );
+		glDisable( GL_SCISSOR_TEST );
+		glDisable( GL_STENCIL_TEST );
+		GL_State( GLS_SRCBLEND_DST_COLOR | GLS_DSTBLEND_SRC_COLOR | GLS_DEPTHFUNC_ALWAYS | GLS_DEPTHMASK | GLS_ALPHAMASK );
+		GL_Cull( CT_TWO_SIDED );
+		float left = brightness;
+		do {
+			const float half = Min( left * 0.5f, 1.0f );	// (pixel * color + color * pixel)
+			const float color[4] = { half, half, half, 1.0f };
+			RB_GLES3_FillViewport( color );
+			left *= 0.5f;
+		} while ( left > 1.0001f );
+		GL_Cull( CT_FRONT_SIDED );
+		glEnable( GL_SCISSOR_TEST );
+		return true;
+	}
+	if ( R_GLES3_FramebufferFetchMode() == 0 ) {
 		return false;
 	}
 	gles3Program_t *program = R_GLES3_Program( GLES3_PROG_COLOR_MAPPING, GLES3_VAR_FRAMEBUFFER_FETCH );

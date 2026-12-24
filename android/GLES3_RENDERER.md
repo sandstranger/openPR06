@@ -127,7 +127,8 @@ Every step above is written; none was run on a device before it was committed (t
   target pool (`listGLES3Targets`). The window carries `r_multiSamples` (2026-12-24, native drivers and ANGLE, not yet
   run on a device: `R_WindowMultiSamplesForNewDevice`): a frame that needs no target of its own draws straight into it,
   one pass, resolved on the tile. Single-sampled where the driver has no such window, and under ANGLE where the
-  framebuffer fetch stays unused and r_brightness / r_gamma are not 1: the frame target takes the samples there.
+  framebuffer fetch stays unused and r_gamma is not 1 (r_brightness alone is a blended multiply at the end of the
+  window's pass, `RB_GLES3_ColorMapWindowInPlace`): the frame target takes the samples there.
 - Passes on the tile (2026-12-14, not yet run on a device): the frame's clear (and a capture target's) waits for its
   first pass, made at the first draw, clear, copy or read of it (`RB_GLES3_ClearPendingForDraw`, run before every
   draw by `RB_GLES3_CountDraw`), so the shadow, SSAO, cel, volumetric and glow passes that run before a view draws
