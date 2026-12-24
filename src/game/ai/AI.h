@@ -266,6 +266,7 @@ public:
 	void					Spawn( void );
 	void					HeardSound( idEntity *ent, const char *action );
 	idActor					*GetEnemy( void ) const;
+	bool					FoughtPlayer( void ) const { return foughtPlayer; }	// openPR06: for auto aim
 	void					TalkTo( idActor *actor );
 	talkState_t				GetTalkState( void ) const;
 
@@ -416,6 +417,8 @@ protected:
 
 	// enemy variables
 	idEntityPtr<idActor>	enemy;
+	bool					foughtPlayer;		// openPR06: the player has been its enemy for a while (not in the savegames: the enemy is)
+	int						playerEnemyTime;	// since when, 0 = the player is not
 	idVec3					lastVisibleEnemyPos;
 	idVec3					lastVisibleEnemyEyeOffset;
 	idVec3					lastVisibleReachableEnemyPos;

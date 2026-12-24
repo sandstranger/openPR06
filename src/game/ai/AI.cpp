@@ -316,6 +316,8 @@ idAI::idAI() {
 	worldMuzzleFlashHandle = -1;
 
 	enemy				= NULL;
+	foughtPlayer		= false;
+	playerEnemyTime		= 0;
 	lastVisibleEnemyPos.Zero();
 	lastVisibleEnemyEyeOffset.Zero();
 	lastVisibleReachableEnemyPos.Zero();
@@ -3895,6 +3897,11 @@ idAI::ClearEnemy
 =====================
 */
 void idAI::ClearEnemy( void ) {
+	// openPR06: a map trigger makes the player the enemy of a monster it only shows, and the script takes that back at once
+	if ( playerEnemyTime != 0 && gameLocal.time - playerEnemyTime > 1000 ) {
+		foughtPlayer = true;
+	}
+	playerEnemyTime = 0;
 	if ( move.moveCommand == MOVE_TO_ENEMY ) {
 		StopMove( MOVE_STATUS_DEST_NOT_FOUND );
 	}
@@ -4123,6 +4130,7 @@ void idAI::SetEnemy( idActor *newEnemy ) {
 		ClearEnemy();
 	} else if ( enemy.GetEntity() != newEnemy ) {
 		enemy = newEnemy;
+		playerEnemyTime = newEnemy->IsType( idPlayer::Type ) ? Max( gameLocal.time, 1 ) : 0;
 		enemyNode.AddToEnd( newEnemy->enemyList );
 		if ( newEnemy->health <= 0 ) {
 			EnemyDead();

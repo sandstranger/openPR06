@@ -2520,20 +2520,36 @@ void hhPlayer::VRVibrate( bool weaponHand, bool otherHand, float amplitude, int 
 ================
 Player_AimAssistHostile
 
-openPR06: whether an AI fights the player's side right now, for the stick's
-aim assistance and auto aim. The team alone does not tell: Talon the hawk and
-the children who are not possessed are on the monsters' default team, and a
-monster that has not noticed anybody yet harms nobody. Who attacks has an
-enemy: the player, the body left behind by a spirit walk, a friend, or Talon
-distracting it.
+openPR06: whether an AI is an enemy, for the stick's aim assistance and auto
+aim. A monster that attacks the player on sight always is, whether it has
+noticed anybody yet or not. Those that let the player be are not until they
+turn on the player's side: monsters the map keeps blind or waiting for its
+trigger (scripted scenes, those who only fight back), the vacuums, the
+children who are not possessed. A friend never is, nor Talon the hawk, who is
+on the monsters' default team.
 ================
 */
 static bool Player_AimAssistHostile( const hhPlayer *player, const idEntity *ent ) {
 	if ( !ent->IsType( idAI::Type ) || ent->IsType( hhTalon::Type ) ) {
 		return false;
 	}
-	const idActor *enemy = static_cast<const idAI *>( ent )->GetEnemy();
-	return enemy != NULL && ( enemy->team == player->team || enemy->IsType( hhSpiritProxy::Type ) || enemy->IsType( hhTalon::Type ) );
+	const idAI *ai = static_cast<const idAI *>( ent );
+	const idActor *enemy = ai->GetEnemy();
+	if ( ai->team == player->team ) {
+		return false;
+	}
+	if ( ai->FoughtPlayer() || ( enemy != NULL && ( enemy->team == player->team
+			|| enemy->IsType( hhSpiritProxy::Type ) || enemy->IsType( hhTalon::Type ) ) ) ) {
+		return true;
+	}
+	// what the monster scripts read (monster_begin): no_sight ignores the player, the triggers wait for the map or pain
+	static const char *const passive[] = { "no_sight", "trigger", "walk_on_trigger", "no_combat", "never_target" };
+	for ( const char *key : passive ) {
+		if ( ent->spawnArgs.GetBool( key ) ) {
+			return false;
+		}
+	}
+	return idStr::FindText( ent->GetEntityDefName(), "_normal", false ) < 0;
 }
 
 /*
