@@ -70,8 +70,9 @@ It is the app's only PREY renderer: the OpenGL module, gl4es for PREY and the AR
   preview's pixel pack buffer is mapped by the backend three swaps after its read (`SavePreviewCapture.cpp`: the
   game's thread makes no GL call for it). Left: the `benchmark` command and `recordVideo` (never in play).
 - No `glFlush` / `glFinish`, anywhere (a8b4a518).
-- No streaming into a buffer the GPU still reads, and no extra EGL fence beside Swappy's with window MSAA under
-  ANGLE: both broke Mali's render passes there (the app's ANGLE notes).
+- No streaming into a buffer the GPU still reads, and no EGL fence before the swap with window MSAA under ANGLE: both
+  broke Mali's render passes there (the app's ANGLE notes). Swappy's own is made after the swap for such a window
+  (the app's `AndroidGraphicsLayer/SwappyController.cpp`).
 
 ## Tile-based rules (ARM's guide 101897, the owner's)
 
@@ -123,7 +124,10 @@ Every step above is written; none was run on a device before it was committed (t
 - The frame (`GLES3/gles3_Targets.cpp`): a target of its own standing in for the window, MSAA on the tile
   (`EXT_multisampled_render_to_texture`, else multisampled renderbuffers), the pass' clear, the present with
   r_brightness / r_gamma into the invalidated window; captures blit out of a single-sampled read of it; a render
-  target pool (`listGLES3Targets`). The window is single-sampled.
+  target pool (`listGLES3Targets`). The window carries `r_multiSamples` (2026-12-24, native drivers and ANGLE, not yet
+  run on a device: `R_WindowMultiSamplesForNewDevice`): a frame that needs no target of its own draws straight into it,
+  one pass, resolved on the tile. Single-sampled where the driver has no such window, and under ANGLE where the
+  framebuffer fetch stays unused and r_brightness / r_gamma are not 1: the frame target takes the samples there.
 - Passes on the tile (2026-12-14, not yet run on a device): the frame's clear (and a capture target's) waits for its
   first pass, made at the first draw, clear, copy or read of it (`RB_GLES3_ClearPendingForDraw`, run before every
   draw by `RB_GLES3_CountDraw`), so the shadow, SSAO, cel, volumetric and glow passes that run before a view draws
@@ -147,7 +151,7 @@ Every step above is written; none was run on a device before it was committed (t
   no copy; the post chain's `_currentRender` restarts the surface the same way (`RB_GLES3_FrameRestartFrom`). A frame
   that would draw straight into the window takes the frame target for a view whose post process stages capture
   (`R_GLES3_ViewCapturesRender`): at the view's last captures it moves into the window, which starts from the frame's
-  colour and depth in one draw (`RB_GLES3_FrameRestartToWindow`, no present; with samples the fresh targets); the copy
+  colour and depth in one draw (`RB_GLES3_FrameRestartToWindow`, no present; the fresh targets where the window has not its samples); the copy
   out of the window had broken the window's pass. A view in a corner of the frame (r_screenFraction) copies its region
   of what the ended pass stored into `_currentRender` / `_currentDepth` before the restart (`RB_GLES3_FrameRestartCopyingView`).
   The post chain's last effect over a fresh colour, with depth tests after it (the world's cel outline, the post process

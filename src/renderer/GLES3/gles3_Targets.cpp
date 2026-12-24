@@ -1690,11 +1690,12 @@ static bool R_GLES3_WindowHasStencil( void ) {
 ====================
 R_GLES3_WindowSamples / RB_GLES3_BeginWindowRead / RB_GLES3_EndWindowRead
 
-The window's own samples, asked of the window once a context. On a native driver the window carries r_multiSamples
+The window's own samples, asked of the window once a context. The window carries r_multiSamples
 (R_WindowMultiSamplesForNewDevice): the frame is drawn straight into it, its samples resolved on the tile where its
-pass ends, one pass and no frame target nor present (the Arx, Doom 3 BFG, FTEQW way). Under ANGLE it has none: ANGLE's
-multisampled window is an image of its own, resolved by a pass of its own wherever the pass is closed before the swap
-(Swappy's fence closes it), every sample stored.
+pass ends, one pass and no frame target nor present (the Arx, Doom 3 BFG, FTEQW way). Under ANGLE the multisampled window
+is an image of its own, resolved into the swapchain by the frame's pass while that is still open at the swap: nothing may
+end it before (an EGL fence does: Swappy's is made after the swap for such a window, the app's SwappyController.cpp; a
+glFenceSync does not, ContextVk::onSyncObjectInit defers it).
 
 A multisampled window cannot be read (glReadPixels, the copies: GL_INVALID_OPERATION): its readers (the save preview,
 the video capture, the screenshots) resolve the region they read into a single sampled renderbuffer, which is bound
@@ -1777,10 +1778,18 @@ void RB_GLES3_EndWindowRead( void ) {
 	gles3WindowReadPrevious = 0;
 }
 
-// whether the frame's samples are the window's own (none and none, or MSAA in a window that carries the same)
+// whether the window carries a frame of these samples: none and none, or the count the window was made for (the driver
+// may have given it more: Mali has no 2x, its window and its frame target of 2 both have 4)
+int GLimp_WindowSamplesAsked( void );	// OpenGL/gl_ContextSDL3.cpp
+
+static bool R_GLES3_WindowTakesSamples( int samples ) {
+	const int window = R_GLES3_WindowSamples();
+	return samples <= 1 ? window <= 1 : window > 1 && samples == GLimp_WindowSamplesAsked();
+}
+
 static bool R_GLES3_WindowTakesFrameSamples( void ) {
 	gles3MsaaMode_t mode;
-	return Max( R_GLES3_FrameSamples( mode ), 1 ) == Max( R_GLES3_WindowSamples(), 1 );
+	return R_GLES3_WindowTakesSamples( R_GLES3_FrameSamples( mode ) );
 }
 
 // a 3D view whose post process stages read _currentRender (glass, the heat haze): with the frame target its capture ends
@@ -1799,7 +1808,7 @@ static bool RB_GLES3_FrameTargetNeeded( const emptyCommand_t *cmds ) {
 	if ( !R_GLES3_WindowHasStencil() ) {
 		return true;
 	}
-	// MSAA in a window that carries the frame's samples (a native driver) needs no target of its own
+	// MSAA in a window that carries the frame's samples needs no target of its own
 	if ( !R_GLES3_WindowTakesFrameSamples() || tr.takingScreenshot || RB_GLES3_PostNeedsFrameTarget()
 			|| R_SoftParticlesEnabled() || R_HeatHazeDepthRejectCaptures() ) {
 		return true;
@@ -3105,8 +3114,8 @@ A frame that took its target for a view's capture of _currentRender alone (RB_GL
 drew into the window and copied out of it, the window's pass loaded again after the copy): at the capture its pass ends,
 the window takes over as for the last effect of a view (RB_GLES3_MoveFrameToWindow, no present of the frame target) and
 begins - cleared - with one draw of the frame's colour and depth. _currentRender and _currentDepth read the frame
-target's textures, which stay its own. Only with the window's samples (none, or a native driver's MSAA window of as
-many): else the restart in fresh targets keeps the frame's.
+target's textures, which stay its own. Only with the window's samples (none, or an MSAA window of as many): else the
+restart in fresh targets keeps the frame's.
 ====================
 */
 void RB_GLES3_FrameFinalCaptures( bool final ) {
@@ -3115,7 +3124,7 @@ void RB_GLES3_FrameFinalCaptures( bool final ) {
 
 static bool RB_GLES3_FrameRestartToWindow( void ) {
 	if ( !gles3FinalCaptures || !R_GLES3_FrameRestartable( true, true ) || gles3SceneActive
-			|| Max( gles3Frame.samples, 1 ) != Max( R_GLES3_WindowSamples(), 1 ) || !RB_GLES3_FrameCanMoveToWindow()
+			|| !R_GLES3_WindowTakesSamples( gles3Frame.samples ) || !RB_GLES3_FrameCanMoveToWindow()
 			|| gles3Frame.width != glConfig.vidWidth || gles3Frame.height != glConfig.vidHeight ) {
 		return false;
 	}

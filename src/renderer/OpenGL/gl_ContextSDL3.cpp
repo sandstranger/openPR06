@@ -84,6 +84,14 @@ static const renderWindowServices_t *s_glWindowServices = NULL;
 static bool s_strictSwapIntervalActive = false;
 static int s_strictSwapInterval = 0;
 static int s_strictSwapIntervalCvar = 0;
+#if defined(OPR06_GLES3)
+// The samples the window was made for, 0 without: r_multiSamples' count, which the driver may round up (Mali has no 2x
+// and makes a window of 4). The tile renderer compares its frame's samples with it (GLES3/gles3_Targets.cpp).
+static int s_glWindowSamplesAsked = 0;
+int GLimp_WindowSamplesAsked(void) {
+	return s_glWindowSamplesAsked;
+}
+#endif
 
 static int SDL3_RequestedSwapInterval() {
 #if defined(OPR06_ANDROID_RENDERER)
@@ -502,6 +510,13 @@ static int SDL3_BuildMSAASampleFallbacks(const int requestedSamples, int *fallba
 	}
 
 	for (int i = 0; i < static_cast<int>(sizeof(sampleSteps) / sizeof(sampleSteps[0])) && fallbackCount < maxFallbacks; ++i) {
+#if defined(OPR06_GLES3)
+		// the count asked, 4 where more was asked (what the phones' drivers stop at), or none: a window of fewer samples
+		// than the frame's is no use to the tile renderer, its frame target takes them all
+		if (sampleSteps[i] != normalizedSamples && sampleSteps[i] != 4 && sampleSteps[i] != 0) {
+			continue;
+		}
+#endif
 		if (sampleSteps[i] <= normalizedSamples) {
 			fallbacks[fallbackCount++] = sampleSteps[i];
 		}
@@ -799,6 +814,9 @@ bool GLimp_Init(glimpParms_t parms) {
 		static_cast<int>(sizeof(multiSampleFallbacks) / sizeof(multiSampleFallbacks[0])));
 	if (strict) multiSampleFallbacks[0] = requestedMultiSamples;
 	int selectedMultiSamples = 0;
+#if defined(OPR06_GLES3)
+	s_glWindowSamplesAsked = 0;
+#endif
 
 	renderWindowParms_t windowParms;
 	SDL3_WindowParmsFromGlimpParms(parms, windowParms);
@@ -912,11 +930,19 @@ bool GLimp_Init(glimpParms_t parms) {
 	SDL3_RecordGLContextOwner(true);
 	if (selectedMultiSamples != requestedMultiSamples) {
 		if (strict) { GLimp_Shutdown(); return false; }
+#if defined(OPR06_GLES3)
+		// the setting stays: the tile renderer's frame target takes the samples the window has not
+		common->Printf("SDL3: no window with %d samples, one with %d\n", requestedMultiSamples, selectedMultiSamples);
+#else
 		common->Printf("SDL3: r_multiSamples requested %d, using %d after context creation fallback\n", requestedMultiSamples, selectedMultiSamples);
 		r_multiSamples.SetInteger(selectedMultiSamples);
 		r_multiSamples.ClearModified();
+#endif
 		parms.multiSamples = selectedMultiSamples;
 	}
+#if defined(OPR06_GLES3)
+	s_glWindowSamplesAsked = selectedMultiSamples;
+#endif
 	SDL3_LogGLContextAttributes(requestedMultiSamples, selectedMultiSamples);
 	SDL3_RecordDisplayParameters();
 	if (strict) {

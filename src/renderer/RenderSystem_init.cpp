@@ -43,7 +43,7 @@ If you have questions concerning this license or the applicable additional terms
 #include "opr06_gpu.h"
 #include "AstcTextures.h"
 #if defined( OPR06_GLES3 )
-#include "AngleShaderCache.h"	// angle_enabled (AndroidGraphicsLayer): the window's MSAA on a native driver only
+#include "AngleShaderCache.h"	// angle_enabled, angle_framebuffer_fetch_permanent (AndroidGraphicsLayer): the window's MSAA
 #endif
 #endif
 #include "CelShading.h"
@@ -935,12 +935,19 @@ int R_WindowMultiSamplesForNewDevice( void ) {
 	// change needs no restart
 	r_windowCarriesMultisampling = false;
 #if defined( OPR06_ANDROID_RENDERER )
-	// a native driver: the window carries the samples, the frame drawn straight into it is resolved on the tile where
-	// its pass ends - one pass, no frame target and no present (GLES3/gles3_Targets.cpp, R_GLES3_WindowSamples).
-	// Not under ANGLE: its multisampled window is an image of its own, resolved by a pass of its own once Swappy's
-	// fence has closed the frame's pass before the swap, every sample stored; there the frame target keeps them
-	if ( !angle_enabled() && r_multiSamples.GetInteger() > 1 ) {
-		return r_multiSamples.GetInteger() >= 4 ? 4 : 2;
+	// the window carries the samples, the frame drawn straight into it is resolved on the tile where its pass ends - one
+	// pass, no frame target and no present (GLES3/gles3_Targets.cpp, R_GLES3_WindowSamples). Under ANGLE too: its
+	// multisampled window is an image of its own that the frame's pass resolves into the swapchain when it is still open
+	// at the swap, and Swappy's fence, which closed it before, is made after the swap for such a window (the app's
+	// AndroidGraphicsLayer/SwappyController.cpp)
+	if ( r_multiSamples.GetInteger() > 1 ) {
+		// but where ANGLE leaves the framebuffer fetch unused (R_GLES3_FramebufferFetchMode) and r_brightness / r_gamma
+		// need it: every frame goes through the frame target then, the window's samples would be drawn for nothing
+		const bool neutral = idMath::Fabs( r_brightness.GetFloat() - 1.0f ) <= 0.0001f && idMath::Fabs( r_gamma.GetFloat() - 1.0f ) <= 0.0001f;
+		if ( !neutral && angle_enabled() && angle_framebuffer_fetch_permanent() ) {
+			return 0;
+		}
+		return r_multiSamples.GetInteger();
 	}
 #endif
 	return 0;
