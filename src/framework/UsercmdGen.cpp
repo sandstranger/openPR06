@@ -84,6 +84,25 @@ static idCVar in_aimAssistYaw( "in_aimAssistYaw", "0", CVAR_SYSTEM | CVAR_FLOAT 
 	"set by the game: the yaw, in degrees per second, aim assistance adds while a stick moves" );
 static idCVar in_aimAssistPitch( "in_aimAssistPitch", "0", CVAR_SYSTEM | CVAR_FLOAT | CVAR_ROM | CVAR_NOCHEAT,
 	"set by the game: the pitch, in degrees per second, aim assistance adds while a stick moves" );
+// openPR06: DOOM 3 BFG Edition's aim adhesion (openq4::AutoAimPull). The game
+// module picks the target and publishes the turn towards it; MakeCurrent adds
+// it whatever the player aims with, touch included.
+static idCVar in_autoAim( "in_autoAim", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL,
+	"auto aim: while the player moves, the view turns gently towards the enemy near the crosshair, with touch, mouse, gyro and "
+	"controller alike; in multiplayer only where the server allows aim assistance (si_aimAssist)" );
+static idCVar in_autoAimYaw( "in_autoAimYaw", "0", CVAR_SYSTEM | CVAR_FLOAT | CVAR_ROM | CVAR_NOCHEAT,
+	"set by the game: the yaw, in degrees per second, auto aim adds" );
+static idCVar in_autoAimPitch( "in_autoAimPitch", "0", CVAR_SYSTEM | CVAR_FLOAT | CVAR_ROM | CVAR_NOCHEAT,
+	"set by the game: the pitch, in degrees per second, auto aim adds" );
+static bool Usercmd_AutoAimRate( float &yawRate, float &pitchRate ) {
+	yawRate = pitchRate = 0.0f;
+	if ( !in_autoAim.GetBool() ) {
+		return false;
+	}
+	yawRate = idMath::ClampFloat( -openq4::AUTO_AIM_MAX_RATE, openq4::AUTO_AIM_MAX_RATE, in_autoAimYaw.GetFloat() );
+	pitchRate = idMath::ClampFloat( -openq4::AUTO_AIM_MAX_RATE, openq4::AUTO_AIM_MAX_RATE, in_autoAimPitch.GetFloat() );
+	return yawRate != 0.0f || pitchRate != 0.0f;
+}
 static idCVar ui_scoreboardScrolls( "ui_scoreboardScrolls", "0", CVAR_SYSTEM | CVAR_BOOL | CVAR_ROM | CVAR_NOCHEAT,
 	"set by the game while the held scoreboard scrolls: the weapon-cycle controls and the right stick scroll it" );
 
@@ -1613,6 +1632,14 @@ void idUsercmdGenLocal::MakeCurrent( void ) {
 		viewangles[PITCH] += touch.pitch * touchZoomScale;
 #endif
 
+		// auto aim, on top of whatever turned the view; a radial selector
+		// holds the view still
+		float autoAimYaw, autoAimPitch;
+		if ( ( cmd.buttons & ( BUTTON_WEAPONWHEEL | BUTTON_QUICKCHAT ) ) == 0 && Usercmd_AutoAimRate( autoAimYaw, autoAimPitch ) ) {
+			const float usercmdSeconds = common->GetUserCmdSec();
+			AddControllerLook( autoAimYaw * usercmdSeconds, autoAimPitch * usercmdSeconds );
+		}
+
 		// check to make sure the angles haven't wrapped
 		if ( viewangles[PITCH] - oldAngles[PITCH] > 90 ) {
 			viewangles[PITCH] = oldAngles[PITCH] + 90;
@@ -2471,8 +2498,8 @@ bool idUsercmdGenLocal::GetPresentationViewAngles( float &yaw, float &pitch ) {
 idUsercmdGenLocal::PresentationLookRate
 
 Degrees per second the next usercmd would turn by from held look keys
-(AdjustAngles) and stick deflection (StickLookRate, as JoystickMove applies it
-outside the radial selectors). It reads current key and axis state without
+(AdjustAngles), stick deflection (StickLookRate, as JoystickMove applies it
+outside the radial selectors) and auto aim. It reads current key and axis state without
 consuming it.
 Called with the async lock held.
 ================
@@ -2505,6 +2532,11 @@ bool idUsercmdGenLocal::PresentationLookRate( float &yawRate, float &pitchRate )
 	if ( StickLookRate( axes, false, boostPreview, stickYawRate, stickPitchRate ) ) {
 		yawRate += stickYawRate;
 		pitchRate += stickPitchRate;
+	}
+	float autoAimYaw, autoAimPitch;
+	if ( Usercmd_AutoAimRate( autoAimYaw, autoAimPitch ) ) {
+		yawRate += autoAimYaw;
+		pitchRate += autoAimPitch;
 	}
 	return yawRate != 0.0f || pitchRate != 0.0f;
 }

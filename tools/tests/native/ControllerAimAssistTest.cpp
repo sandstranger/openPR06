@@ -148,6 +148,23 @@ static void Follow() {
 static void StickMoving() {
 	using namespace openq4;
 	// with both sticks at rest nothing is followed: the view never moves by itself
+	// Auto aim: DOOM 3 BFG Edition's numbers, 0.6 degrees * 25% a step, 60 steps a second
+	CHECK(Near(AutoAimPull(5.0f, -5.0f, 1.0f, 500.0f).yaw, 9.0) && Near(AutoAimPull(5.0f, -5.0f, 1.0f, 500.0f).pitch, -9.0));
+	CHECK(Near(AutoAimPull(0.2f, 0.0f, 1.0f, 500.0f).yaw, 3.0));
+	CHECK(AutoAimPull(0.0f, 0.0f, 1.0f, 500.0f).yaw == 0.0f);
+	CHECK(AutoAimPull(30.0f, 0.0f, 0.866f, 500.0f).yaw == 0.0f);	// 250 units beside the crosshair
+	CHECK(AutoAimPull(5.0f, 0.0f, 1.0f, 3001.0f).yaw == 0.0f && AutoAimPull(5.0f, 0.0f, -1.0f, 500.0f).yaw == 0.0f);
+	CHECK(AutoAimPull(std::nanf(""), 0.0f, 1.0f, 500.0f).yaw == 0.0f);
+	CHECK(AutoAimScore(1.0f, 1000.0f) > AutoAimScore(0.9f, 1000.0f) && AutoAimScore(1.0f, 500.0f) > AutoAimScore(1.0f, 1000.0f));
+	{	// a view 3 degrees off settles on the target and does not swing past it
+		float off = 3.0f;
+		for (int i = 0; i < 120; ++i) {
+			off -= AutoAimPull(off, 0.0f, std::cos(off * 3.14159265f / 180.0f), 500.0f).yaw / 60.0f;
+			CHECK(off >= 0.0f);
+		}
+		CHECK(off < 0.01f);
+	}
+
 	CHECK(!AimAssistStickMoving(0.0f, 0.0f, 0.0f, 0.0f));
 	CHECK(!AimAssistStickMoving(0.04f, -0.04f, 0.15f, -0.15f));
 	// the look stick at all, or the movement stick (strafing around a target)

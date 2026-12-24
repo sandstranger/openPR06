@@ -92,6 +92,7 @@ public:
 	void			CreateHealthTriggers();
 	void			UpdateHealthTriggers(int oldHealth, int currHealth);
 	int				ReactionTo( const idEntity *ent );
+	bool			IsNoCombat( void ) const { return bNoCombat; }	// openPR06: for auto aim; ReactionTo changes state
 	virtual bool	UpdateAnimationControllers( void );
 	virtual bool	ShouldTouchTrigger( idEntity* entity ) const { return fl.touchTriggers; }
 	virtual void	FlyTurn( void );

@@ -1334,4 +1334,6 @@
 	"#str_122896"	"Pourcentage de batterie au-dessous duquel les vibrations sont limitées (0 désactive)."
 	"#str_122897"	"Intensité maximale des vibrations lorsque la batterie passe sous le seuil bas."
 	"#str_122898"	"Pourcentage de batterie déclenchant une alerte manette à l'écran (0 désactive)."
+	"#str_122900"	"Visée automatique"
+	"#str_122901"	"En mouvement, la vue se tourne doucement vers l'ennemi proche du viseur. Fonctionne au tactile, à la souris, au gyroscope et à la manette."
 }

@@ -210,6 +210,7 @@ CONTROLS = [
         choice("in_touchpadMode", "#str_122135", "#str_122136", [0, 1, 2, 3], tip="#str_122550"),
         slider("in_touchpadSensitivity", "#str_122137", 0, 8, 0.1, tip="#str_122551"),
         toggle("in_touchscreen", "#str_229969", tip="#str_122895"),
+        toggle("in_autoAim", "#str_122900", tip="#str_122901"),
         heading("#str_122894"),
         slider("in_joystickLowBatteryRumbleThreshold", "#str_229970", 0, 100, 5, tip="#str_122896"),
         slider("in_joystickLowBatteryRumbleScale", "#str_229971", 0, 2, 0.05, tip="#str_122897"),

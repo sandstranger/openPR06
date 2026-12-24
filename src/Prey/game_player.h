@@ -432,6 +432,8 @@ public:
 	bool				IsVRPistolGrip( void ) const;
 	// controller aim assist (PAD-03, in_aimAssist*)
 	void				UpdateAimAssist( void );
+	// DOOM 3 BFG Edition's aim adhesion (in_autoAim*)
+	void				UpdateAutoAim( void );
 	// a pulse in the local player's controllers (or gamepad motors when flat)
 	void				VRVibrate( bool weaponHand, bool otherHand, float amplitude, int durationMsec, float direction = NAN ) const;
 

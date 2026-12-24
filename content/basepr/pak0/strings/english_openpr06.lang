@@ -1334,4 +1334,6 @@
 	"#str_122896"	"Battery percentage at or below which controller vibration is capped (0 disables)."
 	"#str_122897"	"Maximum vibration scale applied while the controller battery is at or below the low-battery threshold."
 	"#str_122898"	"Battery percentage that triggers an on-screen low-battery controller notice (0 disables)."
+	"#str_122900"	"Auto Aim"
+	"#str_122901"	"While you move, the view turns gently towards the enemy near the crosshair. Works with touch, mouse, gyro and controller."
 }

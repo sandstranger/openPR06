@@ -745,6 +745,7 @@ void hhPlayer::UpdateHud( idUserInterface *_hud ) {
 	idPlayer *aimed;
 
 	UpdateAimAssist();
+	UpdateAutoAim();
 	UpdateControllerState();
 
 	if ( !_hud ) {
@@ -2529,6 +2530,8 @@ static bool preyAimAssistEyeAxisValid = false;
 static float preyAimAssistPublishedSlow = 1.0f;
 static float preyAimAssistPublishedYaw = 0.0f;
 static float preyAimAssistPublishedPitch = 0.0f;
+static float preyAutoAimPublishedYaw = 0.0f;
+static float preyAutoAimPublishedPitch = 0.0f;
 static int preyPublishedZoomedSlow = -1;
 
 void Player_ResetAimAssist( void ) {
@@ -2538,6 +2541,8 @@ void Player_ResetAimAssist( void ) {
 	preyAimAssistPublishedSlow = 1.0f;
 	preyAimAssistPublishedYaw = 0.0f;
 	preyAimAssistPublishedPitch = 0.0f;
+	preyAutoAimPublishedYaw = 0.0f;
+	preyAutoAimPublishedPitch = 0.0f;
 	preyPublishedZoomedSlow = 0;
 	pm_isZoomed.SetInteger( 0 );
 }
@@ -3033,6 +3038,119 @@ void hhPlayer::UpdateAimAssist( void ) {
 	if ( zoomedSlow != preyPublishedZoomedSlow ) {
 		preyPublishedZoomedSlow = zoomedSlow;
 		pm_isZoomed.SetInteger( zoomedSlow );
+	}
+}
+
+/*
+================
+hhPlayer::UpdateAutoAim
+
+openPR06: the target selection of DOOM 3 BFG Edition's idAimAssist, in Prey's
+gravity frame. The engine turns the view by the published rate, whatever the
+player aims with (openq4::AutoAimPull).
+================
+*/
+void hhPlayer::UpdateAutoAim( void ) {
+	if ( gameLocal.GetLocalPlayer() != this || !gameLocal.isNewFrame ) {
+		return;
+	}
+
+	static idCVar *cvAutoAim = NULL;
+	if ( cvAutoAim == NULL ) {
+		cvAutoAim = cvarSystem->Find( "in_autoAim" );
+	}
+
+	openq4::AimAssistFollow pull;
+	if ( cvAutoAim != NULL && cvAutoAim->GetBool()
+			&& ( !gameLocal.isMultiplayer || gameLocal.serverInfo.GetInt( "si_aimAssist", "0" ) > 0 )
+			&& !spectating && !noclip && !IsDead() && !InVehicle() && !gameLocal.inCinematic && !bFrozen && !bPossessed
+			&& !ActiveGui() && focusUI == NULL
+			&& GetPhysics()->GetLinearVelocity().LengthSqr() > Square( openq4::AUTO_AIM_PLAYER_SPEED ) ) {
+		const idMat3 eyeAxis = GetEyeAxis();
+		const idVec3 eye = GetEyePosition();
+		const idVec3 forward = ( untransformedViewAngles.ToMat3() * eyeAxis )[0];
+		float bestScore = -idMath::INFINITY;
+		idVec3 bestPoint = vec3_origin;
+
+		auto visible = [&]( const idEntity *ent, const idVec3 &point ) {
+			trace_t tr;
+			gameLocal.clip.TracePoint( tr, eye, point, MASK_SHOT_BOUNDINGBOX, this );
+			return tr.fraction >= 1.0f || tr.c.entityNum == ent->entityNumber;
+		};
+
+		auto considerEntity = [&]( idEntity *ent ) {
+			if ( ent == NULL || ent == this || ent->IsHidden() || ent->health <= 0 || !ent->fl.takedamage
+					|| !ent->IsType( idActor::Type ) || ent->IsType( hhSpiritProxy::Type ) ) {
+				return;
+			}
+			idActor *actor = static_cast<idActor *>( ent );
+			if ( ent->IsType( idPlayer::Type ) ) {
+				if ( !gameLocal.isMultiplayer || static_cast<idPlayer *>( ent )->spectating
+						|| ( gameLocal.gameType == GAME_TDM && actor->team == team ) ) {
+					return;
+				}
+			} else if ( actor->team == team ) {
+				return;
+			}
+			if ( ent->IsType( idAI::Type ) && static_cast<idAI *>( ent )->GetTalkState() >= TALK_OK ) {
+				return;
+			}
+			if ( ent->IsType( hhMonsterAI::Type ) && static_cast<hhMonsterAI *>( ent )->IsNoCombat() ) {
+				return;
+			}
+
+			// the head, or just under the eyes without one
+			const idEntity *headEnt = actor->GetHead();
+			const idVec3 primary = headEnt != NULL ? headEnt->GetPhysics()->GetOrigin()
+				: actor->GetPhysics()->GetOrigin() + actor->EyeOffset() * 0.9f;
+			idVec3 toTarget = primary - eye;
+			const float distance = toTarget.Normalize();
+			const float cosine = toTarget * forward;
+			if ( distance < 1.0f || distance > openq4::AUTO_AIM_MAX_DISTANCE || cosine < 0.0f ) {
+				return;
+			}
+			const float score = openq4::AutoAimScore( cosine, distance );
+			if ( score <= bestScore ) {
+				return;
+			}
+			idVec3 point = primary;
+			if ( !visible( ent, point ) ) {
+				point = actor->GetEyePosition();
+				if ( !visible( ent, point ) ) {
+					return;
+				}
+			}
+			bestScore = score;
+			bestPoint = point;
+		};
+
+		if ( !gameLocal.isMultiplayer ) {
+			for ( idEntity *ent = gameLocal.activeEntities.Next(); ent != NULL; ent = ent->activeNode.Next() ) {
+				considerEntity( ent );
+			}
+		} else {
+			const int maxPlayers = Min( gameLocal.numClients, MAX_CLIENTS );
+			for ( int c = 0; c < maxPlayers; ++c ) {
+				considerEntity( gameLocal.entities[ c ] );
+			}
+		}
+
+		if ( bestScore > -idMath::INFINITY ) {
+			idVec3 toTarget = bestPoint - eye;
+			const idAngles direction = ( toTarget * eyeAxis.Transpose() ).ToAngles();
+			const float distance = toTarget.Normalize();
+			pull = openq4::AutoAimPull( openq4::AimAssistAngleDelta( direction.yaw, untransformedViewAngles.yaw ),
+				openq4::AimAssistAngleDelta( direction.pitch, untransformedViewAngles.pitch ), toTarget * forward, distance );
+		}
+	}
+
+	if ( pull.yaw != preyAutoAimPublishedYaw ) {
+		preyAutoAimPublishedYaw = pull.yaw;
+		cvarSystem->SetCVarFloat( "in_autoAimYaw", pull.yaw );
+	}
+	if ( pull.pitch != preyAutoAimPublishedPitch ) {
+		preyAutoAimPublishedPitch = pull.pitch;
+		cvarSystem->SetCVarFloat( "in_autoAimPitch", pull.pitch );
 	}
 }
 

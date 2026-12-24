@@ -1181,7 +1181,7 @@ static const char *const key_controllerSettings[] = {
 };
 static const char *const key_keyboardMouseSettings[] = {
 	"sensitivity", "m_pitch", "m_yaw", "m_invertLook", "m_smooth", "m_strafeSmooth", "m_strafeScale", "m_cpi", "m_filter", "m_maxMouseDelta",
-	"cl_mouseAccel", "cl_mouseAccelOffset", "cl_mouseAccelPower", "cl_mouseSensCap", "in_freeLook", "in_grabKeyboard", "in_ignoreConsoleKey",
+	"cl_mouseAccel", "cl_mouseAccelOffset", "cl_mouseAccelPower", "cl_mouseSensCap", "in_autoAim", "in_freeLook", "in_grabKeyboard", "in_ignoreConsoleKey",
 };
 
 static void Key_ResetSettings( const char *const *names, int count ) {

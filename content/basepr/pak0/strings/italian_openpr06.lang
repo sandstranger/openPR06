@@ -1334,4 +1334,6 @@
 	"#str_122896"	"Percentuale di batteria sotto la quale la vibrazione del controller viene limitata (0 disattiva)."
 	"#str_122897"	"Scala massima della vibrazione quando la batteria scende sotto la soglia bassa."
 	"#str_122898"	"Percentuale di batteria che mostra un avviso di batteria scarica a schermo (0 disattiva)."
+	"#str_122900"	"Mira automatica"
+	"#str_122901"	"Mentre ti muovi, la visuale si volge dolcemente verso il nemico vicino al mirino. Funziona con touch, mouse, giroscopio e controller."
 }

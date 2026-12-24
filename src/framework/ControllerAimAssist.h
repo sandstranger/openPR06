@@ -150,4 +150,42 @@ inline bool AimAssistStickMoving(float lookX, float lookY, float moveX, float mo
 	return std::fabs(lookX) > 0.05f || std::fabs(lookY) > 0.05f || std::fabs(moveX) > 0.2f || std::fabs(moveY) > 0.2f;
 }
 
+// Auto aim (in_autoAim): the target adhesion of DOOM 3 BFG Edition's
+// idAimAssist, with its numbers. Unlike the assistance above it does turn the
+// view towards the target, for every kind of input (touch, mouse, gyro,
+// stick), while the player is moving.
+constexpr float AUTO_AIM_MAX_DISTANCE = 3000.0f;	// game units (aa_targetMaxDistance)
+constexpr float AUTO_AIM_RADIUS = 96.0f;			// units beside the line of sight (aa_targetAdhesionRadius)
+constexpr float AUTO_AIM_MAX_STEP = 0.6f;			// degrees (aa_targetAdhesion{Yaw,Pitch}SpeedMax)
+constexpr float AUTO_AIM_MAX_SHARE = 0.25f;			// of that step (aa_targetAdhesionContributionPctMax)
+constexpr float AUTO_AIM_PLAYER_SPEED = 10.0f;		// a slower player gets none (aa_targetAdhesionPlayerSpeedThreshold)
+constexpr float AUTO_AIM_STEPS_PER_SECOND = 60.0f;	// BFG takes one step a tic, at 60 Hz
+constexpr float AUTO_AIM_MAX_RATE = AUTO_AIM_MAX_STEP * AUTO_AIM_MAX_SHARE * AUTO_AIM_STEPS_PER_SECOND;
+
+// Which target is taken: 80% how directly the view points at it (the cosine
+// of the angle to it), 20% how near it is. The highest score wins.
+inline float AutoAimScore(float cosine, float distance) {
+	return cosine * 0.8f + (1.0f - distance / AUTO_AIM_MAX_DISTANCE) * 0.2f;
+}
+
+// The turn towards the target, in degrees per second: yawOffset and
+// pitchOffset are how far the view is from it, in degrees.
+inline AimAssistFollow AutoAimPull(float yawOffset, float pitchOffset, float cosine, float distance) {
+	AimAssistFollow pull;
+	if (!std::isfinite(yawOffset) || !std::isfinite(pitchOffset) || !(cosine > 0.0f) || !(distance > 0.0f) ||
+			!(distance <= AUTO_AIM_MAX_DISTANCE)) {
+		return pull;
+	}
+	const float c = cosine > 1.0f ? 1.0f : cosine;
+	const float beside = distance * std::sqrt(1.0f - c * c);	// from the target to the line of sight
+	float share = 1.0f - beside / AUTO_AIM_RADIUS;
+	share = share < 0.0f ? 0.0f : (share > AUTO_AIM_MAX_SHARE ? AUTO_AIM_MAX_SHARE : share);
+	const auto step = [](float a) {
+		return a < -AUTO_AIM_MAX_STEP ? -AUTO_AIM_MAX_STEP : (a > AUTO_AIM_MAX_STEP ? AUTO_AIM_MAX_STEP : a);
+	};
+	pull.yaw = step(yawOffset) * share * AUTO_AIM_STEPS_PER_SECOND;
+	pull.pitch = step(pitchOffset) * share * AUTO_AIM_STEPS_PER_SECOND;
+	return pull;
+}
+
 } // namespace openq4

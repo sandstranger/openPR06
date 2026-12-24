@@ -5147,7 +5147,7 @@ static const char *const MAINMENU_RESET_GAME_CVARS[] = {
 
 // The retained page's Mouse and Controller tabs, beyond Feel's rows above.
 static const char *const MAINMENU_RESET_CONTROLS_CVARS[] = {
-	"m_invertLook", "m_cpi", "m_filter", "in_grabKeyboard", "in_ignoreConsoleKey", "pm_zoomedSlow",
+	"in_autoAim", "m_invertLook", "m_cpi", "m_filter", "in_grabKeyboard", "in_ignoreConsoleKey", "pm_zoomedSlow",
 	"in_alwaysRun", "in_toggleCrouch", "cl_mouseAccel", "cl_mouseAccelOffset", "cl_mouseAccelPower", "cl_mouseSensCap",
 	"in_joystick", "in_joystickLayout", "in_joystickSouthpaw", "in_joystickResponse", "in_aimAssist",
 	"in_joystickDeadZone", "in_joystickLookDeadZone", "in_joystickLookOuterDeadZone", "in_joystickMoveDeadZone", "in_joystickMoveOuterDeadZone",
