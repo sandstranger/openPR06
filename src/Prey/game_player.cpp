@@ -3064,8 +3064,7 @@ void hhPlayer::UpdateAutoAim( void ) {
 	if ( cvAutoAim != NULL && cvAutoAim->GetBool()
 			&& ( !gameLocal.isMultiplayer || gameLocal.serverInfo.GetInt( "si_aimAssist", "0" ) > 0 )
 			&& !spectating && !noclip && !IsDead() && !InVehicle() && !gameLocal.inCinematic && !bFrozen && !bPossessed
-			&& !ActiveGui() && focusUI == NULL
-			&& GetPhysics()->GetLinearVelocity().LengthSqr() > Square( openq4::AUTO_AIM_PLAYER_SPEED ) ) {
+			&& !ActiveGui() && focusUI == NULL ) {
 		const idMat3 eyeAxis = GetEyeAxis();
 		const idVec3 eye = GetEyePosition();
 		const idVec3 forward = ( untransformedViewAngles.ToMat3() * eyeAxis )[0];

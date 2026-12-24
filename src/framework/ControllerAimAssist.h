@@ -153,12 +153,12 @@ inline bool AimAssistStickMoving(float lookX, float lookY, float moveX, float mo
 // Auto aim (in_autoAim): the target adhesion of DOOM 3 BFG Edition's
 // idAimAssist, with its numbers. Unlike the assistance above it does turn the
 // view towards the target, for every kind of input (touch, mouse, gyro,
-// stick), while the player is moving.
+// stick). BFG gives it only to a player on the move
+// (aa_targetAdhesionPlayerSpeedThreshold); here it works standing still too.
 constexpr float AUTO_AIM_MAX_DISTANCE = 3000.0f;	// game units (aa_targetMaxDistance)
 constexpr float AUTO_AIM_RADIUS = 96.0f;			// units beside the line of sight (aa_targetAdhesionRadius)
 constexpr float AUTO_AIM_MAX_STEP = 0.6f;			// degrees (aa_targetAdhesion{Yaw,Pitch}SpeedMax)
 constexpr float AUTO_AIM_MAX_SHARE = 0.25f;			// of that step (aa_targetAdhesionContributionPctMax)
-constexpr float AUTO_AIM_PLAYER_SPEED = 10.0f;		// a slower player gets none (aa_targetAdhesionPlayerSpeedThreshold)
 constexpr float AUTO_AIM_STEPS_PER_SECOND = 60.0f;	// BFG takes one step a tic, at 60 Hz
 constexpr float AUTO_AIM_MAX_RATE = AUTO_AIM_MAX_STEP * AUTO_AIM_MAX_SHARE * AUTO_AIM_STEPS_PER_SECOND;
 

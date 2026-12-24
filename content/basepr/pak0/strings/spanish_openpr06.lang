@@ -1335,5 +1335,5 @@
 	"#str_122897"	"Escala máxima de vibración aplicada mientras la batería está bajo el umbral bajo."
 	"#str_122898"	"Porcentaje de batería que muestra un aviso de batería baja en pantalla (0 desactiva)."
 	"#str_122900"	"Apuntado automático"
-	"#str_122901"	"Al moverte, la vista gira suavemente hacia el enemigo cercano a la mira. Funciona con pantalla táctil, ratón, giroscopio y mando."
+	"#str_122901"	"La vista gira suavemente hacia el enemigo cercano a la mira. Funciona con pantalla táctil, ratón, giroscopio y mando."
 }

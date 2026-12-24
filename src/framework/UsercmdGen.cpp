@@ -88,7 +88,7 @@ static idCVar in_aimAssistPitch( "in_aimAssistPitch", "0", CVAR_SYSTEM | CVAR_FL
 // module picks the target and publishes the turn towards it; MakeCurrent adds
 // it whatever the player aims with, touch included.
 static idCVar in_autoAim( "in_autoAim", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL,
-	"auto aim: while the player moves, the view turns gently towards the enemy near the crosshair, with touch, mouse, gyro and "
+	"auto aim: the view turns gently towards the enemy near the crosshair, with touch, mouse, gyro and "
 	"controller alike; in multiplayer only where the server allows aim assistance (si_aimAssist)" );
 static idCVar in_autoAimYaw( "in_autoAimYaw", "0", CVAR_SYSTEM | CVAR_FLOAT | CVAR_ROM | CVAR_NOCHEAT,
 	"set by the game: the yaw, in degrees per second, auto aim adds" );
