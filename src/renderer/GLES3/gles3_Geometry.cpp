@@ -129,9 +129,12 @@ The streams on GL_EXT_buffer_storage
 
 Each stream one buffer mapped for good: GLES3_STREAM_FRAMES segments, a frame's writes going into its own (a memcpy and
 one glFlushMappedBufferRange of what it wrote: the user's rule for GLES uploads, as RendererUpload's frame stream - mapped
-for good on every driver, ANGLE included, flushed explicitly, never coherent memory). One fence at
-the end of a frame that wrote (R_GLES3_StreamsEndFrame, after the upload manager's own), waited on before that segment
-is written again GLES3_STREAM_FRAMES frames later - long signalled by then. A map and an unmap a write were ~2300 pairs
+for good on every driver, ANGLE included, flushed explicitly, never coherent memory). The segment moves on with the
+swap, however many command streams a frame has. For a tile GPU nothing here touches a render pass or waits: the frame's
+fence is made right after its swap, where no pass is open (R_GLES3_StreamsPresented), and is asked once, before the
+first pass of the frame that comes back to its segment (R_GLES3_StreamsBeginFrame), with no timeout and no
+GL_SYNC_FLUSH_COMMANDS_BIT. Signalled, as after GLES3_STREAM_FRAMES swaps it is: the segment is free. Not signalled: the
+streams this frame writes move into fresh buffers, the GPU reads the old ones on. A map and an unmap a write were ~2300 pairs
 of a frame's 7500 GL calls with rain outside the roadhouse (stand), the render thread's time under ANGLE. A frame that
 fills its segment moves the stream into a buffer of twice the segment (the old one deleted: the GL keeps it for the
 draws that read it).
@@ -141,9 +144,10 @@ static idCVar r_gles3PersistentStreams( "r_gles3PersistentStreams", "1", CVAR_RE
 	"the GLES3 backend's own streams (batch indexes, multi draw commands, instance rows, CPU-side vertices) persistently "
 	"mapped on GL_EXT_buffer_storage, a write flushed explicitly; 0: a map and an unmap a write (from the next context)" );
 static bool		gles3StreamsPersistent = false;
-static int		gles3StreamFrame = 0;				// the frames ended (R_GLES3_StreamsEndFrame)
+static int		gles3StreamFrame = 0;				// the frames presented that wrote (R_GLES3_StreamsPresented)
 static bool		gles3StreamFrameWrote = false;
-static bool		gles3StreamFrameRetired = false;	// the segment of this frame waited for
+static bool		gles3StreamFrameAsked = false;		// this frame's segment asked for (R_GLES3_StreamsBeginFrame)
+static bool		gles3StreamFrameBusy = false;		// the GPU may still read it: this frame writes into fresh buffers
 static GLsync	gles3StreamFences[GLES3_STREAM_FRAMES];
 
 static void R_GLES3_StreamsSetup( void ) {
@@ -151,7 +155,7 @@ static void R_GLES3_StreamsSetup( void ) {
 		gles3StreamFences[i] = NULL;
 	}
 	gles3StreamFrame = 0;
-	gles3StreamFrameWrote = gles3StreamFrameRetired = false;
+	gles3StreamFrameWrote = gles3StreamFrameAsked = gles3StreamFrameBusy = false;
 	gles3StreamsPersistent = r_gles3PersistentStreams.GetBool() && GLAD_GL_EXT_buffer_storage && glBufferStorage != NULL
 		&& glMapBufferRange != NULL && glFlushMappedBufferRange != NULL && glFenceSync != NULL && glClientWaitSync != NULL
 		&& glDeleteSync != NULL;
@@ -165,17 +169,39 @@ static void R_GLES3_StreamsSetup( void ) {
 	}
 }
 
-static void R_GLES3_StreamRetire( int slot ) {
-	GLsync fence = gles3StreamFences[slot];
+// R_ExecuteBackEndCommands' start, before any pass: whether the GPU is done with this frame's segment, asked once a frame.
+// No wait and no flush: a segment still read is left to the GPU
+void R_GLES3_StreamsBeginFrame( void ) {
+	if ( !gles3StreamsPersistent || gles3StreamFrameAsked ) {
+		return;
+	}
+	gles3StreamFrameAsked = true;
+	gles3StreamFrameBusy = false;
+	GLsync &fence = gles3StreamFences[gles3StreamFrame % GLES3_STREAM_FRAMES];
 	if ( fence == NULL ) {
 		return;
 	}
-	GLenum status = glClientWaitSync( fence, 0, 0 );
-	while ( status == GL_TIMEOUT_EXPIRED ) {
-		status = glClientWaitSync( fence, GL_SYNC_FLUSH_COMMANDS_BIT, 50000000 );
-	}
+	const GLenum status = glClientWaitSync( fence, 0, 0 );
+	gles3StreamFrameBusy = status != GL_ALREADY_SIGNALED && status != GL_CONDITION_SATISFIED;
 	glDeleteSync( fence );
-	gles3StreamFences[slot] = NULL;
+	fence = NULL;
+}
+
+// right after the swap, no pass open: the fence of the segment the frame wrote, the next frame's segment from here on
+void R_GLES3_StreamsPresented( void ) {
+	if ( !gles3StreamsPersistent ) {
+		return;
+	}
+	if ( gles3StreamFrameWrote ) {
+		GLsync &fence = gles3StreamFences[gles3StreamFrame % GLES3_STREAM_FRAMES];
+		if ( fence != NULL ) {
+			glDeleteSync( fence );
+		}
+		fence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
+		gles3StreamFrame++;
+	}
+	gles3StreamFrameWrote = false;
+	gles3StreamFrameAsked = false;
 }
 
 static void R_GLES3_BindStream( const gles3Stream_t &stream );
@@ -218,25 +244,27 @@ bool R_GLES3_PersistentStreams( void ) {
 	return gles3StreamsPersistent;
 }
 
-// the segment of the frame being drawn, its fence of GLES3_STREAM_FRAMES frames ago waited for, the frame marked as
-// writing (fenced at its end); frameId: the frame's number, another for the next frame that writes
-int R_GLES3_StreamSlot( int &frameId ) {
-	const int slot = gles3StreamFrame % GLES3_STREAM_FRAMES;
-	if ( !gles3StreamFrameRetired ) {
-		R_GLES3_StreamRetire( slot );
-		gles3StreamFrameRetired = true;
-	}
+// the segment of the frame being drawn, the frame marked as writing (fenced after its swap); frameId: the frame's number,
+// another for the next frame that writes; busy: the GPU may still read that segment of a buffer made before this frame,
+// the frame's first write wants a new buffer
+int R_GLES3_StreamSlot( int &frameId, bool &busy ) {
+	R_GLES3_StreamsBeginFrame();	// (asked already, but for a write outside the command streams)
 	gles3StreamFrameWrote = true;
 	frameId = gles3StreamFrame;
-	return slot;
+	busy = gles3StreamFrameBusy;
+	return gles3StreamFrame % GLES3_STREAM_FRAMES;
 }
 
 static int R_GLES3_StreamPersistent( gles3Stream_t &stream, const void *data, int bytes, int alignment, int reserve ) {
 	int frameId = 0;
-	const int slot = R_GLES3_StreamSlot( frameId );
-	if ( stream.frame != gles3StreamFrame ) {
-		stream.frame = gles3StreamFrame;
+	bool busy = false;
+	const int slot = R_GLES3_StreamSlot( frameId, busy );
+	if ( stream.frame != frameId ) {
+		stream.frame = frameId;
 		stream.used = 0;
+		if ( busy && stream.buffer != 0 && !R_GLES3_StreamAllocate( stream, stream.segment ) ) {
+			return -1;
+		}
 	}
 	if ( stream.buffer == 0 && !R_GLES3_StreamAllocate( stream, GLES3_STREAM_BYTES ) ) {
 		return -1;
@@ -260,23 +288,6 @@ static int R_GLES3_StreamPersistent( gles3Stream_t &stream, const void *data, in
 	glFlushMappedBufferRange( stream.target, at, bytes );
 	stream.used = offset + reserve;
 	return at;
-}
-
-// R_ExecuteBackEndCommands' end, after the upload manager's fence: the frame's segment fenced if it was written
-void R_GLES3_StreamsEndFrame( void ) {
-	if ( !gles3StreamsPersistent ) {
-		return;
-	}
-	if ( gles3StreamFrameWrote ) {
-		const int slot = gles3StreamFrame % GLES3_STREAM_FRAMES;
-		if ( gles3StreamFences[slot] != NULL ) {
-			glDeleteSync( gles3StreamFences[slot] );
-		}
-		gles3StreamFences[slot] = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
-		gles3StreamFrame++;
-	}
-	gles3StreamFrameWrote = false;
-	gles3StreamFrameRetired = false;
 }
 
 // The data in the stream of its target, bound there; its offset, -1 if it does not fit

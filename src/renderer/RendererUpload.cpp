@@ -28,13 +28,12 @@ static const int RENDERER_UPLOAD_GLES3_FRAME_BUFFERS = 4;
 static const int RENDERER_UPLOAD_MIN_MEGS = 1;
 static const int RENDERER_UPLOAD_MAX_MEGS = 128;
 static const uint64_t RENDERER_UPLOAD_INVALID_FRAME = ~static_cast<uint64_t>( 0 );
-// A slot's fence is waited in 50 ms steps until the GPU is done with the slot: its storage is rewritten right after.
-// (Doom 3 BFG gave up after 16 + 50 ms and overwrote vertex and index data the GPU could still be reading; a3dbecc0a
-// copied that, before it a glFinish drained everything.) No flush: a frame's fence goes after its swap and is flushed by
-// the next one (Presented), long before the slot comes back; one no swap followed yet (a capture's stream, a fence just
-// made for recovery) is waited for with GL_SYNC_FLUSH_COMMANDS_BIT, without which it could never signal.
-static const GLuint64 RENDERER_UPLOAD_FENCE_WAIT_NS = 50000000ull;
-static const int RENDERER_UPLOAD_FENCE_WARN_STEPS = 20;	// a warning after a second, the wait goes on
+// Mirror Doom 3's frame-fence policy: wait one frame interval, then allow a
+// longer 50 ms emergency wait; failed waits discard the sync like Doom 3.
+// Never GL_SYNC_FLUSH_COMMANDS_BIT (it ends a tile GPU's render pass) and no
+// loop: a frame's fence goes after its swap, the swaps since then have sent it.
+static const GLuint64 RENDERER_UPLOAD_FENCE_WAIT_NS = 16666666ull;
+static const GLuint64 RENDERER_UPLOAD_FENCE_EMERGENCY_WAIT_NS = 50000000ull;
 
 // buffer-name pool limits: per-frame regenerated surfaces are tens to a few
 // hundred KB, so a generous per-buffer cap keeps PurgeAll's world-sized
@@ -1288,7 +1287,6 @@ void idUploadManager::ShutdownFrameBuffers( void ) {
 		}
 		frameFences[i].frame = RENDERER_UPLOAD_INVALID_FRAME;
 		frameFences[i].completionUnknown = false;
-		frameFences[i].flushed = false;
 		publishedFenceFrames[i].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
 		if ( frameBuffers[i].vbo != 0 ) {
 			if ( frameBuffers[i].mapped != NULL ) {
@@ -1348,32 +1346,26 @@ bool idUploadManager::RetireFrameFence( int slot, uint64_t fenceFrame, uint64_t 
 
 	// Match Doom 3's two-stage per-fence wait. A timed-out or failed wait drops
 	// that sync object rather than introducing a global completion barrier.
-	// One frame interval, then 50 ms steps until the fence signals: the slot is rewritten right after, and a GPU
-	// still reading it would draw another frame's vertices and indices (garbage indices can fault a native driver).
-	// Only GL_WAIT_FAILED (an invalid sync, a lost context) ends the wait without it.
-	const auto waitFence = [&]( GLsync fence, bool flushed ) -> bool {
-		const GLbitfield flags = flushed ? 0 : GL_SYNC_FLUSH_COMMANDS_BIT;
+	// It runs before the frame's first pass: nothing of a pass is broken.
+	const auto waitFence = [&]( GLsync fence ) -> bool {
 		stats.frameFenceWaits++;
-		GLenum status = glClientWaitSync( fence, flags, RENDERER_UPLOAD_FENCE_WAIT_NS );
+		GLenum status = glClientWaitSync( fence, 0, RENDERER_UPLOAD_FENCE_WAIT_NS );
 		if ( status == GL_TIMEOUT_EXPIRED ) {
 			stats.frameFenceTimeouts++;
-			stats.frameStalls++;
-			R_RendererMetrics_AddBufferStall();
-			int steps = 1;
-			do {
-				if ( ++steps == RENDERER_UPLOAD_FENCE_WARN_STEPS ) {
-					common->Warning( "Renderer upload manager: frame %llu still on the GPU after a second; waiting on",
-						static_cast<unsigned long long>( fenceFrame ) );
-				}
-				stats.frameFenceWaits++;
-				status = glClientWaitSync( fence, flags, RENDERER_UPLOAD_FENCE_WAIT_NS );
-			} while ( status == GL_TIMEOUT_EXPIRED );
+			common->Warning( "Renderer upload manager: GPU frame fence timeout; waiting longer" );
+			stats.frameFenceWaits++;
+			status = glClientWaitSync( fence, 0, RENDERER_UPLOAD_FENCE_EMERGENCY_WAIT_NS );
 		}
 		if ( R_RendererUpload_FenceSignaled( status ) ) {
 			return true;
 		}
+		if ( status == GL_TIMEOUT_EXPIRED ) {
+			stats.frameFenceTimeouts++;
+		}
 		stats.frameFenceWaitFailures++;
-		common->Warning( "Renderer upload manager: GPU frame fence wait failed (0x%x)", status );
+		stats.frameStalls++;
+		R_RendererMetrics_AddBufferStall();
+		common->Warning( "Renderer upload manager: GPU frame fence wait failed or timed out after the extended wait" );
 		return false;
 	};
 
@@ -1384,27 +1376,27 @@ bool idUploadManager::RetireFrameFence( int slot, uint64_t fenceFrame, uint64_t 
 		}
 		frameFence.frame = RENDERER_UPLOAD_INVALID_FRAME;
 		frameFence.completionUnknown = false;
-		frameFence.flushed = false;
 		publishedFenceFrames[slot].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
 		stats.frameFencesRetired++;
 	};
 
 	if ( !receiptMatches ) {
 		// RC_NOP, r_skipBackEnd, or a failed glFenceSync can leave no trustworthy
-		// receipt. Insert a fence now, after all earlier commands in this context:
-		// waiting on it waits for everything queued so far (a drain, like glFinish),
-		// the only safe answer without the slot's own fence.
+		// receipt. The commands are in order: the fence of the first frame after
+		// this one covers it, and swaps have sent that one already. (A fence made
+		// now could signal only after a flush, and would wait for all queued work.)
 		stats.frameFenceFallbacks++;
-		common->Warning( "Renderer upload manager: missing or invalid frame fence receipt; inserting an ordered recovery fence" );
-		GLsync recoveryFence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
-		if ( recoveryFence == NULL ) {
-			stats.frameFenceSubmissionFailures++;
-			common->Warning( "Renderer upload manager: ordered recovery fence creation failed; refusing to recycle the persistent slot" );
-			return false;
+		GLsync laterFence = NULL;
+		uint64_t laterFrame = RENDERER_UPLOAD_INVALID_FRAME;
+		for ( int i = 0; i < frameBufferCount; ++i ) {
+			if ( i != slot && frameFences[i].fence != NULL && frameFences[i].frame > fenceFrame && frameFences[i].frame < laterFrame ) {
+				laterFence = frameFences[i].fence;
+				laterFrame = frameFences[i].frame;
+			}
 		}
-		// (made just now: in no command buffer the GPU got, only the flush sends it)
-		( void )waitFence( recoveryFence, false );
-		glDeleteSync( recoveryFence );
+		if ( laterFence != NULL ) {
+			( void )waitFence( laterFence );
+		}
 		clearReceipt();
 		return true;
 	}
@@ -1416,7 +1408,7 @@ bool idUploadManager::RetireFrameFence( int slot, uint64_t fenceFrame, uint64_t 
 		return true;
 	}
 
-	( void )waitFence( frameFence.fence, frameFence.flushed );
+	( void )waitFence( frameFence.fence );
 	clearReceipt();
 	return true;
 }
@@ -1499,12 +1491,11 @@ void idUploadManager::FenceFrame( int frameBufferIndex, uint64_t frameSerial ) {
 		frameFence.fence = nextFence;
 		frameFence.frame = frameSerial;
 		frameFence.completionUnknown = false;
-		frameFence.flushed = false;		// until the next swap (Presented)
 		publishedFenceFrames[frameBufferIndex].store( frameSerial, std::memory_order_release );
 		stats.frameFencesSubmitted++;
 	} else {
 		// Fence creation failure is not completion. Invalidate this receipt;
-		// the next slot acquire will insert an ordered recovery fence.
+		// the next slot acquire will wait for a later frame's fence.
 		stats.frameFenceSubmissionFailures++;
 		stats.frameStalls++;
 		R_RendererMetrics_AddBufferStall();
@@ -1516,14 +1507,6 @@ void idUploadManager::FenceFrame( int frameBufferIndex, uint64_t frameSerial ) {
 		frameFence.frame = frameSerial;
 		frameFence.completionUnknown = true;
 		publishedFenceFrames[frameBufferIndex].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
-	}
-}
-
-void idUploadManager::Presented( void ) {
-	for ( int i = 0; i < RENDERER_UPLOAD_MAX_FRAME_BUFFERS; ++i ) {
-		if ( frameFences[i].fence != NULL ) {
-			frameFences[i].flushed = true;
-		}
 	}
 }
 
@@ -1860,10 +1843,6 @@ void R_RendererUpload_FlushFrameWrites( void ) {
 
 void R_RendererUpload_FenceFrame( int frameBufferIndex, uint64_t frameSerial ) {
 	rg_uploadManager.FenceFrame( frameBufferIndex, frameSerial );
-}
-
-void R_RendererUpload_Presented( void ) {
-	rg_uploadManager.Presented();
 }
 
 bool R_RendererUpload_CanQueueGpuSkinning( void ) {

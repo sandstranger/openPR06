@@ -228,7 +228,11 @@ static int RB_GLES3_StreamLightMasksPersistent( const unsigned int *masks, int c
 		}
 	}
 	int frameId = 0;
-	const int slot = R_GLES3_StreamSlot( frameId );
+	bool busy = false;
+	const int slot = R_GLES3_StreamSlot( frameId, busy );
+	if ( busy && gles3LightMaskFrame != frameId && !RB_GLES3_LightMaskStorage( gles3LightMaskWindows ) ) {
+		return -2;	// (the GPU still reads this frame's windows of the old buffer: a new one)
+	}
 	glBindBuffer( GL_TEXTURE_BUFFER, gles3LightMaskBuffer );
 	glBindTexture( GL_TEXTURE_BUFFER, gles3LightMaskTexture );
 	int window = gles3LightMaskWindow;

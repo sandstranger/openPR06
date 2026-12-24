@@ -193,7 +193,6 @@ public:
 	void FlushFrameWrites( int frameBufferIndex );
 	// called after the frame's final draws, before swap
 	void FenceFrame( int frameBufferIndex, uint64_t frameSerial );
-	void Presented( void );
 	void CompleteUnusedFrame( int frameBufferIndex, uint64_t frameSerial );
 	// backend, first: the static buffers created and freed without GL, then the slot's frame temps
 	void BackEndFrameBegin( int frameBufferIndex );
@@ -222,8 +221,7 @@ private:
 	struct frameFenceSlot_t {
 		GLsync			fence;
 		uint64_t		frame;
-		bool			completionUnknown;	// fence creation failed; next reuse must insert an ordered recovery fence
-		bool			flushed;			// a swap came after it (Presented): in a command buffer the GPU got
+		bool			completionUnknown;	// fence creation failed; next reuse waits for a later frame's
 	};
 
 	// r_glRenderThread: the front end writes a frame's temps into its slot's CPU copy, with no GL call (the
@@ -281,8 +279,6 @@ void R_RendererUpload_FlushStagedFrame( int frameBufferIndex );
 // Publish persistent-mapped CPU writes appended since the previous flush. Call on the GL context owner before GPU use.
 void R_RendererUpload_FlushFrameWrites( void );
 void R_RendererUpload_FenceFrame( int frameBufferIndex, uint64_t frameSerial );
-// right after the swap: the frame fences made before it were flushed with it (waited for without a flush)
-void R_RendererUpload_Presented( void );
 void R_RendererUpload_CompleteUnusedFrame( int frameBufferIndex, uint64_t frameSerial );
 // GPU skinning may queue against this frame's slot when CPU-staged or persistent-mapped output is available.
 bool R_RendererUpload_CanQueueGpuSkinning( void );

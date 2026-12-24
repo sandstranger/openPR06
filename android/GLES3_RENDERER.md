@@ -64,9 +64,11 @@ It is the app's only PREY renderer: the OpenGL module, gl4es for PREY and the AR
   GL_MAP_FLUSH_EXPLICIT_BIT` and `glFlushMappedBufferRange` of the written range (6610d070: the coherent path on Mali).
 - A buffer is orphaned the classic way, `glBufferData(NULL)` then `glMapBufferRange(WRITE | UNSYNCHRONIZED)`; never
   `GL_MAP_INVALIDATE_BUFFER_BIT`, which ghosted frames on Mali (4510158d).
-- No fence at all in the frames (2026-12-18): no `glFenceSync` / `glClientWaitSync` polls or waits (a wait stalls the
-  CPU on the GPU, a `GL_SYNC_FLUSH_COMMANDS_BIT` ends the tile pass, 9d11db0c). Streams are respecified before reuse
-  (the frame upload stream's fence path is not built here), the auto exposure stays on the GPU, the checkpoint
+- Fences only between frames (2026-12-24): made after the swap, asked or waited for before the frame's first pass, never
+  with `GL_SYNC_FLUSH_COMMANDS_BIT` (it ends the tile pass, 9d11db0c) and never in a loop. The backend's own streams do
+  not wait at all: a segment the GPU still reads is left to it, the frame writes into fresh buffers
+  (`R_GLES3_StreamsBeginFrame`, `R_GLES3_StreamsPresented`). The frame upload stream (its buffer names are in the
+  frame's commands already) waits at most 16 + 50 ms, as Doom 3. The auto exposure stays on the GPU, the checkpoint
   preview's pixel pack buffer is mapped by the backend three swaps after its read (`SavePreviewCapture.cpp`: the
   game's thread makes no GL call for it). Left: the `benchmark` command and `recordVideo` (never in play).
 - No `glFlush` / `glFinish`, anywhere (a8b4a518).

@@ -1353,8 +1353,11 @@ const void	RB_SwapBuffers( const void *data ) {
 		RB_TBDR_DiscardDepthStencil();
 #endif
 	    R_SwapBuffersWithInputTiming();
-		// the upload slots' fences made before it went to the GPU with it: waited for without a flush
-		R_RendererUpload_Presented();
+#if defined( OPR06_GLES3 )
+		// the backend's streams: the frame's fence where no pass is open, the next segment
+		extern void R_GLES3_StreamsPresented( void );
+		R_GLES3_StreamsPresented();
+#endif
 	}
 }
 
@@ -1821,6 +1824,11 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 #if defined( OPR06_GL_RENDER_THREAD_MODULE ) || defined( OPR06_GLES3 ) || defined( OPENQ4_RENDERER_GL_MODULE ) || defined( OPENQ4_RENDERER_GLES_MODULE )
 	// Apply frontend uploads (or flush persistent non-coherent ranges) before any draw reads the frame slot.
 	R_RendererUpload_FlushStagedFrame( R_BackEndFrameData()->uploadFrameBuffer );
+#if defined( OPR06_GLES3 )
+	// before any pass: whether the backend streams' segment of this frame is free (no wait)
+	extern void R_GLES3_StreamsBeginFrame( void );
+	R_GLES3_StreamsBeginFrame();
+#endif
 #endif
 	if ( cmds->commandId == RC_NOP && !cmds->next ) {
 		R_RendererUpload_FenceFrame( R_BackEndFrameData()->uploadFrameBuffer,
@@ -2230,13 +2238,6 @@ void RB_ExecuteBackEndCommands( const emptyCommand_t *cmds ) {
 	// also covers offscreen/capture frames that never execute RC_SWAP_BUFFERS.
 	R_RendererUpload_FenceFrame( R_BackEndFrameData()->uploadFrameBuffer,
 		R_BackEndFrameData()->uploadFrameSerial );
-#if defined( OPR06_GLES3 )
-	{
-		// the GLES3 backend's persistently mapped streams: their own fence for what this command stream wrote
-		extern void R_GLES3_StreamsEndFrame( void );
-		R_GLES3_StreamsEndFrame();
-	}
-#endif
 
 	// stop rendering on this thread
 	R_RendererMetrics_EndGpuBackendFrame();
