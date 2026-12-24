@@ -144,7 +144,16 @@ static bool HasBoundedMessageString( const idBitMsg &msg, int maxBytesIncludingT
 }
 
 static void NormalizeVoteMapPath( const char *mapPath, idStr &normalized ) {
-	normalized = ( mapPath != NULL ) ? mapPath : "";
+	normalized = "";
+	if ( !mapPath ) {
+		return;
+	}
+	for ( const char *p = mapPath; *p; ++p ) {
+		if ( static_cast<unsigned char>( *p ) < 32 || *p == 127 || *p == '"' || *p == ';' ) {
+			return;
+		}
+	}
+	normalized = mapPath;
 	normalized.BackSlashesToSlashes();
 	normalized.StripFileExtension();
 	if ( !idStr::Icmpn( normalized.c_str(), "maps/", 5 ) ) {
@@ -2206,7 +2215,8 @@ void idMultiplayerGame::Run() {
 	CheckRespawns();
 	XmitVoiceData();
 
-	if ( nextState != INACTIVE && gameLocal.time > nextStateSwitch ) {
+	const bool switchNow = nextState != INACTIVE && gameLocal.time > nextStateSwitch;
+	if ( switchNow ) {
 		NewState( nextState );
 		nextState = INACTIVE;
 	}
@@ -2239,8 +2249,10 @@ void idMultiplayerGame::Run() {
 			break;
 		}
 		case NEXTGAME: {
-			if ( nextState == INACTIVE ) {
-				// game rotation, new map, gametype etc.
+			// Advance only on entry. The restart may sit in the command
+			// buffer for several frames, while NextMap consumes a vote or
+			// moves the rotation cursor each time it is called.
+			if ( switchNow ) {
 				if ( gameLocal.NextMap() ) {
 					cmdSystem->BufferCommandText( CMD_EXEC_APPEND, "serverMapRestart\n" );
 					return;

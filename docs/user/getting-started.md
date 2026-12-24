@@ -5,7 +5,7 @@ This guide gets openPR06 running against your copy of PREY (2006).
 **Since 0.16.0**, you can also keep all user files (configs, saves, screenshots, videos, logs, crash dumps and caches) beside openPR06 instead of in your OS profile folder by placing an empty `portable.txt` file next to the openPR06 executable, or by launching with `--portable` (or `+set fs_portable 1`). Everything is then stored under `user/` next to the executable (with regenerable caches separated in `user/cache/`). You can inspect and open every user folder, choose screenshot/video destinations, and clear regenerable caches from **Options -> Game Options -> Files & Storage** or with the `paths` and `clearCache` console commands.
 
 > [!IMPORTANT]
-> openPR06's latest release is [0.16.0, the Talon Edition](https://github.com/themuffinator/openPR06/releases/tag/v0.16.0): Windows installers and zips (x64 and ARM64), Linux `.tar.xz` archives and AppImages (x64, and an ARM64 preview), and a macOS preview for Apple silicon. You can also build it yourself from this repository. The nightly builds from April 2026 further down the Releases page predate openPR06's move onto the openQ4 engine and don't match these guides. [Release status](release-status.md) lists what works today on each platform.
+> Download [openPR06 0.16.1](https://github.com/DarkMatter-Productions/openPR06/releases/tag/v0.16.1) for Windows or Linux, or try the Apple silicon preview. If you're upgrading from 0.16.0, finish your current chapter first. The new build can't load your old saves. For multiplayer, update the server and all players together. See [release status](release-status.md) for platform details.
 
 ## What You Need
 

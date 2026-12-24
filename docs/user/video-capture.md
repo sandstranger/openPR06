@@ -41,7 +41,9 @@ In single-player and render-demo playback, openPR06 records frame-exact ticks wh
 | `avi` | Motion JPEG | Uncompressed PCM | Built-in (no external tools) |
 | `gif` | Animated GIF (max 30 fps, 480p height) | None | FFmpeg |
 
-On Windows, MP4 uses Microsoft Media Foundation (hardware-accelerated when the GPU driver provides an encoder; Windows N editions need the Media Feature Pack). Other formats use **FFmpeg**, which is not bundled: put `ffmpeg` on `PATH`, place it beside `openPR06-client_x64`, or point `com_videoFFmpeg` at it. If FFmpeg is missing for a format that needs it, openPR06 falls back to built-in Motion JPEG AVI. Run `videoEncoders` in the console to list detected encoders.
+On Windows, MP4 uses Microsoft Media Foundation. Windows N editions need the Media Feature Pack. For formats that need **FFmpeg**, put `ffmpeg` beside the game or in a directory on your system's `PATH`. You can also choose a copy at launch with `+set com_videoFFmpeg "C:\Tools\ffmpeg\bin\ffmpeg.exe"` or `+set com_videoFFmpeg /usr/bin/ffmpeg`. Use an absolute local path. The game ignores this setting in configuration files.
+
+Run `videoEncoders` in the console to check which encoders the game found. If FFmpeg is missing, formats that need it fall back to Motion JPEG AVI.
 
 ## Settings
 
@@ -66,7 +68,7 @@ Additional console variables:
 | `com_videoHardware` | `1` | Allow GPU hardware encoders (NVENC, AMF, Quick Sync, VideoToolbox) |
 | `com_videoEncoder` | `auto` | Force `mediafoundation`, `ffmpeg`, or `builtin` |
 | `com_videoPreset` | `auto` | Software H.264/HEVC preset (e.g. `veryfast`, `slow`) |
-| `com_videoFFmpeg` | empty | Path to `ffmpeg` executable or its directory |
+| `com_videoFFmpeg` | empty | Launch only. Absolute local path to `ffmpeg` or its directory |
 | `fs_videoPath` | `system` | Output root: `system`, `savepath`, or an absolute path |
 | `com_videoFolder` | `videos` | Legacy subfolder name when saving under `savepath` |
 

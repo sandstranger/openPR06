@@ -1268,14 +1268,35 @@ void idGameLocal::ClientReadSnapshot( int clientNum, int sequence, const int gam
 		}
 
 		typeInfo = idClass::GetType( typeNum );
-		if ( !typeInfo ) {
-			Error( "Unknown type number %d for entity %d with class number %d", typeNum, i, entityDefNumber );
+		// Check the wire type even for existing entities. Bots are player
+		// subclasses and may replace the initial SPAWN_PLAYER placeholder.
+		if ( !typeInfo || !typeInfo->IsType( idEntity::Type ) ||
+			 typeInfo->IsType( idPlayer::Type ) != ( i < MAX_CLIENTS ) ||
+			 typeInfo->IsType( idWorldspawn::Type ) || entityDefNumber < -1 ||
+			 entityDefNumber >= declManager->GetNumDecls( DECL_ENTITYDEF ) ) {
+			common->Warning( "ClientReadSnapshot: invalid type or definition for slot %d", i );
+			msg.MarkReadOverflowed();
+			freePendingSnapshot();
+			return;
 		}
 
 		ent = entities[i];
 
 		// if there is no entity or an entity of the wrong type
 		if ( !ent || ent->GetType()->typeNum != typeNum || ent->entityDefNumber != entityDefNumber || spawnId != spawnIds[ i ] ) {
+
+			// Resolve the same multiplayer definition as SpawnEntityDef before
+			// deleting the occupant or allowing any spawn callbacks to run.
+			if ( entityDefNumber >= 0 ) {
+				classname = declManager->DeclByIndex( DECL_ENTITYDEF, entityDefNumber, false )->GetName();
+				const idDeclEntityDef *def = FindEntityDef( classname, false );
+				if ( !def || idClass::GetClass( def->dict.GetString( "spawnclass" ) ) != typeInfo ) {
+					common->Warning( "ClientReadSnapshot: mismatched spawn class for slot %d", i );
+					msg.MarkReadOverflowed();
+					freePendingSnapshot();
+					return;
+				}
+			}
 
 			if ( i < MAX_CLIENTS && ent ) {
 				// Reliable SPAWN_PLAYER creates the ordinary player placeholder that
@@ -1304,10 +1325,6 @@ void idGameLocal::ClientReadSnapshot( int clientNum, int sequence, const int gam
 			args.Set( "name", va( "entity%d", i ) );
 
 			if ( entityDefNumber >= 0 ) {
-				if ( entityDefNumber >= declManager->GetNumDecls( DECL_ENTITYDEF ) ) {
-					Error( "server has %d entityDefs instead of %d", entityDefNumber, declManager->GetNumDecls( DECL_ENTITYDEF ) );
-				}
-				classname = declManager->DeclByIndex( DECL_ENTITYDEF, entityDefNumber, false )->GetName();
 				args.Set( "classname", classname );
 				//HUMANHEAD rww - extra error checking on client
 				if ( !SpawnEntityDef( args, &ent, true, false, true ) || !entities[i] || entities[i]->GetType()->typeNum != typeNum ) {
@@ -1361,11 +1378,12 @@ void idGameLocal::ClientReadSnapshot( int clientNum, int sequence, const int gam
 #endif
 	}
 
-	player = static_cast<idPlayer *>( entities[clientNum] );
-	if ( !player ) {
-		memset( snapshot->pvs, 0, sizeof( snapshot->pvs ) );
+	if ( msg.IsReadOverflowed() || msg.IsOverflowed() || !entities[clientNum] ||
+		 !entities[clientNum]->IsType( idPlayer::Type ) ) {
+		freePendingSnapshot();
 		return;
 	}
+	player = static_cast<idPlayer *>( entities[clientNum] );
 
 	// if prediction is off, enable local client smoothing
 	player->SetSelfSmooth( dupeUsercmds > 2 );
@@ -1665,7 +1683,8 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 		case GAME_RELIABLE_MESSAGE_SPAWN_PLAYER: {
 			int client = msg.ReadByte();
 			int spawnId = msg.ReadLong();
-			if ( client < 0 || client >= MAX_CLIENTS ) {
+			if ( msg.IsReadOverflowed() || client < 0 || client >= MAX_CLIENTS ||
+				 spawnId < 0 || spawnId >= ( 1 << ( 32 - GENTITYNUM_BITS_PLUSCENT ) ) ) {
 				common->Warning( "GAME_RELIABLE_MESSAGE_SPAWN_PLAYER: invalid client %d", client );
 				break;
 			}
@@ -1683,7 +1702,8 @@ void idGameLocal::ClientProcessReliableMessage( int clientNum, const idBitMsg &m
 		case GAME_RELIABLE_MESSAGE_DELETE_ENT: {
 			int spawnId = msg.ReadBits( 32 );
 			idEntityPtr< idEntity > entPtr;
-			if( !entPtr.SetSpawnId( spawnId ) ) {
+			if ( msg.IsReadOverflowed() || !entPtr.SetSpawnId( spawnId ) ||
+				 entPtr.GetEntityNum() >= ENTITYNUM_WORLD || entPtr.GetEntity() == world ) {
 				break;
 			}
 			delete entPtr.GetEntity();

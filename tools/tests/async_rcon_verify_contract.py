@@ -142,6 +142,12 @@ int com_frameTime = 0;	// openPR06: Prey's net menu GUI is told of status change
 @RCON_CONSTANTS@
 @HELPERS@
 struct idAsyncClient {
+	char joinPassword[128]{};
+	netadr_t joinPasswordAddress{};
+	void ForgetJoinPassword() {
+		memset( joinPassword, 0, sizeof( joinPassword ) );
+		joinPasswordAddress = {};
+	}
 	struct Port {
 		int sent = 0;
 		void SendPacket( const netadr_t &, const byte *, int ) { ++sent; }

@@ -55,6 +55,8 @@ public:
     idUserInterface* guiActive=&guiEndpoint;idUserInterface* guiTest=nullptr;
     // ui_retained home screens present only in RetainedHomeFunctionKeys; elsewhere MenuEvent keeps its legacy route.
     idUserInterface* guiRetainedHome=nullptr;idUserInterface* guiMainMenu=nullptr;
+    bool RetainedMapPickActive() const{return false;}
+    bool ProcessRetainedMapPickEvent(const sysEvent_t*){CHECK(false);return false;}
     bool RetainedHomeInputBlocked() const{return false;}
     // The Single Player sub-page change is covered by the retained screens suite.
     bool RetainedSubpageEvent(const sysEvent_t*){return false;}

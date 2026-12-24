@@ -313,7 +313,6 @@ const char *r_rendererBenchmarkPresetArgs[] = { "low", "baseline", "modern", "hi
 const char *r_multiSamplesArgs[] = { "0", "2", "4", "8", "16", NULL };
 
 idCVar r_inhibitFragmentProgram( "r_inhibitFragmentProgram", "0", CVAR_RENDERER | CVAR_BOOL, "ignore the fragment program extension" );
-idCVar r_glDriver( "r_glDriver", "", CVAR_RENDERER, "\"opengl32\", etc." );
 idCVar r_useLightPortalFlow( "r_useLightPortalFlow", "1", CVAR_RENDERER | CVAR_BOOL, "use a more precise area reference determination" );
 // Where multisample textures are missing (Apple's OpenGL 2.1 context) the
 // window is the only MSAA there is, so that platform keeps it by default.

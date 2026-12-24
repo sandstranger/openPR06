@@ -8,7 +8,11 @@ default. It replaces the legacy idTech 4 packet, which sent the administration
 password verbatim over UDP. Gameplay, server discovery, the connection
 handshake's wire layout and the retail PREY asset format are unchanged.
 
-## Configure a strong password
+## Joining a password-protected server
+
+Enter the join password when the game asks for it. The client can retry the same address and port during that connection. If you disconnect or choose another server, you'll need to enter the password again. Use a different password for server administration.
+
+## Remote console access
 
 Set the same password on the server and on the administrator's client:
 

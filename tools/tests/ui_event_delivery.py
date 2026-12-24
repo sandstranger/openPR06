@@ -100,6 +100,11 @@ struct idSessionLocal {
     void UpdateRetainedLoadingHold() {}
     void UpdateRetainedMultiplayer() {}
     void RetainedMultiplayerFrameEvent() {}
+    void UpdateRetainedMapPick() {}
+    void RetainedMapPickFrameEvent() {}
+    idUserInterface* guiRetainedMapPick=nullptr;
+    bool RetainedMapPickActive() const { return false; }
+    void HandleRetainedMapPickRequest(idUserInterface*,const char*) { assert(false); }
     bool RetainedMultiplayerCovers() const { return false; }
     void HandleRetainedMultiplayerRequest(idUserInterface*,const char*) { assert(false); }
     void HandleGameMenuReturn(const char*) { assert(false); }

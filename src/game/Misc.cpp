@@ -95,10 +95,11 @@ bool idPlayerStart::ClientReceiveEvent( int event, int time, const idBitMsg &msg
 	switch( event ) {
 		case EVENT_TELEPORTPLAYER: {
 			entityNumber = msg.ReadBits( GENTITYNUM_BITS );
-			idPlayer *player = static_cast<idPlayer *>( gameLocal.entities[entityNumber] );
-			if ( player != NULL && player->IsType( idPlayer::Type ) ) {
-				Event_TeleportPlayer( player );
+			if ( msg.IsReadOverflowed() || entityNumber < 0 || entityNumber >= MAX_CLIENTS ||
+				 !openPR06_EntityIsType( entityNumber, idPlayer::Type ) ) {
+				return false;
 			}
+			Event_TeleportPlayer( static_cast<idPlayer *>( gameLocal.entities[entityNumber] ) );
 			return true;
 		}
 		default: {

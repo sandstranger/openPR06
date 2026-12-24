@@ -1,10 +1,14 @@
 # Unreleased openPR06 changes
 
-This file collects openPR06 changes that are not in a release yet, for curation into the next release's notes. It promises no version or date. Published releases have their own curated notes: [0.15.0, the First Contact Edition](v0.15.0.md) (22 November 2026) and [0.16.0, the Talon Edition](v0.16.0.md) (15 December 2026). The entries those notes were curated from are kept below. [v0.0.1.md](v0.0.1.md) is the unreleased draft that described the rebase onto the openQ4 engine as of August 2026. The nightly builds on the Releases page date from April 2026, before the rebase, and contain none of this.
+Changes since the latest release go here. See the published notes for [0.16.1](v0.16.1.md), [0.16.0, the Talon Edition](v0.16.0.md) and [0.15.0, the First Contact Edition](v0.15.0.md).
 
 Engine changes merged from openQ4 are listed in openQ4's own release notes. They are inherited, not yet checked against PREY, until the [rebase status ledger](../prey-rebase/status-ledger.md) records evidence for them.
 
-## Since 0.16.0
+## Since 0.16.1
+
+## 0.16.1
+
+See the [release notes](v0.16.1.md) for the security fixes, MultiPrey changes and upgrade instructions.
 
 - **Empty dedicated servers pause map simulation and POSIX async threads stop polling every millisecond (#109).** When no clients are connected (`SCS_PUREWAIT` or higher), no bots are configured or active (`bot_minPlayers`, `g_artificialPlayerCount`, `g_artificialPlayersActive`), and no multiview demo is recording, a dedicated server now waits on the network socket for up to 100 ms per pass instead of ticking an empty map at 60 Hz, keeping `serverTime` advancing for heartbeats, timeouts, and immediate OOB `getInfo` replies while discarding idle elapsed time before joins or RCON so players never fast-forward an empty map. Linux and macOS async threads now sleep until just before the next tic (`openQ4_GetAsyncThreadSleepMsec()`, with overflow-safe clock-wrap and timescale clamping; `com_preciseTic 0` retains the 1 ms poll), cutting idle server CPU to under 1% while keeping automatic bot filling and queries responsive. Checked by `tools/tests/async_dedicated_idle_contract.py` and `tools/tests/android_async.py`.
 - **Starting directly into a mod keeps the player's settings.** `openPR06Config.cfg` is always written to `fs_savepath/basepr/`, but startup config probing, loading, and legacy filename case migration previously looked under `fs_savepath/<fs_game>/`. Launching straight into a mod (`+set fs_game <mod>`) now reads from the settings directory where the config is written instead of falling back to defaults and overwriting `basepr/openPR06Config.cfg`.

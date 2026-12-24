@@ -518,7 +518,9 @@ bool mpMapCycle::NormalizeMapToken( const char *path, char out[ MP_MAPCYCLE_TOKE
 	char buffer[ MP_MAPCYCLE_TOKEN_BYTES + 16 ];
 	int length = 0;
 	for ( const char *cursor = path; *cursor != '\0'; ++cursor ) {
-		if ( length >= static_cast<int>( sizeof( buffer ) ) - 1 ) {
+		// Validate the whole input before discarding the file extension.
+		if ( static_cast<unsigned char>( *cursor ) < 32 || *cursor == 127 ||
+			 *cursor == '"' || *cursor == ';' || length >= static_cast<int>( sizeof( buffer ) ) - 1 ) {
 			return false;
 		}
 		buffer[ length++ ] = ( *cursor == '\\' ) ? '/' : *cursor;

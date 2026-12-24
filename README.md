@@ -27,7 +27,7 @@ openPR06 replaces PREY's engine and game binaries with its own: a GPL engine bui
 > openPR06 does **not** include any PREY game data. You need your own copy of PREY (2006), from the original discs or another legitimate source.
 
 > [!IMPORTANT]
-> openPR06 is in **early development**. The latest release is [0.16.0, the Talon Edition](https://github.com/themuffinator/openPR06/releases/tag/v0.16.0), after the first, [0.15.0, the First Contact Edition](https://github.com/themuffinator/openPR06/releases/tag/v0.15.0). Representative campaign maps, the deathwalk, save/load and a two-client multiplayer session have been played on it, but full campaign completion and multiplayer parity aren't claimed. See [release status](docs/user/release-status.md).
+> [openPR06 0.16.1](https://github.com/DarkMatter-Productions/openPR06/releases/tag/v0.16.1) is the latest release. **Update before your next MultiPrey match.** If you're playing the campaign, finish your chapter first. Saves from 0.16.0 won't load in 0.16.1. The project is still in early development. See [release status](docs/user/release-status.md) for what we've tested.
 
 ## Quick start
 
@@ -39,7 +39,7 @@ openPR06 replaces PREY's engine and game binaries with its own: a GPL engine bui
 > [!TIP]
 > Don't copy retail `.pk4` files into `basepr/`. That folder is for openPR06's own files.
 
-To build it yourself instead, follow [BUILDING.md](BUILDING.md); the staged package lands in `.install/`. The nightly builds from April 2026 further down the [Releases page](https://github.com/themuffinator/openPR06/releases) predate openPR06's move onto the openQ4 engine; use 0.16.0 or later.
+To build it yourself instead, follow [BUILDING.md](BUILDING.md); the staged package lands in `.install/`. The nightly builds from April 2026 further down the [Releases page](https://github.com/themuffinator/openPR06/releases) predate openPR06's move onto the openQ4 engine; use 0.16.1 or later.
 
 ## Features
 

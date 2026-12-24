@@ -1400,6 +1400,7 @@ struct pack_t {
 	idStr	pakFilename;
 	int		checksum;
 	int		numfiles;
+	bool trustedCommands = false;
 };
 '''
 

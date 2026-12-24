@@ -948,6 +948,10 @@ int main() {
 	CHECK( std::strcmp( norm.c_str(), "game/dmshuttle2" ) == 0, "normalize backslashes and uppercase MAPS/" );
 	NormalizeVoteMapPath( "game/dmshuttle2", norm );
 	CHECK( std::strcmp( norm.c_str(), "game/dmshuttle2" ) == 0, "preserve canonical path" );
+	for ( const char *invalid : { "game/dmshuttle2.map\n", "game/dmshuttle2.m;ap", "game/dmshuttle2.ma\"p" } ) {
+		NormalizeVoteMapPath( invalid, norm );
+		CHECK( norm.Length() == 0, "reject malformed map paths before stripping extensions" );
+	}
 	NormalizeVoteMapPath( nullptr, norm );
 	CHECK( norm.Length() == 0, "null map path yields empty" );
 

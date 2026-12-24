@@ -131,6 +131,8 @@ struct idSessionLocal {
     idUserInterface* guiRetainedSettingsPage=nullptr;
     void UpdateRetainedLoadingHold() {}
     void RetainedMultiplayerFrameEvent() {}
+    void UpdateRetainedMapPick() {}
+    void RetainedMapPickFrameEvent() {}
     void DispatchCommand(idUserInterface* gui,const char* command) {
         assert(gui && !gui->retired && command && *command);
         ++dispatches;

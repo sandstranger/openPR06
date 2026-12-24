@@ -56,6 +56,11 @@ hhGameLocal					gameLocal;
 //#endif
 idGame *					game = &gameLocal;	// statically pointed at an idGameLocal
 
+bool openPR06_EntityIsType( int index, const idTypeInfo &type ) {
+	const idEntity *entity = openPR06_GetEntity( index );
+	return entity && entity->IsType( type );
+}
+
 int openPR06_GetSpawnIdForEntity( const idEntity *ent ) {
 	if ( ent == NULL ) {
 		return 0;
@@ -4068,7 +4073,7 @@ void idGameLocal::RegisterEntity( idEntity *ent ) {
 	if (ent->fl.clientEntity) {
 		int clientIndex = MAX_GENTITIES;
 		if ( !spawnArgs.GetInt( "spawn_entnum", "0", spawn_entnum ) ) {
-			while( entities[clientIndex] && clientIndex < (MAX_GENTITIES+MAX_CENTITIES) ) {
+			while ( clientIndex < ( MAX_GENTITIES + MAX_CENTITIES ) && entities[clientIndex] ) {
 				clientIndex++;
 			}
 			if ( clientIndex >= (MAX_GENTITIES+MAX_CENTITIES) ) {
@@ -4084,7 +4089,7 @@ void idGameLocal::RegisterEntity( idEntity *ent ) {
 	{
 	//END HUMANHEAD
 		if ( !spawnArgs.GetInt( "spawn_entnum", "0", spawn_entnum ) ) {
-			while( entities[firstFreeIndex] && firstFreeIndex < ENTITYNUM_MAX_NORMAL ) {
+			while ( firstFreeIndex < ENTITYNUM_MAX_NORMAL && entities[firstFreeIndex] ) {
 				firstFreeIndex++;
 			}
 			if ( firstFreeIndex >= ENTITYNUM_MAX_NORMAL ) {

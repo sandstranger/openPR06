@@ -1,8 +1,8 @@
 # Release status
 
-**The latest release is [0.16.0, the Talon Edition](https://github.com/themuffinator/openPR06/releases/tag/v0.16.0)**,
-after openPR06's first, [0.15.0, the First Contact Edition](https://github.com/themuffinator/openPR06/releases/tag/v0.15.0).
-Status checked on 15 December 2026.
+**[openPR06 0.16.1](https://github.com/DarkMatter-Productions/openPR06/releases/tag/v0.16.1) is the latest release.** It includes security fixes for multiplayer. Update your client and server together before playing online.
+
+If you're playing the campaign in 0.16.0, finish your current chapter before switching. Version 0.16.1 can't load saves from earlier builds.
 
 The nightly builds from April 2026 further down the
 [Releases page](https://github.com/themuffinator/openPR06/releases) predate

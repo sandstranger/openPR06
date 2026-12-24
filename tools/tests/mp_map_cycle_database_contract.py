@@ -30,6 +30,9 @@ static void TestMapCycle(void) {
     assert(mpMapCycle::NormalizeMapToken("maps\\game\\dmroadhouse.map", tok));
     assert(strcmp(tok, "game/dmroadhouse") == 0);
     assert(!mpMapCycle::NormalizeMapToken("../evil", tok));
+    assert(!mpMapCycle::NormalizeMapToken("game/dmsphere.m;ap", tok));
+    assert(!mpMapCycle::NormalizeMapToken("game/dmsphere.map\n", tok));
+    assert(!mpMapCycle::NormalizeMapToken("game/dmsphere.ma\"p", tok));
 
     // Slug sanitization blocks reserved Windows device names.
     char slug[MP_MAPCYCLE_NAME_BYTES];
@@ -216,6 +219,11 @@ def check_static_contracts() -> list[str]:
     for verb in ("createCycleAdd", "createCycleStepApply", "createCycleSave", "createCyclePreset", "mpPickArena0", "mpPreyQueueSelected"):
         if f'"{verb}"' not in retained_cpp:
             failures.append(f"UserInterfaceRetained.cpp missing allowlisted verb: {verb}")
+
+    multiplayer = (ROOT / "src/game/MultiplayerGame.cpp").read_text(encoding="utf-8")
+    transition = multiplayer.split("case NEXTGAME: {", 1)[1].split("case WARMUP:", 1)[0]
+    if not re.search(r"if\s*\( switchNow \)\s*\{\s*if \( gameLocal.NextMap\(\) \)", transition):
+        failures.append("map rotation must advance only on the transition into NEXTGAME")
 
     return failures
 

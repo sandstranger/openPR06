@@ -251,6 +251,7 @@ private:
 
 int						openPR06_GetSpawnId( int index );
 idEntity *				openPR06_GetEntity( int index );
+bool					openPR06_EntityIsType( int index, const idTypeInfo &type );
 int						openPR06_GetSpawnIdForEntity( const idEntity *ent );
 
 template< class type >
@@ -392,7 +393,9 @@ ID_INLINE bool idEntityPtr<type>::SetSpawnId( int id ) {
 		return false;
 	}
 	//HUMANHEAD rww - take cent bits into account
-	if ( ( id >> GENTITYNUM_BITS_PLUSCENT ) == openPR06_GetSpawnId( id & ( ( 1 << GENTITYNUM_BITS_PLUSCENT ) - 1 ) ) ) {
+	const int index = id & ( ( 1 << GENTITYNUM_BITS_PLUSCENT ) - 1 );
+	if ( ( id >> GENTITYNUM_BITS_PLUSCENT ) == openPR06_GetSpawnId( index ) &&
+		 openPR06_EntityIsType( index, type::Type ) ) {
 		spawnId = id;
 		return true;
 	}

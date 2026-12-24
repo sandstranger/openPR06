@@ -2835,6 +2835,11 @@ doom set test blah + map test
 #define		MAX_CONSOLE_LINES	64
 int			com_numConsoleLines;
 idCmdArgs	com_consoleLines[MAX_CONSOLE_LINES];
+
+// Keep native program selection separate from the mutable CVar registry.
+// Only the original process arguments can supply an override.
+static idStr com_launchFFmpeg;
+const char *Com_LaunchFFmpeg() { return com_launchFFmpeg.c_str(); }
 static bool	com_droppedStartupCommands = false;
 
 int Com_GetNumStartupCommandLines( void ) {
@@ -9799,6 +9804,14 @@ void idCommonLocal::Init( int argc, const char **argv, const char *cmdline ) {
 			argv = args.GetArgs( &argc );
 		}
 		ParseCommandLine( argc, argv );
+		com_launchFFmpeg.Clear();
+		for ( int i = 0; i < com_numConsoleLines; ++i ) {
+			const idCmdArgs &line = com_consoleLines[i];
+			if ( line.Argc() == 3 && !idStr::Icmp( line.Argv(0), "set" ) &&
+				 !idStr::Icmp( line.Argv(1), "com_videoFFmpeg" ) ) {
+				com_launchFFmpeg = line.Argv(2);
+			}
+		}
 
 		// init console command system
 		cmdSystem->Init();

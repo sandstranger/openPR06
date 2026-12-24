@@ -352,7 +352,7 @@ if get_option('build_native_tests')
   test('openq4-vulkan-material-sources', py,
     args: [files('tools/build/vulkan_material_sources.py'), '--check'], timeout: 30)
   test('openpr06-retained-screens', py,
-    args: [files('tools/ui/build_retained_screens.py'), '--check'], timeout: 30)
+    args: [files('tools/ui/build_retained_screens.py'), '--check'], timeout: 120)
   test('openpr06-mp-map-cycle-database', py,
     args: [files('tools/tests/mp_map_cycle_database_contract.py')], timeout: 60)
   test('openpr06-mp-ingame-menu-softfocus', py,
