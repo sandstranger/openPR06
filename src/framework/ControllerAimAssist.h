@@ -157,7 +157,7 @@ inline bool AimAssistStickMoving(float lookX, float lookY, float moveX, float mo
 // (aa_targetAdhesionPlayerSpeedThreshold); here it works standing still too.
 constexpr float AUTO_AIM_MAX_DISTANCE = 3000.0f;	// game units (aa_targetMaxDistance)
 constexpr float AUTO_AIM_MAX_SHARE = 0.25f;			// of that step (aa_targetAdhesionContributionPctMax)
-constexpr float AUTO_AIM_STEPS_PER_SECOND = 60.0f;	// BFG takes one step a tic, at 60 Hz
+constexpr float AUTO_AIM_STEPS_PER_SECOND = 60.0f;	// BFG takes one step a frame, at 60 Hz
 constexpr float AUTO_AIM_MAX_RATE = 45.0f;			// degrees per second, the high level's
 
 // The strengths of AimAssistStrength. Low is BFG's own; the others turn faster

@@ -3068,7 +3068,8 @@ void hhPlayer::UpdateAutoAim( void ) {
 
 	openq4::AimAssistFollow pull;
 	if ( level.step > 0.0f
-			&& !spectating && !noclip && !IsDead() && !InVehicle() && !gameLocal.inCinematic && !bFrozen && !bPossessed
+			&& !spectating && !noclip && !IsDead() && !InVehicle() && !gameLocal.inCinematic && !InCinematic()
+			&& !guiWantsControls.IsValid() && !bFrozen && !bPossessed
 			&& !ActiveGui() && focusUI == NULL ) {
 		const idMat3 eyeAxis = GetEyeAxis();
 		const idVec3 eye = GetEyePosition();
