@@ -3092,18 +3092,10 @@ static void R_BenchmarkFinish( void ) {
 	extern void VK_Device_WaitIdleForTiming( void );
 	VK_Device_WaitIdleForTiming();
 #elif defined( OPR06_GLES3 )
-	// the tile renderer has no glFinish: the benchmark (a console command, never a frame of play) waits on a fence
-	// for the GPU work it times, five seconds at most
-	GLsync fence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
-	if ( fence != NULL ) {
-		for ( int wait = 0; wait < 50; wait++ ) {
-			const GLenum result = glClientWaitSync( fence, GL_SYNC_FLUSH_COMMANDS_BIT, 100000000ull );
-			if ( result != GL_TIMEOUT_EXPIRED ) {
-				break;
-			}
-		}
-		glDeleteSync( fence );
-	}
+	// The tile renderer never waits for the GPU, in a benchmark either: a fence waited for with
+	// GL_SYNC_FLUSH_COMMANDS_BIT is a glFinish under another name (the frame's passes are cut, the CPU stalls on
+	// the GPU). Every frame of the benchmark ends in a swap, which holds the CPU back when the GPU is behind: the
+	// samples are the rate frames are presented at.
 #else
 	glFinish();
 #endif

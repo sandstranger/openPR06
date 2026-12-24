@@ -368,6 +368,18 @@ int RB_PollVideoFrame( renderVideoFrame_t &frame, bool wait ) {
 	if ( videoCount == 0 ) return -1;
 	const int index = videoHead;
 	if ( videoSlots[index].state == 1 ) {
+#if defined( OPR06_GLES3 )
+		// The tile renderer only asks the fence: no timeout, and never GL_SYNC_FLUSH_COMMANDS_BIT (a flush ends
+		// the frame's render pass, a timed wait stalls the CPU on the GPU). wait - the recording stops, or every
+		// read of the ring is in flight - takes the oldest read at once: mapping its buffer below waits for that
+		// read alone, as a read into memory does.
+		const GLenum result = glClientWaitSync( videoSlots[index].fence, 0, 0 );
+		if ( result == GL_TIMEOUT_EXPIRED && !wait ) return 0;
+		if ( result == GL_WAIT_FAILED ) {
+			RB_ReleaseVideoFrame();
+			return -1;
+		}
+#else
 		const GLenum result = glClientWaitSync( videoSlots[index].fence, wait ? GL_SYNC_FLUSH_COMMANDS_BIT : 0,
 			wait ? (GLuint64)2000000000ULL : 0 );
 		if ( result == GL_TIMEOUT_EXPIRED ) return wait ? -1 : 0;
@@ -375,6 +387,7 @@ int RB_PollVideoFrame( renderVideoFrame_t &frame, bool wait ) {
 			RB_ReleaseVideoFrame();
 			return -1;
 		}
+#endif
 		GLint oldBuffer = 0;
 		glGetIntegerv( GL_PIXEL_PACK_BUFFER_BINDING, &oldBuffer );
 		glBindBufferARB( GL_PIXEL_PACK_BUFFER_ARB, videoSlots[index].buffer );
