@@ -156,11 +156,34 @@ inline bool AimAssistStickMoving(float lookX, float lookY, float moveX, float mo
 // stick). BFG gives it only to a player on the move
 // (aa_targetAdhesionPlayerSpeedThreshold); here it works standing still too.
 constexpr float AUTO_AIM_MAX_DISTANCE = 3000.0f;	// game units (aa_targetMaxDistance)
-constexpr float AUTO_AIM_RADIUS = 96.0f;			// units beside the line of sight (aa_targetAdhesionRadius)
-constexpr float AUTO_AIM_MAX_STEP = 0.6f;			// degrees (aa_targetAdhesion{Yaw,Pitch}SpeedMax)
 constexpr float AUTO_AIM_MAX_SHARE = 0.25f;			// of that step (aa_targetAdhesionContributionPctMax)
 constexpr float AUTO_AIM_STEPS_PER_SECOND = 60.0f;	// BFG takes one step a tic, at 60 Hz
-constexpr float AUTO_AIM_MAX_RATE = AUTO_AIM_MAX_STEP * AUTO_AIM_MAX_SHARE * AUTO_AIM_STEPS_PER_SECOND;
+constexpr float AUTO_AIM_MAX_RATE = 45.0f;			// degrees per second, the high level's
+
+// The strengths of AimAssistStrength. Low is BFG's own; the others turn faster
+// and reach wider. The share stays the same, so none swings past the target.
+struct AutoAimLevel {
+	float step = 0.0f;		// degrees (aa_targetAdhesion{Yaw,Pitch}SpeedMax); 0 = off
+	float radius = 0.0f;	// units beside the line of sight (aa_targetAdhesionRadius)
+};
+
+inline AutoAimLevel AutoAimForStrength(int strength) {
+	AutoAimLevel level;
+	switch (strength) {
+		case AIM_ASSIST_LOW:		// 9 degrees per second
+			level.step = 0.6f; level.radius = 96.0f;
+			break;
+		case AIM_ASSIST_STANDARD:	// 22.5
+			level.step = 1.5f; level.radius = 128.0f;
+			break;
+		case AIM_ASSIST_HIGH:		// 45
+			level.step = 3.0f; level.radius = 160.0f;
+			break;
+		default:
+			break;
+	}
+	return level;
+}
 
 // Which target is taken: 80% how directly the view points at it (the cosine
 // of the angle to it), 20% how near it is. The highest score wins.
@@ -170,18 +193,18 @@ inline float AutoAimScore(float cosine, float distance) {
 
 // The turn towards the target, in degrees per second: yawOffset and
 // pitchOffset are how far the view is from it, in degrees.
-inline AimAssistFollow AutoAimPull(float yawOffset, float pitchOffset, float cosine, float distance) {
+inline AimAssistFollow AutoAimPull(const AutoAimLevel &level, float yawOffset, float pitchOffset, float cosine, float distance) {
 	AimAssistFollow pull;
-	if (!std::isfinite(yawOffset) || !std::isfinite(pitchOffset) || !(cosine > 0.0f) || !(distance > 0.0f) ||
+	if (!(level.step > 0.0f) || !std::isfinite(yawOffset) || !std::isfinite(pitchOffset) || !(cosine > 0.0f) || !(distance > 0.0f) ||
 			!(distance <= AUTO_AIM_MAX_DISTANCE)) {
 		return pull;
 	}
 	const float c = cosine > 1.0f ? 1.0f : cosine;
 	const float beside = distance * std::sqrt(1.0f - c * c);	// from the target to the line of sight
-	float share = 1.0f - beside / AUTO_AIM_RADIUS;
+	float share = 1.0f - beside / level.radius;
 	share = share < 0.0f ? 0.0f : (share > AUTO_AIM_MAX_SHARE ? AUTO_AIM_MAX_SHARE : share);
-	const auto step = [](float a) {
-		return a < -AUTO_AIM_MAX_STEP ? -AUTO_AIM_MAX_STEP : (a > AUTO_AIM_MAX_STEP ? AUTO_AIM_MAX_STEP : a);
+	const auto step = [&level](float a) {
+		return a < -level.step ? -level.step : (a > level.step ? level.step : a);
 	};
 	pull.yaw = step(yawOffset) * share * AUTO_AIM_STEPS_PER_SECOND;
 	pull.pitch = step(pitchOffset) * share * AUTO_AIM_STEPS_PER_SECOND;

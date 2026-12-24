@@ -3060,9 +3060,14 @@ void hhPlayer::UpdateAutoAim( void ) {
 		cvAutoAim = cvarSystem->Find( "in_autoAim" );
 	}
 
+	int strength = cvAutoAim != NULL ? cvAutoAim->GetInteger() : 0;
+	if ( gameLocal.isMultiplayer ) {
+		strength = openq4::AimAssistAllowed( strength, gameLocal.serverInfo.GetInt( "si_aimAssist", "0" ) );
+	}
+	const openq4::AutoAimLevel level = openq4::AutoAimForStrength( strength );
+
 	openq4::AimAssistFollow pull;
-	if ( cvAutoAim != NULL && cvAutoAim->GetBool()
-			&& ( !gameLocal.isMultiplayer || gameLocal.serverInfo.GetInt( "si_aimAssist", "0" ) > 0 )
+	if ( level.step > 0.0f
 			&& !spectating && !noclip && !IsDead() && !InVehicle() && !gameLocal.inCinematic && !bFrozen && !bPossessed
 			&& !ActiveGui() && focusUI == NULL ) {
 		const idMat3 eyeAxis = GetEyeAxis();
@@ -3138,7 +3143,7 @@ void hhPlayer::UpdateAutoAim( void ) {
 			idVec3 toTarget = bestPoint - eye;
 			const idAngles direction = ( toTarget * eyeAxis.Transpose() ).ToAngles();
 			const float distance = toTarget.Normalize();
-			pull = openq4::AutoAimPull( openq4::AimAssistAngleDelta( direction.yaw, untransformedViewAngles.yaw ),
+			pull = openq4::AutoAimPull( level, openq4::AimAssistAngleDelta( direction.yaw, untransformedViewAngles.yaw ),
 				openq4::AimAssistAngleDelta( direction.pitch, untransformedViewAngles.pitch ), toTarget * forward, distance );
 		}
 	}

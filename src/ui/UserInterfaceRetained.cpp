@@ -483,7 +483,7 @@ const PlayerSetting* FindPlayerSetting(const std::string& cvar) {
 		// The stock GAME OPTIONS page, in its order (mouse and controller
 		// now on CONTROLS).
 		// openPR06: Prey's ui_autoSwitch is a Boolean, where Quake 4's took 0 to 2.
-		{"in_autoAim",{1}},{"in_freeLook",{1}},{"ui_autoReload",{1}},{"ui_autoSwitch",{1}},{"in_toggleZoom",{1}},{"pm_zoomedSlow",{0,1,100,true}},
+		{"in_autoAim",{0,0,3,true,{},{0,1,2,3}}},{"in_freeLook",{1}},{"ui_autoReload",{1}},{"ui_autoSwitch",{1}},{"in_toggleZoom",{1}},{"pm_zoomedSlow",{0,1,100,true}},
 		{"g_decals",{1}},{"ui_showGun",{1}},{"g_simpleItems",{0,0,5,true,{},{0,1,2,3,4,5}}},
 		{"m_pitch",{2,0,0,false,{"0.022","-0.022"}}},{"m_invertLook",{0,0,3,true,{},{0,1,2,3}}},{"m_smooth",{0,1,8,true}},
 		{"in_grabKeyboard",{1}},{"in_ignoreConsoleKey",{1}},

@@ -87,16 +87,16 @@ static idCVar in_aimAssistPitch( "in_aimAssistPitch", "0", CVAR_SYSTEM | CVAR_FL
 // openPR06: DOOM 3 BFG Edition's aim adhesion (openq4::AutoAimPull). The game
 // module picks the target and publishes the turn towards it; MakeCurrent adds
 // it whatever the player aims with, touch included.
-static idCVar in_autoAim( "in_autoAim", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_BOOL,
-	"auto aim: the view turns gently towards the enemy near the crosshair, with touch, mouse, gyro and "
-	"controller alike; in multiplayer only where the server allows aim assistance (si_aimAssist)" );
+static idCVar in_autoAim( "in_autoAim", "0", CVAR_SYSTEM | CVAR_ARCHIVE | CVAR_INTEGER,
+	"auto aim: 0 off, 1 low, 2 standard, 3 high; the view turns gently towards the enemy near the crosshair, with touch, mouse, gyro and "
+	"controller alike; never more than a multiplayer server allows (si_aimAssist)", 0, 3 );
 static idCVar in_autoAimYaw( "in_autoAimYaw", "0", CVAR_SYSTEM | CVAR_FLOAT | CVAR_ROM | CVAR_NOCHEAT,
 	"set by the game: the yaw, in degrees per second, auto aim adds" );
 static idCVar in_autoAimPitch( "in_autoAimPitch", "0", CVAR_SYSTEM | CVAR_FLOAT | CVAR_ROM | CVAR_NOCHEAT,
 	"set by the game: the pitch, in degrees per second, auto aim adds" );
 static bool Usercmd_AutoAimRate( float &yawRate, float &pitchRate ) {
 	yawRate = pitchRate = 0.0f;
-	if ( !in_autoAim.GetBool() ) {
+	if ( in_autoAim.GetInteger() <= 0 ) {
 		return false;
 	}
 	yawRate = idMath::ClampFloat( -openq4::AUTO_AIM_MAX_RATE, openq4::AUTO_AIM_MAX_RATE, in_autoAimYaw.GetFloat() );

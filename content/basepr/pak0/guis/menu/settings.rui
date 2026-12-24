@@ -1027,7 +1027,7 @@
   "cv.in_touchpadMode": {"type": "number", "initial": 0, "cvar": "in_touchpadMode"},
   "cv.in_touchpadSensitivity": {"type": "number", "initial": 0, "cvar": "in_touchpadSensitivity"},
   "cv.in_touchscreen": {"type": "boolean", "initial": false, "cvar": "in_touchscreen"},
-  "cv.in_autoAim": {"type": "boolean", "initial": false, "cvar": "in_autoAim"},
+  "cv.in_autoAim": {"type": "number", "initial": 0, "cvar": "in_autoAim"},
   "cv.in_joystickLowBatteryRumbleThreshold": {"type": "number", "initial": 0, "cvar": "in_joystickLowBatteryRumbleThreshold"},
   "cv.in_joystickLowBatteryRumbleScale": {"type": "number", "initial": 0, "cvar": "in_joystickLowBatteryRumbleScale"},
   "cv.in_joystickLowBatteryNotice": {"type": "number", "initial": 0, "cvar": "in_joystickLowBatteryNotice"},
@@ -1622,7 +1622,7 @@
    "arguments": {"cvar": "in_touchscreen", "value": {"input": "value"}}
   },
   "set.in_autoAim": {
-   "input": "boolean",
+   "input": "number",
    "operation": "settings.player.set",
    "arguments": {"cvar": "in_autoAim", "value": {"input": "value"}}
   },
@@ -178820,7 +178820,7 @@
                    "left": {"type": "length", "value": 0.0, "unit": "dp"},
                    "top": {"type": "length", "value": 31.5, "unit": "dp"},
                    "width": {"type": "length", "value": 333.0, "unit": "dp"},
-                   "height": {"type": "length", "value": 57.0, "unit": "dp"},
+                   "height": {"type": "length", "value": 111.0, "unit": "dp"},
                    "display": {"type": "keyword", "value": "none"},
                    "background-color": {"type": "color", "value": [0.016, 0.026, 0.046, 0.96]},
                    "border-width": {"type": "length", "value": 1.35, "unit": "dp"},
@@ -178835,7 +178835,7 @@
                      "position": {"type": "keyword", "value": "relative"},
                      "display": {"type": "keyword", "value": "block"},
                      "width": {"type": "length", "value": 330.0, "unit": "dp"},
-                     "height": {"type": "length", "value": 54.0, "unit": "dp"},
+                     "height": {"type": "length", "value": 108.0, "unit": "dp"},
                      "margin-left": {"type": "length", "value": 1.5, "unit": "dp"},
                      "margin-top": {"type": "length", "value": 1.5, "unit": "dp"}
                     },
@@ -178896,7 +178896,7 @@
                           "id": "opt_in_autoaim-option-0-label",
                           "type": "text",
                           "properties": {
-                           "text": {"type": "text", "value": "#str_20152"},
+                           "text": {"type": "text", "value": "#str_122416"},
                            "position": {"type": "keyword", "value": "absolute"},
                            "left": {"type": "length", "value": 190.5, "unit": "dp"},
                            "top": {"type": "length", "value": -1.044, "unit": "dp"},
@@ -178961,7 +178961,137 @@
                           "id": "opt_in_autoaim-option-1-label",
                           "type": "text",
                           "properties": {
-                           "text": {"type": "text", "value": "#str_20152"},
+                           "text": {"type": "text", "value": "#str_122416"},
+                           "position": {"type": "keyword", "value": "absolute"},
+                           "left": {"type": "length", "value": 190.5, "unit": "dp"},
+                           "top": {"type": "length", "value": -1.044, "unit": "dp"},
+                           "width": {"type": "length", "value": 124.5, "unit": "dp"},
+                           "height": {"type": "length", "value": 27.0, "unit": "dp"},
+                           "font-family": {"type": "font", "value": "chain"},
+                           "font-size": {"type": "length", "value": 22.133, "unit": "dp"},
+                           "line-height": {"type": "length", "value": 27.0, "unit": "dp"},
+                           "text-align": {"type": "keyword", "value": "center"},
+                           "white-space": {"type": "keyword", "value": "nowrap"},
+                           "pointer-events": {"type": "keyword", "value": "none"},
+                           "overflow": {"type": "keyword", "value": "hidden"},
+                           "text-overflow": {"type": "keyword", "value": "ellipsis"},
+                           "color": {"type": "color", "value": [0.7216, 0.7882, 0.902, 0.9]}
+                          }
+                         }
+                        ]
+                       },
+                       {
+                        "id": "opt_in_autoaim-option-2",
+                        "type": "group",
+                        "properties": {
+                         "position": {"type": "keyword", "value": "relative"},
+                         "display": {"type": "keyword", "value": "block"},
+                         "width": {"type": "length", "value": 100, "unit": "%"},
+                         "height": {"type": "length", "value": 27.0, "unit": "dp"}
+                        },
+                        "children": [
+                         {
+                          "id": "opt_in_autoaim-option-2-selected",
+                          "type": "group",
+                          "properties": {
+                           "position": {"type": "keyword", "value": "absolute"},
+                           "left": {"type": "length", "value": 0, "unit": "dp"},
+                           "top": {"type": "length", "value": 0, "unit": "dp"},
+                           "width": {"type": "length", "value": 100, "unit": "%"},
+                           "height": {"type": "length", "value": 100, "unit": "%"},
+                           "display": {"type": "keyword", "value": "none"},
+                           "pointer-events": {"type": "keyword", "value": "none"},
+                           "border-width": {"type": "length", "value": 1.275, "unit": "dp"},
+                           "border-color": {"type": "color", "value": [0.7216, 0.8235, 0.949, 0.72]},
+                           "border-left-width": {"type": "length", "value": 3.0, "unit": "dp"},
+                           "border-left-color": {"type": "color", "value": [0.8627, 0.9333, 1.0, 0.95]},
+                           "box-sizing": {"type": "keyword", "value": "border-box"}
+                          }
+                         },
+                         {
+                          "id": "opt_in_autoaim-option-2-highlight",
+                          "type": "group",
+                          "properties": {
+                           "position": {"type": "keyword", "value": "absolute"},
+                           "left": {"type": "length", "value": 0, "unit": "dp"},
+                           "top": {"type": "length", "value": 0, "unit": "dp"},
+                           "width": {"type": "length", "value": 100, "unit": "%"},
+                           "height": {"type": "length", "value": 100, "unit": "%"},
+                           "display": {"type": "keyword", "value": "none"},
+                           "pointer-events": {"type": "keyword", "value": "none"},
+                           "background-color": {"type": "color", "value": [0.498, 0.6314, 0.7882, 0.34]}
+                          }
+                         },
+                         {
+                          "id": "opt_in_autoaim-option-2-label",
+                          "type": "text",
+                          "properties": {
+                           "text": {"type": "text", "value": "#str_122416"},
+                           "position": {"type": "keyword", "value": "absolute"},
+                           "left": {"type": "length", "value": 190.5, "unit": "dp"},
+                           "top": {"type": "length", "value": -1.044, "unit": "dp"},
+                           "width": {"type": "length", "value": 124.5, "unit": "dp"},
+                           "height": {"type": "length", "value": 27.0, "unit": "dp"},
+                           "font-family": {"type": "font", "value": "chain"},
+                           "font-size": {"type": "length", "value": 22.133, "unit": "dp"},
+                           "line-height": {"type": "length", "value": 27.0, "unit": "dp"},
+                           "text-align": {"type": "keyword", "value": "center"},
+                           "white-space": {"type": "keyword", "value": "nowrap"},
+                           "pointer-events": {"type": "keyword", "value": "none"},
+                           "overflow": {"type": "keyword", "value": "hidden"},
+                           "text-overflow": {"type": "keyword", "value": "ellipsis"},
+                           "color": {"type": "color", "value": [0.7216, 0.7882, 0.902, 0.9]}
+                          }
+                         }
+                        ]
+                       },
+                       {
+                        "id": "opt_in_autoaim-option-3",
+                        "type": "group",
+                        "properties": {
+                         "position": {"type": "keyword", "value": "relative"},
+                         "display": {"type": "keyword", "value": "block"},
+                         "width": {"type": "length", "value": 100, "unit": "%"},
+                         "height": {"type": "length", "value": 27.0, "unit": "dp"}
+                        },
+                        "children": [
+                         {
+                          "id": "opt_in_autoaim-option-3-selected",
+                          "type": "group",
+                          "properties": {
+                           "position": {"type": "keyword", "value": "absolute"},
+                           "left": {"type": "length", "value": 0, "unit": "dp"},
+                           "top": {"type": "length", "value": 0, "unit": "dp"},
+                           "width": {"type": "length", "value": 100, "unit": "%"},
+                           "height": {"type": "length", "value": 100, "unit": "%"},
+                           "display": {"type": "keyword", "value": "none"},
+                           "pointer-events": {"type": "keyword", "value": "none"},
+                           "border-width": {"type": "length", "value": 1.275, "unit": "dp"},
+                           "border-color": {"type": "color", "value": [0.7216, 0.8235, 0.949, 0.72]},
+                           "border-left-width": {"type": "length", "value": 3.0, "unit": "dp"},
+                           "border-left-color": {"type": "color", "value": [0.8627, 0.9333, 1.0, 0.95]},
+                           "box-sizing": {"type": "keyword", "value": "border-box"}
+                          }
+                         },
+                         {
+                          "id": "opt_in_autoaim-option-3-highlight",
+                          "type": "group",
+                          "properties": {
+                           "position": {"type": "keyword", "value": "absolute"},
+                           "left": {"type": "length", "value": 0, "unit": "dp"},
+                           "top": {"type": "length", "value": 0, "unit": "dp"},
+                           "width": {"type": "length", "value": 100, "unit": "%"},
+                           "height": {"type": "length", "value": 100, "unit": "%"},
+                           "display": {"type": "keyword", "value": "none"},
+                           "pointer-events": {"type": "keyword", "value": "none"},
+                           "background-color": {"type": "color", "value": [0.498, 0.6314, 0.7882, 0.34]}
+                          }
+                         },
+                         {
+                          "id": "opt_in_autoaim-option-3-label",
+                          "type": "text",
+                          "properties": {
+                           "text": {"type": "text", "value": "#str_122416"},
                            "position": {"type": "keyword", "value": "absolute"},
                            "left": {"type": "length", "value": 190.5, "unit": "dp"},
                            "top": {"type": "length", "value": -1.044, "unit": "dp"},
@@ -178992,7 +179122,7 @@
                      "left": {"type": "length", "value": 325.5, "unit": "dp"},
                      "top": {"type": "length", "value": 1.5, "unit": "dp"},
                      "width": {"type": "length", "value": 5.25, "unit": "dp"},
-                     "height": {"type": "length", "value": 54.0, "unit": "dp"},
+                     "height": {"type": "length", "value": 108.0, "unit": "dp"},
                      "background-color": {"type": "color", "value": [0.01, 0.02, 0.035, 0.6]}
                     },
                     "children": [
@@ -179090,8 +179220,8 @@
                   {
                    "id": "opt_in_autoaim-option-0",
                    "node": "opt_in_autoaim-option-0",
-                   "label": "#str_20152",
-                   "value": false,
+                   "label": "#str_122416",
+                   "value": 0,
                    "parts": {
                     "label": "opt_in_autoaim-option-0-label",
                     "selected": "opt_in_autoaim-option-0-selected",
@@ -179102,17 +179232,41 @@
                   {
                    "id": "opt_in_autoaim-option-1",
                    "node": "opt_in_autoaim-option-1",
-                   "label": "#str_20152",
-                   "value": true,
+                   "label": "#str_122416",
+                   "value": 1,
                    "parts": {
                     "label": "opt_in_autoaim-option-1-label",
                     "selected": "opt_in_autoaim-option-1-selected",
                     "highlight": "opt_in_autoaim-option-1-highlight"
                    },
                    "labelIndex": 1
+                  },
+                  {
+                   "id": "opt_in_autoaim-option-2",
+                   "node": "opt_in_autoaim-option-2",
+                   "label": "#str_122416",
+                   "value": 2,
+                   "parts": {
+                    "label": "opt_in_autoaim-option-2-label",
+                    "selected": "opt_in_autoaim-option-2-selected",
+                    "highlight": "opt_in_autoaim-option-2-highlight"
+                   },
+                   "labelIndex": 2
+                  },
+                  {
+                   "id": "opt_in_autoaim-option-3",
+                   "node": "opt_in_autoaim-option-3",
+                   "label": "#str_122416",
+                   "value": 3,
+                   "parts": {
+                    "label": "opt_in_autoaim-option-3-label",
+                    "selected": "opt_in_autoaim-option-3-selected",
+                    "highlight": "opt_in_autoaim-option-3-highlight"
+                   },
+                   "labelIndex": 3
                   }
                  ],
-                 "visibleRows": 2,
+                 "visibleRows": 4,
                  "placementBounds": "page-contents",
                  "parts": {
                   "popup": "opt_in_autoaim-popup",
