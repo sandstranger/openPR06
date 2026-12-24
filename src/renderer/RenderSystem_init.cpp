@@ -6343,7 +6343,7 @@ void GfxInfo_f( const idCmdArgs &args ) {
 	{
 		const rendererUploadStats_t &uploadStats = R_RendererUpload_Stats();
 		common->Printf(
-			"Renderer upload manager: frameStream=%s, staticAllocator=%d, buffers=%d index=%d, ring=%dKB, persistent=%d, mapRangeFallback=%d, staticLive=%d/%dKB, fences=%d/%d submitFailures=%d waits=%d timeouts=%d fallbacks=%d waitFailures=%d, legacyBridge=%d\n",
+			"Renderer upload manager: frameStream=%s, staticAllocator=%d, buffers=%d index=%d, ring=%dKB, persistent=%d, mapRangeFallback=%d, staticLive=%d/%dKB, fences=%d/%d submitFailures=%d polls=%d notDone=%d newBuffers=%d pollFailures=%d, legacyBridge=%d\n",
 			uploadStats.dynamicFrameBridge ? "enabled" : "disabled",
 			uploadStats.staticBufferAllocator ? 1 : 0,
 			uploadStats.ringBufferCount,

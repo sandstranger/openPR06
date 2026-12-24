@@ -8,12 +8,10 @@
 #include "GpuSkinning.h"
 #include "RendererResourceSettings.h"
 #include <atomic>
-#include <functional>
 #include <limits>
 
 #if defined( OPR06_GL_RENDER_THREAD_MODULE )
 extern idCVar r_glRenderThread;	// gl_RenderThread.cpp
-extern bool R_GLRenderThread_RunOnThreadWithContext( const std::function<void()> &fn, const char *reason );
 #endif
 
 // -1: automatic (Mali uses explicit flush; other GPUs prefer coherent mapping),
@@ -28,12 +26,10 @@ static const int RENDERER_UPLOAD_GLES3_FRAME_BUFFERS = 4;
 static const int RENDERER_UPLOAD_MIN_MEGS = 1;
 static const int RENDERER_UPLOAD_MAX_MEGS = 128;
 static const uint64_t RENDERER_UPLOAD_INVALID_FRAME = ~static_cast<uint64_t>( 0 );
-// Mirror Doom 3's frame-fence policy: wait one frame interval, then allow a
-// longer 50 ms emergency wait; failed waits discard the sync like Doom 3.
-// Never GL_SYNC_FLUSH_COMMANDS_BIT (it ends a tile GPU's render pass) and no
-// loop: a frame's fence goes after its swap, the swaps since then have sent it.
-static const GLuint64 RENDERER_UPLOAD_FENCE_WAIT_NS = 16666666ull;
-static const GLuint64 RENDERER_UPLOAD_FENCE_EMERGENCY_WAIT_NS = 50000000ull;
+
+// the way a slot goes when the GPU still reads it, which a GPU that keeps up never takes: this makes frames take it
+static idCVar r_rendererUploadBusyTest( "r_rendererUploadBusyTest", "0", CVAR_RENDERER | CVAR_INTEGER,
+	"test: every Nth frame takes its persistent upload slot for one the GPU still reads (a new buffer, never a wait); 0: off" );
 
 // buffer-name pool limits: per-frame regenerated surfaces are tens to a few
 // hundred KB, so a generous per-buffer cap keeps PurgeAll's world-sized
@@ -584,11 +580,11 @@ const rendererUploadStats_t &idLegacyStreamBuffer::Stats( void ) const {
 idUploadManager::idUploadManager() {
 	memset( &stats, 0, sizeof( stats ) );
 	memset( frameBuffers, 0, sizeof( frameBuffers ) );
-	memset( frameFences, 0, sizeof( frameFences ) );
+	memset( pendingFences, 0, sizeof( pendingFences ) );
+	memset( spareNames, 0, sizeof( spareNames ) );
+	memset( retiredNames, 0, sizeof( retiredNames ) );
 	for ( int i = 0; i < RENDERER_UPLOAD_MAX_FRAME_BUFFERS; ++i ) {
-		frameFences[i].frame = RENDERER_UPLOAD_INVALID_FRAME;
-		frameFences[i].completionUnknown = false;
-		publishedFenceFrames[i].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_relaxed );
+		slotLastUse[i].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_relaxed );
 	}
 	path = UPLOAD_PATH_DISABLED;
 	frameIndex = 0;
@@ -905,46 +901,26 @@ void idUploadManager::BeginFrame( int ) {
 	currentFrameSerial = currentFrame;
 	const int preferredFrameBuffer = static_cast<int>( currentFrame % static_cast<uint64_t>( frameBufferCount ) );
 	currentFrameBuffer = preferredFrameBuffer;
-	const bool stageThisFrame = StagingWanted();
-	// In threaded GLES3 mode, the frontend must never wait for the worker just
-	// to acquire a persistent slot. It writes to staged[slot].data instead;
-	// the backend retires the old GPU use before copying into the mapped VBO.
-	const bool deferPersistentRetirement = path == UPLOAD_PATH_PERSISTENT && stageThisFrame;
-	const unsigned long long retirementBegin = deferPersistentRetirement
-		? 0 : R_RendererMetrics_CpuClock();
-	if ( path == UPLOAD_PATH_PERSISTENT &&
-			currentFrame >= static_cast<uint64_t>( frameBufferCount ) &&
-			!deferPersistentRetirement ) {
-		// Direct-mapped (non-threaded) callers must retire the previous slot
-		// generation before they write into its persistent mapping.
-		const uint64_t previousFrame = currentFrame - static_cast<uint64_t>( frameBufferCount );
-		bool slotSelected = false;
-#if defined( OPR06_GL_RENDER_THREAD_MODULE )
-		const bool contextReady = R_GLRenderThread_RunOnThreadWithContext(
-			[this, preferredFrameBuffer, previousFrame, currentFrame, &slotSelected] {
-				slotSelected = SelectFrameBufferForFrame( preferredFrameBuffer, previousFrame, currentFrame );
-			},
-			"renderer upload persistent frame-slot acquire" );
-		if ( !contextReady ) {
-			common->FatalError( "Renderer upload manager: GL context unavailable while acquiring slot %d for frame %llu (previous frame %llu)",
-				preferredFrameBuffer,
-				static_cast<unsigned long long>( currentFrame ),
-				static_cast<unsigned long long>( previousFrame ) );
+	bool stageThisFrame = StagingWanted();
+	frameBuffer_t &frame = frameBuffers[currentFrameBuffer];
+	frame.refused = false;
+	if ( path == UPLOAD_PATH_PERSISTENT ) {
+		// Nothing here waits for the GPU, and no GL call is made: the render thread may have the context. The frame
+		// that drew from this slot last is done after frameBufferCount swaps, as the fences asked after the last swap
+		// say (framesDoneBefore). When it is not, the GPU keeps the buffer it reads and this frame gets a new one.
+		const uint64_t lastUse = slotLastUse[currentFrameBuffer].load( std::memory_order_acquire );
+		const int busyTest = r_rendererUploadBusyTest.GetInteger();
+		if ( frame.plain
+				|| ( lastUse != RENDERER_UPLOAD_INVALID_FRAME && lastUse >= framesDoneBefore.load( std::memory_order_acquire ) )
+				|| ( busyTest > 0 && currentFrame % static_cast<uint64_t>( busyTest ) == 0 ) ) {
+			RenewFrameBuffer( currentFrameBuffer );
 		}
-#else
-		slotSelected = SelectFrameBufferForFrame( preferredFrameBuffer, previousFrame, currentFrame );
-#endif
-		if ( !slotSelected ) {
-			common->FatalError( "Renderer upload manager: slot %d was not retired from frame %llu before reuse by frame %llu",
-				preferredFrameBuffer,
-				static_cast<unsigned long long>( previousFrame ),
-				static_cast<unsigned long long>( currentFrame ) );
-		}
+		// a new buffer has no storage before the frame's backend: its front end writes the slot's CPU copy, as it
+		// does with a render thread
+		stageThisFrame = stageThisFrame || frame.unallocated;
 	}
-	R_RendererMetrics_EndUploadRetirement( retirementBegin );
 	stats.frameBufferIndex = currentFrameBuffer;
 	ring[currentFrameBuffer].BeginFrame();
-	frameBuffer_t &frame = frameBuffers[currentFrameBuffer];
 	frame.mappedWrittenBytes = 0;
 	frame.mappedFlushedBytes = 0;
 
@@ -1015,6 +991,10 @@ bool idUploadManager::AllocFrameTemp( void *data, int bytes, int alignment, int 
 
 	if ( !initialized || path == UPLOAD_PATH_DISABLED || bytes <= 0 || data == NULL ||
 			frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ) {
+		return false;
+	}
+	if ( frameBuffers[frameBufferIndex].refused ) {
+		stats.frameOverflowBytes += bytes;
 		return false;
 	}
 
@@ -1139,7 +1119,7 @@ bool idUploadManager::ReserveFrameTemp( int bytes, int alignment, int frameBuffe
 #endif
 	if ( !initialized || frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ||
 			( !staged[frameBufferIndex].active && !allowPersistentGpuOutput ) ||
-			frameBuffers[frameBufferIndex].vbo == 0 ) {
+			frameBuffers[frameBufferIndex].vbo == 0 || frameBuffers[frameBufferIndex].refused ) {
 		return false;
 	}
 	idRingBuffer &frameRing = ring[frameBufferIndex];
@@ -1239,6 +1219,7 @@ bool idUploadManager::CreateFrameBuffers( uploadPath_t requestedPath ) {
 		frameBuffers[i].mapped = NULL;
 		frameBuffers[i].mappedWrittenBytes = 0;
 		frameBuffers[i].mappedFlushedBytes = 0;
+		frameBuffers[i].unallocated = frameBuffers[i].plain = frameBuffers[i].refused = false;
 		glGenBuffersARB( 1, &frameBuffers[i].vbo );
 		if (!R_RendererUpload_StorageErrorsClear() || frameBuffers[i].vbo == 0) return false;
 		idVertexCache::InvalidateBufferBindings();
@@ -1255,6 +1236,18 @@ bool idUploadManager::CreateFrameBuffers( uploadPath_t requestedPath ) {
 		} else {
 			glBufferDataARB( GL_ARRAY_BUFFER_ARB, (GLsizeiptrARB)stats.ringSizeBytes, NULL, GL_STREAM_DRAW_ARB );
 			if (!R_RendererUpload_BoundStorageMatches(stats.ringSizeBytes)) return false;
+		}
+	}
+
+	if ( path == UPLOAD_PATH_PERSISTENT ) {
+		// names with no storage, for the slots the GPU is found still reading: the front end takes one without a GL call
+		unsigned int names[RENDERER_UPLOAD_SPARE_NAMES] = {};
+		glGenBuffersARB( RENDERER_UPLOAD_SPARE_NAMES, names );
+		std::lock_guard<std::mutex> lock( spareMutex );
+		for ( int i = 0; i < RENDERER_UPLOAD_SPARE_NAMES && spareNameCount < RENDERER_UPLOAD_SPARE_NAMES; ++i ) {
+			if ( names[i] != 0 ) {
+				spareNames[spareNameCount++] = names[i];
+			}
 		}
 	}
 
@@ -1278,16 +1271,27 @@ void idUploadManager::ShutdownFrameBuffers( void ) {
 	// the shadow may be stale at teardown (the modern executor binds the real
 	// GL_ARRAY_BUFFER behind it), so force the unmap binds below to be real
 	idVertexCache::InvalidateBufferBindings();
-	for ( int i = 0; i < RENDERER_UPLOAD_MAX_FRAME_BUFFERS; ++i ) {
-		if ( frameFences[i].fence != NULL ) {
-			if ( glConfig.isInitialized && glDeleteSync != NULL ) {
-				glDeleteSync( frameFences[i].fence );
-			}
-			frameFences[i].fence = NULL;
+	for ( int i = 0; i < pendingFenceCount; ++i ) {
+		if ( glConfig.isInitialized && glDeleteSync != NULL ) {
+			glDeleteSync( pendingFences[i].fence );
 		}
-		frameFences[i].frame = RENDERER_UPLOAD_INVALID_FRAME;
-		frameFences[i].completionUnknown = false;
-		publishedFenceFrames[i].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
+		pendingFences[i].fence = NULL;
+	}
+	pendingFenceCount = 0;
+	framesDoneBefore.store( 0, std::memory_order_release );
+	{
+		// (the render thread is idle: R_RenderThread_Sync above)
+		std::lock_guard<std::mutex> lock( spareMutex );
+		for ( int i = 0; i < spareNameCount; ++i ) {
+			R_RendererUpload_DeleteBufferName( spareNames[i] );
+		}
+		for ( int i = 0; i < retiredNameCount; ++i ) {
+			R_RendererUpload_DeleteBufferName( retiredNames[i] );
+		}
+		spareNameCount = retiredNameCount = 0;
+	}
+	for ( int i = 0; i < RENDERER_UPLOAD_MAX_FRAME_BUFFERS; ++i ) {
+		slotLastUse[i].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
 		if ( frameBuffers[i].vbo != 0 ) {
 			if ( frameBuffers[i].mapped != NULL ) {
 				if ( path != UPLOAD_PATH_PERSISTENT && glConfig.isInitialized && glUnmapBuffer != NULL ) {
@@ -1302,6 +1306,7 @@ void idUploadManager::ShutdownFrameBuffers( void ) {
 		}
 		frameBuffers[i].mappedWrittenBytes = 0;
 		frameBuffers[i].mappedFlushedBytes = 0;
+		frameBuffers[i].unallocated = frameBuffers[i].plain = frameBuffers[i].refused = false;
 	}
 	idVertexCache::InvalidateBufferBindings();
 	if ( glConfig.isInitialized ) {
@@ -1317,7 +1322,8 @@ bool idUploadManager::QueryStorage(rendererUploadStorage_t& output) const {
 		storage.bytesPerBuffer <= 0 || frameBufferCount < RENDERER_UPLOAD_MIN_FRAME_BUFFERS ||
 		frameBufferCount > RENDERER_UPLOAD_MAX_FRAME_BUFFERS) return false;
 	for (int i = 0; i < frameBufferCount; ++i) {
-		if (!frameBuffers[i].vbo || (path == UPLOAD_PATH_PERSISTENT && !frameBuffers[i].mapped)) return false;
+		// (a slot that has just been given a new buffer gets its storage from the frame's backend)
+		if (!frameBuffers[i].vbo || (path == UPLOAD_PATH_PERSISTENT && !frameBuffers[i].mapped && !frameBuffers[i].unallocated)) return false;
 	}
 	output = storage;
 	return true;
@@ -1327,106 +1333,51 @@ bool R_RendererUpload_QueryStorage(rendererUploadStorage_t& output) {
 	return rg_uploadManager.QueryStorage(output);
 }
 
-static bool R_RendererUpload_FenceSignaled( GLenum result ) {
-	return result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED;
-}
+/*
+====================
+idUploadManager::PollFrameFences
 
-bool idUploadManager::RetireFrameFence( int slot, uint64_t fenceFrame, uint64_t currentFrame ) {
-	if ( !hasSync || slot < 0 || slot >= frameBufferCount ||
-			currentFrame < static_cast<uint64_t>( frameBufferCount ) ||
-			fenceFrame != currentFrame - static_cast<uint64_t>( frameBufferCount ) ||
-			fenceFrame % static_cast<uint64_t>( frameBufferCount ) != static_cast<uint64_t>( slot ) ) {
-		return false;
-	}
-
-	frameFenceSlot_t &frameFence = frameFences[slot];
-	const uint64_t publishedFrame = publishedFenceFrames[slot].load( std::memory_order_acquire );
-	const bool receiptMatches = !frameFence.completionUnknown &&
-		publishedFrame == fenceFrame && frameFence.frame == fenceFrame;
-
-	// Match Doom 3's two-stage per-fence wait. A timed-out or failed wait drops
-	// that sync object rather than introducing a global completion barrier.
-	// It runs before the frame's first pass: nothing of a pass is broken.
-	const auto waitFence = [&]( GLsync fence ) -> bool {
+The context owner, where no render pass is open: the fences the GPU has passed, oldest first up to the first it has
+not. No timeout and no GL_SYNC_FLUSH_COMMANDS_BIT, so a call returns at once and sends nothing; a fence the GPU has not
+passed is asked again after the next stream.
+====================
+*/
+void idUploadManager::PollFrameFences( void ) {
+	int done = 0;
+	while ( done < pendingFenceCount ) {
+		const GLenum status = glClientWaitSync( pendingFences[done].fence, 0, 0 );
 		stats.frameFenceWaits++;
-		GLenum status = glClientWaitSync( fence, 0, RENDERER_UPLOAD_FENCE_WAIT_NS );
 		if ( status == GL_TIMEOUT_EXPIRED ) {
 			stats.frameFenceTimeouts++;
-			common->Warning( "Renderer upload manager: GPU frame fence timeout; waiting longer" );
-			stats.frameFenceWaits++;
-			status = glClientWaitSync( fence, 0, RENDERER_UPLOAD_FENCE_EMERGENCY_WAIT_NS );
+			break;
 		}
-		if ( R_RendererUpload_FenceSignaled( status ) ) {
-			return true;
+		if ( status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED ) {
+			framesDoneBefore.store( pendingFences[done].frame + 1, std::memory_order_release );
+			stats.frameFencesRetired++;
+		} else {
+			// (no answer from this one: its frames are done when a later fence is)
+			stats.frameFenceWaitFailures++;
 		}
-		if ( status == GL_TIMEOUT_EXPIRED ) {
-			stats.frameFenceTimeouts++;
-		}
-		stats.frameFenceWaitFailures++;
-		stats.frameStalls++;
-		R_RendererMetrics_AddBufferStall();
-		common->Warning( "Renderer upload manager: GPU frame fence wait failed or timed out after the extended wait" );
-		return false;
-	};
-
-	const auto clearReceipt = [&]() {
-		if ( frameFence.fence != NULL ) {
-			glDeleteSync( frameFence.fence );
-			frameFence.fence = NULL;
-		}
-		frameFence.frame = RENDERER_UPLOAD_INVALID_FRAME;
-		frameFence.completionUnknown = false;
-		publishedFenceFrames[slot].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
-		stats.frameFencesRetired++;
-	};
-
-	if ( !receiptMatches ) {
-		// RC_NOP, r_skipBackEnd, or a failed glFenceSync can leave no trustworthy
-		// receipt. The commands are in order: the fence of the first frame after
-		// this one covers it, and swaps have sent that one already. (A fence made
-		// now could signal only after a flush, and would wait for all queued work.)
-		stats.frameFenceFallbacks++;
-		GLsync laterFence = NULL;
-		uint64_t laterFrame = RENDERER_UPLOAD_INVALID_FRAME;
-		for ( int i = 0; i < frameBufferCount; ++i ) {
-			if ( i != slot && frameFences[i].fence != NULL && frameFences[i].frame > fenceFrame && frameFences[i].frame < laterFrame ) {
-				laterFence = frameFences[i].fence;
-				laterFrame = frameFences[i].frame;
-			}
-		}
-		if ( laterFence != NULL ) {
-			( void )waitFence( laterFence );
-		}
-		clearReceipt();
-		return true;
+		glDeleteSync( pendingFences[done].fence );
+		done++;
 	}
-
-	// A null GLsync with a matching receipt is a deliberate completed-frame
-	// marker: this frame made no GPU use of the upload slot.
-	if ( frameFence.fence == NULL ) {
-		clearReceipt();
-		return true;
+	if ( done > 0 ) {
+		pendingFenceCount -= done;
+		for ( int i = 0; i < pendingFenceCount; ++i ) {
+			pendingFences[i] = pendingFences[i + done];
+		}
 	}
-
-	( void )waitFence( frameFence.fence );
-	clearReceipt();
-	return true;
 }
 
-bool idUploadManager::SelectFrameBufferForFrame( int preferredFrameBuffer, uint64_t fenceFrame, uint64_t currentFrame ) {
-	if ( frameBufferCount <= 0 || preferredFrameBuffer < 0 || preferredFrameBuffer >= frameBufferCount ) {
-		return false;
-	}
-	currentFrameBuffer = preferredFrameBuffer;
-	if ( path != UPLOAD_PATH_PERSISTENT ) {
-		return true;
-	}
-	if ( !hasSync ) {
-		return false;
-	}
-	return RetireFrameFence( preferredFrameBuffer, fenceFrame, currentFrame );
-}
+/*
+====================
+idUploadManager::FenceFrame
 
+The backend, after a command stream's last GL call. In a presented frame that is the swap, where no render pass is
+open: the fence takes nothing from a tile GPU there. A stream that read the slot's buffer gets one fence, and the
+slot learns its last frame; the front end compares the two numbers when the slot comes round (BeginFrame).
+====================
+*/
 void idUploadManager::FenceFrame( int frameBufferIndex, uint64_t frameSerial ) {
 	if ( path != UPLOAD_PATH_PERSISTENT || !hasSync ||
 			frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ) {
@@ -1444,115 +1395,156 @@ void idUploadManager::FenceFrame( int frameBufferIndex, uint64_t frameSerial ) {
 		return;
 	}
 
-	frameBuffer_t &frame = frameBuffers[frameBufferIndex];
-	frameFenceSlot_t &frameFence = frameFences[frameBufferIndex];
-	const uint64_t publishedFrame = publishedFenceFrames[frameBufferIndex].load( std::memory_order_acquire );
-	const bool sameFrameReceipt = !frameFence.completionUnknown &&
-		frameFence.frame == frameSerial && publishedFrame == frameSerial;
-	const bool sameFrameFailed = frameFence.completionUnknown && frameFence.frame == frameSerial;
-	if ( !sameFrameReceipt && !sameFrameFailed && ( frameFence.fence != NULL ||
-			frameFence.frame != RENDERER_UPLOAD_INVALID_FRAME ||
-			publishedFrame != RENDERER_UPLOAD_INVALID_FRAME || frameFence.completionUnknown ) ) {
-		// A different serial still owns this slot: only BeginFrame's acquire
-		// path may retire that generation before the frontend writes into it.
-#if defined( OPR06_GL_RENDER_THREAD_MODULE )
-		if ( R_RenderThread_OnRenderThread() ) {
-			R_RenderThread_Error( "Renderer upload manager: backend reached a slot with an unretired fence", true );
-			return;
-		}
-#endif
-		common->FatalError( "Renderer upload manager: backend reached a slot with an unretired fence" );
+	PollFrameFences();
+
+	if ( frameBuffers[frameBufferIndex].vbo == 0 || ring[frameBufferIndex].Used() <= 0 ) {
+		// Nothing of this stream reads the slot's buffer (no upload allocation, no GPU-output reservation): no fence,
+		// and the slot's last frame stays what it was.
 		return;
 	}
+	slotLastUse[frameBufferIndex].store( frameSerial, std::memory_order_release );
 
-	if ( frame.vbo == 0 || ring[frameBufferIndex].Used() <= 0 ) {
-		// No upload allocation or GPU-output reservation references this slot.
-		// Do not submit a GPU fence for an empty frame: the receipt is enough
-		// for the next acquire, and avoids manufacturing sync work for frames
-		// that never touched the persistent stream. Preserve an earlier receipt
-		// if another command stream for this same frontend frame already used it.
-		if ( !sameFrameReceipt && !sameFrameFailed ) {
-			frameFence.frame = frameSerial;
-			frameFence.completionUnknown = false;
-			publishedFenceFrames[frameBufferIndex].store( frameSerial, std::memory_order_release );
-		}
-		return;
-	}
-
-	// A synchronous capture can execute an additional backend command stream
-	// inside the same frontend frame (e.g. the manual-save thumbnail). Replace
-	// that frame's earlier fence with one after this later stream. GL command
-	// ordering makes the newer fence cover every earlier use of the same slot.
-	GLsync nextFence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
-	if ( nextFence != NULL ) {
-		if ( frameFence.fence != NULL ) {
-			glDeleteSync( frameFence.fence );
-		}
-		frameFence.fence = nextFence;
-		frameFence.frame = frameSerial;
-		frameFence.completionUnknown = false;
-		publishedFenceFrames[frameBufferIndex].store( frameSerial, std::memory_order_release );
-		stats.frameFencesSubmitted++;
-	} else {
-		// Fence creation failure is not completion. Invalidate this receipt;
-		// the next slot acquire will wait for a later frame's fence.
+	const GLsync fence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
+	if ( fence == NULL ) {
+		// the frame stays not done until a later stream's fence stands behind it
 		stats.frameFenceSubmissionFailures++;
-		stats.frameStalls++;
-		R_RendererMetrics_AddBufferStall();
-		common->Warning( "Renderer upload manager: frame fence creation failed; slot will require ordered recovery before reuse" );
-		if ( frameFence.fence != NULL ) {
-			glDeleteSync( frameFence.fence );
-		}
-		frameFence.fence = NULL;
-		frameFence.frame = frameSerial;
-		frameFence.completionUnknown = true;
-		publishedFenceFrames[frameBufferIndex].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
+		return;
 	}
+	if ( pendingFenceCount > 0 && ( pendingFenceCount == RENDERER_UPLOAD_MAX_PENDING_FENCES
+			|| pendingFences[pendingFenceCount - 1].frame == frameSerial ) ) {
+		// Another stream of the same frame (a synchronous capture, the manual-save thumbnail), or the GPU is that many
+		// streams behind: the newest makes room, this fence stands behind all that one stood behind.
+		--pendingFenceCount;
+		glDeleteSync( pendingFences[pendingFenceCount].fence );
+	}
+	pendingFences[pendingFenceCount].fence = fence;
+	pendingFences[pendingFenceCount].frame = frameSerial;
+	++pendingFenceCount;
+	stats.frameFencesSubmitted++;
 }
 
 void idUploadManager::CompleteUnusedFrame( int frameBufferIndex, uint64_t frameSerial ) {
-	if ( path != UPLOAD_PATH_PERSISTENT || !hasSync ||
-			frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ||
-			frameSerial == RENDERER_UPLOAD_INVALID_FRAME ||
-			frameSerial % static_cast<uint64_t>( frameBufferCount ) != static_cast<uint64_t>( frameBufferIndex ) ) {
-		return;
-	}
+	// A frame with no command stream draws nothing from its slot: the slot's last frame stays what it was, and the
+	// fences of the streams before it say when that one is done.
+	( void )frameBufferIndex;
+	( void )frameSerial;
+}
 
-	frameFenceSlot_t &frameFence = frameFences[frameBufferIndex];
-	const uint64_t publishedFrame = publishedFenceFrames[frameBufferIndex].load( std::memory_order_acquire );
-	if ( frameFence.frame == frameSerial &&
-			( frameFence.completionUnknown || publishedFrame == frameSerial ) ) {
-		return;
-	}
+/*
+====================
+idUploadManager::RenewFrameBuffer
 
-	// An unused frame adds no GPU work. Carry the previous generation forward,
-	// including an unknown receipt: the next acquire can place a recovery fence
-	// after all queued commands without a global completion barrier.
-	if ( frameSerial >= static_cast<uint64_t>( frameBufferCount ) ) {
-		const uint64_t previousFrame = frameSerial - static_cast<uint64_t>( frameBufferCount );
-		if ( frameFence.frame == previousFrame &&
-				( frameFence.completionUnknown || publishedFrame == previousFrame ) ) {
-			frameFence.frame = frameSerial;
-			publishedFenceFrames[frameBufferIndex].store(
-				frameFence.completionUnknown ? RENDERER_UPLOAD_INVALID_FRAME : frameSerial,
-				std::memory_order_release );
-			return;
+The front end, with no GL call (the render thread may have the context). The GPU may still read the slot's buffer, and
+nothing waits for it: the frame that begins takes one of the names the context owner keeps ready, and its backend gives
+that name storage before its first pass (BackEndFrameBuffers). The old buffer is deleted there; the GL keeps it for the
+draws that read it. Persistently mapped storage is immutable, glBufferData can't orphan it: this is its orphaning.
+====================
+*/
+void idUploadManager::RenewFrameBuffer( int slot ) {
+	frameBuffer_t &frame = frameBuffers[slot];
+	if ( frame.unallocated ) {
+		return;		// (a new one already, whose frame was never drawn)
+	}
+	unsigned int name = 0;
+	{
+		std::lock_guard<std::mutex> lock( spareMutex );
+		if ( spareNameCount > 0 && retiredNameCount < RENDERER_UPLOAD_MAX_RETIRED ) {
+			name = spareNames[--spareNameCount];
+			retiredNames[retiredNameCount++] = frame.vbo;
 		}
 	}
-
-	if ( frameFence.fence != NULL ||
-			frameFence.frame != RENDERER_UPLOAD_INVALID_FRAME ||
-			publishedFrame != RENDERER_UPLOAD_INVALID_FRAME ||
-			frameFence.completionUnknown ) {
-		// An unexpected owner must not be overwritten. The next acquire inserts
-		// an ordered recovery fence before the slot can be reused.
+	if ( name == 0 ) {
+		// (frames begun with no backend frame between them took the names) The stream sits this frame out: its
+		// callers have their other ways, the vertex cache's own buffers and CPU skinning.
+		frame.refused = true;
 		return;
 	}
+	frame.vbo = name;
+	frame.mapped = NULL;
+	frame.unallocated = true;
+	frame.plain = false;
+	slotLastUse[slot].store( RENDERER_UPLOAD_INVALID_FRAME, std::memory_order_release );
+	stats.frameFenceFallbacks++;
+	renewedBuffers++;
+	if ( ( renewedBuffers & ( renewedBuffers - 1 ) ) == 0 ) {
+		common->Printf( "Renderer upload manager: the GPU still read frame slot %d, a new buffer instead of a wait (%d so far)\n",
+			slot, renewedBuffers );
+	}
+}
 
-	// No earlier GPU use or backend stream can reference this frame's slot.
-	frameFence.frame = frameSerial;
-	frameFence.completionUnknown = false;
-	publishedFenceFrames[frameBufferIndex].store( frameSerial, std::memory_order_release );
+/*
+====================
+idUploadManager::AllocateFrameBuffer
+
+The context owner: persistent storage of a ring's size for the buffer, mapped for good. Through the copy target, the
+vertex array's bindings and their caches stay as they are.
+====================
+*/
+bool idUploadManager::AllocateFrameBuffer( frameBuffer_t &frame ) {
+	const GLbitfield baseFlags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT;
+	glBindBuffer( GL_COPY_WRITE_BUFFER, frame.vbo );
+	glBufferStorage( GL_COPY_WRITE_BUFFER, (GLsizeiptr)stats.ringSizeBytes, NULL,
+		baseFlags | ( persistentCoherent ? GL_MAP_COHERENT_BIT : 0 ) );
+	frame.mapped = static_cast<byte *>( glMapBufferRange( GL_COPY_WRITE_BUFFER, 0, stats.ringSizeBytes,
+		baseFlags | ( persistentCoherent ? GL_MAP_COHERENT_BIT : GL_MAP_FLUSH_EXPLICIT_BIT ) ) );
+	glBindBuffer( GL_COPY_WRITE_BUFFER, 0 );
+	frame.mappedWrittenBytes = 0;
+	frame.mappedFlushedBytes = 0;
+	return frame.mapped != NULL;
+}
+
+/*
+====================
+idUploadManager::BackEndFrameBuffers
+
+The context owner, before a frame's first pass: the buffers the front end took off their slots are deleted, names are
+made ready for the next ones, and the slot that got a new name for this frame gets its storage.
+====================
+*/
+void idUploadManager::BackEndFrameBuffers( int slot ) {
+	unsigned int retired[RENDERER_UPLOAD_MAX_RETIRED];
+	int numRetired = 0;
+	int wanted = 0;
+	{
+		std::lock_guard<std::mutex> lock( spareMutex );
+		numRetired = retiredNameCount;
+		for ( int i = 0; i < numRetired; ++i ) {
+			retired[i] = retiredNames[i];
+		}
+		retiredNameCount = 0;
+		wanted = RENDERER_UPLOAD_SPARE_NAMES - spareNameCount;
+	}
+	if ( numRetired > 0 ) {
+		glDeleteBuffersARB( numRetired, retired );
+		// (a binding cache may name one of them)
+		idVertexCache::InvalidateBufferBindings();
+		R_GLStateCache_InvalidateBufferBinding( GL_ARRAY_BUFFER, "renderer upload retired frame buffer" );
+		R_GLStateCache_InvalidateBufferBinding( GL_ELEMENT_ARRAY_BUFFER, "renderer upload retired frame buffer" );
+	}
+	if ( wanted > 0 ) {
+		unsigned int names[RENDERER_UPLOAD_SPARE_NAMES] = {};
+		glGenBuffersARB( wanted, names );
+		std::lock_guard<std::mutex> lock( spareMutex );
+		for ( int i = 0; i < wanted && spareNameCount < RENDERER_UPLOAD_SPARE_NAMES; ++i ) {
+			if ( names[i] != 0 ) {
+				spareNames[spareNameCount++] = names[i];
+			}
+		}
+	}
+	if ( slot >= 0 && slot < frameBufferCount && frameBuffers[slot].unallocated ) {
+		frameBuffer_t &frame = frameBuffers[slot];
+		frame.unallocated = false;
+		if ( !AllocateFrameBuffer( frame ) ) {
+			// No persistent storage (out of memory): this frame's bytes go into orphaned storage (FlushStagedFrame),
+			// the slot's next frame asks for a new buffer again.
+			frame.plain = true;
+			static int refusals = 0;
+			refusals++;
+			if ( ( refusals & ( refusals - 1 ) ) == 0 ) {
+				common->Warning( "Renderer upload manager: no persistent storage for frame slot %d, orphaned storage this frame (%d so far)", slot, refusals );
+			}
+		}
+	}
 }
 
 void idUploadManager::UpdateAllocatorStats( void ) {
@@ -1598,7 +1590,8 @@ With the OpenGL render thread (r_glRenderThread) the front end must not call
 GL: the render thread may own the context while the main thread builds the
 next frame. Frame temps are written to a per-slot CPU copy. The backend then
 uploads that copy with glBufferSubData for the orphaned map-range fallback, or
-copies it into persistent mapped storage only after retiring the old slot fence.
+copies it into the slot's persistent mapped storage. A slot the GPU still reads
+has a new buffer by then (RenewFrameBuffer): the backend never waits for it.
 A single slot would be rewritten by the next front end under its own upload,
 so staged paths need at least two.
 ====================
@@ -1606,9 +1599,8 @@ so staged paths need at least two.
 bool idUploadManager::StagingWanted( void ) const {
 #if defined( OPR06_GLES3 )
 #if defined( OPR06_GL_RENDER_THREAD_MODULE )
-	// A threaded frontend cannot write a slot that may still be in use by the
-	// GPU. Keep persistent uploads mapped, but stage this frame's bytes in CPU
-	// memory until its backend has retired the slot fence.
+	// Keep persistent uploads mapped, but stage this frame's bytes in CPU
+	// memory until its backend copies them into the slot's buffer.
 	if ( path == UPLOAD_PATH_PERSISTENT && r_glRenderThread.GetInteger() != 0 ) {
 		return frameBufferCount >= 2;
 	}
@@ -1659,7 +1651,7 @@ int idUploadManager::StagedFrameBuffer( int frameBufferIndex ) const {
 }
 
 bool idUploadManager::CanQueueGpuSkinning( int frameBufferIndex ) const {
-	if ( frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ) {
+	if ( frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount || frameBuffers[frameBufferIndex].refused ) {
 		return false;
 	}
 	if ( staged[frameBufferIndex].active ) {
@@ -1679,10 +1671,11 @@ bool idUploadManager::CanQueueGpuSkinning( int frameBufferIndex ) const {
 ====================
 idUploadManager::FlushStagedFrame
 
-Threaded slots use CPU staging so the frontend never has to seize the GL
-context merely to retire a fence. Persistent storage is copied into its mapped
-range only after the backend retires the prior slot generation; the orphaned
-map-range fallback keeps its glBufferData + glBufferSubData path.
+Threaded slots use CPU staging: the front end makes no GL call. The staged
+bytes are copied into the slot's persistently mapped buffer, which is a new one
+when the GPU still read the old (BackEndFrameBuffers); the orphaned map-range
+fallback keeps its glBufferData + glBufferSubData path, and so does a slot
+whose new buffer got no persistent storage.
 ====================
 */
 void idUploadManager::FlushPersistentFrame( int frameBufferIndex ) {
@@ -1719,10 +1712,10 @@ void idUploadManager::FlushStagedFrame( int frameBufferIndex ) {
 		return;
 	}
 
-	if ( path == UPLOAD_PATH_PERSISTENT ) {
+	if ( path == UPLOAD_PATH_PERSISTENT && !frame.plain ) {
 		// The frontend wrote into a private CPU staging copy while the render
-		// thread owned the GL context. The old fence is retired before we reach
-		// this point, so it is now safe to copy into the persistent VBO.
+		// thread owned the GL context. The GPU reads nothing of this buffer (the
+		// front end saw its last frame done, or took a new buffer for the slot).
 		if ( slot.used > slot.flushed ) {
 			if ( frame.mapped == NULL ) {
 				common->FatalError( "Renderer upload manager: persistent frame slot %d lost its mapping", frameBufferIndex );
@@ -1757,6 +1750,12 @@ void idUploadManager::FlushFrameWrites( int frameBufferIndex ) {
 	if ( frameBufferIndex < 0 || frameBufferIndex >= frameBufferCount ) {
 		return;
 	}
+	// bytes the backend added to a staged slot after its frame's start (a frame given a new buffer is staged in
+	// every mode); never the front end's own calls of a frame whose buffer has no storage yet
+	if ( path == UPLOAD_PATH_PERSISTENT && staged[frameBufferIndex].active &&
+			frameBuffers[frameBufferIndex].mapped != NULL && !frameBuffers[frameBufferIndex].unallocated ) {
+		FlushStagedFrame( frameBufferIndex );
+	}
 	// Direct-mapped (non-staged) persistent slots are populated through their
 	// mapped pointer. Publish only the dirty range before its next GPU consumer.
 	FlushPersistentFrame( frameBufferIndex );
@@ -1773,49 +1772,11 @@ void R_RendererUpload_BeginFrame( int frameCount ) {
 
 void idUploadManager::BackEndFrameBegin( int frameBufferIndex ) {
 	const bool validFrame = frameBufferIndex >= 0 && frameBufferIndex < frameBufferCount;
-#if defined( OPR06_GLES3 ) && defined( OPR06_GL_RENDER_THREAD_MODULE )
-	if ( validFrame && path == UPLOAD_PATH_PERSISTENT && staged[frameBufferIndex].active ) {
-		// The immutable backend snapshot identifies this slot's generation; do
-		// not read currentFrameSerial, which the frontend may already have advanced.
-		const frameData_t *backendFrame = R_BackEndFrameData();
-		const uint64_t frameSerial = backendFrame != NULL
-			? backendFrame->uploadFrameSerial : RENDERER_UPLOAD_INVALID_FRAME;
-		if ( frameSerial == RENDERER_UPLOAD_INVALID_FRAME ||
-				frameSerial % static_cast<uint64_t>( frameBufferCount ) != static_cast<uint64_t>( frameBufferIndex ) ) {
-			if ( R_RenderThread_OnRenderThread() ) {
-				R_RenderThread_Error( "Renderer upload manager: backend has no matching persistent upload frame serial", true );
-				return;
-			}
-			common->FatalError( "Renderer upload manager: backend has no matching persistent upload frame serial" );
-			return;
-		}
-		const uint64_t publishedFrame = publishedFenceFrames[frameBufferIndex].load( std::memory_order_acquire );
-		const bool sameFrameAlreadySubmitted =
-			frameFences[frameBufferIndex].frame == frameSerial && publishedFrame == frameSerial;
-		// A synchronous capture may execute another backend stream for the
-		// same frontend frame. Its earlier fence covers this slot generation;
-		// GL command ordering lets the later FenceFrame replace it afterwards.
-		if ( !sameFrameAlreadySubmitted &&
-				frameSerial >= static_cast<uint64_t>( frameBufferCount ) ) {
-			const uint64_t previousFrame = frameSerial - static_cast<uint64_t>( frameBufferCount );
-			const unsigned long long retirementBegin = R_RendererMetrics_CpuClock();
-			const bool retired = RetireFrameFence( frameBufferIndex, previousFrame, frameSerial );
-			R_RendererMetrics_EndUploadRetirement( retirementBegin );
-			if ( !retired ) {
-				if ( R_RenderThread_OnRenderThread() ) {
-					R_RenderThread_Error( va( "Renderer upload manager: persistent slot %d could not retire frame %llu",
-						frameBufferIndex, static_cast<unsigned long long>( previousFrame ) ), true );
-					return;
-				}
-				common->FatalError( "Renderer upload manager: persistent slot %d could not retire frame %llu",
-					frameBufferIndex, static_cast<unsigned long long>( previousFrame ) );
-				return;
-			}
-		}
+	if ( path == UPLOAD_PATH_PERSISTENT ) {
+		// No fence is asked and nothing waits here: a slot the GPU still read got a new buffer from its front end,
+		// which this gives its storage before the staged bytes and the GPU skinning go into it.
+		BackEndFrameBuffers( validFrame ? frameBufferIndex : -1 );
 	}
-#endif
-	// Only after the old GPU use is retired may the backend consume this slot's
-	// staged bytes or run GPU skinning into its reserved output range.
 	// the frontend of the next frame may be queuing more of both meanwhile
 	const bool skinning = validFrame ? R_GpuSkinningGL_TakeQueued( frameBufferIndex ) : false;
 	allocator.ExecuteDeferred();
@@ -1977,7 +1938,7 @@ bool RendererUpload_RunSelfTest( void ) {
 	}
 
 	common->Printf(
-		"RendererUpload self-test passed (ring, allocator, static buffers, buffers=%d persistent=%d lowOverheadDefault=%d fences=%d/%d submitFailures=%d waits=%d timeouts=%d fallbacks=%d waitFailures=%d sync=%d)\n",
+		"RendererUpload self-test passed (ring, allocator, static buffers, buffers=%d persistent=%d lowOverheadDefault=%d fences=%d/%d submitFailures=%d polls=%d notDone=%d newBuffers=%d pollFailures=%d sync=%d)\n",
 		R_RendererUpload_Stats().ringBufferCount,
 		R_RendererUpload_Stats().persistentMapped ? 1 : 0,
 		R_RendererUpload_Stats().lowOverheadPersistentDefault ? 1 : 0,

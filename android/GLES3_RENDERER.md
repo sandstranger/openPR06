@@ -64,13 +64,16 @@ It is the app's only PREY renderer: the OpenGL module, gl4es for PREY and the AR
   GL_MAP_FLUSH_EXPLICIT_BIT` and `glFlushMappedBufferRange` of the written range (6610d070: the coherent path on Mali).
 - A buffer is orphaned the classic way, `glBufferData(NULL)` then `glMapBufferRange(WRITE | UNSYNCHRONIZED)`; never
   `GL_MAP_INVALIDATE_BUFFER_BIT`, which ghosted frames on Mali (4510158d).
-- Fences only between frames (2026-12-24): made after the swap, asked or waited for before the frame's first pass, never
-  with `GL_SYNC_FLUSH_COMMANDS_BIT` (it ends the tile pass, 9d11db0c) and never in a loop. The backend's own streams do
-  not wait at all: a segment the GPU still reads is left to it, the frame writes into fresh buffers
-  (`R_GLES3_StreamsBeginFrame`, `R_GLES3_StreamsPresented`). The frame upload stream (its buffer names are in the
-  frame's commands already) waits at most 16 + 50 ms, as Doom 3. The auto exposure stays on the GPU, the checkpoint
-  preview's pixel pack buffer is mapped by the backend three swaps after its read (`SavePreviewCapture.cpp`: the
-  game's thread makes no GL call for it). Left: the `benchmark` command and `recordVideo` (never in play).
+- Fences only between frames (2026-12-24): made after the swap, asked there once with a zero timeout
+  (`glClientWaitSync( fence, 0, 0 )`), never with `GL_SYNC_FLUSH_COMMANDS_BIT` (it ends the tile pass, 9d11db0c),
+  never in a loop, and nothing waits for one. What the GPU still reads is left to it: the backend's own streams write
+  the frame into fresh buffers (`R_GLES3_StreamsBeginFrame`, `R_GLES3_StreamsPresented`), and the frame upload stream
+  gives its slot a new buffer (`idUploadManager::RenewFrameBuffer`: the front end compares two frame numbers and takes
+  a buffer name the backend keeps ready, with no GL call; the backend gives the name its storage before the first
+  pass). `r_rendererUploadBusyTest N` sends every Nth frame that way, for a test: a GPU that keeps up never takes it.
+  The auto exposure stays on the GPU, the checkpoint preview's pixel pack buffer is mapped by the backend three swaps
+  after its read (`SavePreviewCapture.cpp`: the game's thread makes no GL call for it). The `benchmark` command and
+  `recordVideo` do not wait either.
 - No `glFlush` / `glFinish`, anywhere (a8b4a518).
 - No streaming into a buffer the GPU still reads, and no EGL fence before the swap with window MSAA under ANGLE: both
   broke Mali's render passes there (the app's ANGLE notes). Swappy's own is made after the swap for such a window

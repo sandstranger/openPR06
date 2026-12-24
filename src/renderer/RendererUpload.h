@@ -191,8 +191,10 @@ public:
 	void FlushPersistentFrame( int frameBufferIndex );
 	void FlushStagedFrame( int frameBufferIndex );
 	void FlushFrameWrites( int frameBufferIndex );
-	// called after the frame's final draws, before swap
+	// the backend, after a command stream's last GL call (the swap, in a presented frame): the fences of earlier
+	// streams asked, this one's made. Nothing waits for a fence.
 	void FenceFrame( int frameBufferIndex, uint64_t frameSerial );
+	// (a frame with no command stream: its slot's last frame stays what it was, nothing to record)
 	void CompleteUnusedFrame( int frameBufferIndex, uint64_t frameSerial );
 	// backend, first: the static buffers created and freed without GL, then the slot's frame temps
 	void BackEndFrameBegin( int frameBufferIndex );
@@ -206,7 +208,10 @@ private:
 	};
 
 	enum {
-		RENDERER_UPLOAD_MAX_FRAME_BUFFERS = 8
+		RENDERER_UPLOAD_MAX_FRAME_BUFFERS = 8,
+		RENDERER_UPLOAD_MAX_PENDING_FENCES = 8,		// streams the GPU may be behind by before fences are merged
+		RENDERER_UPLOAD_SPARE_NAMES = 4,
+		RENDERER_UPLOAD_MAX_RETIRED = 16
 	};
 
 	struct frameBuffer_t {
@@ -214,14 +219,22 @@ private:
 		byte			*mapped;
 		int				mappedWrittenBytes;	// persistent CPU-write high-water mark
 		int				mappedFlushedBytes;	// explicit-flush high-water mark
+		bool			unallocated;		// a new name, no storage yet: the frame's backend makes it (RenewFrameBuffer)
+		bool			plain;				// no persistent storage was to be had: orphaned storage this frame, a new buffer the next
+		bool			refused;			// the GPU reads the buffer and no name was ready: this frame goes without the stream
 	};
 
-	// Separate four-slot frame-fence ring, modelled on Doom 3 BFG's
-	// idGLFrameFenceRing. GLsync objects are touched only on the context owner.
-	struct frameFenceSlot_t {
+	// The upload frames the GPU is done with, for the persistently mapped slots the CPU writes again. Written for tile
+	// GPUs: nothing here ends a render pass, flushes or waits.
+	// - One fence behind a command stream's last GL call, which in a presented frame is the swap: no pass is open.
+	// - The fences are asked at the same place, oldest first up to the first the GPU has not passed, with no timeout
+	//   and no GL_SYNC_FLUSH_COMMANDS_BIT (the swap after a fence is what sent it).
+	// - A slot whose last frame is not known to be done is neither written nor waited for: the frame that comes back
+	//   to it takes a new buffer (RenewFrameBuffer), the GPU reads the old one on.
+	// GLsync objects are touched only on the context owner.
+	struct pendingFence_t {
 		GLsync			fence;
-		uint64_t		frame;
-		bool			completionUnknown;	// fence creation failed; next reuse waits for a later frame's
+		uint64_t		frame;				// the newest upload frame it stands behind
 	};
 
 	// r_glRenderThread: the front end writes a frame's temps into its slot's CPU copy, with no GL call (the
@@ -238,8 +251,10 @@ private:
 	bool CreateFrameBuffers( uploadPath_t requestedPath );
 	void ShutdownFrameBuffers( void );
 	void ResizeFrameStream( void );
-	bool RetireFrameFence( int slot, uint64_t fenceFrame, uint64_t currentFrame );
-	bool SelectFrameBufferForFrame( int preferredFrameBuffer, uint64_t fenceFrame, uint64_t currentFrame );
+	void PollFrameFences( void );
+	void RenewFrameBuffer( int slot );
+	void BackEndFrameBuffers( int slot );
+	bool AllocateFrameBuffer( frameBuffer_t &frame );
 
 	void UpdateAllocatorStats( void );
 	bool StagingWanted( void ) const;
@@ -250,9 +265,17 @@ private:
 	idLegacyStreamBuffer	legacy;
 	rendererUploadStats_t	stats;
 	frameBuffer_t			frameBuffers[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
-	frameFenceSlot_t		frameFences[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
-	// GLsync stays on the context owner; the backend publishes its exact frame receipt.
-	std::atomic<uint64_t>	publishedFenceFrames[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
+	pendingFence_t			pendingFences[RENDERER_UPLOAD_MAX_PENDING_FENCES];	// oldest first; the context owner's
+	int						pendingFenceCount = 0;
+	// what the context owner tells the front end, which makes no GL call:
+	std::atomic<uint64_t>	framesDoneBefore{ 0 };								// the GPU is done with the upload frames before it
+	std::atomic<uint64_t>	slotLastUse[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];		// the frame whose draws read the slot's buffer last
+	std::mutex				spareMutex;											// the two lists below
+	unsigned int			spareNames[RENDERER_UPLOAD_SPARE_NAMES];			// buffer names with no storage, ready for a slot
+	int						spareNameCount = 0;
+	unsigned int			retiredNames[RENDERER_UPLOAD_MAX_RETIRED];			// taken off their slots, to be deleted
+	int						retiredNameCount = 0;
+	int						renewedBuffers = 0;
 	stagedFrame_t			staged[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
 	uploadPath_t			path;
 	uint64_t				frameIndex = 0;
