@@ -2545,6 +2545,15 @@ void Player_ResetAimAssist( void ) {
 	preyAutoAimPublishedPitch = 0.0f;
 	preyPublishedZoomedSlow = 0;
 	pm_isZoomed.SetInteger( 0 );
+
+	// openPR06: the engine's side too. It is published only when it changes,
+	// so a rate left there went on turning the view after a portal with no
+	// enemy behind it.
+	cvarSystem->SetCVarFloat( "in_aimAssistSlow", 1.0f );
+	cvarSystem->SetCVarFloat( "in_aimAssistYaw", 0.0f );
+	cvarSystem->SetCVarFloat( "in_aimAssistPitch", 0.0f );
+	cvarSystem->SetCVarFloat( "in_autoAimYaw", 0.0f );
+	cvarSystem->SetCVarFloat( "in_autoAimPitch", 0.0f );
 }
 
 /*
@@ -3043,6 +3052,42 @@ void hhPlayer::UpdateAimAssist( void ) {
 
 /*
 ================
+Player_AutoAimPoint
+
+openPR06: the point of an enemy auto aim turns to: its head, or else its body.
+BFG takes 0.9 of the eye height for those without a head entity, but Prey's
+monsters rarely say how high their eyes are: they get the top of the movement
+box, which stands well over the model of the hound, the harvester or the
+centurion, and the view settled on the air above them. The joints of the
+"head" damage zone are in the body in any pose, and so is 0.6 of the model's
+height for those without the zone.
+================
+*/
+static idVec3 Player_AutoAimPoint( idActor *actor, bool head ) {
+	if ( head ) {
+		const idEntity *headEnt = actor->GetHead();
+		if ( headEnt != NULL ) {
+			return headEnt->GetPhysics()->GetOrigin();
+		}
+		const int numJoints = actor->GetAnimator()->NumJoints();
+		for ( int i = 0; i < numJoints; i++ ) {
+			if ( idStr::Cmp( actor->GetDamageGroup( i ), "head" ) == 0 ) {	// the zone's topmost parent: the neck
+				idVec3 origin;
+				idMat3 axis;
+				if ( actor->GetJointWorldTransform( static_cast<jointHandle_t>( i ), gameLocal.time, origin, axis ) ) {
+					return origin;
+				}
+				break;
+			}
+		}
+	}
+	const renderEntity_t *model = actor->GetRenderEntity();
+	const float height = model->bounds[0].z + ( model->bounds[1].z - model->bounds[0].z ) * 0.6f;
+	return model->origin + model->axis[2] * height;
+}
+
+/*
+================
 hhPlayer::UpdateAutoAim
 
 openPR06: the target selection of DOOM 3 BFG Edition's idAimAssist, in Prey's
@@ -3104,10 +3149,17 @@ void hhPlayer::UpdateAutoAim( void ) {
 				return;
 			}
 
-			// the head, or just under the eyes without one
-			const idEntity *headEnt = actor->GetHead();
-			const idVec3 primary = headEnt != NULL ? headEnt->GetPhysics()->GetOrigin()
-				: actor->GetPhysics()->GetOrigin() + actor->EyeOffset() * 0.9f;
+			// nobody whose whole body is out of the level's reach
+			const idBounds &body = actor->GetPhysics()->GetAbsBounds();
+			const idVec3 toBody = body.GetCenter() - eye;
+			const float ahead = toBody * forward;
+			const float reach = level.radius + body.GetRadius( body.GetCenter() ) * 2.0f;
+			if ( ahead < -reach || ahead > openq4::AUTO_AIM_MAX_DISTANCE + reach
+					|| ( toBody - forward * ahead ).LengthSqr() > Square( reach ) ) {
+				return;
+			}
+
+			const idVec3 primary = Player_AutoAimPoint( actor, true );
 			idVec3 toTarget = primary - eye;
 			const float distance = toTarget.Normalize();
 			const float cosine = toTarget * forward;
@@ -3120,7 +3172,7 @@ void hhPlayer::UpdateAutoAim( void ) {
 			}
 			idVec3 point = primary;
 			if ( !visible( ent, point ) ) {
-				point = actor->GetEyePosition();
+				point = Player_AutoAimPoint( actor, false );
 				if ( !visible( ent, point ) ) {
 					return;
 				}
