@@ -2518,6 +2518,26 @@ void hhPlayer::VRVibrate( bool weaponHand, bool otherHand, float amplitude, int 
 
 /*
 ================
+Player_AimAssistHostile
+
+openPR06: whether an AI fights the player's side right now, for the stick's
+aim assistance and auto aim. The team alone does not tell: Talon the hawk and
+the children who are not possessed are on the monsters' default team, and a
+monster that has not noticed anybody yet harms nobody. Who attacks has an
+enemy: the player, the body left behind by a spirit walk, a friend, or Talon
+distracting it.
+================
+*/
+static bool Player_AimAssistHostile( const hhPlayer *player, const idEntity *ent ) {
+	if ( !ent->IsType( idAI::Type ) || ent->IsType( hhTalon::Type ) ) {
+		return false;
+	}
+	const idActor *enemy = static_cast<const idAI *>( ent )->GetEnemy();
+	return enemy != NULL && ( enemy->team == player->team || enemy->IsType( hhSpiritProxy::Type ) || enemy->IsType( hhTalon::Type ) );
+}
+
+/*
+================
 Player_ResetAimAssist / hhPlayer::UpdateAimAssist
 
 openPR06 PAD-03: controller stick aim assistance (slowdown + gentle follow
@@ -2963,6 +2983,9 @@ void hhPlayer::UpdateAimAssist( void ) {
 						return;
 					}
 				}
+				if ( !Player_AimAssistHostile( this, ent ) ) {
+					return;
+				}
 			} else {
 				return;
 			}
@@ -3146,6 +3169,9 @@ void hhPlayer::UpdateAutoAim( void ) {
 				return;
 			}
 			if ( ent->IsType( hhMonsterAI::Type ) && static_cast<hhMonsterAI *>( ent )->IsNoCombat() ) {
+				return;
+			}
+			if ( !ent->IsType( idPlayer::Type ) && !Player_AimAssistHostile( this, ent ) ) {
 				return;
 			}
 

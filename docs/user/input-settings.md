@@ -150,7 +150,7 @@ Set an axis cvar to `-1` for automatic, or to a raw SDL axis number from `0` to 
 | `in_touchpadMode` | `0` (`1` in the Steam Deck profile) | `0` disables motion, `1` moves the menu/console cursor, `2` sends mouse-look deltas during gameplay, and `3` keeps touchpad motion off while preserving touchpad button binds. |
 | `in_touchpadSensitivity` | `1.0` | Scales gamepad touchpad motion. |
 | `in_touchscreen` | `1` | Routes SDL touchscreen taps and drags to menu, console and loading-continue input. |
-| `in_autoAim` | `0` | Auto aim: `0` off, `1` low, `2` standard, `3` high (DOOM 3 BFG Edition's aim adhesion, standing still too): the view turns gently towards the enemy near the crosshair, with touch, mouse, gyro and controller alike. Never more than a multiplayer server allows (`si_aimAssist`). |
+| `in_autoAim` | `0` | Auto aim: `0` off, `1` low, `2` standard, `3` high (DOOM 3 BFG Edition's aim adhesion, standing still too): the view turns gently towards the enemy near the crosshair, with touch, mouse, gyro and controller alike. Only towards those who attack: not Talon, peaceful characters or monsters that have not noticed anybody. Never more than a multiplayer server allows (`si_aimAssist`). |
 
 ## Controller Buttons
 
