@@ -418,7 +418,7 @@ protected:
 	// enemy variables
 	idEntityPtr<idActor>	enemy;
 	bool					foughtPlayer;		// openPR06: the player has been its enemy for a while (not in the savegames: the enemy is)
-	int						playerEnemyTime;	// since when, 0 = the player is not
+	int						enemyTime;			// since when it has this enemy, 0 after loading
 	idVec3					lastVisibleEnemyPos;
 	idVec3					lastVisibleEnemyEyeOffset;
 	idVec3					lastVisibleReachableEnemyPos;
@@ -560,6 +560,7 @@ protected:
 
 	// enemy management
 	void					ClearEnemy( void );
+	void					RememberFight( void );	// openPR06: for FoughtPlayer
 	bool					EnemyPositionValid( void ) const;
 	void					SetEnemyPosition( void );
 	virtual // HUMANHEAD cjr - made virtual

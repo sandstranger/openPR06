@@ -317,7 +317,7 @@ idAI::idAI() {
 
 	enemy				= NULL;
 	foughtPlayer		= false;
-	playerEnemyTime		= 0;
+	enemyTime			= 0;
 	lastVisibleEnemyPos.Zero();
 	lastVisibleEnemyEyeOffset.Zero();
 	lastVisibleReachableEnemyPos.Zero();
@@ -3893,15 +3893,27 @@ void idAI::TouchedByFlashlight( idActor *flashlight_owner ) {
 
 /*
 =====================
+idAI::RememberFight
+
+openPR06: called when the enemy is about to change. A map trigger makes the
+player the enemy of a monster it only shows, and the script takes that back at
+once, so a moment does not count.
+=====================
+*/
+void idAI::RememberFight( void ) {
+	const idActor *enemyEnt = enemy.GetEntity();
+	if ( enemyEnt != NULL && enemyEnt->IsType( idPlayer::Type ) && gameLocal.time - enemyTime > 1000 ) {
+		foughtPlayer = true;
+	}
+}
+
+/*
+=====================
 idAI::ClearEnemy
 =====================
 */
 void idAI::ClearEnemy( void ) {
-	// openPR06: a map trigger makes the player the enemy of a monster it only shows, and the script takes that back at once
-	if ( playerEnemyTime != 0 && gameLocal.time - playerEnemyTime > 1000 ) {
-		foughtPlayer = true;
-	}
-	playerEnemyTime = 0;
+	RememberFight();
 	if ( move.moveCommand == MOVE_TO_ENEMY ) {
 		StopMove( MOVE_STATUS_DEST_NOT_FOUND );
 	}
@@ -4129,8 +4141,9 @@ void idAI::SetEnemy( idActor *newEnemy ) {
 	if ( !newEnemy ) {
 		ClearEnemy();
 	} else if ( enemy.GetEntity() != newEnemy ) {
+		RememberFight();
 		enemy = newEnemy;
-		playerEnemyTime = newEnemy->IsType( idPlayer::Type ) ? Max( gameLocal.time, 1 ) : 0;
+		enemyTime = gameLocal.time;
 		enemyNode.AddToEnd( newEnemy->enemyList );
 		if ( newEnemy->health <= 0 ) {
 			EnemyDead();
