@@ -2521,12 +2521,16 @@ void hhPlayer::VRVibrate( bool weaponHand, bool otherHand, float amplitude, int 
 Player_AimAssistHostile
 
 openPR06: whether an AI is an enemy, for the stick's aim assistance and auto
-aim. A monster that attacks the player on sight always is, whether it has
-noticed anybody yet or not. Those that let the player be are not until they
-turn on the player's side: monsters the map keeps blind or waiting for its
-trigger (scripted scenes, those who only fight back), the vacuums, the
-children who are not possessed. A friend never is, nor Talon the hawk, who is
-on the monsters' default team.
+aim. A monster that would attack the player on sight always is, whether it has
+noticed anybody yet or not. Its own script tells: only those out for somebody
+to attack look for enemies, while a monster that waits for its part in a scene
+does not, and the mutilated humans at their work only answer when hurt. These
+are enemies once they turn on the player's side. The maps' keys do not tell:
+the mutilated humans have none, and a hunter with walk_on_trigger is out on
+patrol as soon as it was triggered. A friend never is, nor the children who
+are not possessed, nor Talon the hawk, who is on the monsters' default team.
+Some monsters are on the player's team to be left alone: they are enemies once
+they attack all the same.
 ================
 */
 static bool Player_AimAssistHostile( const hhPlayer *player, const idEntity *ent ) {
@@ -2536,20 +2540,15 @@ static bool Player_AimAssistHostile( const hhPlayer *player, const idEntity *ent
 	const idAI *ai = static_cast<const idAI *>( ent );
 	const idActor *enemy = ai->GetEnemy();
 	if ( ai->team == player->team ) {
-		return false;
+		return idStr::Icmpn( ent->spawnArgs.GetString( "scriptobject" ), "monster_", 8 ) == 0
+			&& ( ai->FoughtPlayer() || ( enemy != NULL && enemy->IsType( idPlayer::Type ) ) );
 	}
 	if ( ai->FoughtPlayer() || ( enemy != NULL && ( enemy->team == player->team
 			|| enemy->IsType( hhSpiritProxy::Type ) || enemy->IsType( hhTalon::Type ) ) ) ) {
 		return true;
 	}
-	// what the monster scripts read (monster_begin): no_sight ignores the player, the triggers wait for the map or pain
-	static const char *const passive[] = { "no_sight", "trigger", "walk_on_trigger", "no_combat", "never_target" };
-	for ( const char *key : passive ) {
-		if ( ent->spawnArgs.GetBool( key ) ) {
-			return false;
-		}
-	}
-	return idStr::FindText( ent->GetEntityDefName(), "_normal", false ) < 0;
+	return ai->LooksForEnemies() && !ai->FightsBackOnly() && !ent->spawnArgs.GetBool( "no_combat" )
+		&& !ent->spawnArgs.GetBool( "never_target" ) && idStr::FindText( ent->GetEntityDefName(), "_normal", false ) < 0;
 }
 
 /*
@@ -2989,10 +2988,6 @@ void hhPlayer::UpdateAimAssist( void ) {
 				if ( ent->health <= 0 || !ent->fl.takedamage || ent->IsType( hhSpiritProxy::Type ) ) {
 					return;
 				}
-				idActor *actor = static_cast<idActor *>( ent );
-				if ( actor->team == team ) {
-					return;
-				}
 				if ( ent->IsType( idAI::Type ) ) {
 					idAI *ai = static_cast<idAI *>( ent );
 					if ( ai->GetTalkState() >= TALK_OK ) {
@@ -3178,8 +3173,6 @@ void hhPlayer::UpdateAutoAim( void ) {
 						|| ( gameLocal.gameType == GAME_TDM && actor->team == team ) ) {
 					return;
 				}
-			} else if ( actor->team == team ) {
-				return;
 			}
 			if ( ent->IsType( idAI::Type ) && static_cast<idAI *>( ent )->GetTalkState() >= TALK_OK ) {
 				return;

@@ -267,6 +267,8 @@ public:
 	void					HeardSound( idEntity *ent, const char *action );
 	idActor					*GetEnemy( void ) const;
 	bool					FoughtPlayer( void ) const { return foughtPlayer; }	// openPR06: for auto aim
+	bool					LooksForEnemies( void ) const { return looksForEnemies; }	// openPR06: for auto aim
+	virtual bool			FightsBackOnly( void ) const { return false; }	// openPR06: for auto aim, lets the player be as long as he does not hurt it
 	void					TalkTo( idActor *actor );
 	talkState_t				GetTalkState( void ) const;
 
@@ -419,6 +421,7 @@ protected:
 	idEntityPtr<idActor>	enemy;
 	bool					foughtPlayer;		// openPR06: the player has been its enemy for a while (not in the savegames: the enemy is)
 	int						enemyTime;			// since when it has this enemy, 0 after loading
+	bool					looksForEnemies;	// openPR06: its script has looked for somebody to attack; after loading it does so again
 	idVec3					lastVisibleEnemyPos;
 	idVec3					lastVisibleEnemyEyeOffset;
 	idVec3					lastVisibleReachableEnemyPos;

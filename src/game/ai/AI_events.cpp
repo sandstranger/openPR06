@@ -298,6 +298,8 @@ void idAI::Event_FindEnemy( int useFOV ) {
 	idEntity	*ent;
 	idActor		*actor;
 
+	looksForEnemies = true;	// openPR06: waiting and peaceful monsters do not get here
+
 	if ( gameLocal.InPlayerPVS( this ) ) {
 		for ( i = 0; i < gameLocal.numClients ; i++ ) {
 			ent = gameLocal.entities[ i ];
@@ -334,6 +336,8 @@ void idAI::Event_FindEnemyAI( int useFOV ) {
 	float		dist;
 	idVec3		delta;
 	pvsHandle_t pvs;
+
+	looksForEnemies = true;	// openPR06: waiting and peaceful monsters do not get here
 
 	pvs = gameLocal.pvs.SetupCurrentPVS( GetPVSAreas(), GetNumPVSAreas() );
 
@@ -376,6 +380,8 @@ void idAI::Event_FindEnemyInCombatNodes( void ) {
 	idEntity		*ent;
 	idEntity		*targetEnt;
 	idActor			*actor;
+
+	looksForEnemies = true;	// openPR06: waiting and peaceful monsters do not get here
 
 	if ( !gameLocal.InPlayerPVS( this ) ) {
 		// don't locate the player when we're not in his PVS
