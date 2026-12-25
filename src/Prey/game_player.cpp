@@ -2521,34 +2521,32 @@ void hhPlayer::VRVibrate( bool weaponHand, bool otherHand, float amplitude, int 
 Player_AimAssistHostile
 
 openPR06: whether an AI is an enemy, for the stick's aim assistance and auto
-aim. A monster that would attack the player on sight always is, whether it has
-noticed anybody yet or not. Its own script tells: only those out for somebody
-to attack look for enemies, while a monster that waits for its part in a scene
-does not, and the mutilated humans at their work only answer when hurt. These
-are enemies once they turn on the player's side. The maps' keys do not tell:
-the mutilated humans have none, and a hunter with walk_on_trigger is out on
-patrol as soon as it was triggered. A friend never is, nor the children who
-are not possessed, nor Talon the hawk, who is on the monsters' default team.
-Some monsters are on the player's team to be left alone: they are enemies once
-they attack all the same.
+aim. Every hostile monster is one always, asleep, turned away or waiting for
+its trigger too. The peaceful are not:
+- the mutilated humans at their work, until the player hurts them or they
+  attack him (see hhMutilatedHuman::ReactionTo; no key of theirs tells)
+- the player's team: people, and monsters a scene has put there to be left
+  alone; such a monster is one once it attacks him
+- Talon and the children who are not possessed, both on the monsters' default
+  team, and what never fights (no_combat, never_target: the vacuums)
 ================
 */
-static bool Player_AimAssistHostile( const hhPlayer *player, const idEntity *ent ) {
+static bool Player_AimAssistHostile( const hhPlayer *player, idEntity *ent ) {
 	if ( !ent->IsType( idAI::Type ) || ent->IsType( hhTalon::Type ) ) {
 		return false;
 	}
 	const idAI *ai = static_cast<const idAI *>( ent );
 	const idActor *enemy = ai->GetEnemy();
+	const bool attacks = ai->FoughtPlayer()
+		|| ( enemy != NULL && ( enemy->IsType( idPlayer::Type ) || enemy->IsType( hhSpiritProxy::Type ) ) );
+	if ( ent->IsType( hhMutilatedHuman::Type ) ) {
+		return attacks || ent->health < ent->GetMaxHealth();
+	}
 	if ( ai->team == player->team ) {
-		return idStr::Icmpn( ent->spawnArgs.GetString( "scriptobject" ), "monster_", 8 ) == 0
-			&& ( ai->FoughtPlayer() || ( enemy != NULL && enemy->IsType( idPlayer::Type ) ) );
+		return attacks && idStr::Icmpn( ent->spawnArgs.GetString( "scriptobject" ), "monster_", 8 ) == 0;
 	}
-	if ( ai->FoughtPlayer() || ( enemy != NULL && ( enemy->team == player->team
-			|| enemy->IsType( hhSpiritProxy::Type ) || enemy->IsType( hhTalon::Type ) ) ) ) {
-		return true;
-	}
-	return ai->LooksForEnemies() && !ai->FightsBackOnly() && !ent->spawnArgs.GetBool( "no_combat" )
-		&& !ent->spawnArgs.GetBool( "never_target" ) && idStr::FindText( ent->GetEntityDefName(), "_normal", false ) < 0;
+	return attacks || ( !ent->spawnArgs.GetBool( "no_combat" ) && !ent->spawnArgs.GetBool( "never_target" )
+		&& idStr::FindText( ent->GetEntityDefName(), "_normal", false ) < 0 );
 }
 
 /*

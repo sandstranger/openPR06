@@ -318,7 +318,6 @@ idAI::idAI() {
 	enemy				= NULL;
 	foughtPlayer		= false;
 	enemyTime			= 0;
-	looksForEnemies		= false;
 	lastVisibleEnemyPos.Zero();
 	lastVisibleEnemyEyeOffset.Zero();
 	lastVisibleReachableEnemyPos.Zero();

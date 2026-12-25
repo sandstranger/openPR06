@@ -8,7 +8,6 @@ public:
 	void			Event_DropBinds();
 	void			Event_DropProjectiles();
 	int				ReactionTo( const idEntity *ent );
-	bool			FightsBackOnly( void ) const { return health >= spawnHealth; }	// openPR06: as ReactionTo has it for players
 	void			Spawn();
 	void			AnimMove();
 	void			Save( idSaveGame *savefile ) const;

@@ -376,8 +376,6 @@ void hhWraith::Event_FindEnemy( int useFOV ) {
 	float		closestDist;
 	float		distSquared;
 
-	looksForEnemies = true;	// openPR06: for auto aim, as idAI::Event_FindEnemy
-
 	closest = NULL;
 	closestDist = 99999999.0f;
 
