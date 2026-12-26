@@ -180,14 +180,16 @@ Every step above is written; none was run on a device before it was committed (t
   redrawn between the menu's draws. `r_gles3PassTrace N` lists a frame's passes and breaks; its frame is cut after the
   swap (`RB_GLES3_EndFrameTrace`, 2026-12-24: cut before it, the brightness draw and the discard at the end of the
   window's pass were listed as a pass of the next frame that starts with a load).
-- UBWC on Adreno (2026-12-26, measured on an Adreno 830 with the renderer's own GL calls, a flat picture's read against
-  noise's, the texels checked): every format of the pool, the images, the light arrays and what `glCopyImageSubData`, a blit
-  or an upload of 8 bits a channel writes stays compressed, on the system's GLES and under ANGLE. Two did not. A depth
-  texture whose first pass has its samples on the tile gets a layout without UBWC from the system's GLES driver, for good,
-  and so do the copies out of it: `R_GLES3_CompressTileDepth` clears it once with one sample as it is made (a flat depth
-  of 4096 x 4096 read in 0.64 ms instead of 3 to 4, the picture the same to the bit). `R8` (SSAO) has no UBWC on A6xx and
-  later at all; it stays, an RG8 one costs more to read even compressed. The same driver loses a depth drawn with samples on
-  the tile at a `glFlush` / `glFinish` before it is read: none may come between a frame's pass and its reads.
+- MSAA depth on Qualcomm's own GLES driver (2026-12-26, measured on an Adreno 830 with this renderer's GL calls, every texel
+  against what was drawn): the depth of a texture drawn with its samples on the tile (EXT_multisampled_render_to_texture2)
+  does not reach the texture - what the next pass, a copy or a blit reads of it is wrong in nearly every frame ended by
+  eglSwapBuffers, at 2 and 4 samples, and it has no UBWC. The colour is right. There (`R_GLES3_TileDepthTextureLost`) the
+  frame's depth is a renderbuffer of the samples on the tile, and a pass that ends for a capture blits it into a texture of
+  one sample (`R_GLES3_EndPassDepth`): right in every frame, and compressed. ANGLE on the same phone stores the texture
+  right. Not run in the game yet.
+- UBWC on Adreno (the same day and way, a flat picture's read against noise's): what the pool, the images, the light arrays,
+  `glCopyImageSubData` and the blits hold is compressed, on the system's GLES and under ANGLE, but `R8` (SSAO), which A6xx
+  and later never compress; it stays, an RG8 one costs more to read even compressed.
 - The view (`gles3_Backend.cpp`, `gles3_Passes.cpp`): the classic order of `RB_STD_DrawView`; the depth pre-pass;
   per light the stencil volumes (retail) or the shadow maps; the material stages (every texgen, texture matrices,
   vertex colour, alpha test, cube maps, decal colours, reflections as environment.vfp / bumpyEnvironment.vfp); fog
