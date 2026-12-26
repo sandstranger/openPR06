@@ -172,6 +172,64 @@ static void R_GLES3_RemoveTarget( int index ) {
 	gles3NumTargets--;
 }
 
+static GLuint R_GLES3_BoundDrawFramebuffer( void );
+
+/*
+====================
+R_GLES3_CompressTileDepth
+
+A new depth texture that is drawn with its samples on the tile (glFramebufferTexture2DMultisampleEXT): Qualcomm's own
+GLES driver settles a texture's layout at its first use as an attachment, and a depth texture first attached with
+samples gets one without UBWC, for good - the colour next to it keeps its own, and so does the depth once it has been
+cleared with one sample (an attachment alone is not enough). Cleared here once, as it is made, nothing stored.
+Measured on an Adreno 830 (V@0800.80.2, 4096 x 4096, 2 and 4 samples): a flat depth read in 0.64 ms instead of 3 to 4,
+glCopyImageSubData out of it compressed too; depth, stencil and colour the same to the bit, resumed passes included.
+ANGLE makes its images compressed as they are, and would make this one twice.
+====================
+*/
+static void R_GLES3_CompressTileDepth( GLuint texture, GLenum internalFormat ) {
+	if ( glConfig.renderer_string == NULL || idStr::FindText( glConfig.renderer_string, "Adreno", false ) == -1
+			|| idStr::FindText( glConfig.renderer_string, "ANGLE", false ) != -1 ) {
+		return;
+	}
+	const bool hasStencil = internalFormat == GL_DEPTH24_STENCIL8 || internalFormat == GL_DEPTH32F_STENCIL8;
+	const GLenum attachment = hasStencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT;
+	// (as a target is made, now and then: what the clear needs is asked for and put back)
+	GLboolean depthMask = GL_TRUE;
+	GLint stencilMask = 0xff;
+	GLint stencilBackMask = 0xff;
+	glGetBooleanv( GL_DEPTH_WRITEMASK, &depthMask );
+	glGetIntegerv( GL_STENCIL_WRITEMASK, &stencilMask );
+	glGetIntegerv( GL_STENCIL_BACK_WRITEMASK, &stencilBackMask );
+	const GLboolean scissor = glIsEnabled( GL_SCISSOR_TEST );
+	const GLuint drawFbo = R_GLES3_BoundDrawFramebuffer();
+
+	GLuint fbo = 0;
+	glGenFramebuffers( 1, &fbo );
+	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, fbo );
+	glFramebufferTexture2D( GL_DRAW_FRAMEBUFFER, attachment, GL_TEXTURE_2D, texture, 0 );
+	static const GLenum none[1] = { GL_NONE };
+	glDrawBuffers( 1, none );
+	if ( glCheckFramebufferStatus( GL_DRAW_FRAMEBUFFER ) == GL_FRAMEBUFFER_COMPLETE ) {
+		glDisable( GL_SCISSOR_TEST );
+		glDepthMask( GL_TRUE );
+		glStencilMask( 0xff );
+		glClear( GL_DEPTH_BUFFER_BIT | ( hasStencil ? GL_STENCIL_BUFFER_BIT : 0 ) );
+		static const GLenum both[2] = { GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT };
+		glInvalidateFramebuffer( GL_DRAW_FRAMEBUFFER, hasStencil ? 2 : 1, both );
+		glDepthMask( depthMask );
+		glStencilMaskSeparate( GL_FRONT, static_cast<GLuint>( stencilMask ) );
+		glStencilMaskSeparate( GL_BACK, static_cast<GLuint>( stencilBackMask ) );
+		if ( scissor ) {
+			glEnable( GL_SCISSOR_TEST );
+		}
+	}
+	glFramebufferTexture2D( GL_DRAW_FRAMEBUFFER, attachment, GL_TEXTURE_2D, 0, 0 );
+	R_GLStateCache().BindFramebuffer( GL_DRAW_FRAMEBUFFER, drawFbo );
+	glDeleteFramebuffers( 1, &fbo );
+	R_GLStateCache().NotifyFramebufferDeleted( fbo );
+}
+
 static GLuint R_GLES3_CreateTarget( const gles3TargetDesc_t &desc ) {
 	GLuint name = 0;
 	while ( glGetError() != GL_NO_ERROR ) {
@@ -208,6 +266,9 @@ static GLuint R_GLES3_CreateTarget( const gles3TargetDesc_t &desc ) {
 			glDeleteTextures( 1, &name );
 		}
 		return 0;
+	}
+	if ( !desc.renderbuffer && desc.tileSamples > 1 && R_GLES3_IsDepthFormat( desc.internalFormat ) ) {
+		R_GLES3_CompressTileDepth( name, desc.internalFormat );
 	}
 	gles3PoolCreated++;
 	return name;
