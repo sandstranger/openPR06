@@ -185,8 +185,9 @@ Every step above is written; none was run on a device before it was committed (t
   does not reach the texture - what the next pass, a copy or a blit reads of it is wrong in nearly every frame ended by
   eglSwapBuffers, at 2 and 4 samples, and it has no UBWC. The colour is right. There (`R_GLES3_TileDepthTextureLost`) the
   frame's depth is a renderbuffer of the samples on the tile, and a pass that ends for a capture blits it into a texture of
-  one sample (`R_GLES3_EndPassDepth`): right in every frame, and compressed. ANGLE on the same phone stores the texture
-  right. Not run in the game yet.
+  one sample (`R_GLES3_EndPassDepth`): right in every frame, and compressed. The resolve of the screen space reflections
+  and GI without temporal AA draws in the frame there too (`RB_GLES3_EndFrameTail` takes the blitted depth), no scene
+  target of its own. ANGLE on the same phone stores the texture right. Not run in the game yet.
 - UBWC on Adreno (the same day and way, a flat picture's read against noise's): what the pool, the images, the light arrays,
   `glCopyImageSubData` and the blits hold is compressed, on the system's GLES and under ANGLE, but `R8` (SSAO), which A6xx
   and later never compress; it stays, an RG8 one costs more to read even compressed.

@@ -3536,7 +3536,8 @@ window's size, sampled at its texel centres, no sharpening, no jitter).
 */
 static bool RB_GLES3_FrameTailWanted( const viewDef_t *view ) {
 	return r_gles3ScreenSpaceInFrame.GetBool() && view != NULL && !view->temporalJitterEnabled && !RB_GLES3_ViewScaled( view )
-		&& gles3Frame.active && gles3Frame.depthIsTexture && !gles3FrameSingle && gles3Frame.mode != GLES3_MSAA_RENDERBUFFERS
+		&& gles3Frame.active && ( gles3Frame.depthIsTexture || R_GLES3_FrameDepthBlitted() )
+		&& !gles3FrameSingle && gles3Frame.mode != GLES3_MSAA_RENDERBUFFERS
 		&& gles3Frame.colorFormat == GL_RGBA8 && gles3Frame.width == glConfig.vidWidth && gles3Frame.height == glConfig.vidHeight
 		&& gles3Frame.colorTexture != 0 && gles3Frame.depthStencil != 0 && gles3Frame.generation == tr.glContextGeneration
 		&& backEnd.renderTexture == NULL && RB_TileOffsetX() == 0 && RB_TileOffsetY() == 0
@@ -3599,19 +3600,29 @@ void RB_GLES3_EndFrameTail( void ) {
 	R_GLStateCache().BindFramebuffer( GL_FRAMEBUFFER, gles3Frame.fbo );
 	( void )RB_GLES3_FrameReadFramebuffer( x, y, width, height );
 	const GLuint sceneColor = gles3Frame.colorTexture;
-	const GLuint sceneDepth = R_GLES3_FrameDepthStored();
+	GLuint sceneDepth = R_GLES3_FrameDepthStored();
 	const float frameWidth = static_cast<float>( gles3Frame.width );
 	const float frameHeight = static_cast<float>( gles3Frame.height );
 	const float sceneTransform[4] = { width / frameWidth, height / frameHeight, x / frameWidth, y / frameHeight };
 	const bool wholeFrame = x == 0 && y == 0 && width == gles3Frame.width && height == gles3Frame.height;
 	GLuint replaced = 0, replacedDepth = 0;
 	bool inPlace = false;
-	if ( sceneDepth != 0 && wholeFrame ) {
+	const bool blitted = R_GLES3_FrameDepthBlitted();	// (the depth taken as the pass ends: R_GLES3_EndPassDepth)
+	if ( ( sceneDepth != 0 || blitted ) && wholeFrame ) {
 		if ( RB_GLES3_FrameCanMoveToWindow() ) {
-			RB_GLES3_MoveFrameToWindow( true );
-			inPlace = true;
+			if ( blitted ) {
+				const GLuint passDepth = R_GLES3_AcquirePassDepth( "frame depth stencil" );
+				sceneDepth = replacedDepth = passDepth != 0 ? R_GLES3_EndPassDepth( passDepth ) : 0;
+			}
+			if ( sceneDepth != 0 ) {
+				RB_GLES3_MoveFrameToWindow( !blitted );
+				inPlace = true;
+			}
 		} else {
 			inPlace = RB_GLES3_FrameFreshCleared( replaced, replacedDepth );
+			if ( blitted ) {
+				sceneDepth = replacedDepth;
+			}
 		}
 	}
 	if ( !inPlace ) {
