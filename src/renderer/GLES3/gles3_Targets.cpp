@@ -2808,6 +2808,18 @@ bool RB_GLES3_CopyFrameToTexture( GLuint texture, int x, int y, int width, int h
 	return true;
 }
 
+// a copy was made into the image: what it holds is read, no more the textures of an earlier capture's pass it stood for
+// (RB_GLES3_ImageAlias). SSR and GI resolved past a capture took the depth into _currentDepth and read the capture's, without
+// what was drawn since, where the frame's depth is not in a texture (R_GLES3_TileDepthTextureLost)
+static void R_GLES3_ImageCopied( const idImage *image ) {
+	if ( image == gles3RestartRenderImage ) {
+		gles3RestartRenderImage = NULL;
+	}
+	if ( image == gles3RestartDepthImage ) {
+		gles3RestartDepthImage = NULL;
+	}
+}
+
 /*
 ====================
 RB_GLES3_CopyFrameToImage
@@ -2829,6 +2841,9 @@ bool RB_GLES3_CopyFrameToImage( idImage *image, int x, int y, int width, int hei
 	}
 	if ( !gles3Frame.active || backEnd.renderTexture != NULL || image->GetOpts().textureType != TT_2D || cubeFace != 0 ) {
 		const bool copied = image->CopyFramebuffer( x, y, width, height, cubeFace );
+		if ( copied ) {
+			R_GLES3_ImageCopied( image );
+		}
 		// the copy binds framebuffers behind the state cache's back
 		R_GLStateCache().InvalidateAll( "GLES3 image copy" );
 		RB_GLES3_RebindDrawTarget();
@@ -2848,6 +2863,7 @@ bool RB_GLES3_CopyFrameToImage( idImage *image, int x, int y, int width, int hei
 			return false;
 		}
 	}
+	R_GLES3_ImageCopied( image );
 	const GLuint readFbo = RB_GLES3_FrameReadFramebuffer( x, y, width, height );
 	if ( imageWidth == width && imageHeight == height && gles3Frame.colorFormat == GL_RGBA8 ) {
 		// the same size and format (the image is RGBA8): ES 3.2's texture to texture copy, no framebuffer
@@ -2907,6 +2923,7 @@ bool RB_GLES3_CopyFrameDepthToImage( idImage *image, int x, int y, int width, in
 	if ( !R_GLES3_EnsureDepthImage( image, width, height ) ) {
 		return false;
 	}
+	R_GLES3_ImageCopied( image );
 	if ( gles3Frame.depthIsTexture && gles3Frame.depthStencil != 0 && gles3Frame.mode != GLES3_MSAA_RENDERBUFFERS
 			&& glCopyImageSubData != NULL && x >= 0 && y >= 0 && x + width <= gles3Frame.width && y + height <= gles3Frame.height ) {
 		// the frame's depth texture holds what its pass stored (one sample: the samples on the tile resolved into it as
