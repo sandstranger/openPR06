@@ -184,9 +184,7 @@ static bool s_sdlFocusInputReleased = false;
 static bool s_sdlGamepadSubsystemActive = false;
 static bool s_sdlJoystickSubsystemActive = false;
 #if defined(OPR06_APP_LAUNCHER)
-// the launcher's on-screen controls state the open controllers were chosen for (-1: none chosen yet), and
-// whether its virtual gamepad went with a restart of the joystick subsystem
-static int s_launcherOnScreenControls = -1;
+// whether the launcher's virtual gamepad (its on-screen sticks) went with a restart of the joystick subsystem
 static bool s_launcherVirtualPadDropped = false;
 #endif
 static SDL_Gamepad *s_sdlGamepad = NULL;
@@ -4557,16 +4555,6 @@ static bool SDL3_OpenController(SDL_JoystickID id, int eventTime) {
 	if (!in_joystick.GetBool() || id == 0 || SDL3_FindController(id) != NULL) {
 		return false;
 	}
-#if defined(OPR06_APP_LAUNCHER)
-	// with the launcher's on-screen controls on, their virtual gamepad is the only controller: a real pad
-	// connected meanwhile is left closed (and taken when the on-screen controls are hidden)
-	if (!OPR06_Android_GamepadAllowed(id)) {
-		const char *ignoredName = SDL_GetJoystickNameForID(id);
-		common->Printf("controller: '%s' left closed: the on-screen controls' virtual gamepad is in use\n",
-			(ignoredName != NULL && ignoredName[0] != '\0') ? ignoredName : "controller");
-		return false;
-	}
-#endif
 	if (s_controllerCount >= openq4::CONTROLLER_ROSTER_MAX) {
 		common->Printf("controller: more than %d controllers connected; ignoring the newest\n", openq4::CONTROLLER_ROSTER_MAX);
 		return false;
@@ -5125,7 +5113,6 @@ static void SDL3_InitControllerSubsystems(void) {
 	}
 
 #if defined(OPR06_APP_LAUNCHER)
-	s_launcherOnScreenControls = OPR06_Android_OnScreenControlsEnabled() ? 1 : 0;
 	if (s_launcherVirtualPadDropped && s_sdlJoystickSubsystemActive) {
 		// the subsystem is back: the launcher makes its virtual gamepad again, on the on-screen sticks' next move
 		s_launcherVirtualPadDropped = false;
@@ -5134,36 +5121,6 @@ static void SDL3_InitControllerSubsystems(void) {
 #endif
 	SDL3_OpenAllControllers();
 }
-
-#if defined(OPR06_APP_LAUNCHER)
-/*
-===============
-SDL3_SyncLauncherControllers
-
-The open controllers made to match the launcher's on-screen controls when their state changes (it is given
-before the start; this holds whatever the order): shown, only their virtual gamepad stays open; hidden, the real
-pads attached all along are taken too (nothing raises an ADDED event for them). Connections and disconnections
-themselves come as SDL events.
-===============
-*/
-static void SDL3_SyncLauncherControllers(void) {
-	if (!in_joystick.GetBool() || !s_sdlJoystickSubsystemActive) {
-		return;
-	}
-	const int onScreen = OPR06_Android_OnScreenControlsEnabled() ? 1 : 0;
-	if (onScreen == s_launcherOnScreenControls) {
-		return;
-	}
-	s_launcherOnScreenControls = onScreen;
-	const int eventTime = Sys_Milliseconds();
-	for (int i = s_controllerCount - 1; i >= 0; --i) {
-		if (!OPR06_Android_GamepadAllowed(s_controllers[i].id)) {
-			SDL3_CloseController(s_controllers[i].id, eventTime);
-		}
-	}
-	SDL3_OpenAllControllers();
-}
-#endif
 
 static void SDL3_ShutdownControllerSubsystems(void) {
 	SDL3_CloseAllControllers(Sys_Milliseconds());
@@ -7783,9 +7740,6 @@ bool Sys_SDL_PumpEvents(void) {
 		}
 		in_joystick.ClearModified();
 	}
-#if defined(OPR06_APP_LAUNCHER)
-	SDL3_SyncLauncherControllers();
-#endif
 	SDL3_VirtualControllerFrame();
 	SDL3_UpdateControllerFeedback();
 	SDL3_UpdateRumbleTest();

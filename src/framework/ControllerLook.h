@@ -81,6 +81,24 @@ inline StickValue ShapeStick(float rawX, float rawY, const StickShape &shape) {
 	return out;
 }
 
+// The movement stick as a usercmd's moves. The player's physics takes the
+// larger of the two as the speed (idPhysics_Player::CmdScale), so that two keys
+// are not faster than one: a round stick pushed all the way on a diagonal has
+// 0.71 on each and walked at 0.71 of the speed. The larger one becomes the
+// length of the push here, the direction stays.
+inline StickValue StickToMove(float x, float y) {
+	StickValue out;
+	const float longest = std::fmax(std::fabs(x), std::fabs(y));
+	if (!std::isfinite(x) || !std::isfinite(y) || !(longest > 0.0f)) {
+		return out;
+	}
+	const float length = std::sqrt(x * x + y * y);
+	const float scale = (length > 1.0f ? 1.0f : length) / longest;
+	out.x = x * scale;
+	out.y = y * scale;
+	return out;
+}
+
 // Turn boost: extra yaw once the stick has been held near full sideways travel
 // for a moment, so a half turn does not take a second. It ramps in, and it
 // drops at once when the stick comes back or reverses.

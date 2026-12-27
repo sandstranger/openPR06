@@ -48,6 +48,15 @@ static void DeadZones() {
 	CHECK(Near(openq4::ShapeStick(0.55f, 0.0f, shape).x, 0.5));
 
 	// the radial form keeps the direction and never exceeds length 1
+	// the movement stick: the larger move is the length of the push, the direction stays
+	const openq4::StickValue fullDiagonal = openq4::StickToMove(0.70710678f, -0.70710678f);
+	CHECK(Near(fullDiagonal.x, 1.0));
+	CHECK(Near(fullDiagonal.y, -1.0));
+	const openq4::StickValue halfAngled = openq4::StickToMove(0.3f, 0.4f);
+	CHECK(Near(halfAngled.y, 0.5));
+	CHECK(Near(halfAngled.x, 0.375));
+	CHECK(openq4::StickToMove(0.0f, 0.0f).x == 0.0f);
+
 	const openq4::StickValue diagonal = openq4::ShapeStick(1.0f, 1.0f, shape);
 	CHECK(Near(diagonal.x, diagonal.y));
 	CHECK(Near(std::sqrt(diagonal.x * diagonal.x + diagonal.y * diagonal.y), 1.0));

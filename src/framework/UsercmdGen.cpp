@@ -1365,8 +1365,9 @@ void idUsercmdGenLocal::JoystickMove( void ) {
 	const float usercmdSeconds = common->GetUserCmdSec();
 	// AXIS_ROLL is used as a backend capability flag: non-zero means dedicated look axes are available.
 	const bool hasDedicatedLookAxis = joystickAxis[AXIS_ROLL] != 0;
-	const int moveAxisX = joystickAxis[AXIS_YAW];
-	const int moveAxisY = joystickAxis[AXIS_PITCH];
+	const openq4::StickValue move = openq4::StickToMove( joystickAxis[AXIS_YAW] * JOYSTICK_AXIS_LOOK_SCALE, joystickAxis[AXIS_PITCH] * JOYSTICK_AXIS_LOOK_SCALE );
+	const int moveAxisX = idMath::Ftoi( move.x * 127.0f );
+	const int moveAxisY = idMath::Ftoi( move.y * 127.0f );
 	const bool controllerActive = idKeyInput::LastInputWasController();
 	if ( IsMainThread() ) {
 		ui_radialStickActive.SetBool( controllerActive );

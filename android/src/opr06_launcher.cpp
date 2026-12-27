@@ -4,8 +4,7 @@
  *
  * Setters (called once, before the start): setPathToResources (the PREY folder, the one holding "base"),
  * setPathToUserFolder (saves, config, logs), setPathToNativeLibs (where the game and renderer modules are),
- * setPathToSDLControllerDB, setUseGLES2_0State (gl4es for OpenGL ES 2.0, NG-GL4ES for 3.x), and
- * updateOnScreenControlsState.
+ * setPathToSDLControllerDB, setUseGLES2_0State (gl4es for OpenGL ES 2.0, NG-GL4ES for 3.x).
  *
  * Queries (read on the launcher's thread every frame): the answers are worked out on the engine's thread after
  * every frame (OPR06_Android_UpdateLauncherQueries) and only read here. They are ints: JNA reads a java 'boolean'
@@ -20,7 +19,6 @@
 
 #define OPR06_JNA extern "C" __attribute__((used)) __attribute__((visibility("default")))
 
-static std::atomic<int> g_onScreenControlsEnabled{0};
 static std::atomic<int> g_showScreenControls{0};
 static std::atomic<int> g_invokeMouseButtonsEvents{1};
 static std::atomic<int> g_mouseCursorCanBeDrawn{0};
@@ -72,12 +70,6 @@ OPR06_JNA void setTargetFPS(const int targetFPS) {
     g_targetFps.store(targetFPS, std::memory_order_relaxed);
 }
 
-// whether the launcher draws its on-screen controls: the game reads only their virtual gamepad then, the real
-// pads otherwise
-OPR06_JNA void updateOnScreenControlsState(const int enabled) {
-    g_onScreenControlsEnabled.store(enabled != 0, std::memory_order_relaxed);
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // queries
 // ---------------------------------------------------------------------------------------------------------------
@@ -116,14 +108,6 @@ void OPR06_Android_UpdateLauncherQueries(const bool inGame, const bool inMenu, c
     // the fire button sends Enter: the line while text is typed (the console, a text field), the focused item of
     // a menu
     g_attackButtonIsEnter.store(attackIsEnter ? 1 : 0, std::memory_order_relaxed);
-}
-
-bool OPR06_Android_OnScreenControlsEnabled(void) {
-    return g_onScreenControlsEnabled.load(std::memory_order_relaxed) != 0;
-}
-
-bool OPR06_Android_GamepadAllowed(const SDL_JoystickID id) {
-    return !OPR06_Android_OnScreenControlsEnabled() || SDL_IsJoystickVirtual(id);
 }
 
 void OPR06_Android_RequestControllersReinit(void) {
