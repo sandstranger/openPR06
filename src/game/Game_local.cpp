@@ -3005,7 +3005,7 @@ gameReturn_t idGameLocal::RunFrame( const usercmd_t *clientCmds ) {
 	int			num;
 	float		ms;
 	idTimer		timer_think, timer_events, timer_singlethink;
-	gameReturn_t ret;
+	gameReturn_t ret = {};
 	idPlayer	*player;
 	const renderView_t *view;
 
@@ -3204,7 +3204,7 @@ gameReturn_t idGameLocal::RunFrame( const usercmd_t *clientCmds ) {
 
 	return ret;
 */
-	gameReturn_t ret;
+	gameReturn_t ret = {};
 	ret.consistencyHash = 0;
 	ret.sessionCommand[0] = 0;
 	return ret;
@@ -4889,7 +4889,7 @@ idGameLocal::RequirementMet
 */
 bool idGameLocal::RequirementMet( idEntity *activator, const idStr &requiredItem, int removeItem ) {
 	if ( requiredItem.Length() ) {
-		if ( activator->IsType( idPlayer::Type ) ) {
+		if ( activator && activator->IsType( idPlayer::Type ) ) {
 			idPlayer *player = static_cast<idPlayer *>(activator);
 			idDict *item = player->FindInventoryItem( requiredItem );
 			if ( item ) {

@@ -426,6 +426,9 @@ hhEntityFx* idEntity::SpawnFxLocal( const char *fxName, const idVec3 &origin, co
 		assert(!gameLocal.isClient);
 		fx = (hhEntityFx *)gameLocal.SpawnObject( "func_fx", &fxArgs );
 	}
+	if ( !fx ) {
+		return NULL;
+	}
 	if( fxInfo ) {
 		fx->SetFxInfo( *fxInfo );
 	}

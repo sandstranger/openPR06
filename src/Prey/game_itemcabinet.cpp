@@ -143,7 +143,7 @@ void hhItemCabinet::PlayAnim( int pAnim, int iBlendTime ) {
 	if( pAnim ) {
 		animator.ClearAllAnims( gameLocal.GetTime(), 0 );
 		animator.PlayAnim( ANIMCHANNEL_ALL, pAnim, gameLocal.GetTime(), iBlendTime );
-		iAnimLength = GetAnimator()->GetAnim( pAnim )->Length();
+		iAnimLength = GetAnimator()->AnimLength( pAnim );
 	}
 
 	animDoneTime = gameLocal.GetTime() + iAnimLength;

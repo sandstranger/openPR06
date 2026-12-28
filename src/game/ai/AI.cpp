@@ -4573,7 +4573,7 @@ void idAI::DirectDamage( const char *meleeDefName, idEntity *ent ) {
 		gameLocal.Error( "Unknown damage def '%s' on '%s'", meleeDefName, name.c_str() );
 	}
 
-	if ( !ent->fl.takedamage ) {
+	if ( !ent || !ent->fl.takedamage ) {
 		const idSoundShader *shader = declManager->FindSound(meleeDef->GetString( "snd_miss" ));
 		StartSoundShader( shader, SND_CHANNEL_DAMAGE, 0, false, NULL );
 		return;

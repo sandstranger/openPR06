@@ -94,7 +94,7 @@ void hhPodSpawner::SpawnMine() {
 	if (spawnAnim) {
 		GetAnimator()->ClearAllAnims(gameLocal.time, 0);
 		GetAnimator()->PlayAnim(ANIMCHANNEL_ALL, spawnAnim, gameLocal.time, 500);
-		int opentime = GetAnimator()->GetAnim( spawnAnim )->Length();
+		int opentime = GetAnimator()->AnimLength( spawnAnim );
 		PostEventMS( &EV_PlayIdle, opentime );
 		
 		//TODO: Move this to a frame command (event)
@@ -113,7 +113,7 @@ void hhPodSpawner::Damage( idEntity *inflictor, idEntity *attacker, const idVec3
 	if (painAnim) {
 		GetAnimator()->ClearAllAnims(gameLocal.time, 0);
 		GetAnimator()->PlayAnim(ANIMCHANNEL_ALL, painAnim, gameLocal.time, 500);
-		int opentime = GetAnimator()->GetAnim( painAnim )->Length();
+		int opentime = GetAnimator()->AnimLength( painAnim );
 		PostEventMS( &EV_PlayIdle, opentime );
 		StartSound( "snd_pain", SND_CHANNEL_ANY );
 	}

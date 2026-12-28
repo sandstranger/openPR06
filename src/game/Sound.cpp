@@ -44,6 +44,16 @@ idSound::idSound( void ) {
 
 /*
 ================
+idSound::~idSound
+================
+*/
+idSound::~idSound( void ) {
+	// hhSound::Event_SetTargetHandles makes this entity the light parent of its targets
+	idLight::LightParentRemoved( this );
+}
+
+/*
+================
 idSound::Save
 ================
 */

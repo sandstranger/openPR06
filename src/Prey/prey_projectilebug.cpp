@@ -85,7 +85,7 @@ idVec3 hhProjectileBug::DetermineEnemyPosition( const idEntity* ent ) const {
 		return entActor->GetEyePosition() + idVec3(0,0,randomOffset);
 	}
 
-	return ent->GetOrigin() + idVec3(0,0,randomOffset);
+	return ( ent ? ent->GetOrigin() : GetOrigin() ) + idVec3(0,0,randomOffset);
 }
 
 void hhProjectileBug::Event_TrackTarget() {

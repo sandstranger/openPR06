@@ -1121,6 +1121,7 @@ idMover::Event_MoveTo
 void idMover::Event_MoveTo( idEntity *ent ) {
 	if ( !ent ) {
 		gameLocal.Warning( "Entity not found" );
+		return;
 	}
 
 	dest_position = GetLocalCoordinates( ent->GetPhysics()->GetOrigin() );

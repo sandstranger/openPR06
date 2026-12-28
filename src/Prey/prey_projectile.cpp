@@ -824,7 +824,7 @@ void hhProjectile::DamageEntityHit( const trace_t* collision, const idVec3& velo
 
 				entHit->Damage( this, killer, dir, damage, damageScale, CLIPMODEL_ID_TO_JOINT_HANDLE(collision->c.id) );
 
-				if ( playerHit && def->dict.GetInt( "freeze_duration" ) > 0 ) {
+				if ( playerHit && def && def->dict.GetInt( "freeze_duration" ) > 0 ) {
 					playerHit->Freeze( def->dict.GetInt( "freeze_duration" ) );
 				}
 			}

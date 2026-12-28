@@ -677,7 +677,7 @@ gameReturn_t hhGameLocal::RunFrame( const usercmd_t *clientCmds ) {
 	int			num;
 	float		ms;
 	idTimer		timer_think, timer_events, timer_singlethink;
-	gameReturn_t ret;
+	gameReturn_t ret = {};
 	idPlayer	*player;
 	bool		controlLockedCinematic;
 	const renderView_t *view;

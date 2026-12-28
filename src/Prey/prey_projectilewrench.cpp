@@ -31,9 +31,9 @@ void hhProjectileWrench::Event_Collision_Impact_AlertAI( const trace_t* collisio
 
 void hhProjectileWrench::DamageEntityHit( const trace_t* collision, const idVec3& velocity, idEntity* entHit ) {
 	if (!gameLocal.isMultiplayer) {
-		hhPlayer* pOwner = (owner->IsType(hhPlayer::Type)) ? static_cast<hhPlayer*>(owner.GetEntity()) : NULL;
+		hhPlayer* pOwner = (owner.IsValid() && owner->IsType(hhPlayer::Type)) ? static_cast<hhPlayer*>(owner.GetEntity()) : NULL;
 
-		if ( entHit && entHit->IsType( idActor::Type ) ) {
+		if ( pOwner && pOwner->weapon.IsValid() && entHit && entHit->IsType( idActor::Type ) ) {
 			//pOwner->weapon->SetSkinByName( "skins/weapons/wrench_bloody" );
 			pOwner->weapon->SetShaderParm( 7, -MS2SEC(gameLocal.time) );
 		}

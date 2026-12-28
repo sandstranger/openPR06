@@ -17,6 +17,7 @@ public:
 	CLASS_PROTOTYPE( idSound );
 
 					idSound( void );
+	virtual			~idSound( void );
 
 	void			Save( idSaveGame *savefile ) const;
 	void			Restore( idRestoreGame *savefile );

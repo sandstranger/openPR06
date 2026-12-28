@@ -1957,7 +1957,7 @@ gameReturn_t idGameLocal::ClientPrediction( int clientNum, const usercmd_t *clie
 
 	idEntity *ent;
 	idPlayer *player;
-	gameReturn_t ret;
+	gameReturn_t ret = {};
 
 	ret.sessionCommand[ 0 ] = '\0';
 

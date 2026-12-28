@@ -298,7 +298,7 @@ void hhSecurityEye::TurnTo(idAngles &ang) {
 
 	if (m_RotationRate.pitch) {
 		curPitch = currentPitch.GetCurrentValue(gameLocal.time);
-		delta = idMath::Fabs(curYaw - ang.yaw);
+		delta = idMath::Fabs(curPitch - ang.pitch);
 		duration = SEC2MS(delta / m_RotationRate.pitch);
 		currentPitch.Init(gameLocal.time, duration, curPitch, ang.pitch);
 	}
@@ -510,7 +510,7 @@ idVec3 hhSecurityEye::DetermineEntityPosition( idEntity* pEntity ) {
 		return static_cast<idActor*>(pEntity)->GetEyePosition();
 	}
 
-	return pEntity->GetPhysics()->GetOrigin();
+	return pEntity ? pEntity->GetPhysics()->GetOrigin() : GetPhysics()->GetOrigin();
 }
 
 /*

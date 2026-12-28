@@ -2918,7 +2918,7 @@ void idFuncRadioChatter::Event_Activate( idEntity *activator ) {
 	const idSoundShader *shader;
 	int length;
 	
-	if ( activator->IsType( idPlayer::Type ) ) {
+	if ( activator && activator->IsType( idPlayer::Type ) ) {
 		player = static_cast<idPlayer *>( activator );
 	} else {
 		player = gameLocal.GetLocalPlayer();
@@ -2944,7 +2944,7 @@ idFuncRadioChatter::Event_ResetRadioHud
 ================
 */
 void idFuncRadioChatter::Event_ResetRadioHud( idEntity *activator ) {
-	idPlayer *player = ( activator->IsType( idPlayer::Type ) ) ? static_cast<idPlayer *>( activator ) : gameLocal.GetLocalPlayer();
+	idPlayer *player = ( activator && activator->IsType( idPlayer::Type ) ) ? static_cast<idPlayer *>( activator ) : gameLocal.GetLocalPlayer();
 	player->hud->HandleNamedEvent( "radioChatterDown" );
 	ActivateTargets( activator );
 }
@@ -3148,6 +3148,7 @@ void idPhantomObjects::Think( void ) {
 	targetEnt = target.GetEntity();
 	if ( !targetEnt || ( targetEnt->health <= 0 ) || ( end_time && ( gameLocal.time > end_time ) ) || gameLocal.inCinematic ) {
 		BecomeInactive( TH_THINK );
+		return;
 	}
 
 	const idVec3 &toPos = targetEnt->GetEyePosition();

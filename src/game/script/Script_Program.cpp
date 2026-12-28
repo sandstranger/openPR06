@@ -2009,6 +2009,10 @@ function_t *idProgram::FindFunction( const char *name, const idTypeDef *type ) c
 	const idVarDef	*tdef;
 	const idVarDef	*def;
 
+	if ( type == NULL ) {
+		return NULL;
+	}
+
 	// look for the function
 	def = NULL;
 	for( tdef = type->def; tdef != &def_object; tdef = tdef->TypeDef()->SuperClass()->def ) {

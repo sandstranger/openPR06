@@ -439,7 +439,7 @@ int idFile::ReadFloat( float &value ) {
  =================
  */
 int idFile::ReadBool( bool &value ) {
-	unsigned char c;
+	unsigned char c = 0;	// the file may end here
 	int result = ReadUnsignedChar( c );
 	value = c ? true : false;
 	return result;

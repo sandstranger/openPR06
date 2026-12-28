@@ -178,14 +178,14 @@ void hhAnimatedGui::Event_Trigger( idEntity *activator ) {
 	int ms;
 	if(bOpen) {
 		GetAnimator()->PlayAnim(ANIMCHANNEL_ALL, closeAnim, gameLocal.time, 0);
-		ms = GetAnimator()->GetAnim( closeAnim )->Length();
+		ms = GetAnimator()->AnimLength( closeAnim );
 		bOpen = false;
 
 		FadeOutGui();
 	}
 	else {
 		GetAnimator()->PlayAnim(ANIMCHANNEL_ALL, openAnim, gameLocal.time, 0);
-		ms = GetAnimator()->GetAnim( openAnim )->Length();
+		ms = GetAnimator()->AnimLength( openAnim );
 		bOpen = true;
 	}
 

@@ -2121,6 +2121,7 @@ void hhPlayer::Weapon_GUI( void ) {
 		
 	if ( hand.IsValid() && ( oldButtons ^ usercmd.buttons ) & BUTTON_ATTACK ) {	//HUMANHEAD bjk: no waiting for ready
 		sysEvent_t ev;
+		memset( &ev, 0, sizeof( ev ) );	// read below even without an active gui
 		const char *command = NULL;
 		bool updateVisuals = false;
 		
@@ -5104,7 +5105,7 @@ void hhPlayer::Killed( idEntity *inflictor, idEntity *attacker, int damage, cons
 	if ( gameLocal.isMultiplayer && !gameLocal.isCoop ) {
 		idPlayer *killer = NULL;
 
-		if ( attacker->IsType( idPlayer::Type ) ) {
+		if ( attacker && attacker->IsType( idPlayer::Type ) ) {
 			killer = static_cast<idPlayer*>(attacker);
 		}
 		else { //rww - otherwise try to credit airAttacker

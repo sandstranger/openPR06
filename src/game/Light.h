@@ -54,6 +54,7 @@ public:
 	void			BecomeBroken( idEntity *activator );
 	qhandle_t		GetLightDefHandle( void ) const { return lightDefHandle; }
 	void			SetLightParent( idEntity *lparent ) { lightParent = lparent; }
+	static void		LightParentRemoved( const idEntity *parent );	// an entity that was given to SetLightParent is about to be freed
 	void			SetLightLevel( void );
 
 	//HUMANHEAD: cjr

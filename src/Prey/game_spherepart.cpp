@@ -136,7 +136,7 @@ void hhSpherePart::Event_Trigger( idEntity *activator ) {
 		GetAnimator()->ClearAllAnims( gameLocal.time, 500 );
 		GetAnimator()->PlayAnim(ANIMCHANNEL_ALL, triggerAnim, gameLocal.time, 500);
 
-		startTime = GetAnimator()->GetAnim( triggerAnim )->Length();
+		startTime = GetAnimator()->AnimLength( triggerAnim );
 		PostEventMS( &EV_PlayIdle, startTime );
 	}
 }
@@ -156,7 +156,7 @@ void hhSpherePart::Event_Pulse(void) {
 		GetAnimator()->ClearAllAnims( gameLocal.time, 500 );
 		GetAnimator()->PlayAnim(ANIMCHANNEL_ALL, pulseAnim, gameLocal.time, 500);
 
-		startTime = GetAnimator()->GetAnim( pulseAnim )->Length();
+		startTime = GetAnimator()->AnimLength( pulseAnim );
 		PostEventMS( &EV_PlayIdle, startTime );
 
 		PostEventSec(&EV_Pulse, pulseTime + gameLocal.random.RandomFloat() * pulseRandom);	

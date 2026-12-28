@@ -523,6 +523,10 @@ static void *idClass_AllocObject( size_t s ) {
 #ifdef ID_DEBUG_UNINITIALIZED_MEMORY
 	// HUMANHEAD tmj: the whole object, not half of it
 	memset( block + ID_CLASS_HEADER_BYTES, 0xcd, s - ID_CLASS_HEADER_BYTES );
+#else
+	// many classes leave members to be set later (hhWeaponZoomable::clientZoomTime, hhHunterSimple's timers,
+	// hhVehicle's thrust and attack functions): zero, not what the last object in this memory left
+	memset( block + ID_CLASS_HEADER_BYTES, 0, s - ID_CLASS_HEADER_BYTES );
 #endif
 
 	return block + ID_CLASS_HEADER_BYTES;

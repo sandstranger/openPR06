@@ -272,11 +272,14 @@ bool hhInventory::Give( idPlayer *owner, const idDict &spawnArgs, const char *st
 	bool					tookWeapon;
 	int						amount;
 	idItemInfo				info;
-	hhPlayer*				playerOwner;
+	hhPlayer*				playerOwner = NULL;
 
 
 	if( owner && owner->IsType( hhPlayer::Type ) ) {
 		playerOwner = static_cast<hhPlayer*>(owner);
+	}
+	if ( !playerOwner ) {
+		return false;
 	}
 
 	if ( !idStr::Icmp( statname, "health" ) || !idStr::Icmp( statname, "healthspecial" ) ) { //healthspecial is for mp and indicates that this item can push a player's health up to the "real" maxhealth
@@ -412,7 +415,9 @@ bool hhInventory::Give( idPlayer *owner, const idDict &spawnArgs, const char *st
 		}
 	}
 	else if ( !idStr::Icmp( statname, "maxspirit" ) ) {
-		owner->hud->HandleNamedEvent( "maxSpiritPulse" );
+		if ( owner->hud ) {
+			owner->hud->HandleNamedEvent( "maxSpiritPulse" );
+		}
 		maxSpirit += atoi(value);
 	}
 	else {

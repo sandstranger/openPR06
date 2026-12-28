@@ -27,6 +27,17 @@ END_CLASS
 //--------------------------------
 hhDoorTrigger::hhDoorTrigger() {
 	enabled = true;  	// Need to have the ability to disable a trigger
+	door = NULL;
+}
+
+//--------------------------------
+// hhDoorTrigger::~hhDoorTrigger()
+//--------------------------------
+hhDoorTrigger::~hhDoorTrigger() {
+	// the door and its trigger hold plain pointers to each other
+	if ( door && door->doorTrigger == this ) {
+		door->doorTrigger = NULL;
+	}
 }
 
 //--------------------------------
@@ -174,6 +185,7 @@ hhModelDoor::hhModelDoor() {
 	bOpen = false;
 	bTransition = false;
 	finishedSpawn = false;
+	doorTrigger = NULL;
 	sndTrigger = NULL;
 	nextSndTriggerTime = 0;
 	areaPortal = 0;
@@ -184,6 +196,12 @@ hhModelDoor::hhModelDoor() {
 //--------------------------------
 hhModelDoor::~hhModelDoor() {
 	airlockTeam.Remove();
+	if ( doorTrigger ) {
+		// a door removed by a script: the trigger went on calling it when somebody stood there
+		doorTrigger->door = NULL;
+		doorTrigger->PostEventMS( &EV_Remove, 0 );
+		doorTrigger = NULL;
+	}
 	if ( sndTrigger ) {
 		delete sndTrigger;
 		sndTrigger = NULL;
@@ -732,7 +750,7 @@ void hhModelDoor::Event_STATE_OpeningBegin() {
 
 	GetAnimator()->ClearAllAnims( gameLocal.time, 0 );
 	GetAnimator()->PlayAnim( ANIMCHANNEL_ALL, openAnim, gameLocal.time, 500);
-	int opentime = (openAnim) ? GetAnimator()->GetAnim( openAnim )->Length() : 0;
+	int opentime = (openAnim) ? GetAnimator()->AnimLength( openAnim ) : 0;
 	PostEventMS( &EV_ModelDoorOpenBegin, opentime );
 
 	if( airlockMaster ) {
@@ -788,7 +806,7 @@ void hhModelDoor::Event_STATE_ClosingBegin() {
 	//GetAnimator()->ClearAllAnims( gameLocal.time, 0 );
 	//FIXME: Despite the blend in/out here, it still pops when the idle is reapplied
 	GetAnimator()->PlayAnim(ANIMCHANNEL_ALL, closeAnim, gameLocal.time, 500);
-	int closetime = (closeAnim) ? GetAnimator()->GetAnim( closeAnim )->Length() : 0;
+	int closetime = (closeAnim) ? GetAnimator()->AnimLength( closeAnim ) : 0;
 	PostEventMS( &EV_ModelDoorClosedBegin, closetime );
 
 	HH_ASSERT( bOpen == true && bTransition == true );

@@ -3185,7 +3185,7 @@ void idPlayer::SelectWeapon( int num, bool force ) {
 		hiddenWeapon ^= 1;
 		if ( hiddenWeapon && weapon.GetEntity() ) {
 			weapon.GetEntity()->LowerWeapon();
-		} else {
+		} else if ( weapon.GetEntity() ) {
 			weapon.GetEntity()->RaiseWeapon();
 		}
 	}	

@@ -104,7 +104,7 @@ void hhGravitySwitch::SetGravityVector(idEntity *activator) {
 
 void hhGravitySwitch::Ticker() {
 	// See if our gravity zone(s) are following our gravity
-	int numTargets = 1;	// only need to check one, they are all assumed to be the same.  If not, we have problems anyway.
+	int numTargets = Min( 1, targets.Num() );	// only need to check one, they are all assumed to be the same.  If not, we have problems anyway.
 	for ( int ix = 0; ix < numTargets; ix++) {
 		idEntity *ent = targets[ix].GetEntity();
 		if (ent && ent->IsType(hhGravityZone::Type)) {

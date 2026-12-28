@@ -1091,7 +1091,7 @@ void hhTalon::Event_PerchSquawk(void) {
 		if ( (GetOrigin() - owner->GetOrigin() ).LengthSqr() > squawkDistSqr ) { // Far enough away, so squawk
 			GetAnimator()->ClearAllAnims( gameLocal.time, TALON_BLEND );
 			GetAnimator()->PlayAnim( ANIMCHANNEL_ALL, squawkAnim, gameLocal.time, TALON_BLEND);
-			PostEventMS( &EV_IdleAnim, GetAnimator()->GetAnim( squawkAnim )->Length() + TALON_BLEND );
+			PostEventMS( &EV_IdleAnim, GetAnimator()->AnimLength( squawkAnim ) + TALON_BLEND );
 			StartSound( "snd_squawk", SND_CHANNEL_VOICE );
 
 			// Glow
@@ -1323,7 +1323,7 @@ void hhTalon::AttackTicker(void) {
 		GetAnimator()->ClearAllAnims( gameLocal.time, 0 );
 		GetAnimator()->CycleAnim(ANIMCHANNEL_ALL, attackAnim, gameLocal.time, 0 );
 
-		flyStraightTime = MS2SEC( GetAnimator()->GetAnim( attackAnim )->Length() );
+		flyStraightTime = MS2SEC( GetAnimator()->AnimLength( attackAnim ) );
 		PostEventSec( &EV_FlyAnim, flyStraightTime ); // Play a fly anim once this attack animation is done
 
 		bClawingAtEnemy = true;
@@ -1514,9 +1514,9 @@ void hhTalon::Event_LandAnim(void) {
 	GetAnimator()->PlayAnim( ANIMCHANNEL_ALL, landAnim, gameLocal.time, TALON_BLEND);
 
 	if ( talonTarget.IsValid() ) { // Different animation if landing on Tommy or not
-		PostEventMS( &EV_IdleAnim, GetAnimator()->GetAnim( landAnim )->Length() + TALON_BLEND );
+		PostEventMS( &EV_IdleAnim, GetAnimator()->AnimLength( landAnim ) + TALON_BLEND );
 	} else { // No target, so the bird must be landing on Tommy
-		PostEventMS( &EV_TommyIdleAnim, GetAnimator()->GetAnim( landAnim )->Length() + TALON_BLEND );
+		PostEventMS( &EV_TommyIdleAnim, GetAnimator()->AnimLength( landAnim ) + TALON_BLEND );
 	}
 
 	CancelEvents( &EV_GlideAnim ); // Could possibly have a glide anim queue
@@ -1595,7 +1595,7 @@ void hhTalon::Event_TakeOffAnim(void) {
 	GetAnimator()->ClearAllAnims( gameLocal.time, 0 ); // No blend when clearing old anims while taking off
 	GetAnimator()->PlayAnim( ANIMCHANNEL_ALL, takeOffAnim, gameLocal.time, TALON_BLEND);
 
-	PostEventMS( &EV_TakeOffAnimB, GetAnimator()->GetAnim( takeOffAnim )->Length() + TALON_BLEND );
+	PostEventMS( &EV_TakeOffAnimB, GetAnimator()->AnimLength( takeOffAnim ) + TALON_BLEND );
 
 	StartSound("snd_takeoff", SND_CHANNEL_ANY);
 }
@@ -1610,7 +1610,7 @@ void hhTalon::Event_TakeOffAnimB(void) {
 	GetAnimator()->ClearAllAnims( gameLocal.time, 0 );
 	GetAnimator()->PlayAnim( ANIMCHANNEL_ALL, takeOffAnimB, gameLocal.time, 0);
 
-	PostEventMS( &EV_GlideAnim, GetAnimator()->GetAnim( takeOffAnimB )->Length() + TALON_BLEND );
+	PostEventMS( &EV_GlideAnim, GetAnimator()->AnimLength( takeOffAnimB ) + TALON_BLEND );
 }
 
 //=============================================================================

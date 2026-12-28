@@ -298,7 +298,7 @@ void hhMonsterAI::Event_UseReaction() {
 						cons->Use(this);
 					}
 					// Using vehicle -- just bail!
-					else if(ent->IsType(hhVehicle::Type)) {
+					else if(ent && ent->IsType(hhVehicle::Type)) {
 						EnterVehicle( static_cast<hhVehicle*>(ent) );
 						FinishReaction();
 						return;

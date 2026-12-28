@@ -197,7 +197,7 @@ idVec3 hhProjectileTracking::DetermineEnemyPosition( const idEntity* ent ) const
 		return entActor->GetEyePosition();
 	}
 
-	return ent->GetOrigin();
+	return ent ? ent->GetOrigin() : GetOrigin();
 }
 
 /*

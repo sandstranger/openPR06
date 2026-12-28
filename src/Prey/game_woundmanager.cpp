@@ -236,7 +236,7 @@ void hhWoundManagerAnimatedEntity::ApplyMark( const idDict& damageDict, const ch
 		return;
 	}
 
-	if( !impactMarkKey && !impactMarkKey[0] ) {
+	if( !impactMarkKey ) {
 		return;
 	}
 

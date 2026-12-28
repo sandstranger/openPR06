@@ -103,7 +103,8 @@ void hhOrganTrigger::SpawnTrigger() {
 void hhOrganTrigger::Killed( idEntity* inflictor, idEntity* attacker, int damage, const idVec3& dir, int location ) {
 	GetAnimator()->ClearAllAnims( gameLocal.GetTime(), 0 );
 	GetAnimator()->PlayAnim( ANIMCHANNEL_ALL, painAnim, gameLocal.GetTime(), 100 );
-	int opentime = GetAnimator()->GetAnim( painAnim )->Length();
+	const idAnim *painAnimation = GetAnimator()->GetAnim( painAnim );
+	int opentime = painAnimation ? painAnimation->Length() : 0;
 	PostEventMS( &EV_PlayPainIdle, opentime );
 
 	if( !trigger.IsValid() ) {
@@ -184,7 +185,7 @@ void hhOrganTrigger::Event_ResetOrgan( void ) {
 	if( resetAnim ) {
 		GetAnimator()->ClearAllAnims( gameLocal.GetTime(), 0 );
 		GetAnimator()->PlayAnim( ANIMCHANNEL_ALL, resetAnim, gameLocal.GetTime(), 100 );
-		int opentime = GetAnimator()->GetAnim( resetAnim )->Length();
+		int opentime = GetAnimator()->AnimLength( resetAnim );
 		PostEventMS( &EV_PlayIdle, opentime );
 	}
 }

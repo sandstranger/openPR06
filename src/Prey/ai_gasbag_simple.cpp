@@ -778,7 +778,7 @@ void hhGasbagSimple::Gib( const idVec3 &dir, const char *damageDefName ) {
 
 int hhGasbagSimple::ReactionTo( const idEntity *ent ) {
 	//gasbags skip the spirit stuff in hhMonsterAI::ReactionTo()
-	if ( bNoCombat ) {
+	if ( bNoCombat || !ent ) {
 		return ATTACK_IGNORE;
 	}
 	const idActor *actor = static_cast<const idActor *>( ent );

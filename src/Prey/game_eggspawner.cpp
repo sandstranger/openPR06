@@ -48,7 +48,7 @@ void hhEggSpawner::SpawnEgg(idEntity *activator) {
 	// Play anim
 	if (hatchAnim) {
 		GetAnimator()->PlayAnim(ANIMCHANNEL_ALL, hatchAnim, gameLocal.time, 0);
-		int ms = GetAnimator()->GetAnim( hatchAnim )->Length();
+		int ms = GetAnimator()->AnimLength( hatchAnim );
 		PostEventMS(&EV_PlayIdle, ms);
 	}
 
@@ -73,7 +73,7 @@ void hhEggSpawner::Damage( idEntity *inflictor, idEntity *attacker, const idVec3
 	// Don't actually take damage, but give feedback
 	if (painAnim) {
 		GetAnimator()->PlayAnim(ANIMCHANNEL_ALL, painAnim, gameLocal.time, 0);
-		int ms = GetAnimator()->GetAnim( painAnim )->Length();
+		int ms = GetAnimator()->AnimLength( painAnim );
 		PostEventMS(&EV_PlayIdle, ms);
 	}
 }

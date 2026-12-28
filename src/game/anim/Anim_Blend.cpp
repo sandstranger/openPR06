@@ -2172,9 +2172,13 @@ void idDeclModelDef::CopyDecl( const idDeclModelDef *decl ) {
 	}
 
 	joints.SetNum( decl->joints.Num() );
-	memcpy( joints.Ptr(), decl->joints.Ptr(), decl->joints.Num() * sizeof( joints[0] ) );
+	if ( decl->joints.Num() > 0 ) {
+		memcpy( joints.Ptr(), decl->joints.Ptr(), decl->joints.Num() * sizeof( joints[0] ) );
+	}
 	jointParents.SetNum( decl->jointParents.Num() );
-	memcpy( jointParents.Ptr(), decl->jointParents.Ptr(), decl->jointParents.Num() * sizeof( jointParents[0] ) );
+	if ( decl->jointParents.Num() > 0 ) {
+		memcpy( jointParents.Ptr(), decl->jointParents.Ptr(), decl->jointParents.Num() * sizeof( jointParents[0] ) );
+	}
 	for ( i = 0; i < ANIM_NumAnimChannels; i++ ) {
 		channelJoints[i] = decl->channelJoints[i];
 	}

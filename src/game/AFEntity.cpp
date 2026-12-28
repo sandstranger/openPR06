@@ -612,6 +612,10 @@ idAFEntity_Base::LoadAF
 bool idAFEntity_Base::LoadAF( void ) {
 	idStr fileName;
 
+	// before anything can fail: the entity uses this physics object either way, and without its owner the object
+	// does not tell the entity that it is gone (~idPhysics_Base)
+	af.GetPhysics()->SetSelf( this );
+
 	if ( !spawnArgs.GetString( "articulatedFigure", "*unknown*", fileName ) ) {
 		return false;
 	}

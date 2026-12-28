@@ -877,7 +877,7 @@ void hhWraith::PlayAnimMove( int anim, int blendTime ) {
 	GetAnimator()->ClearAllAnims( gameLocal.time, blendTime );
 	GetAnimator()->PlayAnim( ANIMCHANNEL_ALL, anim, gameLocal.time, blendTime );
 	state = WS_STILL;
-	PostEventMS( &EV_PlayAnimMoveEnd, GetAnimator()->GetAnim( possessAnim )->Length() - blendTime );
+	PostEventMS( &EV_PlayAnimMoveEnd, GetAnimator()->AnimLength( possessAnim ) - blendTime );
 }
 
 //=============================================================================

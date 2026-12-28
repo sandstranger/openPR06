@@ -147,7 +147,7 @@ int hhSoundLeadInController::StartSound( const s_channelType leadChannel, const 
 		endTime = startTime + length;
 	}
 
-	if (iLoopOnlyOnLocal == -1 || iLoopOnlyOnLocal == gameLocal.localClientNum) { //rww - for spirit music and whatever else needs it
+	if (loopShader && (iLoopOnlyOnLocal == -1 || iLoopOnlyOnLocal == gameLocal.localClientNum)) { //rww - for spirit music and whatever else needs it
 		owner->StartSoundShader( loopShader, loopChannel, 0, broadcast, NULL );
 		StartFade( loopShader, loopChannel, startTime, endTime, static_cast<int>( loopShader->GetParms() ? loopShader->GetParms()->volume : 0.0f ), length );
 	}

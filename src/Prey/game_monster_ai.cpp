@@ -1193,7 +1193,7 @@ int hhMonsterAI::EvaluateReaction( const hhReaction *react ) {
 }
 
 int hhMonsterAI::ReactionTo( const idEntity *ent ) {
-	if ( bNoCombat ) {
+	if ( bNoCombat || !ent ) {
 		return ATTACK_IGNORE;
 	}
 	const idActor *actor = static_cast<const idActor *>( ent );
@@ -1686,6 +1686,9 @@ hhEntityFx* hhMonsterAI::SpawnFxLocal( const char *fxName, const idVec3 &origin,
 	else {
 		assert(!gameLocal.isClient);
 		fx = (hhEntityFx *)gameLocal.SpawnObject( "func_fx", &fxArgs );
+	}
+	if ( !fx ) {
+		return NULL;
 	}
 	if( fxInfo ) {
 		fx->SetFxInfo( *fxInfo );

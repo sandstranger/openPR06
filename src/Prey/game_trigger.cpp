@@ -527,6 +527,7 @@ void hhTrigger::Restore( idRestoreGame *savefile ) {
 	savefile->ReadString( requiredItem );
 	savefile->ReadInt( removeItem );
 	savefile->ReadBool( noTouch );
+	acceptSweptTouch = false;	// not in the savegame
 	savefile->ReadBool( initiallyEnabled );
 	savefile->ReadBool( bUntrigger );
 
@@ -1438,7 +1439,7 @@ void hhTrigger_Event::ActivateTargets( idEntity *activator ) const {
 			ent->ProcessEvent( eventDef, activator );
 		}
 		for (int ix=0; ix<MAX_RENDERENTITY_GUI; ix++) {
-			if (renderEntity.gui[ix]) {
+			if (renderEntity.gui[ix] && ent->GetRenderEntity()->gui[ix]) {
 				ent->GetRenderEntity()->gui[ix]->Trigger(gameLocal.time);	
 			}
 		}

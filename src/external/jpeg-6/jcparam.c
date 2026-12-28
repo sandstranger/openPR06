@@ -149,11 +149,20 @@ add_huff_table (j_compress_ptr cinfo,
 		JHUFF_TBL **htblptr, const UINT8 *bits, const UINT8 *val)
 /* Define a Huffman table */
 {
+  int nsymbols = 0;
+  int len;
+
   if (*htblptr == NULL)
     *htblptr = jpeg_alloc_huff_table((j_common_ptr) cinfo);
   
   MEMCOPY((*htblptr)->bits, bits, SIZEOF((*htblptr)->bits));
-  MEMCOPY((*htblptr)->huffval, val, SIZEOF((*htblptr)->huffval));
+  /* only as many symbols as the table has: the tables of the DC codes are 12 bytes long, not 256 */
+  for (len = 1; len <= 16; len++)
+    nsymbols += bits[len];
+  if (nsymbols > (int) SIZEOF((*htblptr)->huffval))
+    nsymbols = (int) SIZEOF((*htblptr)->huffval);
+  MEMZERO((*htblptr)->huffval, SIZEOF((*htblptr)->huffval));
+  MEMCOPY((*htblptr)->huffval, val, nsymbols);
 
   /* Initialize sent_table FALSE so table will be written to JPEG file. */
   (*htblptr)->sent_table = FALSE;

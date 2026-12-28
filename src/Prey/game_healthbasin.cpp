@@ -147,14 +147,14 @@ int	hhHealthBasin::PlayAnim( const char* pName, int iBlendTime ) {
 
 	ClearAnims( iBlendTime );
 
-	if( !pName && !pName[0] ) {
+	if( !pName || !pName[0] ) {
 		return 0;
 	}
 
 	pAnim = GetAnimator()->GetAnim( pName );
 	GetAnimator()->PlayAnim( ANIMCHANNEL_ALL, pAnim, gameLocal.time, FRAME2MS( iBlendTime ) );
 
-	return (pAnim != NULL) ? GetAnimator()->GetAnim( pAnim )->Length() : 0;
+	return (pAnim != NULL) ? GetAnimator()->AnimLength( pAnim ) : 0;
 }
 
 /*

@@ -348,7 +348,7 @@ void hhTarget_ControlVehicle::Spawn() {
 void hhTarget_ControlVehicle::Event_Activate( idEntity *activator ) {
 	hhVehicle *vehicle = NULL;
 
-	if (activator->IsType(hhPlayer::Type)) {
+	if (activator && activator->IsType(hhPlayer::Type)) {
 		hhPlayer *player = static_cast<hhPlayer*>(activator);
 
 		// Search target list to find vehicle

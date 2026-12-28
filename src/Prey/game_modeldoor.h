@@ -16,6 +16,8 @@ class hhModelDoor : public hhAnimatedEntity {
 public:
 	CLASS_PROTOTYPE( hhModelDoor );
 
+	friend class	hhDoorTrigger;
+
 					hhModelDoor();
 	virtual			~hhModelDoor();
 	void			Spawn( void );
@@ -119,6 +121,8 @@ class hhDoorTrigger : public idEntity {
 	CLASS_PROTOTYPE( hhDoorTrigger );
 
 public:
+	virtual			~hhDoorTrigger();
+
 	void			Disable() { enabled = false; }
 	void			Enable() { enabled = true; }
 	bool			IsEnabled() { return( enabled ); }
