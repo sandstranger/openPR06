@@ -1323,13 +1323,16 @@ idWinVar *idWindow::FindDefinedVarByNameNoCreate( const char *varName ) {
 	return NULL;
 }
 
+// The values of a credit's text effect, read while it is drawn. GetWinVarByName would make the missing ones, and a window's
+// variables are written into a savegame by their number: once the credits had run, saves from before could not be loaded
+// in that session, and a save made after them in no other one.
 int idWindow::GetWinVarIntValue( const char *varName, int defaultValue ) {
-	idWinVar *var = GetWinVarByName( varName, false );
+	idWinVar *var = FindDefinedVarByNameNoCreate( varName );
 	return var != NULL ? atoi( var->c_str() ) : defaultValue;
 }
 
 float idWindow::GetWinVarFloatValue( const char *varName, float defaultValue ) {
-	idWinVar *var = GetWinVarByName( varName, false );
+	idWinVar *var = FindDefinedVarByNameNoCreate( varName );
 	return var != NULL ? static_cast<float>( atof( var->c_str() ) ) : defaultValue;
 }
 
@@ -1357,8 +1360,9 @@ void idWindow::HandleRetailSpecialVars() {
 	idWinBool *onStart = dynamic_cast<idWinBool *>( FindDefinedVarByNameNoCreate( "onStart" ) );
 	if ( onStart != NULL && *onStart ) {
 		*onStart = false;
-		idWinBool *splineIn = dynamic_cast<idWinBool *>( GetWinVarByName( "splineIn", false ) );
-		if ( IsRetailSplineWindow() && splineIn != NULL && *splineIn && gui != NULL ) {
+		idWinVar *splineVar = FindDefinedVarByNameNoCreate( "splineIn" );	// (without one it is on)
+		idWinBool *splineIn = dynamic_cast<idWinBool *>( splineVar );
+		if ( IsRetailSplineWindow() && ( splineVar == NULL || ( splineIn != NULL && *splineIn ) ) && gui != NULL ) {
 			retailTextEffectStartTime = gui->GetTime();
 		}
 	}

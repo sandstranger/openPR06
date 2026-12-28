@@ -931,6 +931,11 @@ Posix_Shutdown
 =================
 */
 void Posix_Shutdown( void ) {
+	// The async thread reads cvars every tic, and idCommonLocal::Shutdown frees them after this: stop it here and not
+	// only in Posix_Exit, where it had been reading freed memory for a moment on every quit.
+	if ( Posix_IsMainThread() && asyncThread.threadHandle != 0 ) {
+		Sys_DestroyThread( asyncThread );
+	}
 	Posix_ShutdownConsole();
 	Posix_ReleaseInstanceLock();
 	for ( int i = 0; i < COMMAND_HISTORY; i++ ) {
