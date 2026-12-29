@@ -2619,7 +2619,7 @@ void idPlayer::UpdateConditions( void ) {
 		AI_STRAFE_RIGHT	= false;
 	}
 
-	AI_RUN			= ( usercmd.buttons & BUTTON_RUN ) && ( ( !pm_stamina.GetFloat() ) || ( stamina > pm_staminathreshold.GetFloat() ) );
+	AI_RUN			= ( usercmd.buttons & BUTTON_RUN ) != 0;	// (doesn't tire: AdjustSpeed)
 	AI_DEAD			= ( health <= 0 );
 }
 
@@ -4714,20 +4714,12 @@ void idPlayer::AdjustSpeed( void ) {
 		speed = pm_noclipspeed.GetFloat();
 		bobFrac = 0.0f;
 	} else if ( !physicsObj.OnLadder() && ( usercmd.buttons & BUTTON_RUN ) && ( usercmd.forwardmove || usercmd.rightmove ) && ( usercmd.upmove >= 0 ) ) {
-		if ( !gameLocal.isMultiplayer && !physicsObj.IsCrouching() ) {	// HUMANHEAD pdm: powerups not used
-			stamina -= MS2SEC( gameLocal.msec );
-		}
-		if ( stamina < 0 ) {
-			stamina = 0;
-		}
-		if ( ( !pm_stamina.GetFloat() ) || ( stamina > pm_staminathreshold.GetFloat() ) ) {
-			bobFrac = 1.0f;
-		} else if ( pm_staminathreshold.GetFloat() <= 0.0001f ) {
-			bobFrac = 0.0f;
-		} else {
-			bobFrac = stamina / pm_staminathreshold.GetFloat();
-		}
-		speed = pm_walkspeed.GetFloat() * ( 1.0f - bobFrac ) + pm_runspeed.GetFloat() * bobFrac;
+		// PREY had no running: its player moves at pm_walkspeed and shift crouches. The ten seconds of stamina in its
+		// player.def are DOOM 3's sprint, never used there. The run is this engine's, and with in_alwaysRun it is on
+		// all the time: it used the stamina up in ten seconds of moving, and from then on running was walking.
+		// So it doesn't tire. Nor is it slower than the walk, which is 250 in multiplayer.
+		bobFrac = 1.0f;
+		speed = Max( pm_runspeed.GetFloat(), pm_walkspeed.GetFloat() );
 	} else {
 		rate = pm_staminarate.GetFloat();
 		
