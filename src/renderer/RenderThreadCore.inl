@@ -5,6 +5,7 @@
 //
 //	static idCVar &RT_ModeCvar( void );		the module's 0/1/2 cvar
 //	static void RT_Module_PrepareFrame( void );	main thread, at the hand-off
+//	static void RT_Module_HandOff( void );		main thread, last before the thread gets the frame
 //	static void RT_Module_CompleteFrame( void );	main thread, retiring a frame
 //	static void RT_Module_ThreadBeginFrame( void );	render thread, before its backend
 //	static void RT_Module_ThreadExit( void );		render thread, as it stops
@@ -311,6 +312,7 @@ bool R_RenderThread_Begin( const emptyCommand_t *cmds ) {
 	backEnd.postProcessSMAAQuality = tr.postProcessSMAAQuality;
 	backEnd.resolutionScaleWidth = tr.resolutionScaleWidth;
 	backEnd.resolutionScaleHeight = tr.resolutionScaleHeight;
+	RT_Module_HandOff();
 	{
 		std::lock_guard<std::mutex> lock( rt_mutex );
 		assert( !rt_busy );

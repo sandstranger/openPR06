@@ -70,6 +70,11 @@ static void RT_Module_PrepareFrame( void ) {
 	GLimp_PrepareThreadedFrame();
 }
 
+static void RT_Module_HandOff( void ) {
+	// what the hand-off freed after RT_Module_PrepareFrame may have taken the context again
+	GLimp_ReleaseContextOnThisThread();
+}
+
 static void RT_Module_CompleteFrame( void ) {
 }
 
@@ -108,10 +113,7 @@ bool R_GLRenderThread_ReleaseContext( const char *reason ) {
 ==================
 R_GLRenderThread_RunOnThreadWithContext
 
-Runs a GL operation on the context-owning render thread. A frontend operation
-must not call glClientWaitSync directly after the frame handoff: the guard can
-otherwise make the context current on the main thread in the gap before the
-worker's ThreadBeginFrame, leaving the worker unable to acquire it.
+Runs a GL operation on the context-owning render thread.
 ==================
 */
 bool R_GLRenderThread_RunOnThreadWithContext( const std::function<void()> &fn, const char *reason ) {

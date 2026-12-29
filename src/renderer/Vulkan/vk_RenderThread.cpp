@@ -30,6 +30,7 @@ void VK_Backend_CompleteThreadedFrame( void );
 
 static idCVar &RT_ModeCvar( void ) { return r_vkRenderThread; }
 static void RT_Module_PrepareFrame( void ) { VK_Backend_PrepareThreadedFrame(); rt_config = glConfig; }
+static void RT_Module_HandOff( void ) {}
 static void RT_Module_CompleteFrame( void ) { VK_Backend_CompleteThreadedFrame(); }
 static void RT_Module_ThreadBeginFrame( void ) { glConfig = rt_config; }
 static void RT_Module_ThreadExit( void ) {}

@@ -206,7 +206,8 @@ thread running a frame's backend. The main thread releases it when it hands a
 frame over (GLimp_PrepareThreadedFrame); the render thread keeps it between
 frames; the main thread takes it back only when it needs GL itself
 (R_GLRenderThread_ReleaseContext completes the frame and has the render thread
-release it). s_glContextThread is the thread it is current on.
+release it), never while a frame is handed over, whether it has begun or not.
+s_glContextThread is the thread it is current on.
 ==================
 */
 static std::atomic<std::thread::id> s_glContextThread;	// default: no thread
@@ -246,6 +247,12 @@ void GLimp_ReleaseContextOnThisThread(void) {
 static bool SDL3_EnsureGLContextCurrent(const char *operation) {
 	if (!s_glWindow || !s_glContext) {
 		return false;
+	}
+
+	// A frame handed over and not begun yet: the context is current nowhere, but it is the render thread's. Taken here,
+	// that thread could not begin the frame (a fatal error), so the main thread waits for the frame first
+	if (R_RenderThread_InFlight() && GLimp_OnMainThread()) {
+		(void)R_GLRenderThread_ReleaseContext(operation);
 	}
 
 	const std::thread::id self = std::this_thread::get_id();
