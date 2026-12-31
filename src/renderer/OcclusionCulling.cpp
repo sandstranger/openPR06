@@ -14,7 +14,10 @@ idCVar r_useOcclusionCulling( "r_useOcclusionCulling", "1", CVAR_RENDERER | CVAR
 idCVar r_useScreenRectCulling( "r_useScreenRectCulling", "1", CVAR_RENDERER | CVAR_BOOL, "cull surfaces whose projected bounds miss the scissor rects of the portals their entity is seen through, and lights whose rect is empty" );
 idCVar r_useLightSurfaceCulling( "r_useLightSurfaceCulling", "1", CVAR_RENDERER | CVAR_BOOL, "cull a surface's lighting by a light where the part of it the light reaches projects outside the light's scissor or hides behind the static world (its shadow is still cast)" );
 idCVar r_useFacingCulling( "r_useFacingCulling", "1", CVAR_RENDERER | CVAR_BOOL, "cull a static model's one-sided surface, and a surface's lighting by a light, whose triangles all face away from the eye (no deform, up to 256 triangles)" );
-idCVar r_showCulling( "r_showCulling", "0", CVAR_RENDERER | CVAR_INTEGER, "1 = print the culling counters of the primary view, 2 = also write its occlusion buffer to occlusion.pgm" );
+idCVar r_showCulling( "r_showCulling", "0", CVAR_RENDERER | CVAR_INTEGER, "1 = print the culling counters of the primary view, 2 = also write its occlusion buffer to occlusion.pgm, 3 = also draw the occlusion buffer a second time by one thread and count the pixels that differ from the threads' buffer" );
+
+// r_showCulling 3
+static int	occJobViews, occJobViewsShared, occJobPixelsDiffer;
 
 extern idCVar r_materialOverride;
 
@@ -26,6 +29,10 @@ static const float	OCC_DEPTH_SCALE = 0.002f;	// plus this fraction of its distan
 static const float	OCC_EDGE_EPSILON = 0.01f;	// pixels a covered pixel must be inside each occluder edge
 static const int	OCC_MAX_POLY_VERTS = 16;
 static const int	OCC_CLUSTER_POLYS = 32;
+// the front end's threads share a view's occluders from this many clusters on, in chunks of at least this many
+static const int	OCC_JOB_MIN_CLUSTERS = 48;
+static const int	OCC_JOB_CHUNK_CLUSTERS = 8;
+static const int	OCC_JOB_MAX_CHUNKS = 48;
 static const float	OCC_MIN_POLY_AREA = 16.0f;	// square units: smaller polygons rarely cover a whole pixel
 static const float	OCC_PLANE_NORMAL_EPSILON = 0.99999f;
 static const float	OCC_PLANE_DIST_EPSILON = 0.01f;
@@ -614,8 +621,10 @@ idOcclusionCulling::idOcclusionCulling() :
 	height( 0 ),
 	blocksWide( 0 ),
 	blocksHigh( 0 ),
+	occluderClipW( 1.0f ),
 	modelHash( 256, 256 ) {
 	memset( &worldMVP, 0, sizeof( worldMVP ) );
+	memset( targets, 0, sizeof( targets ) );
 }
 
 /*
@@ -697,7 +706,7 @@ void idOcclusionCulling::BeginView( const viewDef_t *viewDef ) {
 	// the GPU clips everything closer than the near plane: occluders there are no occluders (a camera against a
 	// wall), a box reaching it counts as seen. The projection's [14] is -2 zNear (R_SetupProjection).
 	nearW = Max( -viewDef->projectionMatrix[14] * 0.5f, 0.01f );
-	const float occluderNearW = nearW * OCC_NEAR_CLIP_SCALE;
+	occluderClipW = nearW * OCC_NEAR_CLIP_SCALE;
 
 	const float viewWidth = ( float )viewDef->viewport.x2 - ( float )viewDef->viewport.x1;
 	const float viewHeight = ( float )viewDef->viewport.y2 - ( float )viewDef->viewport.y1;
@@ -716,6 +725,12 @@ void idOcclusionCulling::BeginView( const viewDef_t *viewDef ) {
 
 	R_OccMatrixForSpace( viewDef->worldSpace.modelViewMatrix, worldMVP );
 
+	// The view's occluders first (a model seen for the first time builds its polygons here), then their clusters
+	// drawn in chunks by the front end's threads. A pixel keeps the largest 1/w written to it, whatever the order,
+	// so a worker draws into a buffer of its own and the buffers are joined by the larger value: the same buffer
+	// as one thread draws.
+	draws.SetNum( 0, false );
+	int numClusters = 0;
 	for ( const viewEntity_t *vEnt = viewDef->viewEntitys; vEnt != NULL; vEnt = vEnt->next ) {
 		if ( vEnt->scissorRect.IsEmpty() ) {
 			continue;
@@ -741,10 +756,10 @@ void idOcclusionCulling::BeginView( const viewDef_t *viewDef ) {
 			continue;
 		}
 
-		occMatrix_t mvp;
-		R_OccMatrixForSpace( vEnt->modelViewMatrix, mvp );
-		idVec3 localViewOrigin;
-		R_GlobalPointToLocal( vEnt->modelMatrix, viewDef->renderView.vieworg, localViewOrigin );
+		occluderDraw_t draw;
+		draw.om = om;
+		R_OccMatrixForSpace( vEnt->modelViewMatrix, draw.mvp );
+		R_GlobalPointToLocal( vEnt->modelMatrix, viewDef->renderView.vieworg, draw.localViewOrigin );
 
 		// only where the model is seen through the portals (anything elsewhere is behind the walls around them)
 		const int rx1 = Max( 0, idMath::FtoiFast( idMath::Floor( vEnt->scissorRect.x1 * toBufferX ) ) - 1 );
@@ -754,7 +769,89 @@ void idOcclusionCulling::BeginView( const viewDef_t *viewDef ) {
 		if ( rx1 > rx2 || ry1 > ry2 ) {
 			continue;
 		}
-		DrawOccluderModel( om, mvp, localViewOrigin, occluderNearW, rx1, ry1, rx2, ry2 );
+		draw.rx1 = rx1;
+		draw.ry1 = ry1;
+		draw.rx2 = rx2;
+		draw.ry2 = ry2;
+		draws.Append( draw );
+		numClusters += om->clusters.Num();
+	}
+
+	// a few dozen chunks a view: a worker on a slow core holds one small chunk, the rest goes to the others
+	const int threads = ( numClusters >= OCC_JOB_MIN_CLUSTERS ) ? R_FrontEndJobThreads() : 1;
+	const int chunkClusters = ( threads > 1 ) ? Max( OCC_JOB_CHUNK_CLUSTERS, ( numClusters + OCC_JOB_MAX_CHUNKS - 1 ) / OCC_JOB_MAX_CHUNKS ) : numClusters;
+	chunks.SetNum( 0, false );
+	for ( int i = 0; i < draws.Num(); i++ ) {
+		const int modelClusters = draws[i].om->clusters.Num();
+		for ( int first = 0; first < modelClusters; first += chunkClusters ) {
+			occluderChunk_t chunk;
+			chunk.draw = i;
+			chunk.firstCluster = first;
+			chunk.numClusters = Min( chunkClusters, modelClusters - first );
+			chunks.Append( chunk );
+		}
+	}
+	targets[0].depth = depth;
+	for ( int i = 0; i < MAX_FRONT_END_JOB_THREADS; i++ ) {
+		targets[i].minY = height;
+		targets[i].maxY = -1;
+		targets[i].polys = 0;
+	}
+	if ( threads > 1 ) {
+		for ( int i = 1; i < threads; i++ ) {
+			if ( targets[i].depth == NULL ) {
+				targets[i].depth = ( float * )Mem_ClearedAlloc( MAX_WIDTH * MAX_HEIGHT * sizeof( float ) );
+			}
+		}
+		R_RunFrontEndJobs( chunks.Num(), DrawChunkJob, this );
+		// join the workers' rows into the buffer and leave them zero for the next view
+		for ( int i = 1; i < threads; i++ ) {
+			occluderTarget_t &target = targets[i];
+			for ( int y = target.minY; y <= target.maxY; y++ ) {
+				float *to = &depth[y * width];
+				float *from = &target.depth[y * width];
+				for ( int x = 0; x < width; x++ ) {
+					to[x] = from[x] > to[x] ? from[x] : to[x];
+				}
+				memset( from, 0, width * sizeof( from[0] ) );
+			}
+		}
+	} else {
+		for ( int i = 0; i < chunks.Num(); i++ ) {
+			DrawChunkJob( i, 0, this );
+		}
+	}
+	int polys = 0;
+	for ( int i = 0; i < MAX_FRONT_END_JOB_THREADS; i++ ) {
+		polys += targets[i].polys;
+	}
+	tr.pc.c_occluderPolys += polys;
+	if ( threads > 1 && r_showCulling.GetInteger() >= 3 ) {
+		// the check: the same chunks drawn by this thread alone give the same buffer, bit for bit
+		static float *alone;
+		if ( alone == NULL ) {
+			alone = ( float * )Mem_ClearedAlloc( MAX_WIDTH * MAX_HEIGHT * sizeof( float ) );
+		}
+		memset( alone, 0, width * height * sizeof( alone[0] ) );
+		occluderTarget_t target;
+		target.depth = alone;
+		target.minY = height;
+		target.maxY = -1;
+		target.polys = 0;
+		for ( int i = 0; i < chunks.Num(); i++ ) {
+			DrawOccluderClusters( target, draws[chunks[i].draw], chunks[i].firstCluster, chunks[i].numClusters );
+		}
+		int differ = ( target.polys != polys ) ? 1 : 0;
+		for ( int i = 0; i < width * height; i++ ) {
+			differ += ( memcmp( &alone[i], &depth[i], sizeof( alone[0] ) ) != 0 ) ? 1 : 0;
+		}
+		bool shared = false;
+		for ( int i = 1; i < threads; i++ ) {
+			shared |= ( targets[i].polys > 0 );
+		}
+		occJobViews++;
+		occJobViewsShared += shared ? 1 : 0;
+		occJobPixelsDiffer += differ;
 	}
 
 	BuildBlocks();
@@ -769,17 +866,35 @@ void idOcclusionCulling::BeginView( const viewDef_t *viewDef ) {
 
 /*
 ==================
-idOcclusionCulling::DrawOccluderModel
+idOcclusionCulling::DrawChunkJob
+
+A job of R_RunFrontEndJobs: thread 0 is the thread that began the view.
 ==================
 */
-void idOcclusionCulling::DrawOccluderModel( const idOccluderModel *om, const occMatrix_t &mvp, const idVec3 &localViewOrigin, float clipW, int rx1, int ry1, int rx2, int ry2 ) {
+void idOcclusionCulling::DrawChunkJob( int index, int thread, void *data ) {
+	idOcclusionCulling *self = ( idOcclusionCulling * )data;
+	const occluderChunk_t &chunk = self->chunks[index];
+	self->DrawOccluderClusters( self->targets[thread], self->draws[chunk.draw], chunk.firstCluster, chunk.numClusters );
+}
+
+/*
+==================
+idOcclusionCulling::DrawOccluderClusters
+==================
+*/
+void idOcclusionCulling::DrawOccluderClusters( occluderTarget_t &target, const occluderDraw_t &draw, int firstCluster, int numClusters ) const {
+	const idOccluderModel *om = draw.om;
+	const occMatrix_t &mvp = draw.mvp;
+	const idVec3 &localViewOrigin = draw.localViewOrigin;
+	const float clipW = occluderClipW;
+	const int rx1 = draw.rx1, ry1 = draw.ry1, rx2 = draw.rx2, ry2 = draw.ry2;
 	idVec4 clip[OCC_MAX_POLY_VERTS * 2];
 	idVec4 clipped[OCC_MAX_POLY_VERTS * 2];
 	bool seam[OCC_MAX_POLY_VERTS * 2];			// the edge from vertex k is a seam its neighbour covers past
 	bool clippedSeam[OCC_MAX_POLY_VERTS * 2];
 	screenVert_t screen[OCC_MAX_POLY_VERTS * 2];
 
-	for ( int c = 0; c < om->clusters.Num(); c++ ) {
+	for ( int c = firstCluster; c < firstCluster + numClusters; c++ ) {
 		const idOccluderModel::cluster_t &cluster = om->clusters[c];
 		if ( R_OccCullBounds( mvp, cluster.bounds ) ) {
 			continue;
@@ -848,7 +963,7 @@ void idOcclusionCulling::DrawOccluderModel( const idOccluderModel *om, const occ
 				screen[k].y = ( in[k].y * invW * 0.5f + 0.5f ) * height;
 				screen[k].d = invW;
 			}
-			DrawPolygon( screen, inSeam, numIn, rx1, ry1, rx2, ry2 );
+			DrawPolygon( target, screen, inSeam, numIn, rx1, ry1, rx2, ry2 );
 		}
 	}
 }
@@ -862,7 +977,7 @@ Writes the pixels the convex polygon covers completely, each with the smallest 1
 the two of them cover it, and the plane carried past the edge is not nearer than the neighbour there.
 ==================
 */
-void idOcclusionCulling::DrawPolygon( const screenVert_t *v, const bool *seam, int numVerts, int rx1, int ry1, int rx2, int ry2 ) {
+void idOcclusionCulling::DrawPolygon( occluderTarget_t &target, const screenVert_t *v, const bool *seam, int numVerts, int rx1, int ry1, int rx2, int ry2 ) const {
 	float minX = v[0].x, maxX = v[0].x, minY = v[0].y, maxY = v[0].y, maxD = v[0].d;
 	double area2 = 0.0;
 	for ( int k = 0; k < numVerts; k++ ) {
@@ -948,6 +1063,9 @@ void idOcclusionCulling::DrawPolygon( const screenVert_t *v, const bool *seam, i
 	const double cornerX = ( planeA < 0.0 ) ? 1.0 : 0.0;
 	const double cornerY = ( planeB < 0.0 ) ? 1.0 : 0.0;
 
+	target.minY = Min( target.minY, y0 );
+	target.maxY = Max( target.maxY, y1 );
+	float *const targetDepth = target.depth;
 	for ( int y = y0; y <= y1; y++ ) {
 		double lo = x0, hi = x1;
 		for ( int e = 0; e < numEdges && lo <= hi; e++ ) {
@@ -975,7 +1093,7 @@ void idOcclusionCulling::DrawPolygon( const screenVert_t *v, const bool *seam, i
 		if ( lo > hi ) {
 			continue;
 		}
-		float *row = &depth[y * width];
+		float *row = &targetDepth[y * width];
 		const double rowD = planeB * ( y + cornerY ) + planeC;
 		// 1/w along the row by steps (float: a few hundred steps drift by ~1e-5 of 1/w, inside the depth margin)
 		const int xLo = ( int )lo;
@@ -989,7 +1107,7 @@ void idOcclusionCulling::DrawPolygon( const screenVert_t *v, const bool *seam, i
 			}
 		}
 	}
-	tr.pc.c_occluderPolys++;
+	target.polys++;
 }
 
 /*
@@ -1517,5 +1635,9 @@ void R_PrintCullingCounters( void ) {
 	if ( r_shadowLodDistance.GetFloat() > 0.0f ) {
 		common->Printf( "shadows farther than %g units hidden: of %i lights, of %i entities\n", r_shadowLodDistance.GetFloat(),
 			pc.c_shadowLodLights, pc.c_shadowLodEntities );
+	}
+	if ( r_showCulling.GetInteger() >= 3 ) {
+		common->Printf( "occlusion buffer by the threads against one thread: %i views checked, %i with a worker's polygons, %i pixels differ\n",
+			occJobViews, occJobViewsShared, occJobPixelsDiffer );
 	}
 }

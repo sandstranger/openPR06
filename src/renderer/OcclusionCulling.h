@@ -89,9 +89,30 @@ private:
 		float			d;			// 1/w
 	};
 
+	// a visible occluder model of the view, and a run of its clusters: a job of the front end's threads
+	struct occluderDraw_t {
+		const idOccluderModel *om;
+		occMatrix_t		mvp;
+		idVec3			localViewOrigin;
+		int				rx1, ry1, rx2, ry2;
+	};
+	struct occluderChunk_t {
+		int				draw;
+		int				firstCluster;
+		int				numClusters;
+	};
+	// what a thread of a run draws into: the caller into the buffer itself, a worker into its own, which is all zero
+	// outside the rows it has written
+	struct occluderTarget_t {
+		float *			depth;
+		int				minY, maxY;		// the rows written this view
+		int				polys;
+	};
+
 	idOccluderModel *	OccluderModelFor( const idRenderModel *model );
-	void				DrawOccluderModel( const idOccluderModel *om, const occMatrix_t &mvp, const idVec3 &localViewOrigin, float clipW, int rx1, int ry1, int rx2, int ry2 );
-	void				DrawPolygon( const screenVert_t *verts, const bool *seam, int numVerts, int rx1, int ry1, int rx2, int ry2 );
+	void				DrawOccluderClusters( occluderTarget_t &target, const occluderDraw_t &draw, int firstCluster, int numClusters ) const;
+	void				DrawPolygon( occluderTarget_t &target, const screenVert_t *verts, const bool *seam, int numVerts, int rx1, int ry1, int rx2, int ry2 ) const;
+	static void			DrawChunkJob( int index, int thread, void *data );
 	bool				RectHidden( int x1, int y1, int x2, int y2, float nearestW ) const;
 	bool				ClipPointsHidden( const idVec4 *clip, int numPoints ) const;
 	bool				ExtentHidden( float minX, float maxX, float minY, float maxY, float nearestW ) const;
@@ -107,6 +128,11 @@ private:
 	int					blocksHigh;
 	float				depth[MAX_WIDTH * MAX_HEIGHT];		// 1/w of the farthest occluder point in the pixel, 0 = nothing
 	float				blockDepth[( MAX_WIDTH >> BLOCK_SHIFT ) * ( MAX_HEIGHT >> BLOCK_SHIFT )];	// the smallest of the block
+
+	float				occluderClipW;		// the view's: nothing of an occluder closer than this is drawn
+	idList<occluderDraw_t>	draws;			// the view's
+	idList<occluderChunk_t>	chunks;
+	occluderTarget_t	targets[MAX_FRONT_END_JOB_THREADS];
 
 	idList<idOccluderModel *>	models;
 	idHashIndex			modelHash;

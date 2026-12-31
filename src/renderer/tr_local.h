@@ -827,6 +827,15 @@ frameData_t *R_BackEndFrameData( void );
 void R_SetBackEndFrameData( frameData_t *frame );
 void R_SnapshotRenderView( viewDef_t *view );
 void R_FrameSnapshot_StopWorkers( void );
+
+// The front end's worker threads (FrameSnapshot.cpp, r_frontEndWorkers). R_RunFrontEndJobs runs job( 0 .. count - 1 )
+// on the calling thread and the workers and returns when all are done; thread is the slot of the thread a job runs
+// on, 0 = the caller, 1 .. R_FrontEndJobThreads() - 1 = a worker (for scratch memory a thread keeps to itself).
+// The front end's thread calls it; from inside a job, or while another thread's run is on, the jobs run in place.
+typedef void ( *frontEndJob_t )( int index, int thread, void *data );
+const int MAX_FRONT_END_JOB_THREADS = 9;
+int R_FrontEndJobThreads( void );	// the caller and the workers: 1 = no workers
+void R_RunFrontEndJobs( int count, frontEndJob_t job, void *data );
 void R_PrepareRenderFrameResources( const emptyCommand_t *commands );
 void R_RetireRenderSnapshots( frameData_t *frame );
 void R_ClearRetainedSnapshotStreams();

@@ -411,6 +411,16 @@ Every step above is written; none was run on a device before it was committed (t
   volumes, no prelight volume, no map, no entity out of the view taken for its shadow); an entity that is all
   farther casts none. A dynamic model's surfaces are then built without volumes (`idInteraction::shadowLodBuilt`)
   and again with them once near. A far light behind a wall shines through it: its wall's shadow is one of them.
+- The front end's threads (2026-12-31, after Doom 3 BFG's front end jobs): the snapshot's fork-join pool is the
+  front end's (`R_RunFrontEndJobs`, `FrameSnapshot.cpp`; `r_frontEndWorkers`, -1 = by core count: up to three
+  workers beside the caller; a job gets its thread's slot for memory it keeps to itself; one run at a time, a job
+  that starts jobs runs them itself). Callers hand out a few dozen chunks a run, so a worker on a slow core holds
+  one small chunk while the caller takes the rest.
+- The occlusion buffer by the threads: `idOcclusionCulling::BeginView` lists the view's occluders, then their
+  clusters are drawn in chunks, a worker into a buffer of its own; a pixel keeps the largest 1/w whatever the order,
+  so the rows the workers wrote are joined by the larger value into the same buffer one thread draws.
+  `r_showCulling 3` draws it a second time by one thread and counts the pixels that differ (stand, six maps, 432
+  views: none; the buffer three times sooner there).
 
 ## The GL module's graphics effects in the tile renderer (checklist)
 

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <new>
 #include <ctime>
+#include <atomic>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
@@ -63,7 +64,9 @@ bool snapshotProfiling = false;
 idCVar r_vkSnapshotRetain( "r_vkSnapshotRetain", "2", CVAR_RENDERER | CVAR_INTEGER,
 	"retain validated immutable copies across overlap frames: 0 = per-view copies only, 1 = index streams, 2 = index streams and static vertex streams", 0, 2 );
 idCVar r_snapshotWorkers( "r_snapshotWorkers", "-1", CVAR_RENDERER | CVAR_INTEGER,
-	"threads that resolve a frozen view's geometry streams together with the main thread (validate the retained versions, copy the rest): -1 = by core count, 0 = main thread only", -1, 8 );
+	"0 = the main thread alone resolves a frozen view's geometry streams (validates the retained versions, copies the rest), otherwise the front end's worker threads (r_frontEndWorkers) share it", -1, 8 );
+idCVar r_frontEndWorkers( "r_frontEndWorkers", "-1", CVAR_RENDERER | CVAR_INTEGER,
+	"threads that share the front end's jobs with the main thread (the occlusion buffer, animated models and the interactions built for them, a frozen view's streams): -1 = by core count, 0 = the main thread alone", -1, MAX_FRONT_END_JOB_THREADS - 1 );
 
 // The OpenGL ES 3.0 back end reads a static triangle's vertexes and indexes (the
 // world's, a static model's, their light triangles') where the front end keeps
@@ -239,29 +242,33 @@ struct snapshotStreams_t {
 };
 snapshotStreams_t &snapshotStreams = *new snapshotStreams_t;	// never deleted, as the shards
 
-// Fork-join threads for the resolve. Run hands out job indexes under the lock;
-// the calling thread takes jobs too and returns once every job has finished, so
-// a worker that wakes late finds nothing left and sleeps again. Never deleted:
-// the threads sleep in it through exit().
-class snapshotWorkers_t {
+// Fork-join threads of the front end (R_RunFrontEndJobs): the resolve below, the occlusion buffer, the animated
+// models' jobs. Run hands out job indexes under the lock; the calling thread takes jobs too and returns once every
+// job has finished, so a worker that wakes late finds nothing left and sleeps again. Jobs are a few dozen a run
+// (the callers hand out chunks), so the lock is not the cost. Never deleted: the threads sleep in it through exit().
+thread_local int frontEndJobSlot = -1;	// the slot of the job this thread runs: 0 the caller, 1.. a worker; -1 none
+class frontEndWorkers_t {
 	std::mutex mutex;
 	std::condition_variable wake, done;
 	std::vector<std::thread> threads;
-	const std::function<void( int )> *job = nullptr;
+	frontEndJob_t job = nullptr;
+	void *data = nullptr;
 	int jobs = 0, next = 0, completed = 0;
 	bool stopping = false;
-	void Work() {
+	void Work( int slot ) {
 #if defined( __ANDROID__ ) || defined( __linux__ )
-		pthread_setname_np( pthread_self(), "R_Snapshot" );
+		pthread_setname_np( pthread_self(), "R_FrontEnd" );
 #endif
+		frontEndJobSlot = slot;
 		std::unique_lock<std::mutex> lock( mutex );
 		for ( ;; ) {
 			wake.wait( lock, [this] { return stopping || next < jobs; } );
 			if ( stopping ) return;
 			const int index = next++;
-			const std::function<void( int )> *run = job;
+			const frontEndJob_t run = job;
+			void *const runData = data;
 			lock.unlock();
-			( *run )( index );
+			run( index, slot, runData );
 			lock.lock();
 			if ( ++completed == jobs ) done.notify_all();
 		}
@@ -271,7 +278,7 @@ public:
 	void Resize( int count ) {
 		if ( count == Count() ) return;
 		Stop();
-		for ( int i = 0; i < count; ++i ) threads.emplace_back( &snapshotWorkers_t::Work, this );
+		for ( int i = 0; i < count; ++i ) threads.emplace_back( &frontEndWorkers_t::Work, this, i + 1 );
 	}
 	void Stop() {
 		{
@@ -284,37 +291,33 @@ public:
 		std::lock_guard<std::mutex> lock( mutex );
 		stopping = false;
 	}
-	void Run( int count, const std::function<void( int )> &fn ) {
+	void Run( int count, frontEndJob_t fn, void *fnData ) {
 		std::unique_lock<std::mutex> lock( mutex );
-		job = &fn;
+		job = fn;
+		data = fnData;
 		jobs = count;
 		next = 0;
 		completed = 0;
 		lock.unlock();
 		wake.notify_all();
 		lock.lock();
+		frontEndJobSlot = 0;
 		while ( next < jobs ) {
 			const int index = next++;
 			lock.unlock();
-			fn( index );
+			fn( index, 0, fnData );
 			lock.lock();
 			++completed;
 		}
+		frontEndJobSlot = -1;
 		done.wait( lock, [this] { return completed == jobs; } );
 		job = nullptr;
+		data = nullptr;
 		jobs = next = completed = 0;
 	}
 };
-snapshotWorkers_t &snapshotWorkers = *new snapshotWorkers_t;
-
-int SnapshotWorkerCount() {
-	const int requested = r_snapshotWorkers.GetInteger();
-	if ( requested >= 0 ) return requested;
-	// The main thread, the render thread and the sound mixer already run: the
-	// resolve takes half the cores, the main thread among them, at most four.
-	const int cores = static_cast<int>( std::thread::hardware_concurrency() );
-	return cores >= 4 ? Min( 3, cores / 2 - 1 ) : 0;
-}
+frontEndWorkers_t &frontEndWorkers = *new frontEndWorkers_t;
+std::mutex &frontEndRunMutex = *new std::mutex;	// one run at a time: a second thread's run waits for the first
 
 // A copy owned by the frame's holder, for a range the shard would not retain
 // (refused after a rewrite, or larger than the shard's budget).
@@ -494,11 +497,8 @@ public:
 		streams.slot = frameData->slot;
 		streams.epoch = retainedLeaseEpochs[streams.slot];
 		for ( int i = 0; i < SNAPSHOT_SHARDS; ++i ) snapshotShards[i].stats = shardStats_t{};
-		const int workers = SnapshotWorkerCount();
-		if ( workers != snapshotWorkers.Count() ) snapshotWorkers.Resize( workers );
-		if ( workers > 0 && streams.bytes >= SNAPSHOT_PARALLEL_BYTES ) {
-			const std::function<void( int )> resolve = ResolveShard;
-			snapshotWorkers.Run( SNAPSHOT_SHARDS, resolve );
+		if ( r_snapshotWorkers.GetInteger() != 0 && streams.bytes >= SNAPSHOT_PARALLEL_BYTES && R_FrontEndJobThreads() > 1 ) {
+			R_RunFrontEndJobs( SNAPSHOT_SHARDS, []( int index, int, void * ) { ResolveShard( index ); }, NULL );
 		} else {
 			for ( int i = 0; i < SNAPSHOT_SHARDS; ++i ) ResolveShard( i );
 		}
@@ -841,7 +841,7 @@ void R_FrameSnapshotStats_f( const idCmdArgs &args ) {
 		snapshotStats.copies, snapshotStats.copiedBytes, snapshotStats.geometryBytes,
 		snapshotStats.cacheBytes, snapshotStats.microseconds, snapshotStats.threadWork, SnapshotThreadWorkUnit(), snapshotStats.reusedBytes,
 		snapshotStats.retainedVertexBytes, snapshotStats.temporaryIndexBytes, snapshotStats.omittedBytes, snapshotStats.aliasedVertexBytes,
-		indexEntries, indexResidentBytes, vertexEntries, vertexResidentBytes, leases, snapshotWorkers.Count() );
+		indexEntries, indexResidentBytes, vertexEntries, vertexResidentBytes, leases, frontEndWorkers.Count() );
 	snapshotProfiling = false;
 }
 
@@ -899,7 +899,47 @@ void R_ReleaseRetainedSnapshotLeases() {
 
 // Renderer shutdown: the resolve threads run this module's code.
 void R_FrameSnapshot_StopWorkers() {
-	snapshotWorkers.Stop();
+	std::lock_guard<std::mutex> run( frontEndRunMutex );
+	frontEndWorkers.Stop();
+}
+
+// The calling thread and the workers.
+int R_FrontEndJobThreads( void ) {
+	const int requested = r_frontEndWorkers.GetInteger();
+	if ( requested >= 0 ) {
+		return Min( requested, MAX_FRONT_END_JOB_THREADS - 1 ) + 1;
+	}
+	// The main thread, the render thread and the sound mixer already run: the
+	// jobs take half the cores, the main thread among them, at most four.
+	const int cores = static_cast<int>( std::thread::hardware_concurrency() );
+	return ( cores >= 4 ? Min( 3, cores / 2 - 1 ) : 0 ) + 1;
+}
+
+void R_RunFrontEndJobs( int count, frontEndJob_t job, void *data ) {
+	if ( count <= 0 ) {
+		return;
+	}
+	if ( frontEndJobSlot != -1 ) {
+		// a job that starts jobs runs them itself, in its own slot
+		for ( int i = 0; i < count; ++i ) {
+			job( i, frontEndJobSlot, data );
+		}
+		return;
+	}
+	std::lock_guard<std::mutex> run( frontEndRunMutex );
+	const int workers = R_FrontEndJobThreads() - 1;
+	if ( count == 1 || workers <= 0 ) {
+		frontEndJobSlot = 0;
+		for ( int i = 0; i < count; ++i ) {
+			job( i, 0, data );
+		}
+		frontEndJobSlot = -1;
+		return;
+	}
+	if ( workers != frontEndWorkers.Count() ) {
+		frontEndWorkers.Resize( workers );
+	}
+	frontEndWorkers.Run( count, job, data );
 }
 
 // Device uploads and light-grid residency changes run after joining the prior
