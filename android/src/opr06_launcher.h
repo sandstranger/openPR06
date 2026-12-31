@@ -20,6 +20,8 @@ std::string OPR06_Android_NativeLibsPath(void);
 std::string OPR06_Android_ControllerDBPath(void);
 // the launcher's frame pacing target, frames a second (setTargetFPS)
 int OPR06_Android_TargetFps(void);
+// the launcher's shadow distance in game units, 0 = its switch is off (setShadowLodDistance)
+int OPR06_Android_ShadowLodDistance(void);
 
 // opr06_engine.cpp, called by src/sys/android/android_main.cpp: before common->Init, after it, after every frame
 void OPR06_Android_PrepareStart(void);

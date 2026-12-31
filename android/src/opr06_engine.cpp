@@ -4,8 +4,8 @@
  *   OPR06_Android_PrepareStart    before common->Init: the paths the launcher gave (opr06_launcher.cpp) as the
  *                                 Android host reads them -- the native library directory and the save root in its
  *                                 environment variables, the PREY folder as the working directory (fs_basepath)
- *   OPR06_Android_EngineStarted   after common->Init (the configs are read): the keys of the launcher's on-screen
- *                                 buttons, bound once (PreyControlsLayout.kt)
+ *   OPR06_Android_EngineStarted   after common->Init (the configs are read): the launcher's shadow distance, the
+ *                                 keys of the launcher's on-screen buttons, bound once (PreyControlsLayout.kt)
  *   OPR06_Android_EngineFrame     after every frame: what the launcher asks (needToShowScreenControls & co.)
  */
 #include "../../src/idlib/precompiled.h"
@@ -90,6 +90,10 @@ static const struct {
 };
 
 void OPR06_Android_EngineStarted(void) {
+	// the launcher's "hide distant shadows", every start (0 = its switch is off): the renderer draws no shadow of a
+	// light or an entity farther than that from the eye (r_shadowLodDistance, not archived: the launcher owns it)
+	cvarSystem->SetCVarInteger("r_shadowLodDistance", OPR06_Android_ShadowLodDistance());
+
 	if (android_launcherBinds.GetInteger() >= OPR06_LAUNCHER_BINDS_VERSION) {
 		return;
 	}

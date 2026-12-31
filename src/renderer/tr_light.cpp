@@ -1207,6 +1207,65 @@ Both shadow and light surfaces have been generated.  Either or both surfaces may
 
 =================
 */
+/*
+=================
+r_shadowLodDistance
+
+Shadows hidden by the distance from the eye of the view (the camera of a portal or a mirror in its view). A light whose
+volume is all farther than the distance lights the view without shadows, as a light over r_shadowedLightBudget: no
+volumes, no prelight volume, no map, and no entity outside the view is taken for its shadow. An entity that is all
+farther than the distance casts no shadow in any light: its volumes are not linked and it is drawn into no map.
+Both by the nearest point of the bounds, so nothing near the eye loses a shadow. Off for a levelshot.
+=================
+*/
+bool R_ShadowLodBoundsFar( const idBounds &globalBounds ) {
+	const float limit = r_shadowLodDistance.GetFloat();
+	if ( limit <= 0.0f || tr.viewDef == NULL || globalBounds.IsCleared() || R_ShouldDisableEntityCullingForLevelshot() ) {
+		return false;
+	}
+	const idVec3 &eye = tr.viewDef->renderView.vieworg;
+	float distSqr = 0.0f;
+	for ( int i = 0; i < 3; i++ ) {
+		const float d = Max( Max( globalBounds[0][i] - eye[i], eye[i] - globalBounds[1][i] ), 0.0f );
+		distSqr += d * d;
+	}
+	return distSqr > limit * limit;
+}
+
+bool R_ShadowLodHidesShadow( const viewLight_t *vLight, viewEntity_t *vEntity ) {
+	if ( r_shadowLodDistance.GetFloat() <= 0.0f ) {
+		return false;
+	}
+	if ( vLight != NULL && vLight->shadowLodFar ) {
+		return true;
+	}
+	if ( vEntity == NULL || vEntity->entityDef == NULL ) {
+		return false;
+	}
+	if ( vEntity->shadowLodState == 0 ) {
+		const idRenderEntityLocal *def = vEntity->entityDef;
+		bool isFar = false;
+		if ( !def->referenceBounds.IsCleared() ) {
+			idBounds globalBounds;
+			globalBounds.FromTransformedBounds( def->referenceBounds, def->parms.origin, def->parms.axis );
+			isFar = R_ShadowLodBoundsFar( globalBounds );
+		}
+		vEntity->shadowLodState = isFar ? 2 : 1;
+		if ( isFar ) {
+			tr.pc.c_shadowLodEntities++;
+		}
+	}
+	return vEntity->shadowLodState == 2;
+}
+
+static bool R_ShadowLodLightFar( const idRenderLightLocal *light ) {
+	if ( r_shadowLodDistance.GetFloat() <= 0.0f || light->parms.parallel || light->parms.globalLight || light->parms.noShadows
+			|| light->frustumTris == NULL || !light->lightShader->LightCastsShadows() ) {
+		return false;
+	}
+	return R_ShadowLodBoundsFar( light->frustumTris->bounds );
+}
+
 void idRenderWorldLocal::CreateLightDefInteractions( idRenderLightLocal *ldef ) {
 	areaReference_t		*eref;
 	areaReference_t		*lref;
@@ -1215,7 +1274,9 @@ void idRenderWorldLocal::CreateLightDefInteractions( idRenderLightLocal *ldef ) 
 	idInteraction	*inter;
 
 	const bool hasSkipEntity = r_skipEntity.GetString()[0] != '\0';
-	const bool lightCastsShadows = ldef->lightShader->LightCastsShadows();
+	// (r_shadowLodDistance: a light too far for shadows in this view takes no entity for its shadow alone)
+	const bool lightCastsShadows = ldef->lightShader->LightCastsShadows()
+		&& !( tr.viewDef != NULL && ldef->viewCount == tr.viewCount && ldef->viewLight != NULL && ldef->viewLight->shadowLodFar );
 	const bool skipSuppress = r_skipSuppress.GetBool();
 	const bool useInteractionTable = r_useInteractionTable.GetBool() && this->interactionTable != NULL && !ldef->interactionTableDetached;
 	idInteraction **lightTableRow = useInteractionTable ? ( this->interactionTable + ldef->index * this->interactionTableWidth ) : NULL;
@@ -3034,6 +3095,9 @@ void R_AddLightSurfaces( void ) {
 	idRenderLightLocal *light;
 	viewLight_t		**ptr;
 
+	// (PREY's game never asks for the light / entity table: without it each light below scans interaction lists)
+	tr.viewDef->renderWorld->EnsureInteractionTable();
+
 	// go through each visible light, possibly removing some from the list
 	ptr = &tr.viewDef->viewLights;
 	while ( *ptr ) {
@@ -3268,6 +3332,13 @@ void R_AddLightSurfaces( void ) {
 			}
 		}
 
+		// r_shadowLodDistance: too far from the eye for shadows in this view
+		if ( R_ShadowLodLightFar( light ) ) {
+			vLight->shadowLodFar = true;
+			vLight->shadowBudgetRejected = true;
+			tr.pc.c_shadowLodLights++;
+		}
+
 		// create interactions with all entities the light may touch, and add viewEntities
 		// that may cast shadows, even if they aren't directly visible.  Any real work
 		// will be deferred until we walk through the viewEntities
@@ -3307,6 +3378,7 @@ bool R_IssueEntityDefCallback( idRenderEntityLocal *def ) {
 		oldBounds = def->referenceBounds;
 	}
 
+	idFrontEndTime callbackTime( FEP_CALLBACKS );
 	def->archived = false;		// will need to be written to the demo file
 	tr.pc.c_entityDefCallbacks++;
 	if ( tr.viewDef ) {
@@ -3384,6 +3456,7 @@ it and any necessary overlays
 ===================
 */
 idRenderModel *R_EntityDefDynamicModel( idRenderEntityLocal *def, bool collisionOnly ) {
+	idFrontEndTime dynamicModelTime( FEP_DYNAMIC_MODELS );
 	bool callbackUpdate;
 
 	// allow deferred entities to construct themselves
@@ -4027,6 +4100,7 @@ each viewEntity that has a non-empty scissorRect
 ===============
 */
 static void R_AddAmbientDrawsurfs( viewEntity_t *vEntity ) {
+	idFrontEndTime ambientTime( FEP_AMBIENT );
 	int					i, total;
 	idRenderEntityLocal	*def;
 	srfTriangles_t		*tri;

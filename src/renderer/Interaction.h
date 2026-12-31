@@ -159,6 +159,9 @@ public:
 	// light was going to render shadow maps. The surfaces are built again, with
 	// their volumes, when the light returns to stencil.
 	bool					shadowVolumesSuppressed;
+	// CreateInteraction left out a dynamic model's shadows because r_shadowLodDistance hid them in that view.
+	// The surfaces are built again, with them, in a view where they are near enough.
+	bool					shadowLodBuilt;
 
 public:
 							idInteraction( void );

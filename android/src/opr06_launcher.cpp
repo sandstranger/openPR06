@@ -4,7 +4,8 @@
  *
  * Setters (called once, before the start): setPathToResources (the PREY folder, the one holding "base"),
  * setPathToUserFolder (saves, config, logs), setPathToNativeLibs (where the game and renderer modules are),
- * setPathToSDLControllerDB, setUseGLES2_0State (gl4es for OpenGL ES 2.0, NG-GL4ES for 3.x).
+ * setPathToSDLControllerDB, setUseGLES2_0State (gl4es for OpenGL ES 2.0, NG-GL4ES for 3.x), setTargetFPS,
+ * setShadowLodDistance (the "hide distant shadows" switch and its distance).
  *
  * Queries (read on the launcher's thread every frame): the answers are worked out on the engine's thread after
  * every frame (OPR06_Android_UpdateLauncherQueries) and only read here. They are ints: JNA reads a java 'boolean'
@@ -26,6 +27,8 @@ static std::atomic<int> g_attackButtonIsEnter{0};
 // the launcher's frame pacing target (its framePacingTargetFPS, as the other engines take it): the engine makes that
 // many frames a second, Swappy presents them (Common_GetRequestedPresentationCap)
 static std::atomic<int> g_targetFps{60};
+// the launcher's "hide distant shadows": the distance in game units, 0 while its switch is off (r_shadowLodDistance)
+static std::atomic<int> g_shadowLodDistance{0};
 // the engine restarted its joystick subsystem with the launcher's virtual gamepad attached (in_joystick turned
 // off and on, the renderer's input restart): SDL dropped the gamepad with it
 static std::atomic<int> g_reinitGameControllers{0};
@@ -68,6 +71,11 @@ OPR06_JNA void setPathToSDLControllerDB(const char *pathToSDLControllerDB) {
 // EngineInfo's frame pacing settings, before the start (and again whenever the launcher sends them)
 OPR06_JNA void setTargetFPS(const int targetFPS) {
     g_targetFps.store(targetFPS, std::memory_order_relaxed);
+}
+
+// PreyEngineInfo, before the start: shadows farther than that from the player are not drawn, 0 = all of them are
+OPR06_JNA void setShadowLodDistance(const int distance) {
+    g_shadowLodDistance.store(distance > 0 ? distance : 0, std::memory_order_relaxed);
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -126,4 +134,8 @@ std::string OPR06_Android_ControllerDBPath(void) { return CopySetting(g_controll
 
 int OPR06_Android_TargetFps(void) {
     return g_targetFps.load(std::memory_order_relaxed);
+}
+
+int OPR06_Android_ShadowLodDistance(void) {
+    return g_shadowLodDistance.load(std::memory_order_relaxed);
 }

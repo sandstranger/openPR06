@@ -1883,6 +1883,7 @@ void idRenderSystemLocal::EndFrame( int *frontEndMsec, int *backEndMsec ) {
 
 	// close any gui drawing
 	FlushGui();
+	R_FrontEndTimes_EndFrame();
 
 	// a VR frame ends on its virtual screen, which presents last
 	EndVRFrame();

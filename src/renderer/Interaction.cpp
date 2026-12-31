@@ -1624,6 +1624,7 @@ idInteraction::idInteraction( void ) {
 	buildModel				= NULL;
 	unbuiltVisitView		= -1;
 	shadowVolumesSuppressed	= false;
+	shadowLodBuilt			= false;
 }
 
 // R_ShadowMapLightWillUseShadowMaps memoizes the Vulkan receiver scan of a
@@ -1662,6 +1663,7 @@ idInteraction *idInteraction::AllocAndLink( idRenderEntityLocal *edef, idRenderL
 	interaction->buildModel = NULL;
 	interaction->unbuiltVisitView = -1;
 	interaction->shadowVolumesSuppressed = false;
+	interaction->shadowLodBuilt = false;
 
 	// link at the start of the entity's list
 	interaction->lightNext = ldef->firstInteraction;
@@ -1733,6 +1735,7 @@ idInteraction *idInteraction::AllocAndLinkEmpty( idRenderEntityLocal *edef, idRe
 	interaction->buildModel = NULL;
 	interaction->unbuiltVisitView = -1;
 	interaction->shadowVolumesSuppressed = false;
+	interaction->shadowLodBuilt = false;
 
 	// link directly at the end of the light's list
 	interaction->lightNext = NULL;
@@ -1809,6 +1812,7 @@ void idInteraction::FreeSurfaces( void ) {
 	this->buildModel = NULL;
 	this->unbuiltVisitView = -1;
 	this->shadowVolumesSuppressed = false;
+	this->shadowLodBuilt = false;
 	R_ShadowMapReceiverScanChanged( this->lightDef, this, false );
 }
 
@@ -2105,6 +2109,7 @@ The results of this are cached and valid until the light or entity change.
 ====================
 */
 void idInteraction::CreateInteraction( const idRenderModel *model ) {
+	idFrontEndTime buildTime( FEP_INTERACTION_BUILD );
 	const idMaterial *	lightShader = lightDef->lightShader;
 	const idMaterial*	shader;
 	bool				interactionGenerated;
@@ -2164,7 +2169,17 @@ void idInteraction::CreateInteraction( const idRenderModel *model ) {
 		entityDef->parms.modelDepthHack != 0.0f;
 
 	interactionGenerated = false;
-	const bool interactionHasShadows = HasShadows();
+	// r_shadowLodDistance hides this interaction's shadow in the view that builds it (AddActiveInteraction). A dynamic
+	// model's surfaces are built again every time it animates: built without the volumes no view would draw. Not in a
+	// subview: the main view of the frame comes after it and would build them a second time. The interaction is kept
+	// (an empty one is never built again); AddActiveInteraction builds it again, with its shadows, once they show.
+	shadowLodBuilt = entityModelIsDynamic && HasShadows() && tr.viewDef != NULL && !tr.viewDef->isSubview
+		&& R_ShadowLodHidesShadow( lightDef->viewCount == tr.viewCount ? lightDef->viewLight : NULL,
+			entityDef->viewCount == tr.viewCount ? entityDef->viewEntity : NULL );
+	if ( shadowLodBuilt ) {
+		interactionGenerated = true;
+	}
+	const bool interactionHasShadows = HasShadows() && !shadowLodBuilt;
 	const bool shadowMapsEnabledForInteraction = interactionHasShadows && r_shadows.GetBool() && r_useShadowMap.GetBool();
 	const bool translucentShadowMapsEnabledForInteraction =
 		shadowMapsEnabledForInteraction &&
@@ -2476,6 +2491,7 @@ instantiate the dynamic model to find out
 ==================
 */
 void idInteraction::AddActiveInteraction( void ) {
+	idFrontEndTime linkTime( FEP_INTERACTION_LINK );
 	// This is the only place an interaction is built, and it runs once per
 	// interaction per view. One still unbuilt when it returns links no
 	// receivers in this view; record that for the receiver scan.
@@ -2501,11 +2517,16 @@ void idInteraction::AddActiveInteraction( void ) {
 	idScreenRect	lightScissor;
 	idVec3			localLightOrigin;
 	idVec3			localViewOrigin;
-	const bool		interactionHasShadows = HasShadows();
 	bool			shadowMapViewFrustumCulled = false;
 
 	vLight = lightDef->viewLight;
 	vEntity = entityDef->viewEntity;
+
+	// r_shadowLodDistance: the light or the entity is too far from the eye for a shadow in this view. The interaction
+	// goes on as that of a light without shadows: no volume linked, no caster drawn into a map, and nothing kept for
+	// its shadow alone.
+	const bool		shadowLodHides = HasShadows() && R_ShadowLodHidesShadow( vLight, vEntity );
+	const bool		interactionHasShadows = HasShadows() && !shadowLodHides;
 
 	// Apply spirit visibility before either receiver or conservative shadow-map
 	// caster submission so hidden entities cannot leak shadows into the view.
@@ -2644,6 +2665,12 @@ void idInteraction::AddActiveInteraction( void ) {
 	// every frame the main view and a subview share an animating entity.
 	if ( !IsDeferred() && shadowVolumesSuppressed
 			&& !R_ShadowMapLightWillUseShadowMaps( lightDef, false ) ) {
+		FreeSurfaces();
+	}
+
+	// Built without its shadows for r_shadowLodDistance (a dynamic model's, CreateInteraction), and near enough for
+	// them in this view: again, with them.
+	if ( !IsDeferred() && shadowLodBuilt && !shadowLodHides ) {
 		FreeSurfaces();
 	}
 

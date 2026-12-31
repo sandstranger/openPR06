@@ -1592,6 +1592,7 @@ void idRenderWorldLocal::FreeWorld() {
 	throughWorldOutlineEntities.Clear();
 	interactionTableWidth = 0;
 	interactionTableHeight = 0;
+	interactionTableTooBig = false;
 
 	// free all the inline idRenderModels 
 	for ( i = 0 ; i < localModels.Num() ; i++ ) {

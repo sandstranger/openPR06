@@ -160,6 +160,7 @@ idRenderWorldLocal::idRenderWorldLocal() {
 	interactionTable = 0;
 	interactionTableWidth = 0;
 	interactionTableHeight = 0;
+	interactionTableTooBig = false;
 	pendingDemoTimeOffset = false;
 
 	forcedAmbientLightHandle = -1;
@@ -372,8 +373,11 @@ void idRenderWorldLocal::ResizeInteractionTable() {
 	if ( overflowed || newBytes > MAX_INTERACTION_TABLE_BYTES ) {
 		common->Printf( "idRenderWorldLocal::ResizeInteractionTable: %d x %d exceeds %zu bytes; dropping the table\n",
 			newWidth, newHeight, MAX_INTERACTION_TABLE_BYTES );
-		R_StaticFree( interactionTable );
+		if ( interactionTable != NULL ) {
+			R_StaticFree( interactionTable );
+		}
 		interactionTable = NULL;
+		interactionTableTooBig = true;
 		return;
 	}
 	idInteraction **newTable = static_cast<idInteraction **>( R_ClearedStaticAlloc( newBytes ) );
@@ -389,12 +393,33 @@ void idRenderWorldLocal::ResizeInteractionTable() {
 			newTable[ static_cast<size_t>( ldef->index ) * static_cast<size_t>( newWidth ) + static_cast<size_t>( inter->entityDef->index ) ] = inter;
 		}
 	}
-	R_StaticFree( interactionTable );
+	if ( interactionTable != NULL ) {
+		R_StaticFree( interactionTable );
+	}
 	interactionTable = newTable;
 	common->DPrintf( "idRenderWorldLocal::ResizeInteractionTable: grown to %d entities x %d lights (%zu bytes)\n",
 		newWidth, newHeight, newBytes );
 	interactionTableWidth = newWidth;
 	interactionTableHeight = newHeight;
+}
+
+/*
+===================
+EnsureInteractionTable
+
+The table was only ever made by GenerateAllInteractions, which openQ4 moved out of the session's map load into
+Quake 4's game code: PREY's game never calls it, so PREY had no table and every visible light walked the interaction
+list of each entity in its areas, every view (a world area's list holds every light that reaches the area). Made at
+the first view of a world instead, from the lights' interaction chains, as a resize refills it.
+===================
+*/
+void idRenderWorldLocal::EnsureInteractionTable() {
+	if ( interactionTable != NULL || interactionTableTooBig || !r_useInteractionTable.GetBool() ) {
+		return;
+	}
+	interactionTableWidth = 0;
+	interactionTableHeight = 0;
+	ResizeInteractionTable();
 }
 
 /*

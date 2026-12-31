@@ -45,6 +45,89 @@ If you have questions concerning this license or the applicable additional terms
 
 /*
 ======================
+r_frontEndTimes (tr_local.h)
+
+Only the thread that builds the views counts: a job's scope timers find
+another thread and leave the clock alone.
+======================
+*/
+#include <chrono>
+#include <thread>
+
+static idCVar r_frontEndTimes( "r_frontEndTimes", "0", CVAR_RENDERER | CVAR_INTEGER,
+	"every so many frames, the microseconds a frame each part of the front end took on the thread that builds the views" );
+bool r_frontEndTimesOn = false;
+static long long		frontEndTimes[FEP_COUNT];
+static long long		frontEndTimesMark = 0;
+static frontEndPart_t	frontEndTimesPart = FEP_OTHER;
+static int				frontEndTimesDepth = 0;
+static int				frontEndTimesFrames = 0;
+static std::thread::id	frontEndTimesThread;
+
+static long long R_FrontEndTimes_Now( void ) {
+	return std::chrono::duration_cast<std::chrono::nanoseconds>( std::chrono::steady_clock::now().time_since_epoch() ).count();
+}
+
+void R_FrontEndTimes_Enter( frontEndPart_t part, frontEndPart_t &previous ) {
+	previous = FEP_COUNT;	// (not this thread's: Leave does nothing)
+	if ( std::this_thread::get_id() != frontEndTimesThread ) {
+		return;
+	}
+	const long long now = R_FrontEndTimes_Now();
+	if ( frontEndTimesDepth > 0 ) {
+		frontEndTimes[ frontEndTimesPart ] += now - frontEndTimesMark;
+	}
+	previous = frontEndTimesPart;
+	frontEndTimesPart = part;
+	frontEndTimesMark = now;
+	frontEndTimesDepth++;
+}
+
+void R_FrontEndTimes_Leave( frontEndPart_t previous ) {
+	if ( previous == FEP_COUNT ) {
+		return;
+	}
+	const long long now = R_FrontEndTimes_Now();
+	frontEndTimes[ frontEndTimesPart ] += now - frontEndTimesMark;
+	frontEndTimesPart = previous;
+	frontEndTimesMark = now;
+	frontEndTimesDepth--;
+}
+
+void R_FrontEndTimes_EndFrame( void ) {
+	const int every = r_frontEndTimes.GetInteger();
+	if ( every <= 0 ) {
+		r_frontEndTimesOn = false;
+		return;
+	}
+	if ( !r_frontEndTimesOn ) {
+		r_frontEndTimesOn = true;
+		frontEndTimesThread = std::this_thread::get_id();
+		frontEndTimesDepth = 0;
+		frontEndTimesFrames = 0;
+		memset( frontEndTimes, 0, sizeof( frontEndTimes ) );
+		return;
+	}
+	if ( ++frontEndTimesFrames < every ) {
+		return;
+	}
+	static const char *const names[FEP_COUNT] = { "other", "visibility", "lights", "models", "jobs", "callbacks", "dynamicModels",
+		"ambient", "interactionBuild", "interactionLink", "effects", "sort", "snapshot" };
+	long long total = 0;
+	for ( int i = 0; i < FEP_COUNT; i++ ) {
+		total += frontEndTimes[i];
+	}
+	idStr line = va( "frontEndTimes %d frames, us a frame: total %lld", frontEndTimesFrames, total / ( 1000LL * frontEndTimesFrames ) );
+	for ( int i = 0; i < FEP_COUNT; i++ ) {
+		line += va( " %s %lld", names[i], frontEndTimes[i] / ( 1000LL * frontEndTimesFrames ) );
+	}
+	common->Printf( "%s\n", line.c_str() );
+	frontEndTimesFrames = 0;
+	memset( frontEndTimes, 0, sizeof( frontEndTimes ) );
+}
+
+/*
+======================
 idScreenRect::Clear
 ======================
 */
@@ -1687,6 +1770,7 @@ void R_RenderView( viewDef_t *parms ) {
 	}
 
 	tr.viewCount++;
+	idFrontEndTime viewTime( FEP_OTHER );
 
 	// save view in case we are a subview
 	oldView = tr.viewDef;
@@ -1760,9 +1844,12 @@ void R_RenderView( viewDef_t *parms ) {
 	// identify all the visible portalAreas, and the entityDefs and
 	// lightDefs that are in them and pass culling.
 	const int visibilityStart = Sys_Milliseconds();
-	static_cast<idRenderWorldLocal *>(parms->renderWorld)->FindViewLightsAndEntities();
-	// the entities' rects cut to their bounds, the hidden ones culled, the occlusion buffer of the primary view
-	R_CullViewEntities();
+	{
+		idFrontEndTime visibilityTime( FEP_VISIBILITY );
+		static_cast<idRenderWorldLocal *>(parms->renderWorld)->FindViewLightsAndEntities();
+		// the entities' rects cut to their bounds, the hidden ones culled, the occlusion buffer of the primary view
+		R_CullViewEntities();
+	}
 	viewBuildVisibilityMsec = Sys_Milliseconds() - visibilityStart;
 	R_RendererMetrics_AddVisibilityMsec( viewBuildVisibilityMsec );
 	if ( reportViewBuildTimes ) {
@@ -1780,7 +1867,10 @@ void R_RenderView( viewDef_t *parms ) {
 	// make sure that interactions exist for all light / entity combinations
 	// that are visible
 	// add any pre-generated light shadows, and calculate the light shader values
-	R_AddLightSurfaces();
+	{
+		idFrontEndTime lightsTime( FEP_LIGHTS );
+		R_AddLightSurfaces();
+	}
 	if ( reportViewBuildTimes ) {
 		const int now = Sys_Milliseconds();
 		viewBuildLightMsec = now - viewBuildLastMark;
@@ -1789,7 +1879,10 @@ void R_RenderView( viewDef_t *parms ) {
 
 	// adds ambient surfaces and create any necessary interaction surfaces to add to the light
 	// lists
-	R_AddModelSurfaces();
+	{
+		idFrontEndTime modelsTime( FEP_MODELS );
+		R_AddModelSurfaces();
+	}
 	if ( reportViewBuildTimes ) {
 		const int now = Sys_Milliseconds();
 		viewBuildModelMsec = now - viewBuildLastMark;
@@ -1797,7 +1890,10 @@ void R_RenderView( viewDef_t *parms ) {
 	}
 
 	// submit dynamic effect surfaces after the model pass has initialized drawSurf lists
-	R_AddEffectSurfaces();
+	{
+		idFrontEndTime effectsTime( FEP_EFFECTS );
+		R_AddEffectSurfaces();
+	}
 	if ( reportViewBuildTimes ) {
 		const int now = Sys_Milliseconds();
 		viewBuildEffectMsec = now - viewBuildLastMark;
@@ -1824,7 +1920,10 @@ void R_RenderView( viewDef_t *parms ) {
 	}
 
 	// sort all the ambient surfaces for translucency ordering
-	R_SortDrawSurfs();
+	{
+		idFrontEndTime sortTime( FEP_SORT );
+		R_SortDrawSurfs();
+	}
 	if ( globalImages->PendingMipStreams() > 0 && tr.viewDef != NULL ) {
 		const idVec3 viewOrg = tr.viewDef->renderView.vieworg;
 		const uint32_t visFrame = static_cast<uint32_t>( tr.frameCount );
@@ -1873,7 +1972,10 @@ void R_RenderView( viewDef_t *parms ) {
 		static_cast<idRenderWorldLocal *>(parms->renderWorld)->WriteVisibleDefs( tr.viewDef );
 	}
 
-	R_SnapshotRenderView( parms );
+	{
+		idFrontEndTime snapshotTime( FEP_SNAPSHOT );
+		R_SnapshotRenderView( parms );
+	}
 	if ( R_ScenePackets_FrontEndCaptureRequired() ) {
 		const int packetBuildStart = Sys_Milliseconds();
 		R_ScenePackets_AddRenderView( parms );

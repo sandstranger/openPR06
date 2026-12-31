@@ -396,6 +396,21 @@ Every step above is written; none was run on a device before it was committed (t
   and a level load builds those not built yet behind the loading screen (`R_PrecacheLevelMaterialPrograms`), so an
   effect no longer reads, loads or compiles its program in the frame that first shows it.
 - Level load: the images' decodes run on the image workers (`image_levelLoadWorkers`, `ImageManager.cpp`).
+- The front end by part (2026-12-31): `r_frontEndTimes N` prints, every N frames, the microseconds a frame the view
+  building thread spends in each part (visibility, lights, models, callbacks, dynamic models, ambient surfaces,
+  interactions built and linked, effects, sort, snapshot). Off: one bool tested.
+- The light and entity table (2026-12-31). `idRenderWorldLocal::interactionTable` was only made by
+  `GenerateAllInteractions`, which openQ4 moved from the session's map load into Quake 4's game code: PREY's game
+  never calls it, so every visible light walked the interaction list of each entity in its areas, every view (a
+  world area's list holds every light that reaches it). `EnsureInteractionTable` makes it at the first view of a
+  world. Stand, six maps, 96 views, with it and without: the same frames; the lights' part of the heaviest view from
+  1.4-1.6 ms to 0.2 ms.
+- Shadows by distance (2026-12-31, the owner's): `r_shadowLodDistance` (0 = off, the default; the launcher's "hide
+  distant shadows" switch and distance set it at every start through `setShadowLodDistance`). A light whose volume
+  is all farther than that from the eye lights the view without shadows (as one over `r_shadowedLightBudget`: no
+  volumes, no prelight volume, no map, no entity out of the view taken for its shadow); an entity that is all
+  farther casts none. A dynamic model's surfaces are then built without volumes (`idInteraction::shadowLodBuilt`)
+  and again with them once near. A far light behind a wall shines through it: its wall's shadow is one of them.
 
 ## The GL module's graphics effects in the tile renderer (checklist)
 

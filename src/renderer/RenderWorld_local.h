@@ -342,6 +342,7 @@ public:
 	idInteraction **		interactionTable;
 	int						interactionTableWidth;		// entityDefs
 	int						interactionTableHeight;		// lightDefs
+	bool					interactionTableTooBig;		// EnsureInteractionTable was refused the memory: not asked again
 
 
 	bool					generateAllInteractionsCalled;
@@ -506,6 +507,7 @@ public:
 	// RenderWorld.cpp
 
 	void					ResizeInteractionTable();
+	void					EnsureInteractionTable();
 
 	void					AddEntityRefToArea( idRenderEntityLocal *def, portalArea_t *area );
 	void					TrackThroughWorldOutlineEntity( qhandle_t entityHandle, int outlineFlags );

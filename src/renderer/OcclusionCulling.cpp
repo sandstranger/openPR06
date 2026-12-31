@@ -1514,4 +1514,8 @@ void R_PrintCullingCounters( void ) {
 		pc.c_cullEntitiesRect, pc.c_cullEntitiesHidden, pc.c_cullSurfacesRect, pc.c_cullSurfacesHidden,
 		pc.c_cullLightsRect, pc.c_cullLightsHidden, pc.c_cullShadowsHidden, pc.c_cullLightSurfacesRect, pc.c_cullLightSurfacesHidden, pc.c_cullLightSurfacesParts, pc.c_cullLightSurfacesFacing, pc.c_cullSurfacesFacing,
 		pc.c_cullEffectsHidden, pc.c_occluderPolys, pc.c_occluderPixels, pc.c_occlusionMicroSec );
+	if ( r_shadowLodDistance.GetFloat() > 0.0f ) {
+		common->Printf( "shadows farther than %g units hidden: of %i lights, of %i entities\n", r_shadowLodDistance.GetFloat(),
+			pc.c_shadowLodLights, pc.c_shadowLodEntities );
+	}
 }

@@ -253,6 +253,7 @@ typedef struct viewLight_s {
 	bool					pointLight;					// true for point light projections
 	bool					parallel;					// true for directional/parallel lights
 	bool					shadowBudgetRejected;		// r_shadowedLightBudget: lights the view without shadows
+	bool					shadowLodFar;				// r_shadowLodDistance: all of its volume farther than that from the eye (no shadows)
 	idVec3					lightRadius;				// copied from renderLight parms for point-light shadow mapping
 	idMat3					lightAxis;					// immutable authored orientation for backend probe records
 	idPlane					lightProject[4];			// light project used by backend
@@ -366,6 +367,7 @@ typedef struct viewEntity_s {
 	float				modelDepthHack;
 	float				distanceToCamera;
 	float				screenCoverage;
+	byte				shadowLodState;		// r_shadowLodDistance: 0 not asked in this view, 1 near, 2 all of it farther than that from the eye (casts no shadow)
 
 	// Immutable back-end copy of renderEntity_t's flat diffuse presentation.
 	// Height parameters normalize model-local Z as
@@ -947,6 +949,7 @@ typedef struct {
 	int		c_cullLightsRect, c_cullLightsHidden;
 	int		c_cullShadowsHidden;	// interactions whose light and shadow region is hidden
 	int		c_cullEffectsHidden;	// effects (BSE) hidden before they are built
+	int		c_shadowLodLights, c_shadowLodEntities;	// r_shadowLodDistance: lights, entities too far from the eye for a shadow
 	int		c_cullLightSurfacesRect, c_cullLightSurfacesHidden;	// a surface's lighting by a light: its lit part out of the light's rect, hidden
 	int		c_cullLightSurfacesParts;	// ... every 32 triangles of it out of the rect or hidden
 	int		c_cullLightSurfacesFacing, c_cullSurfacesFacing;	// every triangle of it facing away from the eye: lit part, whole surface
@@ -1986,6 +1989,12 @@ extern idCVar r_lod_entities;			// 1 = enable retail-style entity scissor LOD ga
 extern idCVar r_lod_entities_percent;	// screen-coverage threshold for retaining ambient entity submissions
 extern idCVar r_lod_shadows;			// 1 = enable retail-style shadow LOD gating
 extern idCVar r_lod_shadows_percent;	// screen-coverage threshold for retaining interaction shadows
+extern idCVar r_shadowLodDistance;		// 0 = off, otherwise shadows are hidden farther than that from the eye
+
+// r_shadowLodDistance (tr_light.cpp). Every point of the world space bounds farther than the distance from the view's eye:
+bool R_ShadowLodBoundsFar( const idBounds &globalBounds );
+// the shadow an entity casts in a light is hidden in this view: the light's volume or the entity is that far
+bool R_ShadowLodHidesShadow( const viewLight_t *vLight, viewEntity_t *vEntity );
 extern idCVar r_useTwoSidedStencil;		// 1 = do stencil shadows in one pass with different ops on each side
 extern idCVar r_stencilTranslucentShadows;	// 1 = let translucent materials cast and receive stencil shadows in the stencil-volume path
 extern idCVar r_useInfiniteFarZ;		// 1 = use the no-far-clip-plane trick
@@ -3061,6 +3070,47 @@ void R_ShutdownFrameData( void );
 int R_CountFrameData( void );
 void R_ToggleSmpFrame( void );
 void *R_FrameAlloc( int bytes );
+
+/*
+r_frontEndTimes N: every N frames, what each part of the front end took a frame
+on the thread that builds the views, in microseconds, each part without the
+parts inside it (a model built while its interaction is linked counts as a
+model). The jobs' own work is theirs: the builder's wait for them is FEP_JOBS.
+*/
+enum frontEndPart_t {
+	FEP_OTHER,				// the view's set up, its commands
+	FEP_VISIBILITY,			// portals, the view's lights and entities, their culling
+	FEP_LIGHTS,				// R_AddLightSurfaces
+	FEP_MODELS,				// R_AddModelSurfaces without what is below
+	FEP_JOBS,				// the entities' jobs, from their start until the last has ended
+	FEP_CALLBACKS,			// the entities' callbacks into the game
+	FEP_DYNAMIC_MODELS,		// their models built for the frame
+	FEP_AMBIENT,			// their surfaces added to the view
+	FEP_INTERACTION_BUILD,	// idInteraction::CreateInteraction: light triangles, shadow volumes
+	FEP_INTERACTION_LINK,	// idInteraction::AddActiveInteraction without the above
+	FEP_EFFECTS,
+	FEP_SORT,
+	FEP_SNAPSHOT,			// the view's copy for the render thread
+	FEP_COUNT
+};
+extern bool r_frontEndTimesOn;
+void R_FrontEndTimes_Enter( frontEndPart_t part, frontEndPart_t &previous );
+void R_FrontEndTimes_Leave( frontEndPart_t previous );
+void R_FrontEndTimes_EndFrame( void );
+struct idFrontEndTime {
+	explicit idFrontEndTime( frontEndPart_t part ) : on( r_frontEndTimesOn ), previous( FEP_OTHER ) {
+		if ( on ) {
+			R_FrontEndTimes_Enter( part, previous );
+		}
+	}
+	~idFrontEndTime() {
+		if ( on ) {
+			R_FrontEndTimes_Leave( previous );
+		}
+	}
+	const bool		on;
+	frontEndPart_t	previous;
+};
 void *R_ClearedFrameAlloc( int bytes );
 bool R_FrameMemoryContains( const void *data );
 void R_FrameFree( void *data );

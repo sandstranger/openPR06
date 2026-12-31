@@ -840,6 +840,7 @@ idCVar r_lod_entities( "r_lod_entities", "1", CVAR_RENDERER | CVAR_BOOL, "enable
 idCVar r_lod_entities_percent( "r_lod_entities_percent", "0.01", CVAR_RENDERER | CVAR_FLOAT, "screen-coverage threshold for keeping entity ambient submissions active", 0.0f, 1.0f );
 idCVar r_lod_shadows( "r_lod_shadows", "1", CVAR_RENDERER | CVAR_BOOL, "enable retail-style interaction shadow LOD gating" );
 idCVar r_lod_shadows_percent( "r_lod_shadows_percent", "0.01", CVAR_RENDERER | CVAR_FLOAT, "screen-coverage threshold for keeping interaction shadows active", 0.0f, 1.0f );
+idCVar r_shadowLodDistance( "r_shadowLodDistance", "0", CVAR_RENDERER | CVAR_FLOAT, "0 = off. Otherwise shadows are hidden by the distance from the eye, in units: a light whose volume is all farther than that lights the view without shadows, an entity that is all farther than that casts none (stencil volumes and shadow maps alike). The launcher sets it on Android", 0.0f, 1000000.0f );
 
 idCVar r_useVertexBuffers( "r_useVertexBuffers", "1", CVAR_RENDERER | CVAR_INTEGER, "use ARB_vertex_buffer_object for vertexes", 0, 1, idCmdSystem::ArgCompletion_Integer<0,1>  );
 // not archived: the VBO-unavailable force-off in idVertexCache::Init must not
