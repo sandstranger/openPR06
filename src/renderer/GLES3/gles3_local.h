@@ -559,6 +559,7 @@ struct gles3FrameStats_t {
 	int		casterSingleDraws;
 	int		shadowVolumesBatched;	// volumes drawn in batches (RB_GLES3_DrawVolumeBatches)
 	int		shadowVolumeCopies;		// static volumes copied into the batches' buffer (RB_GLES3_PoolShadowVolumes)
+	int		interactionMicroSec;	// r_gles3ShowStats: what the views' lights took the back end's thread
 };
 extern gles3FrameStats_t gles3FrameStats;
 extern gles3FrameStats_t gles3LastFrameStats;	// the last finished frame's (RB_GLES3_EndFrameStats)

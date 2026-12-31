@@ -67,6 +67,11 @@ static idCVar r_gles3LightInstancing( "r_gles3LightInstancing", "1", CVAR_RENDER
 static idCVar r_gles3LightInstancingShadowMaps( "r_gles3LightInstancingShadowMaps", "1", CVAR_RENDERER | CVAR_BOOL,
 	"OpenGL ES 3.2 renderer: r_gles3LightInstancing takes the lights with shadow maps too" );
 
+static idCVar r_gles3LightProgramOrder( "r_gles3LightProgramOrder", "1", CVAR_RENDERER | CVAR_BOOL,
+	"OpenGL ES 3.2 renderer: the light instances' draws go a program at a time, whatever their materials (a driver changes "
+	"program less often); 0: a surface state at a time, as before 2026-12-31" );
+static bool gles3LightProgramOrder = true;	// the view's
+
 static const int GLES3_LIGHT_SLOTS = 256;			// light stages (and the maps of their local and global receivers) a page
 static const int GLES3_LIGHT_SHADOW_DATA = 7;		// a light stage's vec4s before its shadow map's
 static const int GLES3_LIGHT_INSTANCE_VEC4S = 7;	// model rows, diffuse, specular, scissor, slot
@@ -92,6 +97,7 @@ struct gles3LightRecord_t {
 	float					stageSpecular[3];
 	int						pair;
 	int						slot;
+	int						variant;	// its program's variant bits but the instances': the draws' order (RB_GLES3_CompareLightRecords)
 };
 
 struct gles3LightSlot_t {
@@ -525,6 +531,8 @@ static void RB_GLES3_RecordLightInteraction( const drawInteraction_t *din ) {
 	memcpy( record.stageSpecular, gles3DecomposedSpecular, sizeof( record.stageSpecular ) );
 	record.pair = gles3LightRecordingPair;
 	record.slot = slot;
+	record.variant = ( din->alphaTestThreshold > 0.0f ? GLES3_VAR_ALPHA_TEST : 0 ) | ( gles3LightSlots[slot].arrays[0] != 0 ? GLES3_VAR_LIGHT_ARRAY : 0 )
+		| gles3LightSlots[slot].shadow | R_GLES3_NormalMapVariant( din->bumpImage );
 }
 
 // the light's shadow map program and atlas
@@ -643,7 +651,12 @@ static int RB_GLES3_CompareLightRecords( const void *x, const void *y ) {
 	const int ib = *static_cast<const int *>( y );
 	const gles3LightRecord_t &a = gles3LightRecords[ia];
 	const gles3LightRecord_t &b = gles3LightRecords[ib];
-	int c = RB_GLES3_LightDrawKey( a, b );
+	// The program first: its draws together, whatever their materials. A surface state lit by lights with a shadow map
+	// and without is two programs, and in the states' order the driver changed program at every other draw.
+	int c = gles3LightProgramOrder ? R_GLES3_CompareInts( a.variant, b.variant ) : 0;
+	if ( c == 0 ) {
+		c = RB_GLES3_LightDrawKey( a, b );
+	}
 	if ( c == 0 && gles3LightsMixed ) {
 		// the interactions of the same triangles together: one command's instances
 		const gles3LightPair_t &pa = gles3LightPairs[ a.pair ];
@@ -979,10 +992,17 @@ static void RB_GLES3_DrawMixedLightGroup( int first, int last ) {
 	buffers (the pool), these through the single light draws' program, their
 	lights out of the same block, written once.
 
+	A page's draws are planned a surface state at a time and drawn a program at
+	a time (2026-12-31): in the states' order the slot counts and shadow kinds
+	had the driver change program at nearly every draw. Lists that do not last
+	(an animated model's, made anew each frame) are not walked any more: they
+	are lit one light at a time, as without this.
+
 ===============================================================================
 */
-// Off by default, as before: what it saves is the GPU's alone and only a device can tell (registers, tiles). The draws
-// are no reason against it any more.
+// Off by default. It gives the GPU a fifth fewer lit triangles (stand, shadow maps, 48 views: 393 thousand to 309) and
+// costs the back end's thread a fifth more for the lights, 7 % of its whole frame there: every surface state planned,
+// a fifth more commands. Which side wins is the device's; one whose frames wait for its CPU loses with it.
 idCVar r_gles3LightBatching( "r_gles3LightBatching", "0", CVAR_RENDERER | CVAR_ARCHIVE | CVAR_BOOL,
 	"OpenGL ES 3.2 renderer: a surface lit by several lights without stencil shadows is drawn once for up to four of them "
 	"(with r_gles3LightInstancing, where multi draws take different geometry: r_gles3GeometryPool)" );
@@ -1006,6 +1026,7 @@ struct gles3MultiDraw_t {
 	int		shadowRecord;
 	int		indexes;		// what its items draw
 	int		mergedInto;		// another draw; -1: it draws
+	gles3Program_t *program;	// what it draws with (RB_GLES3_PlanMultiLights)
 };
 
 static gles3MultiItem_t *	gles3MultiItems = NULL;		// grown, never freed
@@ -1020,6 +1041,26 @@ static int *				gles3MultiOrder = NULL;
 static int					gles3MultiOrderCapacity = 0;
 static gles3MultiDraw_t		gles3MultiDraws[256];
 static int					gles3NumMultiDraws = 0;
+
+// a page's draws: planned a surface state at a time (RB_GLES3_PlanMultiLights), drawn a program at a time
+// (RB_GLES3_DrawMultiPage)
+struct gles3MultiPageDraw_t {
+	gles3Program_t *	program;
+	int				record;			// what its state is set up with
+	bool			shadowed;		// record's light has the draw's shadow map
+	int				slots;
+	int				firstOrder;		// its items, in gles3MultiOrder
+	int				numOrder;
+};
+static gles3MultiPageDraw_t *	gles3MultiPageDraws = NULL;	// grown, never freed
+static int							gles3MultiPageDrawCapacity = 0;
+static int							gles3NumMultiPageDraws = 0;
+static int *						gles3MultiDrawOrder = NULL;
+static int							gles3MultiDrawOrderCapacity = 0;
+static int							gles3NumMultiOrder = 0;			// the page's items in gles3MultiOrder
+static int							gles3MultiGroupFirst = 0;		// the first item of the surface state being planned
+static int *						gles3MultiEnds = NULL;			// where each of its surfaces' records end
+static int							gles3MultiEndCapacity = 0;
 
 // the records of one surface where it stands: the same vertexes, space and stage colours
 static int RB_GLES3_MultiSurfaceKey( const gles3LightRecord_t &a, const gles3LightRecord_t &b ) {
@@ -1314,22 +1355,21 @@ static void RB_GLES3_AddMultiSurface( const int *order, int count ) {
 	}
 	uint64 key = 0;
 	gles3Partition_t *partition = RB_GLES3_FindPartition( order, count, key );
-	if ( partition == NULL || partition->key == 0 ) {
+	if ( partition != NULL && partition->key == 0 ) {
+		// walked once while its lights' lists last (no runs: more sets of lights than a walk takes, and kept as that)
 		static gles3LightRun_t runs[GLES3_LIGHT_RUNS + 32];
+		gles3NumMultiIndexes = 0;
 		const int numRuns = RB_GLES3_PartitionSurface( order, count, runs );
-		if ( numRuns == 0 ) {
-			for ( int i = 0; i < count; i++ ) {
-				RB_GLES3_AddMultiSurface( order + i, 1 );	// each light by itself
-			}
-			return;
-		}
-		if ( partition == NULL ) {
-			for ( int r = 0; r < numRuns; r++ ) {
-				RB_GLES3_AddMultiItems( order, count, runs[r] );
-			}
-			return;
-		}
 		RB_GLES3_KeepPartition( *partition, key, runs, numRuns );
+	}
+	if ( partition == NULL || partition->numRuns == 0 ) {
+		// Each light by itself. Lists that do not last (an animated model's, made anew every frame) are not walked: the
+		// walk and its lists streamed again every frame were 14 us a surface on the stand, 40 % of what the planning
+		// of a view cost, for a few surfaces of it.
+		for ( int i = 0; i < count; i++ ) {
+			RB_GLES3_AddMultiSurface( order + i, 1 );
+		}
+		return;
 	}
 	for ( int r = 0; r < partition->numRuns; r++ ) {
 		gles3LightRun_t &run = gles3PartitionRuns[ partition->firstRun + r ];
@@ -1369,7 +1409,7 @@ static int RB_GLES3_JoinedMultiSlots( const gles3MultiDraw_t &from, const gles3M
 static void RB_GLES3_PlanMultiDraws( int limit ) {
 	gles3NumMultiDraws = 0;
 	const int maxDraws = static_cast<int>( sizeof( gles3MultiDraws ) / sizeof( gles3MultiDraws[0] ) );
-	for ( int i = 0; i < gles3NumMultiItems; i++ ) {
+	for ( int i = gles3MultiGroupFirst; i < gles3NumMultiItems; i++ ) {
 		gles3MultiItem_t &item = gles3MultiItems[i];
 		int d = 0;
 		for ( ; d < gles3NumMultiDraws; d++ ) {
@@ -1423,7 +1463,7 @@ static void RB_GLES3_PlanMultiDraws( int limit ) {
 		gles3MultiDraws[bestInto].slots = RB_GLES3_JoinedMultiSlots( gles3MultiDraws[bestFrom], gles3MultiDraws[bestInto] );
 		gles3MultiDraws[bestInto].indexes += gles3MultiDraws[bestFrom].indexes;
 	}
-	for ( int i = 0; i < gles3NumMultiItems; i++ ) {
+	for ( int i = gles3MultiGroupFirst; i < gles3NumMultiItems; i++ ) {
 		while ( gles3MultiDraws[ gles3MultiItems[i].draw ].mergedInto >= 0 ) {
 			gles3MultiItems[i].draw = gles3MultiDraws[ gles3MultiItems[i].draw ].mergedInto;
 		}
@@ -1493,32 +1533,45 @@ static gles3Program_t *RB_GLES3_MultiProgram( const gles3MultiDraw_t &draw, int 
 
 /*
 ====================
-RB_GLES3_DrawMultiLights
+RB_GLES3_PlanMultiLights
 
-The records of one surface state, order[0, count) sorted by surface: drawn
-with several lights at a time. False: no two lights share a triangle of it,
-or its lights are not all layers of the images' arrays; nothing drawn.
+The records of one surface state, order[0, count) sorted by surface: its draws
+with several lights at a time planned (RB_GLES3_DrawMultiPage draws the
+page's). False: no two lights share a triangle of it, or its lights are not all
+layers of the images' arrays; nothing planned.
 ====================
 */
-static bool RB_GLES3_DrawMultiLights( const int *order, int count ) {
+static bool RB_GLES3_PlanMultiLights( const int *order, int count ) {
 	if ( count < 2 || gles3LightSlots[ gles3LightRecords[ order[0] ].slot ].arrays[0] == 0 ) {
 		return false;
 	}
-	gles3NumMultiItems = 0;
-	gles3NumMultiIndexes = 0;
+	// its surfaces: a state none of whose surfaces has two lights has nothing to share
+	R_GLES3_GrowArray( gles3MultiEnds, gles3MultiEndCapacity, 0, count );
+	int numSurfaces = 0;
+	bool two = false;
 	for ( int first = 0; first < count; ) {
 		int last = first + 1;
 		while ( last < count && RB_GLES3_MultiSurfaceKey( gles3LightRecords[ order[first] ], gles3LightRecords[ order[last] ] ) == 0 ) {
 			last++;
 		}
-		RB_GLES3_AddMultiSurface( order + first, last - first );
+		two |= last - first > 1;
+		gles3MultiEnds[ numSurfaces++ ] = last;
 		first = last;
 	}
+	if ( !two ) {
+		return false;
+	}
+	const int firstItem = gles3NumMultiItems;
+	gles3MultiGroupFirst = firstItem;
+	for ( int s = 0, first = 0; s < numSurfaces; first = gles3MultiEnds[s], s++ ) {
+		RB_GLES3_AddMultiSurface( order + first, gles3MultiEnds[s] - first );
+	}
 	bool shared = false;
-	for ( int i = 0; i < gles3NumMultiItems && !shared; i++ ) {
+	for ( int i = firstItem; i < gles3NumMultiItems && !shared; i++ ) {
 		shared = gles3MultiItems[i].count > 1;
 	}
 	if ( !shared ) {
+		gles3NumMultiItems = firstItem;
 		return false;
 	}
 	// the draws the state has one light at a time: a shadow kind and atlas each
@@ -1536,34 +1589,93 @@ static bool RB_GLES3_DrawMultiLights( const int *order, int count ) {
 	}
 	RB_GLES3_PlanMultiDraws( limit );
 	for ( int d = 0; d < gles3NumMultiDraws; d++ ) {
-		if ( gles3MultiDraws[d].mergedInto < 0 && RB_GLES3_MultiProgram( gles3MultiDraws[d], order[0] ) == NULL ) {
+		gles3MultiDraw_t &draw = gles3MultiDraws[d];
+		draw.program = draw.mergedInto < 0 ? RB_GLES3_MultiProgram( draw, order[0] ) : NULL;
+		if ( draw.mergedInto < 0 && draw.program == NULL ) {
+			gles3NumMultiItems = firstItem;
 			return false;
 		}
 	}
-	R_GLES3_GrowArray( gles3MultiOrder, gles3MultiOrderCapacity, 0, gles3NumMultiItems );
-	for ( int i = 0; i < gles3NumMultiItems; i++ ) {
-		gles3MultiOrder[i] = i;
+	// its items a draw at a time, into the page's order
+	const int numItems = gles3NumMultiItems - firstItem;
+	R_GLES3_GrowArray( gles3MultiOrder, gles3MultiOrderCapacity, gles3NumMultiOrder, gles3NumMultiOrder + numItems );
+	int *itemOrder = gles3MultiOrder + gles3NumMultiOrder;
+	for ( int i = 0; i < numItems; i++ ) {
+		itemOrder[i] = firstItem + i;
 	}
-	qsort( gles3MultiOrder, gles3NumMultiItems, sizeof( int ), RB_GLES3_CompareMultiItems );
-	for ( int first = 0; first < gles3NumMultiItems; ) {
-		const gles3MultiItem_t &head = gles3MultiItems[ gles3MultiOrder[first] ];
-		const gles3MultiDraw_t &draw = gles3MultiDraws[ head.draw ];
+	qsort( itemOrder, numItems, sizeof( int ), RB_GLES3_CompareMultiItems );
+	for ( int first = 0; first < numItems; ) {
+		const int d = gles3MultiItems[ itemOrder[first] ].draw;
 		int last = first + 1;
-		while ( last < gles3NumMultiItems && gles3MultiItems[ gles3MultiOrder[last] ].draw == head.draw ) {
+		while ( last < numItems && gles3MultiItems[ itemOrder[last] ].draw == d ) {
 			last++;
 		}
-		const gles3LightSlot_t *shadowSlot;
-		const gles3LightRecord_t &headRecord = RB_GLES3_MultiDrawRecord( draw, order[0], shadowSlot );
+		const gles3MultiDraw_t &draw = gles3MultiDraws[d];
+		R_GLES3_GrowArray( gles3MultiPageDraws, gles3MultiPageDrawCapacity, gles3NumMultiPageDraws, gles3NumMultiPageDraws + 1 );
+		gles3MultiPageDraw_t &page = gles3MultiPageDraws[ gles3NumMultiPageDraws++ ];
+		page.program = draw.program;
+		page.record = draw.shadowRecord >= 0 ? draw.shadowRecord : order[0];
+		page.shadowed = draw.shadowRecord >= 0;
+		page.slots = draw.slots;
+		page.firstOrder = gles3NumMultiOrder + first;
+		page.numOrder = last - first;
+		first = last;
+	}
+	gles3NumMultiOrder += numItems;
+	gles3FrameStats.batchPairs += count;
+	return true;
+}
+
+static int RB_GLES3_CompareMultiPageDraws( const void *x, const void *y ) {
+	const int ia = *static_cast<const int *>( x );
+	const int ib = *static_cast<const int *>( y );
+	const gles3MultiPageDraw_t &a = gles3MultiPageDraws[ia];
+	const gles3MultiPageDraw_t &b = gles3MultiPageDraws[ib];
+	if ( !gles3LightProgramOrder ) {
+		return ia - ib;
+	}
+	// those of one light an instance last: the single light draws that follow have their programs
+	int c = R_GLES3_CompareInts( a.slots == 1 ? 1 : 0, b.slots == 1 ? 1 : 0 );
+	if ( c == 0 ) {
+		c = RB_GLES3_ComparePointers( a.program, b.program );
+	}
+	return c != 0 ? c : ia - ib;
+}
+
+/*
+====================
+RB_GLES3_DrawMultiPage
+
+The page's planned draws, a program at a time. Drawn a surface state at a
+time, as they were planned, every state went through its programs (a slot
+count and shadow kind each) and the driver changed program for every draw:
+on the stand a draw cost a half more than a single light one.
+====================
+*/
+static void RB_GLES3_DrawMultiPage( void ) {
+	if ( gles3NumMultiPageDraws == 0 ) {
+		return;
+	}
+	R_GLES3_GrowArray( gles3MultiDrawOrder, gles3MultiDrawOrderCapacity, 0, gles3NumMultiPageDraws );
+	for ( int i = 0; i < gles3NumMultiPageDraws; i++ ) {
+		gles3MultiDrawOrder[i] = i;
+	}
+	qsort( gles3MultiDrawOrder, gles3NumMultiPageDraws, sizeof( int ), RB_GLES3_CompareMultiPageDraws );
+	for ( int d = 0; d < gles3NumMultiPageDraws; d++ ) {
+		const gles3MultiPageDraw_t &draw = gles3MultiPageDraws[ gles3MultiDrawOrder[d] ];
+		const gles3LightRecord_t &headRecord = gles3LightRecords[ draw.record ];
+		const gles3LightSlot_t *shadowSlot = draw.shadowed ? &gles3LightSlots[ headRecord.slot ] : NULL;
 		const bool single = draw.slots == 1;
-		RB_GLES3_SetLightDrawState( headRecord, shadowSlot, RB_GLES3_MultiProgram( draw, order[0] ) );
+		RB_GLES3_SetLightDrawState( headRecord, shadowSlot, draw.program );
 		RB_GLES3_BeginBatch( gles3LightPairs[ headRecord.pair ].place, single ? GLES3_LIGHT_INSTANCE_VEC4S : GLES3_MULTI_INSTANCE_VEC4S );
-		for ( int i = first; i < last; ) {
-			const gles3MultiItem_t &item = gles3MultiItems[ gles3MultiOrder[i] ];
+		const int *itemOrder = gles3MultiOrder + draw.firstOrder;
+		for ( int i = 0; i < draw.numOrder; ) {
+			const gles3MultiItem_t &item = gles3MultiItems[ itemOrder[i] ];
 			const gles3LightPair_t &pair = gles3LightPairs[ gles3LightRecords[ item.records[0] ].pair ];
 			RB_GLES3_MultiInstanceRow( item, single, RB_GLES3_BatchInstances( 1 ) );
 			int run = 1;
-			while ( i + run < last ) {
-				const gles3MultiItem_t &next = gles3MultiItems[ gles3MultiOrder[ i + run ] ];
+			while ( i + run < draw.numOrder ) {
+				const gles3MultiItem_t &next = gles3MultiItems[ itemOrder[ i + run ] ];
 				const gles3LightPair_t &nextPair = gles3LightPairs[ gles3LightRecords[ next.records[0] ].pair ];
 				if ( next.firstIndex != item.firstIndex || next.kept != item.kept
 						|| ( item.firstIndex < 0 && !R_GLES3_SameTriangles( pair.surf->geo, pair.place, nextPair.surf->geo, nextPair.place ) ) ) {
@@ -1575,10 +1687,11 @@ static bool RB_GLES3_DrawMultiLights( const int *order, int count ) {
 			if ( item.firstIndex < 0 ) {
 				RB_GLES3_BatchCommand( pair.surf->geo, pair.place );
 			} else {
+				// (a list of its own is a kept partition's)
 				gles3GeoPlace_t place = pair.place;
 				place.ibo = item.poolFirst >= 0 ? RB_GLES3_PoolIndexBuffer() : 0;
 				place.firstIndex = Max( item.poolFirst, 0 );
-				RB_GLES3_BatchList( place, ( item.kept ? gles3PartitionIndexes : gles3MultiIndexes ) + item.firstIndex, item.numIndexes );
+				RB_GLES3_BatchList( place, gles3PartitionIndexes + item.firstIndex, item.numIndexes );
 			}
 			i += run;
 		}
@@ -1586,10 +1699,7 @@ static bool RB_GLES3_DrawMultiLights( const int *order, int count ) {
 		RB_GLES3_EndBatch();
 		gles3FrameStats.batchModelDraws += gles3FrameStats.mixedDraws - drawn;
 		RB_GLES3_SetLightPolygonOffset( gles3LightPairs[ headRecord.pair ].surf->material, false );
-		first = last;
 	}
-	gles3FrameStats.batchPairs += count;
-	return true;
 }
 
 // a page of lights (their data fits u_lights): their pairs recorded, sorted and drawn
@@ -1622,6 +1732,9 @@ static void RB_GLES3_DrawLightPage( int firstPair ) {
 		int numRecords = gles3NumLightRecords;
 		if ( gles3LightsMixed && r_gles3LightBatching.GetBool() ) {
 			RB_GLES3_BeginPartitions();
+			gles3NumMultiItems = 0;
+			gles3NumMultiOrder = 0;
+			gles3NumMultiPageDraws = 0;
 			// the surface states some triangles of which several lights share, and of the others the records left
 			qsort( gles3LightOrder, numRecords, sizeof( int ), RB_GLES3_CompareMultiRecords );
 			int left = 0;
@@ -1631,12 +1744,13 @@ static void RB_GLES3_DrawLightPage( int firstPair ) {
 						&& RB_GLES3_LightMaterialKey( gles3LightRecords[ gles3LightOrder[first] ], gles3LightRecords[ gles3LightOrder[last] ] ) == 0 ) {
 					last++;
 				}
-				if ( !RB_GLES3_DrawMultiLights( gles3LightOrder + first, last - first ) ) {
+				if ( !RB_GLES3_PlanMultiLights( gles3LightOrder + first, last - first ) ) {
 					memmove( gles3LightOrder + left, gles3LightOrder + first, ( last - first ) * sizeof( int ) );
 					left += last - first;
 				}
 				first = last;
 			}
+			RB_GLES3_DrawMultiPage();
 			numRecords = left;
 		}
 		qsort( gles3LightOrder, numRecords, sizeof( int ), RB_GLES3_CompareLightRecords );
@@ -1691,6 +1805,7 @@ void RB_GLES3_DrawLightInstances( void ) {
 		return;
 	}
 	gles3LightsMixed = !RB_GLES3_OffscreenView() && RB_GLES3_MixedBatches();
+	gles3LightProgramOrder = r_gles3LightProgramOrder.GetBool();
 	const bool worldMerge = !gles3LightsMixed && RB_GLES3_BeginWorldMerge();
 	gles3NumLightPairs = 0;
 	gles3NumLightPairTris = 0;

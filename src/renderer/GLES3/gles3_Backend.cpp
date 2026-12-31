@@ -792,11 +792,11 @@ void RB_GLES3_EndFrameStats( void ) {
 		const unsigned long long now = R_RendererMetrics_CpuClock();
 		common->Printf( "GLES3 frame: %d draws in %d views: scene %d (%d tris), lighting %d (%d tris), shadows %d (%d tris), "
 			"post and 2D %d | %d instanced draws of %d instances, %d merged world draws of %d surfaces | binds: %d framebuffers, "
-			"%d programs, %d untracked textures | back end %d us\n",
+			"%d programs, %d untracked textures | back end %d us, its lights %d us\n",
 			draws, s.views, s.draws[GLES3_DRAW_SCENE], s.indexes[GLES3_DRAW_SCENE] / 3, s.draws[GLES3_DRAW_LIGHTING],
 			s.indexes[GLES3_DRAW_LIGHTING] / 3, s.draws[GLES3_DRAW_SHADOW], s.indexes[GLES3_DRAW_SHADOW] / 3, s.draws[GLES3_DRAW_POST],
 			s.instancedDraws, s.instances, s.mergedDraws, s.mergedSurfaces, cache.framebufferMisses, s.programBinds,
-			cache.textureMisses, gles3FrameStatsStart != 0 ? static_cast<int>( now - gles3FrameStatsStart ) : 0 );
+			cache.textureMisses, gles3FrameStatsStart != 0 ? static_cast<int>( now - gles3FrameStatsStart ) : 0, s.interactionMicroSec );
 		common->Printf( "  lights %d (%d with stencil shadows, %d depth bounded) | light instances: %d lights, %d light / surface pairs in %d"
 			" draws (%d with triangle masks) and %d multi light draws (%d light stage / surface pairs) | multi draws indirect: %d ranges and"
 			" commands; %d draws of different geometry: %d geometries, %d instances; %d blocks copied into the pool\n",
@@ -1368,7 +1368,11 @@ static void RB_GLES3_DrawView( void ) {
 
 	// the depth pre-pass, then the lights
 	RB_GLES3_FillDepthBuffer( drawSurfs, numDrawSurfs );
+	const unsigned long long lightsStart = r_gles3ShowStats.GetBool() ? R_RendererMetrics_CpuClock() : 0;
 	RB_GLES3_DrawInteractions();
+	if ( lightsStart != 0 ) {
+		gles3FrameStats.interactionMicroSec += static_cast<int>( R_RendererMetrics_CpuClock() - lightsStart );
+	}
 	glStencilFunc( GL_ALWAYS, 128, 255 );
 	RB_GLES3_DrawCategory( GLES3_DRAW_POST );
 	RB_GLES3_LightScale();
