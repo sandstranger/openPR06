@@ -29,8 +29,11 @@ static const float	OCC_DEPTH_SCALE = 0.002f;	// plus this fraction of its distan
 static const float	OCC_EDGE_EPSILON = 0.01f;	// pixels a covered pixel must be inside each occluder edge
 static const int	OCC_MAX_POLY_VERTS = 16;
 static const int	OCC_CLUSTER_POLYS = 32;
-// the front end's threads share a view's occluders from this many clusters on, in chunks of at least this many
+// The front end's threads share a view's occluders from this many clusters on, in chunks of at least this many, when
+// the view before drew this many polygons: below that the threads' wake-up costs what they save (stand, 40 views: up
+// to 0.09 ms lost under 350 polygons, 0.1 to 0.36 ms of 0.5 to 0.9 won from 500 on).
 static const int	OCC_JOB_MIN_CLUSTERS = 48;
+static const int	OCC_JOB_MIN_POLYS = 400;
 static const int	OCC_JOB_CHUNK_CLUSTERS = 8;
 static const int	OCC_JOB_MAX_CHUNKS = 48;
 static const float	OCC_MIN_POLY_AREA = 16.0f;	// square units: smaller polygons rarely cover a whole pixel
@@ -622,6 +625,7 @@ idOcclusionCulling::idOcclusionCulling() :
 	blocksWide( 0 ),
 	blocksHigh( 0 ),
 	occluderClipW( 1.0f ),
+	lastOccluderPolys( 0 ),
 	modelHash( 256, 256 ) {
 	memset( &worldMVP, 0, sizeof( worldMVP ) );
 	memset( targets, 0, sizeof( targets ) );
@@ -778,7 +782,8 @@ void idOcclusionCulling::BeginView( const viewDef_t *viewDef ) {
 	}
 
 	// a few dozen chunks a view: a worker on a slow core holds one small chunk, the rest goes to the others
-	const int threads = ( numClusters >= OCC_JOB_MIN_CLUSTERS ) ? R_FrontEndJobThreads() : 1;
+	const int threads = ( numClusters >= OCC_JOB_MIN_CLUSTERS && ( lastOccluderPolys >= OCC_JOB_MIN_POLYS || r_showCulling.GetInteger() >= 3 ) )
+		? R_FrontEndJobThreads() : 1;
 	const int chunkClusters = ( threads > 1 ) ? Max( OCC_JOB_CHUNK_CLUSTERS, ( numClusters + OCC_JOB_MAX_CHUNKS - 1 ) / OCC_JOB_MAX_CHUNKS ) : numClusters;
 	chunks.SetNum( 0, false );
 	for ( int i = 0; i < draws.Num(); i++ ) {
@@ -826,6 +831,7 @@ void idOcclusionCulling::BeginView( const viewDef_t *viewDef ) {
 		polys += targets[i].polys;
 	}
 	tr.pc.c_occluderPolys += polys;
+	lastOccluderPolys = polys;
 	if ( threads > 1 && r_showCulling.GetInteger() >= 3 ) {
 		// the check: the same chunks drawn by this thread alone give the same buffer, bit for bit
 		static float *alone;

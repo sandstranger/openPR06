@@ -130,6 +130,7 @@ private:
 	float				blockDepth[( MAX_WIDTH >> BLOCK_SHIFT ) * ( MAX_HEIGHT >> BLOCK_SHIFT )];	// the smallest of the block
 
 	float				occluderClipW;		// the view's: nothing of an occluder closer than this is drawn
+	int					lastOccluderPolys;	// the polygons the last view drew: what this one will cost
 	idList<occluderDraw_t>	draws;			// the view's
 	idList<occluderChunk_t>	chunks;
 	occluderTarget_t	targets[MAX_FRONT_END_JOB_THREADS];

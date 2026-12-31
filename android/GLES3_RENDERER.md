@@ -420,7 +420,9 @@ Every step above is written; none was run on a device before it was committed (t
   clusters are drawn in chunks, a worker into a buffer of its own; a pixel keeps the largest 1/w whatever the order,
   so the rows the workers wrote are joined by the larger value into the same buffer one thread draws.
   `r_showCulling 3` draws it a second time by one thread and counts the pixels that differ (stand, six maps, 432
-  views: none; the buffer three times sooner there).
+  views: none). The threads take a view only when the one before drew 400 polygons: on the stand a view of 500 to
+  1800 polygons has its buffer in 0.37 to 0.62 ms instead of 0.5 to 0.94, and one under 350 lost up to 0.09 ms to
+  the threads' wake-up.
 - Animated models by the threads (`r_frontEndModelJobs`, off): `R_EntityDefDynamicModel` is three steps (the
   callback and what it invalidates, the snapshot, the overlays and the entity's record), and
   `R_InstantiateViewModelsInJobs` runs the second for a view's MD5 models on the threads, the entities of one model
