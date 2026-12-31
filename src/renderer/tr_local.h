@@ -254,6 +254,7 @@ typedef struct viewLight_s {
 	bool					parallel;					// true for directional/parallel lights
 	bool					shadowBudgetRejected;		// r_shadowedLightBudget: lights the view without shadows
 	bool					shadowLodFar;				// r_shadowLodDistance: all of its volume farther than that from the eye (no shadows)
+	bool					shadowLodDynamicFar;		// r_shadowLodDynamicDistance: farther than that (no shadows of the entities that change)
 	idVec3					lightRadius;				// copied from renderLight parms for point-light shadow mapping
 	idMat3					lightAxis;					// immutable authored orientation for backend probe records
 	idPlane					lightProject[4];			// light project used by backend
@@ -367,7 +368,7 @@ typedef struct viewEntity_s {
 	float				modelDepthHack;
 	float				distanceToCamera;
 	float				screenCoverage;
-	byte				shadowLodState;		// r_shadowLodDistance: 0 not asked in this view, 1 near, 2 all of it farther than that from the eye (casts no shadow)
+	byte				shadowLodState;		// r_shadowLodDistance: 0 not asked in this view, 1 near, 2 all of it farther than its distance from the eye (casts no shadow), +4 its geometry changes, 8 / 16 near / far for a light that has moved
 
 	// Immutable back-end copy of renderEntity_t's flat diffuse presentation.
 	// Height parameters normalize model-local Z as
@@ -964,6 +965,7 @@ typedef struct {
 	int		c_cullShadowsHidden;	// interactions whose light and shadow region is hidden
 	int		c_cullEffectsHidden;	// effects (BSE) hidden before they are built
 	int		c_shadowLodLights, c_shadowLodEntities;	// r_shadowLodDistance: lights, entities too far from the eye for a shadow
+	int		c_shadowLodChanging;	// of those entities, the ones whose geometry changes (r_shadowLodDynamicDistance)
 	int		c_cullLightSurfacesRect, c_cullLightSurfacesHidden;	// a surface's lighting by a light: its lit part out of the light's rect, hidden
 	int		c_cullLightSurfacesParts;	// ... every 32 triangles of it out of the rect or hidden
 	int		c_cullLightSurfacesFacing, c_cullSurfacesFacing;	// every triangle of it facing away from the eye: lit part, whole surface
@@ -2007,11 +2009,14 @@ extern idCVar r_lod_entities_percent;	// screen-coverage threshold for retaining
 extern idCVar r_lod_shadows;			// 1 = enable retail-style shadow LOD gating
 extern idCVar r_lod_shadows_percent;	// screen-coverage threshold for retaining interaction shadows
 extern idCVar r_shadowLodDistance;
+extern idCVar r_shadowLodDynamicDistance;
 extern idCVar r_frontEndModelJobs;		// 0 = off, otherwise shadows are hidden farther than that from the eye
 
-// r_shadowLodDistance (tr_light.cpp). Every point of the world space bounds farther than the distance from the view's eye:
-bool R_ShadowLodBoundsFar( const idBounds &globalBounds );
-// the shadow an entity casts in a light is hidden in this view: the light's volume or the entity is that far
+// r_shadowLodDistance, r_shadowLodDynamicDistance (tr_light.cpp). Every point of the world space bounds farther than
+// the distance from the view's eye (0 = never):
+bool R_ShadowLodBoundsFar( const idBounds &globalBounds, const float limit );
+// the shadow an entity casts in a light is hidden in this view: the light's volume or the entity is farther than the
+// distance of its kind
 bool R_ShadowLodHidesShadow( const viewLight_t *vLight, viewEntity_t *vEntity );
 extern idCVar r_useTwoSidedStencil;		// 1 = do stencil shadows in one pass with different ops on each side
 extern idCVar r_stencilTranslucentShadows;	// 1 = let translucent materials cast and receive stencil shadows in the stencil-volume path

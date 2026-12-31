@@ -412,6 +412,17 @@ Every step above is written; none was run on a device before it was committed (t
   volumes, no prelight volume, no map, no entity out of the view taken for its shadow); an entity that is all
   farther casts none. A dynamic model's surfaces are then built without volumes (`idInteraction::shadowLodBuilt`)
   and again with them once near. A far light behind a wall shines through it: its wall's shadow is one of them.
+- Two kinds of shadow by distance (2026-12-31, the owner's question): `r_shadowLodDynamicDistance` (0 = off, the
+  default; the launcher's "hide distant shadows of moving things", `setShadowLodDynamicDistance`) hides only the
+  shadows that are made again every frame: those of an entity whose geometry changes (a model that is not static or
+  a model callback: monsters, bodies, the animated machinery) and all of those of a light that has moved
+  (`lightHasMoved`). The kind is the entity's and the light's, not what they do in the frame, so no shadow comes and
+  goes with a movement. `r_shadowLodDistance` stays the distance of every shadow, the world's too; a shadow of the
+  first kind is hidden by the nearer of the two. Stand, six maps, 48 views, 512 units: with shadow maps the first
+  alone takes 41 % of the triangles drawn into maps a frame and 40 % of the caster draws (every shadow at 512: 57 %
+  and 46 %), with stencil volumes 13 % of the volume triangles (27 %); the frame changes in 8 views of 48 (16), and
+  no light comes through a wall. The back end's thread 2 % sooner there (4 to 5.5 % with every shadow hidden); what
+  the GPU saves the stand does not show.
 - The front end's threads (2026-12-31, after Doom 3 BFG's front end jobs): the snapshot's fork-join pool is the
   front end's (`R_RunFrontEndJobs`, `FrameSnapshot.cpp`; `r_frontEndWorkers`, -1 = by core count: up to three
   workers beside the caller; a job gets its thread's slot for memory it keeps to itself; one run at a time, a job

@@ -1209,17 +1209,49 @@ Both shadow and light surfaces have been generated.  Either or both surfaces may
 */
 /*
 =================
-r_shadowLodDistance
+r_shadowLodDistance, r_shadowLodDynamicDistance
 
-Shadows hidden by the distance from the eye of the view (the camera of a portal or a mirror in its view). A light whose
-volume is all farther than the distance lights the view without shadows, as a light over r_shadowedLightBudget: no
-volumes, no prelight volume, no map, and no entity outside the view is taken for its shadow. An entity that is all
-farther than the distance casts no shadow in any light: its volumes are not linked and it is drawn into no map.
-Both by the nearest point of the bounds, so nothing near the eye loses a shadow. Off for a levelshot.
+Shadows hidden by the distance from the eye of the view (the camera of a portal or a mirror in its view). Two kinds
+of shadow, a distance each (0 = that distance hides nothing):
+
+r_shadowLodDynamicDistance: the shadows that are made again every frame. Those of an entity whose geometry changes (an
+animated or deformed model: a model that is not static, or a model callback), in every light, and all of those of a
+light that has moved (lightHasMoved: it has no prelight volume, and each of its interactions is built again when it
+moves). A skin, a silhouette and a draw into each map of each light, the same far and near, for a shadow of a few
+pixels there.
+
+r_shadowLodDistance: every shadow, so those that are built once and kept as well: the world's and a still model's in
+a light that has not moved (the prelight volume, a kept volume, the static part of a shadow map). They cost a far
+light little, and without them it shines through its walls.
+
+The kind is the entity's and the light's, not what they do in this frame: a monster asleep and a body at rest are of
+the kind that changes, a door is not. So no shadow comes and goes with a movement.
+
+A light whose volume is all farther than its distance lights the view without shadows, as a light over
+r_shadowedLightBudget: no volumes, no prelight volume, no map, and no entity outside the view is taken for its shadow.
+An entity that is all farther than its distance casts no shadow in any light: its volumes are not linked and it is
+drawn into no map. An entity that changes casts none in a light that is all farther than the distance of that kind.
+All by the nearest point of the bounds, so nothing near the eye loses a shadow. Off for a levelshot.
 =================
 */
-bool R_ShadowLodBoundsFar( const idBounds &globalBounds ) {
-	const float limit = r_shadowLodDistance.GetFloat();
+static const byte SHADOW_LOD_NEAR = 1;
+static const byte SHADOW_LOD_FAR = 2;
+static const byte SHADOW_LOD_CHANGES = 4;
+static const byte SHADOW_LOD_MOVED_NEAR = 8;	// a still entity against the distance of a light that has moved
+static const byte SHADOW_LOD_MOVED_FAR = 16;
+
+// the distance past which a shadow of the kind is hidden, 0 = never: one that is made again every frame is hidden by
+// the nearer of the two
+static float R_ShadowLodLimit( const bool changes ) {
+	const float every = r_shadowLodDistance.GetFloat();
+	const float dynamic = changes ? r_shadowLodDynamicDistance.GetFloat() : 0.0f;
+	if ( dynamic <= 0.0f ) {
+		return every;
+	}
+	return ( every > 0.0f && every < dynamic ) ? every : dynamic;
+}
+
+bool R_ShadowLodBoundsFar( const idBounds &globalBounds, const float limit ) {
 	if ( limit <= 0.0f || tr.viewDef == NULL || globalBounds.IsCleared() || R_ShouldDisableEntityCullingForLevelshot() ) {
 		return false;
 	}
@@ -1232,8 +1264,14 @@ bool R_ShadowLodBoundsFar( const idBounds &globalBounds ) {
 	return distSqr > limit * limit;
 }
 
+// an entity whose geometry is made again as it animates, and its shadows with it
+static bool R_ShadowLodEntityChanges( const idRenderEntityLocal *def ) {
+	return def->parms.callback != NULL
+		|| ( def->parms.hModel != NULL && def->parms.hModel->IsDynamicModel() != DM_STATIC );
+}
+
 bool R_ShadowLodHidesShadow( const viewLight_t *vLight, viewEntity_t *vEntity ) {
-	if ( r_shadowLodDistance.GetFloat() <= 0.0f ) {
+	if ( r_shadowLodDistance.GetFloat() <= 0.0f && r_shadowLodDynamicDistance.GetFloat() <= 0.0f ) {
 		return false;
 	}
 	if ( vLight != NULL && vLight->shadowLodFar ) {
@@ -1244,26 +1282,63 @@ bool R_ShadowLodHidesShadow( const viewLight_t *vLight, viewEntity_t *vEntity ) 
 	}
 	if ( vEntity->shadowLodState == 0 ) {
 		const idRenderEntityLocal *def = vEntity->entityDef;
+		const bool changes = R_ShadowLodEntityChanges( def );
 		bool isFar = false;
 		if ( !def->referenceBounds.IsCleared() ) {
 			idBounds globalBounds;
 			globalBounds.FromTransformedBounds( def->referenceBounds, def->parms.origin, def->parms.axis );
-			isFar = R_ShadowLodBoundsFar( globalBounds );
+			isFar = R_ShadowLodBoundsFar( globalBounds, R_ShadowLodLimit( changes ) );
 		}
-		vEntity->shadowLodState = isFar ? 2 : 1;
+		vEntity->shadowLodState = ( isFar ? SHADOW_LOD_FAR : SHADOW_LOD_NEAR ) | ( changes ? SHADOW_LOD_CHANGES : 0 );
 		if ( isFar ) {
 			tr.pc.c_shadowLodEntities++;
+			if ( changes ) {
+				tr.pc.c_shadowLodChanging++;
+			}
 		}
 	}
-	return vEntity->shadowLodState == 2;
-}
-
-static bool R_ShadowLodLightFar( const idRenderLightLocal *light ) {
-	if ( r_shadowLodDistance.GetFloat() <= 0.0f || light->parms.parallel || light->parms.globalLight || light->parms.noShadows
-			|| light->frustumTris == NULL || !light->lightShader->LightCastsShadows() ) {
+	if ( ( vEntity->shadowLodState & SHADOW_LOD_FAR ) != 0 ) {
+		return true;
+	}
+	if ( vLight == NULL ) {
 		return false;
 	}
-	return R_ShadowLodBoundsFar( light->frustumTris->bounds );
+	if ( ( vEntity->shadowLodState & SHADOW_LOD_CHANGES ) != 0 ) {
+		return vLight->shadowLodDynamicFar;
+	}
+	// a still entity in a light that has moved: that shadow is made again when the light moves
+	if ( vLight->lightDef == NULL || !vLight->lightDef->lightHasMoved || r_shadowLodDynamicDistance.GetFloat() <= 0.0f ) {
+		return false;
+	}
+	if ( ( vEntity->shadowLodState & ( SHADOW_LOD_MOVED_NEAR | SHADOW_LOD_MOVED_FAR ) ) == 0 ) {
+		const idRenderEntityLocal *def = vEntity->entityDef;
+		bool isFar = false;
+		if ( !def->referenceBounds.IsCleared() ) {
+			idBounds globalBounds;
+			globalBounds.FromTransformedBounds( def->referenceBounds, def->parms.origin, def->parms.axis );
+			isFar = R_ShadowLodBoundsFar( globalBounds, R_ShadowLodLimit( true ) );
+		}
+		vEntity->shadowLodState |= isFar ? SHADOW_LOD_MOVED_FAR : SHADOW_LOD_MOVED_NEAR;
+	}
+	return ( vEntity->shadowLodState & SHADOW_LOD_MOVED_FAR ) != 0;
+}
+
+// the view's light: too far from the eye for shadows, or for those of the entities that change
+static void R_ShadowLodLight( const idRenderLightLocal *light, viewLight_t *vLight ) {
+	if ( ( r_shadowLodDistance.GetFloat() <= 0.0f && r_shadowLodDynamicDistance.GetFloat() <= 0.0f )
+			|| light->parms.parallel || light->parms.globalLight || light->parms.noShadows
+			|| light->frustumTris == NULL || !light->lightShader->LightCastsShadows() ) {
+		return;
+	}
+	const idBounds &bounds = light->frustumTris->bounds;
+	// every shadow of a light that has moved is made again when it moves
+	if ( R_ShadowLodBoundsFar( bounds, R_ShadowLodLimit( light->lightHasMoved ) ) ) {
+		vLight->shadowLodFar = true;
+		vLight->shadowBudgetRejected = true;
+		tr.pc.c_shadowLodLights++;
+		return;
+	}
+	vLight->shadowLodDynamicFar = R_ShadowLodBoundsFar( bounds, R_ShadowLodLimit( true ) );
 }
 
 void idRenderWorldLocal::CreateLightDefInteractions( idRenderLightLocal *ldef ) {
@@ -1274,9 +1349,11 @@ void idRenderWorldLocal::CreateLightDefInteractions( idRenderLightLocal *ldef ) 
 	idInteraction	*inter;
 
 	const bool hasSkipEntity = r_skipEntity.GetString()[0] != '\0';
-	// (r_shadowLodDistance: a light too far for shadows in this view takes no entity for its shadow alone)
-	const bool lightCastsShadows = ldef->lightShader->LightCastsShadows()
-		&& !( tr.viewDef != NULL && ldef->viewCount == tr.viewCount && ldef->viewLight != NULL && ldef->viewLight->shadowLodFar );
+	// (r_shadowLodDistance: a light too far for shadows in this view takes no entity for its shadow alone, and one too
+	// far for the shadows of the entities that change takes none of those)
+	const viewLight_t *lodLight = ( tr.viewDef != NULL && ldef->viewCount == tr.viewCount ) ? ldef->viewLight : NULL;
+	const bool lightCastsShadows = ldef->lightShader->LightCastsShadows() && !( lodLight != NULL && lodLight->shadowLodFar );
+	const bool lightHidesChanging = lodLight != NULL && lodLight->shadowLodDynamicFar;
 	const bool skipSuppress = r_skipSuppress.GetBool();
 	const bool useInteractionTable = r_useInteractionTable.GetBool() && this->interactionTable != NULL && !ldef->interactionTableDetached;
 	idInteraction **lightTableRow = useInteractionTable ? ( this->interactionTable + ldef->index * this->interactionTableWidth ) : NULL;
@@ -1301,6 +1378,9 @@ void idRenderWorldLocal::CreateLightDefInteractions( idRenderLightLocal *ldef ) 
 			if ( tr.viewDef && edef->viewCount != tr.viewCount ) {
 				// if the light doesn't cast shadows, skip
 				if ( !lightCastsShadows ) {
+					continue;
+				}
+				if ( lightHidesChanging && R_ShadowLodEntityChanges( edef ) ) {
 					continue;
 				}
 				// if we are suppressing its shadow in this view, skip
@@ -3332,12 +3412,8 @@ void R_AddLightSurfaces( void ) {
 			}
 		}
 
-		// r_shadowLodDistance: too far from the eye for shadows in this view
-		if ( R_ShadowLodLightFar( light ) ) {
-			vLight->shadowLodFar = true;
-			vLight->shadowBudgetRejected = true;
-			tr.pc.c_shadowLodLights++;
-		}
+		// r_shadowLodDistance, r_shadowLodDynamicDistance: too far from the eye for shadows in this view
+		R_ShadowLodLight( light, vLight );
 
 		// create interactions with all entities the light may touch, and add viewEntities
 		// that may cast shadows, even if they aren't directly visible.  Any real work
