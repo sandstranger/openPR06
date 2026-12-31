@@ -93,7 +93,7 @@ void OPR06_Android_EngineStarted(void) {
 	// the launcher's "hide distant shadows", every start (0 = its switch is off): the renderer draws no shadow of a
 	// light or an entity farther than that from the eye (r_shadowLodDistance, not archived: the launcher owns it)
 	cvarSystem->SetCVarInteger("r_shadowLodDistance", OPR06_Android_ShadowLodDistance());
-	// and its "hide distant shadows of moving things": those of animated models and of lamps that move
+	// and its "hide distant shadows of moving things": those of animated models
 	cvarSystem->SetCVarInteger("r_shadowLodDynamicDistance", OPR06_Android_ShadowLodDynamicDistance());
 
 	if (android_launcherBinds.GetInteger() >= OPR06_LAUNCHER_BINDS_VERSION) {

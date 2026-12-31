@@ -69,6 +69,16 @@ public:
 	// IsActive() stays false) when the view can't use it
 	void				BeginView( const viewDef_s *viewDef );
 
+	// R_RenderView, when nothing asks the view's buffer any more: was it worth its time (r_useOcclusionCulling 1)
+	void				EndView( const viewDef_s *viewDef );
+
+	// the last primary view: had it a buffer, what the buffer took (microseconds) and saved (draws, by estimate);
+	// asleep: not drawn for the next views, the last ones were not worth it
+	bool				LastDrawn( void ) const { return lastDrawn; }
+	bool				IsAsleep( void ) const { return asleep; }
+	int					LastCostMicroSec( void ) const { return lastCostMicroSec; }
+	int					LastDrawsSaved( void ) const { return lastDrawsSaved; }
+
 	bool				IsActive( void ) const;
 
 	// a box through a model-view-projection matrix (world or model space): true if no pixel of it can be seen
@@ -120,6 +130,15 @@ private:
 
 	const viewDef_s *	activeView;			// the view the buffer was drawn for
 	int					activeViewCount;	// tr.viewCount when it was drawn
+	const viewDef_s *	judgedView;			// the view EndView has still to judge
+	int					viewMicroSec;		// what drawing it took
+	float				beginWorth;			// R_OccHiddenWorth when it was drawn
+	int					idleViews;			// views in a row whose buffer was not worth its time
+	int					sleepViews;			// views to go without a buffer
+	int					lastCostMicroSec;	// the last view with a buffer: its time, the draws it saved by estimate
+	int					lastDrawsSaved;
+	bool				lastDrawn;			// the last primary view had a buffer
+	bool				asleep;				// or went without one, the views before it not worth theirs
 	occMatrix_t			worldMVP;
 	float				nearW;				// the view's near plane (clip w): nothing closer is drawn
 	int					width;

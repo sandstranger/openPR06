@@ -1956,6 +1956,8 @@ void R_RenderView( viewDef_t *parms ) {
 
 	// any viewLight that didn't have visible surfaces can have it's shadows removed
 	R_RemoveUnecessaryViewLights();
+	// was this view's occlusion buffer worth its time (r_useOcclusionCulling 1): what it hid is all counted by now
+	occlusionCulling.EndView( parms );
 	if ( r_showCulling.GetBool() && !parms->isSubview ) {
 		R_PrintCullingCounters();
 	}

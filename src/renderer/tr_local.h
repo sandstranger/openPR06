@@ -963,6 +963,7 @@ typedef struct {
 	int		c_cullSurfacesRect, c_cullSurfacesHidden;
 	int		c_cullLightsRect, c_cullLightsHidden;
 	int		c_cullShadowsHidden;	// interactions whose light and shadow region is hidden
+	int		c_cullPartsHidden;		// lit surfaces gone by parts (c_cullLightSurfacesParts) with a part hidden by the occlusion buffer
 	int		c_cullEffectsHidden;	// effects (BSE) hidden before they are built
 	int		c_shadowLodLights, c_shadowLodEntities;	// r_shadowLodDistance: lights, entities too far from the eye for a shadow
 	int		c_shadowLodChanging;	// of those entities, the ones whose geometry changes (r_shadowLodDynamicDistance)

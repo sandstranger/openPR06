@@ -415,9 +415,13 @@ Every step above is written; none was run on a device before it was committed (t
 - Two kinds of shadow by distance (2026-12-31, the owner's question): `r_shadowLodDynamicDistance` (0 = off, the
   default; the launcher's "hide distant shadows of moving things", `setShadowLodDynamicDistance`) hides only the
   shadows that are made again every frame: those of an entity whose geometry changes (a model that is not static or
-  a model callback: monsters, bodies, the animated machinery) and all of those of a light that has moved
-  (`lightHasMoved`). The kind is the entity's and the light's, not what they do in the frame, so no shadow comes and
-  goes with a movement. `r_shadowLodDistance` stays the distance of every shadow, the world's too; a shadow of the
+  a model callback: monsters, bodies, the animated machinery). The kind is the entity's, not what it does in the
+  frame, so no shadow comes and goes with a movement. (Until the same day's port to Doom 3 BFG all the shadows of a
+  light that has moved, `lightHasMoved`, were of this kind too. They are the level's shadows for the player: such a
+  light without them shines through its walls, which is what that engine's `R_SkipDynamicShadowVolume` had learnt
+  on a phone. The numbers below were taken with them in; without them, same stand: the frame changes in 5 views of
+  48 with shadow maps and in 4 with stencil volumes, whose draws go from 589 to 567, and to 375 with every shadow
+  at 512.) `r_shadowLodDistance` stays the distance of every shadow, the world's too; a shadow of the
   first kind is hidden by the nearer of the two. Stand, six maps, 48 views, 512 units: with shadow maps the first
   alone takes 41 % of the triangles drawn into maps a frame and 40 % of the caster draws (every shadow at 512: 57 %
   and 46 %), with stencil volumes 13 % of the volume triangles (27 %); the frame changes in 8 views of 48 (16), and
@@ -442,6 +446,24 @@ Every step above is written; none was run on a device before it was committed (t
   freed surfaces and retired arrays behind a lock, a worker's vertex cache frees and counts handed over after the
   run (`R_FinishFrontEndJobs`, `R_FrontEndPc`). Stand, six maps: the same frames; no time won (ten models 0.26 ms
   either way, fewer cost more: the threads' wake-up), so it stays off until a device says otherwise.
+- The occlusion buffer only while it pays (2026-12-31, back from Doom 3 BFG, where the same day's port of this
+  round found the buffer to be a quarter of the front end and to save no draw in half the views).
+  `r_useOcclusionCulling` is 0 never, 1 while it is worth the processor's time (the default), 2 always.
+  `idOcclusionCulling::EndView` (R_RenderView, when everything of the view has been tested) sets what the buffer hid,
+  in draws (an entity six, a surface 1.25, a light's lighting of a surface 1.5, a light six, a shadow two, an effect
+  one: Doom 3 BFG's weights, fitted there on 96 views with and without the buffer), at 20 microseconds a draw
+  against the time of drawing it. Four views in a row not worth it: no buffer for the next 30 views, then one with a
+  buffer to ask again. The setting set again starts it anew. `r_showCulling 1` prints the state ("drawn", "asleep")
+  with the time and the draws. The polygons cost less too: an edge is a line x = slope * y + icpt (no square root an
+  edge, no division and rounding an edge a row), a row is filled four pixels a step in single precision, no integer
+  division a vertex, the matrix by columns, a polygon thinner than a pixel left out. Stand, six maps, 48 views
+  (always / never / while it pays, switched inside one run): the front end 44.0 / 27.5 / 31.3 ms summed, the buffer
+  14.1 / 0 / 3.7 ms, drawn at the capture in 48 / 0 / 13 views; against the build before on the 40 views both runs
+  share, the front end 35.8 -> 25.6 ms and its visibility part 18.2 -> 6.7 ms. The new buffer covers the same
+  pixels less 1 to 18 of some 35000 a view (the edge margin by |dx| + |dy| is a little wider than by the length).
+  Frames: 46 of 48 the same always against never, the two others by 2 and 148 pixels, and those two differ the same
+  way between two modes with the buffer drawn in both: the first mode after the camera's jump against the later
+  ones (a shadow cache that settles), not the buffer.
 - Still on the main thread, by the stand's times after the above (48 views, a frame's front end 1.0 ms there):
   the interactions linked 19 %, the ambient surfaces 7 %, the lights 8 %, the interactions built 4 % (up to 11 %
   under ten animated models). The first two allocate vertex cache blocks as they go and keep each light's

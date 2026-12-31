@@ -1215,17 +1215,18 @@ Shadows hidden by the distance from the eye of the view (the camera of a portal 
 of shadow, a distance each (0 = that distance hides nothing):
 
 r_shadowLodDynamicDistance: the shadows that are made again every frame. Those of an entity whose geometry changes (an
-animated or deformed model: a model that is not static, or a model callback), in every light, and all of those of a
-light that has moved (lightHasMoved: it has no prelight volume, and each of its interactions is built again when it
-moves). A skin, a silhouette and a draw into each map of each light, the same far and near, for a shadow of a few
-pixels there.
+animated or deformed model: a model that is not static, or a model callback), in every light. A skin, a silhouette and
+a draw into each map of each light, the same far and near, for a shadow of a few pixels there.
+Not those of a light that has moved (lightHasMoved), though each of them is built again when it moves: they are the
+level's shadows for the player, and such a light without them shines through its walls (they were of this kind
+until Doom 3 BFG's R_SkipDynamicShadowVolume was read: the same mistake was made and found on a phone there).
 
 r_shadowLodDistance: every shadow, so those that are built once and kept as well: the world's and a still model's in
-a light that has not moved (the prelight volume, a kept volume, the static part of a shadow map). They cost a far
-light little, and without them it shines through its walls.
+any light (the prelight volume, a kept volume, the static part of a shadow map). They cost a far light little, and
+without them it shines through its walls.
 
-The kind is the entity's and the light's, not what they do in this frame: a monster asleep and a body at rest are of
-the kind that changes, a door is not. So no shadow comes and goes with a movement.
+The kind is the entity's, not what it does in this frame: a monster asleep and a body at rest are of the kind that
+changes, a door is not. So no shadow comes and goes with a movement.
 
 A light whose volume is all farther than its distance lights the view without shadows, as a light over
 r_shadowedLightBudget: no volumes, no prelight volume, no map, and no entity outside the view is taken for its shadow.
@@ -1237,8 +1238,6 @@ All by the nearest point of the bounds, so nothing near the eye loses a shadow. 
 static const byte SHADOW_LOD_NEAR = 1;
 static const byte SHADOW_LOD_FAR = 2;
 static const byte SHADOW_LOD_CHANGES = 4;
-static const byte SHADOW_LOD_MOVED_NEAR = 8;	// a still entity against the distance of a light that has moved
-static const byte SHADOW_LOD_MOVED_FAR = 16;
 
 // the distance past which a shadow of the kind is hidden, 0 = never: one that is made again every frame is hidden by
 // the nearer of the two
@@ -1303,24 +1302,8 @@ bool R_ShadowLodHidesShadow( const viewLight_t *vLight, viewEntity_t *vEntity ) 
 	if ( vLight == NULL ) {
 		return false;
 	}
-	if ( ( vEntity->shadowLodState & SHADOW_LOD_CHANGES ) != 0 ) {
-		return vLight->shadowLodDynamicFar;
-	}
-	// a still entity in a light that has moved: that shadow is made again when the light moves
-	if ( vLight->lightDef == NULL || !vLight->lightDef->lightHasMoved || r_shadowLodDynamicDistance.GetFloat() <= 0.0f ) {
-		return false;
-	}
-	if ( ( vEntity->shadowLodState & ( SHADOW_LOD_MOVED_NEAR | SHADOW_LOD_MOVED_FAR ) ) == 0 ) {
-		const idRenderEntityLocal *def = vEntity->entityDef;
-		bool isFar = false;
-		if ( !def->referenceBounds.IsCleared() ) {
-			idBounds globalBounds;
-			globalBounds.FromTransformedBounds( def->referenceBounds, def->parms.origin, def->parms.axis );
-			isFar = R_ShadowLodBoundsFar( globalBounds, R_ShadowLodLimit( true ) );
-		}
-		vEntity->shadowLodState |= isFar ? SHADOW_LOD_MOVED_FAR : SHADOW_LOD_MOVED_NEAR;
-	}
-	return ( vEntity->shadowLodState & SHADOW_LOD_MOVED_FAR ) != 0;
+	// an entity that changes casts none in a light that is all farther than the distance of that kind
+	return ( vEntity->shadowLodState & SHADOW_LOD_CHANGES ) != 0 && vLight->shadowLodDynamicFar;
 }
 
 // the view's light: too far from the eye for shadows, or for those of the entities that change
@@ -1331,8 +1314,7 @@ static void R_ShadowLodLight( const idRenderLightLocal *light, viewLight_t *vLig
 		return;
 	}
 	const idBounds &bounds = light->frustumTris->bounds;
-	// every shadow of a light that has moved is made again when it moves
-	if ( R_ShadowLodBoundsFar( bounds, R_ShadowLodLimit( light->lightHasMoved ) ) ) {
+	if ( R_ShadowLodBoundsFar( bounds, R_ShadowLodLimit( false ) ) ) {
 		vLight->shadowLodFar = true;
 		vLight->shadowBudgetRejected = true;
 		tr.pc.c_shadowLodLights++;
