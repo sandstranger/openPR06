@@ -52,7 +52,9 @@ another thread and leave the clock alone.
 ======================
 */
 #include <chrono>
+#include <mutex>
 #include <thread>
+#include <vector>
 
 static idCVar r_frontEndTimes( "r_frontEndTimes", "0", CVAR_RENDERER | CVAR_INTEGER,
 	"every so many frames, the microseconds a frame each part of the front end took on the thread that builds the views" );
@@ -549,20 +551,65 @@ static bool R_GeoShadowsEnabled( void ) {
 	return r_shadows.GetBool();
 }
 
+/*
+	The geometry hooks are reached from the front end's worker threads too (R_AddModelSurfaces instantiates a view's
+	animated models in jobs). The frame's list of freed surfaces and the retired arrays are behind a lock. The vertex
+	cache and tr.pc belong to the thread that builds the view: a worker keeps its vertex cache frees and its counts,
+	and R_FinishFrontEndJobs hands them over after the run.
+*/
+struct frontEndJobState_t {
+	std::vector<vertCache_t *>	cacheFrees;
+	performanceCounters_t		pc;
+};
+// never deleted: nothing here may run a destructor at exit()
+static frontEndJobState_t *R_FrontEndJobStates( void ) {
+	static frontEndJobState_t *states = new frontEndJobState_t[MAX_FRONT_END_JOB_THREADS]();
+	return states;
+}
+static std::mutex &r_geoHookMutex = *new std::mutex;
+
+performanceCounters_t &R_FrontEndPc( void ) {
+	const int slot = R_FrontEndJobSlot();
+	return slot > 0 ? R_FrontEndJobStates()[slot].pc : tr.pc;
+}
+
+void R_FinishFrontEndJobs( void ) {
+	static_assert( sizeof( performanceCounters_t ) % sizeof( int ) == 0, "the counters are ints" );
+	frontEndJobState_t *states = R_FrontEndJobStates();
+	for ( int slot = 1; slot < MAX_FRONT_END_JOB_THREADS; slot++ ) {
+		frontEndJobState_t &state = states[slot];
+		for ( size_t i = 0; i < state.cacheFrees.size(); i++ ) {
+			vertexCache.Free( state.cacheFrees[i] );
+		}
+		state.cacheFrees.clear();
+		int *to = reinterpret_cast<int *>( &tr.pc );
+		int *from = reinterpret_cast<int *>( &state.pc );
+		for ( size_t i = 0; i < sizeof( performanceCounters_t ) / sizeof( int ); i++ ) {
+			to[i] += from[i];
+			from[i] = 0;
+		}
+	}
+}
+
 static void R_GeoCountTangentIndexes( int amount ) {
 	if ( R_RenderThread_OnRenderThread() ) { R_BackEndFrameData()->backendTangentIndexes += amount; return; }
-	tr.pc.c_tangentIndexes += amount;
+	R_FrontEndPc().c_tangentIndexes += amount;
 }
 
 static void R_GeoCountShadowVolume( void ) {
 	if ( R_RenderThread_OnRenderThread() ) { R_BackEndFrameData()->backendShadowVolumes++; return; }
-	tr.pc.c_createShadowVolumes++;
+	R_FrontEndPc().c_createShadowVolumes++;
 }
 
 static void R_GeoFreeTriSurfVertCache( vertCache_t *&cache ) {
 	if ( cache != NULL ) {
 		if ( cache->tag != TAG_TEMP ) {
-			vertexCache.Free( cache );
+			const int slot = R_FrontEndJobSlot();
+			if ( slot > 0 ) {
+				R_FrontEndJobStates()[slot].cacheFrees.push_back( cache );
+			} else {
+				vertexCache.Free( cache );
+			}
 		}
 		cache = NULL;
 	}
@@ -606,6 +653,7 @@ static bool R_GeoDeferFree( srfTriangles_t *tri ) {
 		// command line utility, or rendering in editor preview mode
 		return false;
 	}
+	std::lock_guard<std::mutex> lock( r_geoHookMutex );
 	tri->nextDeferredFree = NULL;
 	if ( frame->lastDeferredFreeTriSurf ) {
 		frame->lastDeferredFreeTriSurf->nextDeferredFree = tri;
@@ -642,6 +690,7 @@ static bool R_GeoRetireArray( int kind, void *array ) {
 	if ( array == NULL || !R_RenderThread_OverlapRequested() || R_RenderThread_OnRenderThread() ) {
 		return false;
 	}
+	std::lock_guard<std::mutex> lock( r_geoHookMutex );
 	R_RetiredTriArrays().push_back( retiredTriArray_t{ kind, array, retiredTriArrayHandoffs } );
 	return true;
 }

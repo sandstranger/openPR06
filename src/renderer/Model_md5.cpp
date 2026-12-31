@@ -1493,9 +1493,10 @@ void idMD5Mesh::UpdateSurface( const struct renderEntity_s *ent, const idJointMa
 	int i, base;
 	srfTriangles_t *tri;
 
-	tr.pc.c_deformedSurfaces++;
-	tr.pc.c_deformedVerts += deformInfo->numOutputVerts;
-	tr.pc.c_deformedIndexes += deformInfo->numIndexes;
+	performanceCounters_t &pc = R_FrontEndPc();
+	pc.c_deformedSurfaces++;
+	pc.c_deformedVerts += deformInfo->numOutputVerts;
+	pc.c_deformedIndexes += deformInfo->numIndexes;
 
 	surf->shader = shader;
 
@@ -2585,7 +2586,7 @@ idRenderModel *idRenderModelMD5::InstantiateDynamicModelInternal( const struct r
 	}
 	const idJointMat *	entJoints = ent->joints;
 
-	tr.pc.c_generateMd5++;
+	R_FrontEndPc().c_generateMd5++;
 
 	const bool useNewSkinning = !shadowOnly && r_useNewSkinning.GetBool() && !collisionOnly && skinSpaceToLocalMats.Num() == joints.Num();
 	OPENQ4_ALLOC16_SCRATCH( idJointMat, transformedJoints, useNewSkinning ? joints.Num() : 0 );

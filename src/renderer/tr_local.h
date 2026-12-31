@@ -836,6 +836,10 @@ typedef void ( *frontEndJob_t )( int index, int thread, void *data );
 const int MAX_FRONT_END_JOB_THREADS = 9;
 int R_FrontEndJobThreads( void );	// the caller and the workers: 1 = no workers
 void R_RunFrontEndJobs( int count, frontEndJob_t job, void *data );
+int R_FrontEndJobSlot( void );		// of the calling thread: -1 outside a job, 0 the thread that started the run, 1.. a worker
+// After a run whose jobs make or free geometry, on the thread that started it: the vertex cache and tr.pc are that
+// thread's, a worker keeps its vertex cache frees and its counts (R_FrontEndPc) until this hands them over.
+void R_FinishFrontEndJobs( void );
 void R_PrepareRenderFrameResources( const emptyCommand_t *commands );
 void R_RetireRenderSnapshots( frameData_t *frame );
 void R_ClearRetainedSnapshotStreams();
@@ -932,6 +936,7 @@ typedef struct {
 	int		c_createInteractions;	// number of calls to idInteraction::CreateInteraction
 	int		c_createLightTris;
 	int		c_createShadowVolumes;
+	int		c_frontEndModelJobs;	// animated models instantiated by the front end's threads
 	int		c_generateMd5;
 	int		c_entityDefCallbacks;
 	int		c_alloc, c_free;	// counts for R_StaticAllc/R_StaticFree
@@ -966,6 +971,9 @@ typedef struct {
 	int		c_occluderPixels;		// pixels of the occlusion buffer an occluder covers
 	int		c_occlusionMicroSec;
 } performanceCounters_t;
+
+// tr.pc for code the front end's worker threads run too: a worker's own counters, added to tr.pc by R_FinishFrontEndJobs
+performanceCounters_t &R_FrontEndPc( void );
 
 
 typedef struct {
@@ -1998,7 +2006,8 @@ extern idCVar r_lod_entities;			// 1 = enable retail-style entity scissor LOD ga
 extern idCVar r_lod_entities_percent;	// screen-coverage threshold for retaining ambient entity submissions
 extern idCVar r_lod_shadows;			// 1 = enable retail-style shadow LOD gating
 extern idCVar r_lod_shadows_percent;	// screen-coverage threshold for retaining interaction shadows
-extern idCVar r_shadowLodDistance;		// 0 = off, otherwise shadows are hidden farther than that from the eye
+extern idCVar r_shadowLodDistance;
+extern idCVar r_frontEndModelJobs;		// 0 = off, otherwise shadows are hidden farther than that from the eye
 
 // r_shadowLodDistance (tr_light.cpp). Every point of the world space bounds farther than the distance from the view's eye:
 bool R_ShadowLodBoundsFar( const idBounds &globalBounds );

@@ -421,6 +421,18 @@ Every step above is written; none was run on a device before it was committed (t
   so the rows the workers wrote are joined by the larger value into the same buffer one thread draws.
   `r_showCulling 3` draws it a second time by one thread and counts the pixels that differ (stand, six maps, 432
   views: none; the buffer three times sooner there).
+- Animated models by the threads (`r_frontEndModelJobs`, off): `R_EntityDefDynamicModel` is three steps (the
+  callback and what it invalidates, the snapshot, the overlays and the entity's record), and
+  `R_InstantiateViewModelsInJobs` runs the second for a view's MD5 models on the threads, the entities of one model
+  a job (a model keeps its meshes' surface numbers and LOD clocks). The geometry hooks are safe for it: the frame's
+  freed surfaces and retired arrays behind a lock, a worker's vertex cache frees and counts handed over after the
+  run (`R_FinishFrontEndJobs`, `R_FrontEndPc`). Stand, six maps: the same frames; no time won (ten models 0.26 ms
+  either way, fewer cost more: the threads' wake-up), so it stays off until a device says otherwise.
+- Still on the main thread, by the stand's times after the above (48 views, a frame's front end 1.0 ms there):
+  the interactions linked 19 %, the ambient surfaces 7 %, the lights 8 %, the interactions built 4 % (up to 11 %
+  under ten animated models). The first two allocate vertex cache blocks as they go and keep each light's
+  bookkeeping of shadow maps in order; Doom 3 BFG's jobs stand on a vertex cache and frame memory that threads may
+  allocate from, which this engine does not have.
 
 ## The GL module's graphics effects in the tile renderer (checklist)
 

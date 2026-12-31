@@ -3455,8 +3455,35 @@ Returns the cached dynamic model if present, otherwise creates
 it and any necessary overlays
 ===================
 */
-idRenderModel *R_EntityDefDynamicModel( idRenderEntityLocal *def, bool collisionOnly ) {
-	idFrontEndTime dynamicModelTime( FEP_DYNAMIC_MODELS );
+// A snapshot to instantiate: what R_EntityDefDynamicModelBegin leaves for R_EntityDefDynamicModelInstantiate and
+// R_EntityDefDynamicModelFinish. R_AddModelSurfaces instantiates those of a view's animated models on the front end's
+// threads between the two; everything else goes through R_EntityDefDynamicModel, the three in a row.
+struct dynamicModelBuild_t {
+	idRenderEntityLocal *	def;
+	idRenderModel *			model;			// the entity's model
+	bool					wantShadowOnly;
+	bool					replacesSnapshot;
+	bool					builtShadowOnly;
+};
+
+static idRenderModel *R_EntityDefDynamicModelDone( idRenderEntityLocal *def, idRenderModel *model ) {
+	// set model depth hack value
+	if ( def->dynamicModel && model->DepthHack() != 0.0f && tr.viewDef ) {
+		idPlane eye, clip;
+		idVec3 ndc;
+		R_TransformModelToClip( def->parms.origin, tr.viewDef->worldSpace.modelViewMatrix, tr.viewDef->projectionMatrix, eye, clip );
+		R_TransformClipToDevice( clip, tr.viewDef, ndc );
+		def->parms.modelDepthHack = model->DepthHack() * ( 1.0f - ndc.z );
+	}
+
+	// FIXME: if any of the surfaces have deforms, create a frame-temporary model with references to the
+	// undeformed surfaces.  This would allow deforms to be light interacting.
+
+	return def->dynamicModel;
+}
+
+// The callback and what it invalidates. False: result is the model to use. True: the snapshot has to be instantiated.
+static bool R_EntityDefDynamicModelBegin( idRenderEntityLocal *def, bool collisionOnly, dynamicModelBuild_t &build, idRenderModel *&result ) {
 	bool callbackUpdate;
 
 	// allow deferred entities to construct themselves
@@ -3488,7 +3515,8 @@ idRenderModel *R_EntityDefDynamicModel( idRenderEntityLocal *def, bool collision
 	const int preyDeformType = R_PreyEntityDeformType( &def->parms );
 	const bool preyDeformedStatic = model->IsDynamicModel() == DM_STATIC && preyDeformType == DEFORMTYPE_PORTAL;
 	if ( preyDeformedStatic && collisionOnly ) {
-		return model;	// traces use the model as it is
+		result = model;	// traces use the model as it is
+		return false;
 	}
 	const bool preyDeformFollowsView = !collisionOnly && preyDeformType == DEFORMTYPE_PORTAL
 		&& ( model->IsDynamicModel() == DM_STATIC || model->IsDynamicModel() == DM_CACHED );
@@ -3500,7 +3528,8 @@ idRenderModel *R_EntityDefDynamicModel( idRenderEntityLocal *def, bool collision
 		def->dynamicModelShadowOnly = false;
 		def->dynamicModelHasTempCache = false;
 		def->dynamicCollisionModel = NULL;
-		return model;
+		result = model;
+		return false;
 	}
 
 	const bool wantShadowOnly = !collisionOnly && r_shadowOnlyDynamicModelRequest && r_shadowOnlyDynamicModel.GetBool();
@@ -3559,7 +3588,8 @@ idRenderModel *R_EntityDefDynamicModel( idRenderEntityLocal *def, bool collision
 					def->cachedDynamicCollisionModel, SURF_COLLISION );
 				def->dynamicCollisionModel = def->cachedDynamicCollisionModel;
 			}
-			return def->dynamicCollisionModel;
+			result = def->dynamicCollisionModel;
+			return false;
 		}
 		if ( idRenderModelMD5 *md5Model = dynamic_cast<idRenderModelMD5 *>( model ) ) {
 			if ( md5Model->HasRefinedVisualSurfaces() ) {
@@ -3568,32 +3598,56 @@ idRenderModel *R_EntityDefDynamicModel( idRenderEntityLocal *def, bool collision
 						def->cachedDynamicCollisionModel );
 					def->dynamicCollisionModel = def->cachedDynamicCollisionModel;
 				}
-				return def->dynamicCollisionModel;
+				result = def->dynamicCollisionModel;
+				return false;
 			}
 		}
 	}
 
-	// if we don't have a snapshot of the dynamic model, generate it now
-	if ( !def->dynamicModel ) {
-		// A snapshot that replaces an earlier one is a model changing. The
-		// first one is only the model being looked at for the first time.
-		const bool replacesSnapshot = def->cachedDynamicModel != NULL;
-		bool builtShadowOnly = false;
+	if ( def->dynamicModel ) {
+		result = R_EntityDefDynamicModelDone( def, model );
+		return false;
+	}
 
-		// instantiate the snapshot of the dynamic model, possibly reusing memory from the cached snapshot
-		if ( wantShadowOnly ) {
-			if ( idRenderModelMD5 *md5Model = dynamic_cast<idRenderModelMD5 *>( model ) ) {
-				def->cachedDynamicModel = md5Model->InstantiateShadowDynamicModel( &def->parms, tr.viewDef, def->cachedDynamicModel );
-				builtShadowOnly = ( def->cachedDynamicModel != NULL );
-			} else {
-				def->cachedDynamicModel = model->InstantiateDynamicModel( &def->parms, tr.viewDef, def->cachedDynamicModel,
-					static_cast<dword>( ~SURF_COLLISION ) );
-			}
+	// we don't have a snapshot of the dynamic model: it is generated now
+	build.def = def;
+	build.model = model;
+	build.wantShadowOnly = wantShadowOnly;
+	// A snapshot that replaces an earlier one is a model changing. The
+	// first one is only the model being looked at for the first time.
+	build.replacesSnapshot = def->cachedDynamicModel != NULL;
+	build.builtShadowOnly = false;
+	return true;
+}
+
+// The snapshot itself. The front end's threads run this for the models R_DynamicModelBuildsInJobs lets them have.
+static void R_EntityDefDynamicModelInstantiate( dynamicModelBuild_t &build ) {
+	idRenderEntityLocal *def = build.def;
+	idRenderModel *model = build.model;
+
+	// instantiate the snapshot of the dynamic model, possibly reusing memory from the cached snapshot
+	if ( build.wantShadowOnly ) {
+		if ( idRenderModelMD5 *md5Model = dynamic_cast<idRenderModelMD5 *>( model ) ) {
+			def->cachedDynamicModel = md5Model->InstantiateShadowDynamicModel( &def->parms, tr.viewDef, def->cachedDynamicModel );
+			build.builtShadowOnly = ( def->cachedDynamicModel != NULL );
 		} else {
 			def->cachedDynamicModel = model->InstantiateDynamicModel( &def->parms, tr.viewDef, def->cachedDynamicModel,
 				static_cast<dword>( ~SURF_COLLISION ) );
 		}
+	} else {
+		def->cachedDynamicModel = model->InstantiateDynamicModel( &def->parms, tr.viewDef, def->cachedDynamicModel,
+			static_cast<dword>( ~SURF_COLLISION ) );
+	}
+}
 
+// The overlays and the entity's record of its snapshot.
+static idRenderModel *R_EntityDefDynamicModelFinish( dynamicModelBuild_t &build ) {
+	idRenderEntityLocal *def = build.def;
+	idRenderModel *model = build.model;
+	const bool wantShadowOnly = build.wantShadowOnly;
+	const bool replacesSnapshot = build.replacesSnapshot;
+	bool builtShadowOnly = build.builtShadowOnly;
+	{
 		if ( def->cachedDynamicModel ) {
 
 			// add any overlays to the snapshot of the dynamic model
@@ -3640,20 +3694,20 @@ idRenderModel *R_EntityDefDynamicModel( idRenderEntityLocal *def, bool collision
 		}
 	}
 
-	// set model depth hack value
-	if ( def->dynamicModel && model->DepthHack() != 0.0f && tr.viewDef ) {
-		idPlane eye, clip;
-		idVec3 ndc;
-		R_TransformModelToClip( def->parms.origin, tr.viewDef->worldSpace.modelViewMatrix, tr.viewDef->projectionMatrix, eye, clip );
-		R_TransformClipToDevice( clip, tr.viewDef, ndc );
-		def->parms.modelDepthHack = model->DepthHack() * ( 1.0f - ndc.z );
-	}
-
-	// FIXME: if any of the surfaces have deforms, create a frame-temporary model with references to the
-	// undeformed surfaces.  This would allow deforms to be light interacting.
-
-	return def->dynamicModel;
+	return R_EntityDefDynamicModelDone( def, model );
 }
+
+idRenderModel *R_EntityDefDynamicModel( idRenderEntityLocal *def, bool collisionOnly ) {
+	idFrontEndTime dynamicModelTime( FEP_DYNAMIC_MODELS );
+	dynamicModelBuild_t build;
+	idRenderModel *result = NULL;
+	if ( !R_EntityDefDynamicModelBegin( def, collisionOnly, build, result ) ) {
+		return result;
+	}
+	R_EntityDefDynamicModelInstantiate( build );
+	return R_EntityDefDynamicModelFinish( build );
+}
+
 
 /*
 =================
@@ -5259,6 +5313,114 @@ shadows are generated, since dynamic models will typically be lit by
 two or more lights.
 ===================
 */
+/*
+===================
+R_InstantiateViewModelsInJobs
+
+The animated models of the entities the view draws, instantiated on the front end's threads before
+R_AddModelSurfaces goes through the entities. The callbacks and what they invalidate come first, on this thread
+and in the entities' order; then the snapshots (the skinning) on the threads; then the overlays and the entities'
+records, on this thread and in order again. R_AddModelSurfaces finds the snapshots made, as it finds one that an
+earlier view of the frame made.
+
+An MD5 model keeps the surface numbers and the animation LOD clocks of its meshes, and the view entity it is
+instantiated for, in the model: the entities of one model are one job. A worker's vertex cache frees and counts
+wait for R_FinishFrontEndJobs.
+===================
+*/
+struct dynamicModelJob_t {
+	dynamicModelBuild_t	build;
+	int					nextOfModel;	// the next build of the same model, -1 = the last
+};
+struct dynamicModelJobs_t {
+	dynamicModelJob_t *	builds;
+	int *				firstOfModel;	// of each job
+};
+
+static void R_InstantiateModelJob( int index, int thread, void *data ) {
+	dynamicModelJobs_t *jobs = ( dynamicModelJobs_t * )data;
+	for ( int i = jobs->firstOfModel[index]; i >= 0; i = jobs->builds[i].nextOfModel ) {
+		dynamicModelBuild_t &build = jobs->builds[i].build;
+		build.model->SetViewEntity( build.def->viewCount == tr.viewCount ? build.def->viewEntity : NULL );
+		R_EntityDefDynamicModelInstantiate( build );
+	}
+}
+
+// What a worker may instantiate: an MD5 model's full snapshot from a pose, with nothing printed, loaded or drawn for
+// debugging on the way, and no deform that follows the eye.
+static bool R_DynamicModelBuildsInJobs( const dynamicModelBuild_t &build ) {
+	const idRenderEntityLocal *def = build.def;
+	return !build.wantShadowOnly && dynamic_cast<idRenderModelMD5 *>( build.model ) != NULL && build.model->IsLoaded()
+		&& def->parms.joints != NULL && def->parms.numJoints == build.model->NumJoints()
+		&& R_PreyEntityDeformType( &def->parms ) != DEFORMTYPE_PORTAL;
+}
+
+static void R_InstantiateViewModelsInJobs( viewEntity_t **sortedEntities, int numViewEntities ) {
+	if ( numViewEntities < 2 || !r_frontEndModelJobs.GetBool() || r_showSkel.GetInteger() != 0 || R_FrontEndJobThreads() < 2 ) {
+		return;
+	}
+	idFrontEndTime dynamicModelTime( FEP_DYNAMIC_MODELS );
+
+	dynamicModelJobs_t jobs;
+	jobs.builds = NULL;
+	jobs.firstOfModel = NULL;
+	int *lastOfModel = NULL;
+	int numBuilds = 0;
+	int numJobs = 0;
+
+	for ( int i = numViewEntities - 1; i >= 0; --i ) {
+		viewEntity_t *vEntity = sortedEntities[i];
+		idRenderEntityLocal *def = vEntity->entityDef;
+		if ( vEntity->scissorRect.IsEmpty() || def->parms.hModel == NULL || def->parms.hModel->IsDynamicModel() == DM_STATIC
+				|| dynamic_cast<idRenderModelMD5 *>( def->parms.hModel ) == NULL ) {
+			continue;
+		}
+		if ( jobs.builds == NULL ) {
+			// (frame memory: at most one build an entity not gone through yet)
+			jobs.builds = ( dynamicModelJob_t * )R_FrameAlloc( ( i + 1 ) * sizeof( dynamicModelJob_t ) );
+			jobs.firstOfModel = ( int * )R_FrameAlloc( ( i + 1 ) * sizeof( int ) );
+			lastOfModel = ( int * )R_FrameAlloc( ( i + 1 ) * sizeof( int ) );
+		}
+		dynamicModelBuild_t build;
+		idRenderModel *model = NULL;
+		if ( !R_EntityDefDynamicModelBegin( def, false, build, model ) ) {
+			continue;	// the snapshot it has is good
+		}
+		if ( !R_DynamicModelBuildsInJobs( build ) ) {
+			R_EntityDefDynamicModelInstantiate( build );
+			R_EntityDefDynamicModelFinish( build );
+			continue;
+		}
+		int job = 0;
+		while ( job < numJobs && jobs.builds[jobs.firstOfModel[job]].build.model != build.model ) {
+			job++;
+		}
+		jobs.builds[numBuilds].build = build;
+		jobs.builds[numBuilds].nextOfModel = -1;
+		if ( job == numJobs ) {
+			jobs.firstOfModel[numJobs++] = numBuilds;
+		} else {
+			jobs.builds[lastOfModel[job]].nextOfModel = numBuilds;
+		}
+		lastOfModel[job] = numBuilds;
+		numBuilds++;
+	}
+	if ( numBuilds == 0 ) {
+		return;
+	}
+
+	R_RunFrontEndJobs( numJobs, R_InstantiateModelJob, &jobs );
+	R_FinishFrontEndJobs();
+
+	for ( int i = 0; i < numBuilds; i++ ) {
+		dynamicModelBuild_t &build = jobs.builds[i].build;
+		// (the model's view entity is the last instantiated one's again, as when they come one by one)
+		build.model->SetViewEntity( build.def->viewCount == tr.viewCount ? build.def->viewEntity : NULL );
+		R_EntityDefDynamicModelFinish( build );
+	}
+	tr.pc.c_frontEndModelJobs += numBuilds;
+}
+
 void R_AddModelSurfaces( void ) {
 	viewEntity_t		**sortedEntities;
 	idInteraction		*inter, *next;
@@ -5273,6 +5435,8 @@ void R_AddModelSurfaces( void ) {
 	tr.viewDef->numDrawSurfs = 0;
 	tr.viewDef->maxDrawSurfs = 0;	// will be set to INITIAL_DRAWSURFS on R_AddDrawSurf
 
+	// The entities' rectangles first: which of them the view draws. Then the animated models of those, by the front
+	// end's threads, and the entities one by one.
 	for ( int i = static_cast<int>( numViewEntities ) - 1; i >= 0; --i ) {
 		viewEntity_t *vEntity = sortedEntities[i];
 
@@ -5303,6 +5467,12 @@ void R_AddModelSurfaces( void ) {
 		if ( lodEntities && vEntity->screenCoverage < lodEntitiesPercent ) {
 			vEntity->scissorRect.Clear();
 		}
+	}
+
+	R_InstantiateViewModelsInJobs( sortedEntities, static_cast<int>( numViewEntities ) );
+
+	for ( int i = static_cast<int>( numViewEntities ) - 1; i >= 0; --i ) {
+		viewEntity_t *vEntity = sortedEntities[i];
 
 		// add the ambient surface if it has a visible rectangle
 		if ( !vEntity->scissorRect.IsEmpty() ) {

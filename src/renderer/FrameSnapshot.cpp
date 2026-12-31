@@ -903,6 +903,10 @@ void R_FrameSnapshot_StopWorkers() {
 	frontEndWorkers.Stop();
 }
 
+int R_FrontEndJobSlot( void ) {
+	return frontEndJobSlot;
+}
+
 // The calling thread and the workers.
 int R_FrontEndJobThreads( void ) {
 	const int requested = r_frontEndWorkers.GetInteger();
