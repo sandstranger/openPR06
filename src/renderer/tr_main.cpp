@@ -409,7 +409,12 @@ void R_AdvanceFrameData( void ) {
 		R_FreeDeferredFrameSurfaces();
 		R_FreeRetiredTriArrays( false );
 	}
+	const frameData_t *handedOver = frameData;
 	frameData = smpFrames[frameData->slot ^ 1];
+	// until the next BeginFrame the upload slot is the same: a view drawn meanwhile (a save's picture) has its temps
+	// and its GPU skinning there, not in the slot this arena had two frames ago
+	frameData->uploadFrameBuffer = handedOver->uploadFrameBuffer;
+	frameData->uploadFrameSerial = handedOver->uploadFrameSerial;
 	frameData->alloc = frameData->memory;
 	for ( frameMemoryBlock_t *block = frameData->memory; block; block = block->next ) {
 		block->used = 0;

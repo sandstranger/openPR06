@@ -883,15 +883,15 @@ static void RB_GLES3_ReportViewLights( void ) {
 	if ( mode == 1 && !changed ) {
 		report = false;
 	}
-	if ( mode >= 2 && wasEnabled && lastReportFrame >= 0 && tr.frameCount - lastReportFrame < Max( 1, r_showViewLightsInterval.GetInteger() ) ) {
+	if ( mode >= 2 && wasEnabled && lastReportFrame >= 0 && backEnd.frameCount - lastReportFrame < Max( 1, r_showViewLightsInterval.GetInteger() ) ) {
 		report = false;
 	}
 	if ( report ) {
-		lastReportFrame = tr.frameCount;
+		lastReportFrame = backEnd.frameCount;
 		lastHash = hash;
 		lastCount = affecting;
 		wasEnabled = true;
-		common->Printf( "ViewLights frame=%d origin=(%.1f %.1f %.1f) area=%d affecting=%d visible=%d\n", tr.frameCount,
+		common->Printf( "ViewLights frame=%d origin=(%.1f %.1f %.1f) area=%d affecting=%d visible=%d\n", backEnd.frameCount,
 			origin.x, origin.y, origin.z, backEnd.viewDef->areaNum, affecting, visible );
 		for ( const viewLight_t *vLight = backEnd.viewDef->viewLights; vLight != NULL; vLight = vLight->next ) {
 			if ( !vLight->viewInsideLight && mode < 3 ) {

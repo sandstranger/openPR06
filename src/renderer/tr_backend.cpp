@@ -145,8 +145,25 @@ void R_GLShadow_Forget( void ) {
 	glShadow.stackDepth = 0;
 }
 
-// a new context starts from its own defaults, whatever the old one was left in
+// gl_ContextSDL3.cpp: the context is current on the calling thread
+bool GLimp_ContextCurrentHere( void );
+#if defined( OPR06_ANDROID_RENDERER )
+// gl_RenderThread.cpp: takes the context over, named in the log and counted (glRenderThreadCalls)
+extern "C" void OPR06_GLGuard_Foreign( const char *name );
+#endif
+
+// Before anything below is read or written. The record belongs to the thread that has the context: a GL call of the
+// other one takes the context over (gl_RenderThread.cpp's guard), and that has to happen before the record is touched,
+// not in the GL call behind it: the render thread may be in the middle of a frame that uses it.
+// And a new context starts from its own defaults, whatever the old one was left in.
 static ID_INLINE void R_GLShadow_FollowContext( void ) {
+	if ( !GLimp_ContextCurrentHere() ) {
+#if defined( OPR06_ANDROID_RENDERER )
+		OPR06_GLGuard_Foreign( "a GL state call" );
+#else
+		(void)GLimp_EnsureActiveContext( "GL state" );
+#endif
+	}
 	if ( glShadow.contextGeneration != tr.glContextGeneration ) {
 		glShadow.contextGeneration = tr.glContextGeneration;
 		glShadow.maxViewport[0] = glShadow.maxViewport[1] = 0;
@@ -429,11 +446,13 @@ void R_GLShadow_GetFloatv( GLenum pname, GLfloat *data, const char *file, int li
 }
 
 void R_GLShadow_GetBooleanv( GLenum pname, GLboolean *data, const char *file, int line ) {
+	R_GLShadow_FollowContext();
 	R_GLShadow_NoteAsked( file, line );
 	(glGetBooleanv)( pname, data );
 }
 
 GLenum R_GLShadow_GetError( const char *file, int line ) {
+	R_GLShadow_FollowContext();
 	R_GLShadow_NoteAsked( file, line );
 	return (glGetError)();
 }

@@ -862,7 +862,7 @@ vertCache_t *idVertexCache::ReserveFrameTemp( int size ) {
 	if ( R_RenderThread_OnRenderThread() || virtualMemory || size <= 0 ) {
 		return NULL;
 	}
-	R_RenderThread_SyncFrontEnd( "vertex cache" );
+	R_RenderThread_SyncFrameTemps();
 	// on a whole vertex: the surfaces skinned in a frame then draw from one binding of the stream
 	rendererUploadAllocation_t reserved;
 	if ( !R_RendererUpload_ReserveFrameTemp( size, sizeof( idDrawVert ), reserved ) ) {
@@ -895,7 +895,7 @@ vertCache_t *idVertexCache::AllocFrameTemp( void *data, int size, bool indexBuff
 		cache->indexBuffer = indexBuffer;
 		return cache;
 	}
-	R_RenderThread_SyncFrontEnd( "vertex cache" );
+	R_RenderThread_SyncFrameTemps();
 	vertCache_t	*block;
 
 	if ( size < 0 ) {

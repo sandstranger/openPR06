@@ -117,7 +117,7 @@ void R_Volumetric_BuildViewSettings( const viewDef_t *view, const char *backendD
 	// history averages four times the steps; without it the pattern holds
 	// still and the composite filter takes the dither out.
 	settings.noiseOffset = view->temporalJitterEnabled
-		? 0.25f * static_cast<float>( tr.frameCount & 3 ) : 0.0f;
+		? 0.25f * static_cast<float>( backEnd.frameCount & 3 ) : 0.0f;
 	settings.active = true;
 }
 
@@ -617,7 +617,7 @@ void R_Volumetric_PackMediumParams( const volumetricViewSettings_t &settings,
 void R_Volumetric_BeginViewStats( volumetricViewStats_t &stats, const volumetricViewSettings_t &settings,
 		const viewDef_t *view ) {
 	memset( &stats, 0, sizeof( stats ) );
-	stats.frame = tr.frameCount;
+	stats.frame = backEnd.frameCount;
 	stats.subview = view != NULL && view->isSubview;
 	stats.declineReason = settings.declineReason;
 }

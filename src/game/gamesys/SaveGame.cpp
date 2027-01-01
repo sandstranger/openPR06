@@ -1632,8 +1632,10 @@ void idRestoreGame::ReadRenderEntity( renderEntity_t &renderEntity ) {
 	// referenceSoundHandle, weaponDepthHackInViewID, the LOD, outline and
 	// flat-diffuse parms) must restore to the zero state construction gives
 	// them. Callers such as the inlined static render entities and FX actions
-	// read into storage that was never cleared.
-	renderEntity = renderEntity_t();
+	// read into storage that was never cleared. The whole memory, as the
+	// constructors clear it: the bytes between the fields too, which an
+	// assignment leaves alone and UpdateEntityDef compares (memcmp).
+	memset( static_cast<void *>( &renderEntity ), 0, sizeof( renderEntity ) );
 
 	ReadModel( renderEntity.hModel );
 

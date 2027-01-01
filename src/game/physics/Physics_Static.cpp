@@ -82,7 +82,7 @@ idPhysics_Static::SetSelf
 ================
 */
 void idPhysics_Static::SetSelf( idEntity *e ) {
-	assert( e );
+	// (NULL from the entity's destructor: the entity is going)
 	self = e;
 }
 

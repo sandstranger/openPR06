@@ -1175,7 +1175,7 @@ int				time_backend;			// renderSystem backend time
 int				com_frameTime;			// simulation time for the current frame in milliseconds
 int				com_frameRealTime;		// presentation time for the current frame in milliseconds
 int				com_frameNumber;		// variable frame number
-volatile int	com_ticNumber;			// 60 hz tics
+std::atomic<int>	com_ticNumber( 0 );		// 60 hz tics
 int				com_editors;			// currently opened editor(s)
 bool			com_editorActive;		//  true if an editor has focus
 

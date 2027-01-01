@@ -310,7 +310,7 @@ its targets.
 ====================
 */
 void RB_VR_BeginBackEnd( void ) {
-	if ( tr.vrFrame.active && rb_vrTarget != -2 && rb_vrFrameCount == tr.frameCount ) {
+	if ( tr.vrFrame.active && rb_vrTarget != -2 && rb_vrFrameCount == backEnd.frameCount ) {
 		// a synchronous flush split this frame's commands: stay on the current target
 		idRenderTexture *target = tr.vrTargets[rb_vrTarget + 1];
 		R_SetDefaultRenderTarget( target );
@@ -323,7 +323,7 @@ void RB_VR_BeginBackEnd( void ) {
 	}
 	R_SetDefaultRenderTarget( NULL );
 	rb_vrTarget = -2;
-	rb_vrFrameCount = tr.frameCount;
+	rb_vrFrameCount = backEnd.frameCount;
 	memset( rb_vrCleared, 0, sizeof( rb_vrCleared ) );
 }
 

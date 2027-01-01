@@ -2075,10 +2075,10 @@ void idRenderModelStatic::InitEmpty( const char *fileName ) {
 	// other model names are inline entity models, and need to be
 	// shadowed normally. The world's static batches (_staticbatch_N) are
 	// made of areas' surfaces: static parts of the world too
-	if ( !idStr::Cmpn( fileName, "_area", 5 ) || R_IsWorldStaticBatchName( fileName ) ) {
-		isStaticWorldModel = true;
-	} else {
-		isStaticWorldModel = false;
+	const bool worldModel = !idStr::Cmpn( fileName, "_area", 5 ) || R_IsWorldStaticBatchName( fileName );
+	if ( isStaticWorldModel != worldModel ) {
+		// (the smoke's model is emptied for every view, while the render thread asks it this about the last frame)
+		isStaticWorldModel = worldModel;
 	}
 
 	name = fileName;

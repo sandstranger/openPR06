@@ -1035,7 +1035,7 @@ static bool R_RendererMetrics_PollGlFullFrameTiming( rendererGpuTimerFrame_t &fr
 	const unsigned long long elapsedMicroseconds =
 		GpuFrameTimingCore_TicksToMicroseconds( endTimestamp - beginTimestamp, 1.0 );
 	R_RendererMetrics_RecordGpuFrameTimingResolved( RENDER_GPU_TIMING_BACKEND_OPENGL,
-		frame.frameCount, frame.fullFrameGeneration, elapsedMicroseconds, tr.frameCount );
+		frame.frameCount, frame.fullFrameGeneration, elapsedMicroseconds, backEnd.frameCount );
 	return true;
 }
 
@@ -1057,7 +1057,7 @@ static bool R_RendererMetrics_BeginGlFullFrameTiming( rendererGpuTimerFrame_t &f
 		return false;
 	}
 
-	frame.frameCount = tr.frameCount;
+	frame.frameCount = backEnd.frameCount;
 	frame.fullFrameGeneration = R_RendererMetrics_GpuFrameTimingGeneration();
 	frame.fullFrameOpen = true;
 	glQueryCounter( frame.fullFrameBeginQuery, GL_TIMESTAMP );

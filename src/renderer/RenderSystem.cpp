@@ -1651,8 +1651,12 @@ void idRenderSystemLocal::BeginFrame( int windowWidth, int windowHeight ) {
 	// openQ4 VR: a headset frame's output is the virtual screen (RenderSystem_vr.cpp)
 	const bool vrPresenting = BeginVRFrame( windowWidth, windowHeight );
 
-	glConfig.vidWidth = windowWidth;
-	glConfig.vidHeight = windowHeight;
+	if ( glConfig.vidWidth != windowWidth || glConfig.vidHeight != windowHeight ) {
+		// the frame on the render thread still draws with the old size
+		R_RenderThread_Sync( "window size" );
+		glConfig.vidWidth = windowWidth;
+		glConfig.vidHeight = windowHeight;
+	}
 	{
 		const int safeWidth = Max( windowWidth, 1 );
 		const int safeHeight = Max( windowHeight, 1 );
@@ -2012,6 +2016,7 @@ runs it in R_RenderThread_Sync once the thread has finished the frame.
 */
 void idRenderSystemLocal::CompleteBackEndFrame( void ) {
 	frameData_t *submittedFrame = R_BackEndFrameData();
+	R_ApplyBackEndCVars();
 	if ( frameSwapClock > 0.0 ) {
 		Common_RecordFrameInputToSwap( frameLookSampleClock, frameFlashPressClock, frameSwapClock );
 	}

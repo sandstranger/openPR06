@@ -60,6 +60,7 @@ static frameData_t *rt_frame = NULL;
 static viewDef_t *rt_primaryView = NULL;
 static bool rt_takingScreenshot = false;
 static bool rt_frontEndOverlap = false;
+static bool rt_frameBegun = true;		// main thread: BeginFrame has run since the last hand-off
 static int rt_frontEndsOverlapped = 0;
 static int rt_frontEndsFinishedWhileBusy = 0;
 /*
@@ -221,6 +222,59 @@ static bool R_RenderThread_Start( void ) {
 
 /*
 ==================
+R_BackEndSetCVar / R_ApplyBackEndCVars
+==================
+*/
+struct backEndCVar_t {
+	idCVar *	cvar;
+	int			value;
+	bool		clearModified;
+};
+static std::mutex		rt_cvarMutex;
+static backEndCVar_t	rt_cvars[16];
+static int				rt_numCVars = 0;
+
+void R_BackEndSetCVar( idCVar &cvar, int value, bool clearModified ) {
+	if ( !RT_OnThread() ) {
+		cvar.SetInteger( value );
+		if ( clearModified ) {
+			cvar.ClearModified();
+		}
+		return;
+	}
+	std::lock_guard<std::mutex> lock( rt_cvarMutex );
+	int i = 0;
+	while ( i < rt_numCVars && rt_cvars[i].cvar != &cvar ) {
+		i++;
+	}
+	if ( i == static_cast<int>( sizeof( rt_cvars ) / sizeof( rt_cvars[0] ) ) ) {
+		return;		// (the backend writes three settings in all, and tries again with the next frame)
+	}
+	rt_cvars[i].cvar = &cvar;
+	rt_cvars[i].value = value;
+	rt_cvars[i].clearModified = clearModified;
+	rt_numCVars = Max( rt_numCVars, i + 1 );
+}
+
+void R_ApplyBackEndCVars( void ) {
+	backEndCVar_t set[sizeof( rt_cvars ) / sizeof( rt_cvars[0] )];
+	int count;
+	{
+		std::lock_guard<std::mutex> lock( rt_cvarMutex );
+		count = rt_numCVars;
+		memcpy( set, rt_cvars, count * sizeof( set[0] ) );
+		rt_numCVars = 0;
+	}
+	for ( int i = 0; i < count; i++ ) {
+		set[i].cvar->SetInteger( set[i].value );
+		if ( set[i].clearModified ) {
+			set[i].cvar->ClearModified();
+		}
+	}
+}
+
+/*
+==================
 R_RenderThread_OnRenderThread
 ==================
 */
@@ -249,7 +303,16 @@ bool R_RenderThread_FrontEndMayOverlap( void ) {
 	return R_RenderThread_InFlight() && rt_frontEndOverlap;
 }
 
+void R_RenderThread_SyncFrameTemps( void ) {
+	if ( !R_RenderThread_FrontEndMayOverlap() || !rt_frameBegun ) {
+		R_RenderThread_Sync( "frame temps" );
+	}
+}
+
 void R_RenderThread_SyncFrontEnd( const char *reason ) {
+	if ( idStr::Cmp( reason, "frame" ) == 0 ) {
+		rt_frameBegun = true;
+	}
 	if ( !R_RenderThread_FrontEndMayOverlap() ) {
 		R_RenderThread_Sync( reason );
 	} else if ( idStr::Cmp( reason, "frame" ) == 0 ) {
@@ -322,6 +385,7 @@ bool R_RenderThread_Begin( const emptyCommand_t *cmds ) {
 		rt_inFlight.store( true, std::memory_order_release );
 	}
 	rt_wake.notify_one();
+	rt_frameBegun = false;
 	rt_framesThreaded++;
 	return true;
 }

@@ -877,8 +877,16 @@ bool	R_RenderThread_InFlight( void );
 bool R_RenderThread_OverlapRequested( void );
 bool R_RenderThread_FrontEndMayOverlap( void );
 void R_RenderThread_SyncFrontEnd( const char *reason );
+// Before a frame temp is taken. Between the hand-off of a frame and the next BeginFrame the upload slot is still the
+// handed over frame's: a view built there (a save's picture, a wipe, the first frame's warm-up) waits for that frame.
+void R_RenderThread_SyncFrameTemps( void );
 bool	R_RenderThread_OnRenderThread( void );
 void	R_RenderThread_Shutdown( void );
+// An integer setting written by the backend. A cvar's value is a string too, which the main thread reads and frees
+// meanwhile: the render thread leaves the number here, and the main thread sets it when it takes the frame back
+// (idRenderSystemLocal::CompleteBackEndFrame), before the next frame is handed over.
+void	R_BackEndSetCVar( idCVar &cvar, int value, bool clearModified = false );
+void	R_ApplyBackEndCVars( void );
 #else
 ID_INLINE void	R_RenderThread_Init( void ) {}
 ID_INLINE bool	R_RenderThread_Begin( const emptyCommand_t * ) { return false; }
@@ -887,8 +895,16 @@ ID_INLINE bool	R_RenderThread_InFlight( void ) { return false; }
 ID_INLINE bool R_RenderThread_OverlapRequested( void ) { return false; }
 ID_INLINE bool R_RenderThread_FrontEndMayOverlap( void ) { return false; }
 ID_INLINE void R_RenderThread_SyncFrontEnd( const char * ) {}
+ID_INLINE void R_RenderThread_SyncFrameTemps( void ) {}
 ID_INLINE bool	R_RenderThread_OnRenderThread( void ) { return false; }
 ID_INLINE void	R_RenderThread_Shutdown( void ) {}
+ID_INLINE void	R_BackEndSetCVar( idCVar &cvar, int value, bool clearModified = false ) {
+	cvar.SetInteger( value );
+	if ( clearModified ) {
+		cvar.ClearModified();
+	}
+}
+ID_INLINE void	R_ApplyBackEndCVars( void ) {}
 #endif
 bool	R_RenderThread_FrameQualifies( void );
 void R_AdvanceFrameData( void );

@@ -639,8 +639,7 @@ static int R_GLES3_FrameSamples( gles3MsaaMode_t &mode ) {
 	if ( samples != requested ) {
 		common->Printf( "GLES3: r_multiSamples %d is more than the driver takes (%d samples at most); using %d\n",
 			requested, static_cast<int>( maxSamples ), samples );
-		r_multiSamples.SetInteger( samples );
-		r_multiSamples.ClearModified();
+		R_BackEndSetCVar( r_multiSamples, samples, true );
 	}
 	return samples;
 }

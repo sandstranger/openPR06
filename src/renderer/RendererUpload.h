@@ -99,7 +99,7 @@ private:
 		bool				remove;		// glDeleteBuffers instead of glBufferData
 		std::vector<byte>	data;
 	};
-	bool						deferred = false;	// SetDeferred; applies while the calling thread lacks the context
+	std::atomic<bool>			deferred{ false };	// SetDeferred (the front end); applies while the calling thread lacks the context
 	bool	DeferNow( void ) const;
 	std::mutex					deferredMutex;		// deferredOps and freshNames: the front end and the GL thread
 	std::vector<deferredOp_t>	deferredOps;
@@ -267,6 +267,16 @@ private:
 	frameBuffer_t			frameBuffers[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];
 	pendingFence_t			pendingFences[RENDERER_UPLOAD_MAX_PENDING_FENCES];	// oldest first; the context owner's
 	int						pendingFenceCount = 0;
+	// the fences' counts, the context owner's: with a render thread a frame's fence is asked for while the front end
+	// has begun the next frame, whose BeginFrame moves them into stats
+	struct fenceCounts_t {
+		std::atomic<int>	submitted{ 0 };
+		std::atomic<int>	retired{ 0 };
+		std::atomic<int>	submissionFailures{ 0 };
+		std::atomic<int>	waits{ 0 };
+		std::atomic<int>	timeouts{ 0 };
+		std::atomic<int>	waitFailures{ 0 };
+	}						fenceCounts;
 	// what the context owner tells the front end, which makes no GL call:
 	std::atomic<uint64_t>	framesDoneBefore{ 0 };								// the GPU is done with the upload frames before it
 	std::atomic<uint64_t>	slotLastUse[RENDERER_UPLOAD_MAX_FRAME_BUFFERS];		// the frame whose draws read the slot's buffer last

@@ -15,6 +15,9 @@ of the render model which can fracture.
 */
 
 typedef struct shard_s {
+	// (islandNum went into a save unset, and isCheap is not in a save at all: after a load a falling shard took the
+	// fake physics or the real one by whatever the memory held. It falls on with the real one, whose state is saved)
+								shard_s( void ) : clipModel( NULL ), droppedTime( -1 ), atEdge( false ), islandNum( 0 ), isCheap( false ) {}
 	idClipModel *				clipModel;
 	idFixedWinding				winding;
 	idList<idFixedWinding *>	decals;

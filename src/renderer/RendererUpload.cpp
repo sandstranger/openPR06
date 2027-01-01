@@ -341,13 +341,13 @@ bool GLimp_ContextCurrentHere( void );
 #endif
 
 void idBufferAllocator::SetDeferred( bool defer ) {
-	deferred = defer;
+	deferred.store( defer, std::memory_order_relaxed );
 }
 
 bool idBufferAllocator::DeferNow( void ) const {
 #if defined( OPR06_GL_RENDER_THREAD_MODULE )
 	// the main thread with the context back (level loads, inline frames) creates them itself
-	return deferred && !GLimp_ContextCurrentHere();
+	return deferred.load( std::memory_order_relaxed ) && !GLimp_ContextCurrentHere();
 #else
 	return false;
 #endif
@@ -388,7 +388,7 @@ void idBufferAllocator::ExecuteDeferred( void ) {
 	// names only (no storage: free). The front end of one frame took more than 256 when it met new surfaces (a new area,
 	// shadow maps turned on: the casters' caches) and made the rest with GL on the main thread, the context taken back
 	// from the render thread for each (glRenderThreadCalls)
-	if ( deferred && reserve < 1024 ) {
+	if ( deferred.load( std::memory_order_relaxed ) && reserve < 1024 ) {
 		static unsigned int names[2048];
 		const int count = static_cast<int>( 2048 - reserve );
 		glGenBuffersARB( count, names );
@@ -876,13 +876,14 @@ void idUploadManager::BeginFrame( int ) {
 	stats.framePersistentWrites = 0;
 	stats.frameMapRangeWrites = 0;
 	stats.frameSubDataWrites = 0;
-	stats.frameFencesSubmitted = 0;
-	stats.frameFencesRetired = 0;
-	stats.frameFenceSubmissionFailures = 0;
-	stats.frameFenceWaits = 0;
-	stats.frameFenceTimeouts = 0;
+	// (the streams that ended since the last frame began)
+	stats.frameFencesSubmitted = fenceCounts.submitted.exchange( 0, std::memory_order_relaxed );
+	stats.frameFencesRetired = fenceCounts.retired.exchange( 0, std::memory_order_relaxed );
+	stats.frameFenceSubmissionFailures = fenceCounts.submissionFailures.exchange( 0, std::memory_order_relaxed );
+	stats.frameFenceWaits = fenceCounts.waits.exchange( 0, std::memory_order_relaxed );
+	stats.frameFenceTimeouts = fenceCounts.timeouts.exchange( 0, std::memory_order_relaxed );
 	stats.frameFenceFallbacks = 0;
-	stats.frameFenceWaitFailures = 0;
+	stats.frameFenceWaitFailures = fenceCounts.waitFailures.exchange( 0, std::memory_order_relaxed );
 	stats.frameBufferIndex = 0;
 	allocator.BeginFrame();
 #if defined( OPR06_GL_RENDER_THREAD_MODULE )
@@ -1346,17 +1347,17 @@ void idUploadManager::PollFrameFences( void ) {
 	int done = 0;
 	while ( done < pendingFenceCount ) {
 		const GLenum status = glClientWaitSync( pendingFences[done].fence, 0, 0 );
-		stats.frameFenceWaits++;
+		fenceCounts.waits.fetch_add( 1, std::memory_order_relaxed );
 		if ( status == GL_TIMEOUT_EXPIRED ) {
-			stats.frameFenceTimeouts++;
+			fenceCounts.timeouts.fetch_add( 1, std::memory_order_relaxed );
 			break;
 		}
 		if ( status == GL_ALREADY_SIGNALED || status == GL_CONDITION_SATISFIED ) {
 			framesDoneBefore.store( pendingFences[done].frame + 1, std::memory_order_release );
-			stats.frameFencesRetired++;
+			fenceCounts.retired.fetch_add( 1, std::memory_order_relaxed );
 		} else {
 			// (no answer from this one: its frames are done when a later fence is)
-			stats.frameFenceWaitFailures++;
+			fenceCounts.waitFailures.fetch_add( 1, std::memory_order_relaxed );
 		}
 		glDeleteSync( pendingFences[done].fence );
 		done++;
@@ -1407,7 +1408,7 @@ void idUploadManager::FenceFrame( int frameBufferIndex, uint64_t frameSerial ) {
 	const GLsync fence = glFenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
 	if ( fence == NULL ) {
 		// the frame stays not done until a later stream's fence stands behind it
-		stats.frameFenceSubmissionFailures++;
+		fenceCounts.submissionFailures.fetch_add( 1, std::memory_order_relaxed );
 		return;
 	}
 	if ( pendingFenceCount > 0 && ( pendingFenceCount == RENDERER_UPLOAD_MAX_PENDING_FENCES
@@ -1420,7 +1421,7 @@ void idUploadManager::FenceFrame( int frameBufferIndex, uint64_t frameSerial ) {
 	pendingFences[pendingFenceCount].fence = fence;
 	pendingFences[pendingFenceCount].frame = frameSerial;
 	++pendingFenceCount;
-	stats.frameFencesSubmitted++;
+	fenceCounts.submitted.fetch_add( 1, std::memory_order_relaxed );
 }
 
 void idUploadManager::CompleteUnusedFrame( int frameBufferIndex, uint64_t frameSerial ) {

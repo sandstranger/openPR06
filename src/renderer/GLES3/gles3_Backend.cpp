@@ -757,7 +757,7 @@ static void RB_GLES3_PassTrace( void ) {
 	if ( r_gles3PassTrace.GetInteger() > 0 ) {
 		// from the next frame on (this one is half over)
 		gles3TraceFramesLeft = r_gles3PassTrace.GetInteger();
-		r_gles3PassTrace.SetInteger( 0 );
+		R_BackEndSetCVar( r_gles3PassTrace, 0 );
 		memset( &gles3TraceTotals, 0, sizeof( gles3TraceTotals ) );
 		{
 			std::lock_guard<std::mutex> lock( gles3TraceMutex );
@@ -1653,13 +1653,11 @@ static void RB_GLES3_AllocDebugTools( void ) {
 }
 
 void RB_ClearDebugText( int time ) {
-	if ( rb_numDebugText == 0 && time != 0 ) {
+	if ( rb_numDebugText == 0 ) {
 		rb_debugTextTime = time;
 		return;
 	}
-	if ( rb_numDebugText != 0 ) {
-		R_RenderThread_Sync( "debug text" );
-	}
+	R_RenderThread_Sync( "debug text" );
 	rb_debugTextTime = time;
 	if ( !time ) {
 		for ( int i = 0; i < rb_numDebugText; i++ ) {

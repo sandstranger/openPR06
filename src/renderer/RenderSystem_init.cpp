@@ -347,7 +347,7 @@ reports for the last complete frame.
 void R_PublishMainSceneSamples( int samples ) {
 	samples = samples > 1 ? samples : 0;
 	if ( r_multiSamplesEffective.GetInteger() != samples ) {
-		r_multiSamplesEffective.SetInteger( samples );
+		R_BackEndSetCVar( r_multiSamplesEffective, samples );
 	}
 }
 

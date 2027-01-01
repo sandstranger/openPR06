@@ -2191,12 +2191,21 @@ void Sys_UpdateSplash( void ) {
 #endif
 }
 
+#ifndef ID_DEDICATED
+void R_RendererModule_SyncConfiguration();	// RendererModule.h
+#endif
+
 void Sys_DestroySplash( void ) {
 #if defined( USE_SDL3 )
 	// The engine retires the splash after every loading frame it presents.
 	if ( s_splashWindow.window == NULL && s_splashWindow.renderer == NULL && s_splashWindow.texture == NULL ) {
 		return;
 	}
+#ifndef ID_DEDICATED
+	// The frame just handed over makes the GL context current on the render thread: SDL's record of the current
+	// window, which SDL_DestroyWindow reads
+	R_RendererModule_SyncConfiguration();
+#endif
 	Posix_SplashDestroy();
 #endif
 }
