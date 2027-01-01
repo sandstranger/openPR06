@@ -581,11 +581,11 @@ int idCollisionModelManagerLocal::ContentsTrm( trace_t *results, const idVec3 &s
 
 	idCollisionModelManagerLocal::checkCount++;
 
+	// the whole contact: the caller gets it as it is, and a hit of the world was told to the player's Collide with the
+	// id the stack held
+	memset( static_cast<void *>( &tw.trace ), 0, sizeof( tw.trace ) );
 	tw.trace.fraction = 1.0f;
-	tw.trace.c.contents = 0;
 	tw.trace.c.type = CONTACT_NONE;
-	tw.trace.c.material = NULL;
-	tw.trace.c.materialType = NULL;
 	tw.contents = contentMask;
 	tw.isConvex = true;
 	tw.rotation = false;

@@ -193,26 +193,47 @@ idRenderWorldLocal::~idRenderWorldLocal() {
 idRenderWorldLocal::FreeDeferredLightDefs
 ===================
 */
-void idRenderWorldLocal::FreeDeferredLightDefs() {
+void idRenderWorldLocal::FreeDeferredLightDefs( int throughFrame ) {
+	// A frame on the render thread can be done while the front end is already a frame ahead: what that one refers to
+	// stays in the lists until it is done too.
+	int kept = 0;
 	for ( int i = 0; i < deferredFreeLightDefs.Num(); i++ ) {
 		idRenderLightLocal *light = deferredFreeLightDefs[i];
 		if ( light == NULL ) {
 			continue;
 		}
+		if ( light->referencedFrameNum > throughFrame ) {
+			deferredFreeLightDefs[kept++] = light;
+			continue;
+		}
 		R_FreeLightDefDerivedData( light );
 		delete light;
 	}
-	deferredFreeLightDefs.Clear();
+	deferredFreeLightDefs.SetNum( kept, false );
 
+	kept = 0;
 	for ( int i = 0; i < deferredFreeEntityDefs.Num(); i++ ) {
+		if ( deferredFreeEntityFrames[i] > throughFrame ) {
+			deferredFreeEntityDefs[kept] = deferredFreeEntityDefs[i];
+			deferredFreeEntityFrames[kept++] = deferredFreeEntityFrames[i];
+			continue;
+		}
 		delete deferredFreeEntityDefs[i];
 	}
-	deferredFreeEntityDefs.Clear();
+	deferredFreeEntityDefs.SetNum( kept, false );
+	deferredFreeEntityFrames.SetNum( kept, false );
 
+	kept = 0;
 	for ( int i = 0; i < pendingModelDeletes.Num(); i++ ) {
+		if ( pendingModelDeleteFrames[i] > throughFrame ) {
+			pendingModelDeletes[kept] = pendingModelDeletes[i];
+			pendingModelDeleteFrames[kept++] = pendingModelDeleteFrames[i];
+			continue;
+		}
 		delete pendingModelDeletes[i];
 	}
-	pendingModelDeletes.Clear();
+	pendingModelDeletes.SetNum( kept, false );
+	pendingModelDeleteFrames.SetNum( kept, false );
 }
 
 /*
@@ -342,6 +363,7 @@ void idRenderWorldLocal::DeleteEffectModel( idRenderModel *model ) {
 	}
 	if ( R_RenderThread_InFlight() && !R_RenderThread_OnRenderThread() ) {
 		pendingModelDeletes.Append( model );
+		pendingModelDeleteFrames.Append( tr.frameCount );
 		return;
 	}
 	delete model;
@@ -874,6 +896,7 @@ void idRenderWorldLocal::FreeEntityDef( qhandle_t entityHandle ) {
 		// the frame on the render thread may still read def->parms through
 		// its viewEntitys; R_ToggleSmpFrame deletes it once that frame is done
 		deferredFreeEntityDefs.Append( def );
+		deferredFreeEntityFrames.Append( tr.frameCount );
 		return;
 	}
 	delete def;
@@ -1084,6 +1107,7 @@ void idRenderWorldLocal::FreeLightDef( qhandle_t lightHandle ) {
 			}
 		}
 		light->interactionTableDetached = true;
+		R_UnlinkLightDef( light );
 		deferredFreeLightDefs.Append( light );
 		lightDefs[lightHandle] = NULL;
 		return;

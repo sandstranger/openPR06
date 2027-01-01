@@ -2058,8 +2058,13 @@ void idRenderSystemLocal::CompleteBackEndFrame( void ) {
 	R_RetireRenderSnapshots( submittedFrame );
 	R_TemporalPresentation_RetireFrame();
 	R_SetBackEndFrameData( NULL );
-	for ( int i = 0; i < worlds.Num(); ++i ) {
-		if ( worlds[i] != NULL ) worlds[i]->FreeDeferredLightDefs();
+	if ( !R_BuildingView() ) {
+		// Not in the middle of a view (a GL call of the front end, a level image made on the way: they take this frame
+		// back early): it walks the lights and interactions these belong to. The next frame's end frees them.
+		const int doneFrame = submittedFrame == frameData ? idMath::INT_MAX : backEnd.frameCount;
+		for ( int i = 0; i < worlds.Num(); ++i ) {
+			if ( worlds[i] != NULL ) worlds[i]->FreeDeferredLightDefs( doneFrame );
+		}
 	}
 	// Overlap advanced the producer at handoff; retirement must not reset it.
 	if ( submittedFrame == frameData ) {

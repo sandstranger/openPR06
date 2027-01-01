@@ -1806,6 +1806,17 @@ static int R_CountViewLightList( const viewLight_t *viewLight ) {
 
 
 
+// how many views are being built, one inside the other; counted by an object, as an error may leave a view by throwing
+static int rg_viewsBuilding = 0;
+struct viewBuildScope_t {
+	viewBuildScope_t( void ) { rg_viewsBuilding++; }
+	~viewBuildScope_t( void ) { rg_viewsBuilding--; }
+};
+
+bool R_BuildingView( void ) {
+	return rg_viewsBuilding > 0;
+}
+
 /*
 ================
 R_RenderView
@@ -1823,6 +1834,7 @@ void R_RenderView( viewDef_t *parms ) {
 		return;
 	}
 
+	const viewBuildScope_t building;
 	tr.viewCount++;
 	idFrontEndTime viewTime( FEP_OTHER );
 

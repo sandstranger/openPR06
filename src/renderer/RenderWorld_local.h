@@ -242,7 +242,8 @@ public:
 	virtual void			RemoveAllModelReferences(idRenderModel* model) { }
 
 	virtual bool			HasSkybox( int areaNum );
-	void					FreeDeferredLightDefs();
+	// what was freed while a frame could still draw it; throughFrame: the newest frame that is done
+	void					FreeDeferredLightDefs( int throughFrame = idMath::INT_MAX );
 	void					ApplyPendingDefOps( void );
 
 	//-----------------------
@@ -290,6 +291,7 @@ public:
 	// entityDefs freed while the render thread still draws a frame that
 	// references them (r_vkRenderThread); deleted with the deferred lights
 	idList<idRenderEntityLocal*>	deferredFreeEntityDefs;
+	idList<int>						deferredFreeEntityFrames;	// tr.frameCount when each was freed: no later frame has it
 
 	// Render thread stage 1 (r_vkRenderThread, REN-07). While a frame records
 	// on the render thread, the game's changes to existing defs it may draw,
@@ -322,6 +324,7 @@ public:
 	idList<pendingDefOp_t>			pendingDefOps;
 	// effect snapshots deleted while the in-flight frame may still draw them
 	idList<idRenderModel *>			pendingModelDeletes;
+	idList<int>						pendingModelDeleteFrames;	// as deferredFreeEntityFrames
 
 	pendingDefOp_t *				QueueDefOp( pendingDefOpType_t type, qhandle_t handle );
 	const pendingDefOp_t *			FindPendingDefOp( qhandle_t handle, bool light ) const;

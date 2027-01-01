@@ -427,12 +427,14 @@ void R_CreateLightDefFogPortals( idRenderLightLocal *ldef ) {
 
 /*
 ====================
-R_FreeLightDefDerivedData
+R_UnlinkLightDef
 
-Frees all references and lit surfaces from the light
+Takes a light out of the world: its areas and the portals it fogs. A light freed while a frame still draws it waits
+for that frame (FreeLightDef), and must not be found in an area meanwhile: the next view took it up again, a frame
+more of a muzzle flash already over, and lost it when the frame before was done.
 ====================
 */
-void R_FreeLightDefDerivedData( idRenderLightLocal *ldef ) {
+void R_UnlinkLightDef( idRenderLightLocal *ldef ) {
 	areaReference_t	*lref, *nextRef;
 
 	// remove any portal fog references
@@ -443,11 +445,6 @@ void R_FreeLightDefDerivedData( idRenderLightLocal *ldef ) {
 		dp->nextFoggedPortal = NULL;
 	}
 	ldef->foggedPortals = NULL;
-
-	// free all the interactions
-	while ( ldef->firstInteraction != NULL ) {
-		ldef->firstInteraction->UnlinkAndFree();
-	}
 
 	// free all the references to the light
 	for ( lref = ldef->references ; lref ; lref = nextRef ) {
@@ -461,6 +458,22 @@ void R_FreeLightDefDerivedData( idRenderLightLocal *ldef ) {
 		ldef->world->areaReferenceAllocator.Free( lref );
 	}
 	ldef->references = NULL;
+}
+
+/*
+====================
+R_FreeLightDefDerivedData
+
+Frees all references and lit surfaces from the light
+====================
+*/
+void R_FreeLightDefDerivedData( idRenderLightLocal *ldef ) {
+	// free all the interactions
+	while ( ldef->firstInteraction != NULL ) {
+		ldef->firstInteraction->UnlinkAndFree();
+	}
+
+	R_UnlinkLightDef( ldef );
 
 	R_FreeLightDefFrustum( ldef );
 

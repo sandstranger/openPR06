@@ -908,6 +908,8 @@ ID_INLINE void	R_ApplyBackEndCVars( void ) {}
 #endif
 bool	R_RenderThread_FrameQualifies( void );
 void R_AdvanceFrameData( void );
+// the front end is inside R_RenderView: its lights, entities and lists must stay as they are
+bool R_BuildingView( void );
 void R_FreeDeferredFrameSurfaces( void );
 // handoff: a frame is being handed to the render thread, the one before it
 // drawn; otherwise no frame is in flight (tr_main.cpp)
@@ -2650,6 +2652,7 @@ void R_CreateLightRefs( idRenderLightLocal *light );
 
 void R_DeriveLightData( idRenderLightLocal *light );
 void R_FreeLightDefDerivedData( idRenderLightLocal *light );
+void R_UnlinkLightDef( idRenderLightLocal *light );
 void R_CheckForEntityDefsUsingModel( idRenderModel *model );
 
 void R_ClearEntityDefDynamicModel( idRenderEntityLocal *def );
